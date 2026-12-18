@@ -179,6 +179,7 @@ function _canon_sub(node::OpExpr)
             return a
         end
     end
+    # A `-` of three or more operands is kept as written (RFC §5.4.7 "N-ary `-`").
     return node
 end
 

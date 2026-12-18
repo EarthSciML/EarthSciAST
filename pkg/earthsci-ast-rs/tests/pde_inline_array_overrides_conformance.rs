@@ -101,8 +101,9 @@ fn rank2_inline_array_is_read_row_major() {
 }
 
 /// esm-spec §6.6.2: the array MUST match the declared shape after metaparameter
-/// folding, and a mismatch is a load-time error — never a silently truncated or
-/// broadcast column.
+/// folding, and a mismatch is `inline_array_shape_mismatch` — never a silently
+/// truncated or broadcast column. The default is edited after load, so this
+/// pins the build's half of the check (CONFORMANCE_SPEC §5.28.4).
 #[test]
 fn inline_array_shape_mismatch_is_a_build_error() {
     let dir = common::category_dir("pde_inline_array_overrides");
@@ -128,8 +129,71 @@ fn inline_array_shape_mismatch_is_a_build_error() {
     )
     .expect_err("a 2-element column for a lev=4 parameter must be rejected");
     let msg = err.to_string();
-    assert!(
-        msg.contains("does not match the declared shape"),
-        "diagnostic must name the shape mismatch, got: {msg}"
+    assert_eq!(
+        err.code(),
+        Some("inline_array_shape_mismatch"),
+        "got: {msg}"
     );
+    assert!(
+        msg.contains("does not match the declared shape") && msg.contains("theta0"),
+        "diagnostic must name the shape mismatch and the parameter, got: {msg}"
+    );
+}
+
+/// CONFORMANCE_SPEC §5.28.4, the manifest's `refusals`: inline array data on an
+/// axis sized only at build. `validate()` cannot decide the mismatch and must
+/// accept the document; the build must refuse it with the case's `code`, naming
+/// the case's variable, and the inline-test runner must report that refusal
+/// rather than an actual.
+#[test]
+fn refusals_are_accepted_by_validate_and_refused_by_the_build() {
+    let dir = common::category_dir("pde_inline_array_overrides");
+    let manifest = common::tier_manifest("pde_inline_array_overrides");
+    let refusals = manifest["refusals"].as_array().expect("refusals");
+    assert!(!refusals.is_empty(), "the manifest lists no refusal");
+    for case in refusals {
+        let id = case["id"].as_str().expect("id");
+        let code = case["code"].as_str().expect("code");
+        let names = case["names"].as_str().expect("names");
+        let path = dir.join(case["path"].as_str().expect("path"));
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+        let file = load_string(&text).unwrap_or_else(|e| panic!("{id}: does not load: {e}"));
+
+        assert_eq!(case["validate"].as_str(), Some("accepts"));
+        let report = earthsci_ast::validate(&file);
+        assert!(
+            report.is_valid,
+            "{id}: validate() must accept a mismatch it cannot size at load: {:?}",
+            report.structural_errors
+        );
+
+        let err =
+            earthsci_ast::esm_problem(&file, (0.0, 1.0), earthsci_ast::ProblemOptions::default())
+                .expect_err("the build must refuse the mismatch");
+        let msg = err.to_string();
+        assert_eq!(err.code(), Some(code), "{id}: {msg}");
+        assert!(
+            msg.contains(names),
+            "{id}: the refusal must name '{names}': {msg}"
+        );
+
+        let results = earthsci_ast::run_inline_tests_with_options(
+            &file,
+            &earthsci_ast::InlineTestOptions {
+                model_name: case["model"].as_str().map(str::to_string),
+                test_filter: case["test_id"].as_str().map(str::to_string),
+                base_dir: Some(dir.clone()),
+                ..Default::default()
+            },
+        );
+        assert!(!results.is_empty(), "{id}: ran no assertions");
+        for r in &results {
+            assert!(!r.passed && r.actual.is_none(), "{id}: {r:?}");
+            assert!(
+                r.message.contains(code) && r.message.contains(names),
+                "{id}: the runner must report the refusal: {}",
+                r.message
+            );
+        }
+    }
 }

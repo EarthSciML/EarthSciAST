@@ -4621,5 +4621,292 @@
       }
     ],
     "is_valid": false
+  },
+  "variable_map_transform_unscoped_reference.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/coupling/0/transform",
+        "code": "undefined_variable",
+        "details": {
+          "variable": "scale"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a710.4: apart from the loop symbols a variable_map expression transform binds and the independent variable, every name it reads MUST be fully scoped. The transform reads `scale` bare (meaning `Sink.scale`). Reported by validate() at the transform's pointer; flatten refuses the same edge with the same code."
+  },
+  "metaparameter_unbound_at_mount.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "metaparameter_unbound",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 site 3). Lives under tests/invalid/template_imports/. Mounts metaparameter_unbound.esm as a subsystem with no `bindings`. A mounted document closes every name it declares at its own edge (edge bindings, then loader-API bindings, then its own defaults); NX has no default and the edge binds nothing, so the mount fails with metaparameter_unbound and nothing upstream may close it. The positive twin tests/valid/mount_binds_open_metaparameter.esm binds NX at the edge."
+  },
+  "inline_array_shape_mismatch_default.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/variables/flat/default",
+        "code": "inline_array_shape_mismatch",
+        "message": "Variable 'flat': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.3)",
+        "details": {
+          "variable": "flat",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/variables/ragged/default",
+        "code": "inline_array_shape_mismatch",
+        "message": "Variable 'ragged': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.3)",
+        "details": {
+          "variable": "ragged",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/variables/short/default",
+        "code": "inline_array_shape_mismatch",
+        "message": "Variable 'short': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.3)",
+        "details": {
+          "variable": "short",
+          "shape": [
+            "x"
+          ],
+          "extents": [
+            3
+          ]
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.3 / \u00a76.6.2, CONFORMANCE \u00a75.28.4: inline array data MUST match the declared `shape` after metaparameter folding. One code covers a wrong extent, a wrong rank and a ragged array, reported at the value's pointer. validate() decides it whenever every axis of the declared shape has a load-time extent (an interval whose size folds to an integer and is not bound by a data source's `extent`, or a categorical set); otherwise the build refuses it with the same code (tests/conformance/pde_inline_array_overrides/, `refusals`). Default position: `x` is sized by the metaparameter NX (default 3), so the check runs on the folded extent; `k` (matching) and `u` (scalar, broadcast) are not reported."
+  },
+  "inline_array_shape_mismatch_override.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/tests/0/parameter_overrides/k",
+        "code": "inline_array_shape_mismatch",
+        "message": "Override 'k': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "k",
+          "shape": [
+            "x"
+          ],
+          "extents": [
+            3
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/tests/0/parameter_overrides/r",
+        "code": "inline_array_shape_mismatch",
+        "message": "Override 'r': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "r",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/tests/0/parameter_overrides/w",
+        "code": "inline_array_shape_mismatch",
+        "message": "Override 'w': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "w",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.3 / \u00a76.6.2, CONFORMANCE \u00a75.28.4: inline array data MUST match the declared `shape` after metaparameter folding. One code covers a wrong extent, a wrong rank and a ragged array, reported at the value's pointer. validate() decides it whenever every axis of the declared shape has a load-time extent (an interval whose size folds to an integer and is not bound by a data source's `extent`, or a categorical set); otherwise the build refuses it with the same code (tests/conformance/pde_inline_array_overrides/, `refusals`). parameter_overrides position; the pointer is the override key, as for array_override_without_shape."
+  },
+  "inline_array_shape_mismatch_initial_condition.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/tests/0/initial_conditions/q",
+        "code": "inline_array_shape_mismatch",
+        "message": "Initial condition 'q': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "q",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/tests/0/initial_conditions/u",
+        "code": "inline_array_shape_mismatch",
+        "message": "Initial condition 'u': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "u",
+          "shape": [
+            "x"
+          ],
+          "extents": [
+            3
+          ]
+        }
+      },
+      {
+        "path": "/models/TestModel/tests/0/initial_conditions/v",
+        "code": "inline_array_shape_mismatch",
+        "message": "Initial condition 'v': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "details": {
+          "variable": "v",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "extents": [
+            3,
+            2
+          ]
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.3 / \u00a76.6.2, CONFORMANCE \u00a75.28.4: inline array data MUST match the declared `shape` after metaparameter folding. One code covers a wrong extent, a wrong rank and a ragged array, reported at the value's pointer. validate() decides it whenever every axis of the declared shape has a load-time extent (an interval whose size folds to an integer and is not bound by a data source's `extent`, or a categorical set); otherwise the build refuses it with the same code (tests/conformance/pde_inline_array_overrides/, `refusals`). initial_conditions position; the pointer is the initial-condition key."
+  },
+  "assertion_coords_invalid_unknown_key.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/tests/0/assertions/1",
+        "code": "assertion_coords_invalid",
+        "message": "Assertion on \"u\": coords key 'z' is not an index set of its shape [x, y] (esm-spec \u00a76.6.5)",
+        "details": {
+          "variable": "u",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "axis": "z"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.6.5 convention 1: one code at the assertion's pointer covers a `coords` key that is not one of the field's shape index sets, a position whose resolved index ceil(c - 1/2) is outside 1..size, and an unpinned axis of extent > 1. validate() reports an unknown key always, and a position or unpinned-axis fault whenever that axis's size is known at load; for an axis sized only at build (a data source's `extent`) the inline-test runner refuses the assertion with the same code. The first assertion of each fixture is in range and is not reported."
+  },
+  "assertion_coords_invalid_out_of_range.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/tests/0/assertions/1",
+        "code": "assertion_coords_invalid",
+        "message": "Assertion on \"u\": coords x = 3.6 resolves to index 4, outside 1..3 (esm-spec \u00a76.6.5)",
+        "details": {
+          "variable": "u",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "axis": "x"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.6.5 convention 1: one code at the assertion's pointer covers a `coords` key that is not one of the field's shape index sets, a position whose resolved index ceil(c - 1/2) is outside 1..size, and an unpinned axis of extent > 1. validate() reports an unknown key always, and a position or unpinned-axis fault whenever that axis's size is known at load; for an axis sized only at build (a data source's `extent`) the inline-test runner refuses the assertion with the same code. The first assertion of each fixture is in range and is not reported."
+  },
+  "assertion_coords_invalid_unpinned_dimension.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/tests/0/assertions/1",
+        "code": "assertion_coords_invalid",
+        "message": "Assertion on \"u\": coords leave axis 'x' (extent 3) unpinned (esm-spec \u00a76.6.5)",
+        "details": {
+          "variable": "u",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "axis": "x"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.6.5 convention 1: one code at the assertion's pointer covers a `coords` key that is not one of the field's shape index sets, a position whose resolved index ceil(c - 1/2) is outside 1..size, and an unpinned axis of extent > 1. validate() reports an unknown key always, and a position or unpinned-axis fault whenever that axis's size is known at load; for an axis sized only at build (a data source's `extent`) the inline-test runner refuses the assertion with the same code. The first assertion of each fixture is in range and is not reported."
+  },
+  "duplicate_node_id.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      },
+      {
+        "path": "/models/B/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.7: an expression-node `id` is unique per DOCUMENT, not per model, because `from_faq` resolves at document scope. A duplicate is a load-time error, reported at every node carrying the duplicated id (no traversal order decides which occurrence is 'the duplicate'). Before this code every binding raised its own reference-resolution error (E_REF_DUPLICATE_NODE_ID) only when a reference graph was built, and validate() accepted the document."
+  },
+  "duplicate_subsystem_node_id.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/Parent/subsystems/A/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      },
+      {
+        "path": "/models/Parent/subsystems/B/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "Expression-node ids are unique across sibling subsystems. Both pointers must be reported."
   }
 }

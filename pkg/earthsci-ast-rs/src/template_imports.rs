@@ -2906,6 +2906,41 @@ pub(crate) fn document_declares_an_extent(raw: &Value) -> bool {
         })
 }
 
+/// The `index_sets` of the AUTHORED document `raw` whose `size` — a
+/// metaparameter name or a metaparameter expression — mentions a metaparameter
+/// some `data_sources.<k>.extent` binds (§8.9.4). Such a set's folded size is a
+/// placeholder until the build measures the data, so it has no load-time extent
+/// (esm-spec §6.3). Each is mapped to its authored `size`, read before the
+/// §9.7.6 close folds the spelling away, so a runner that measures the data can
+/// close it again; only the document's own registry is read, not a mounted
+/// leaf's.
+pub(crate) fn extent_sized_index_sets(raw: &Value) -> BTreeMap<String, Value> {
+    let bound: BTreeSet<&str> = raw
+        .get("data_sources")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|sources| sources.values())
+        .filter_map(|src| src.get("extent")?.get("metaparameter")?.as_str())
+        .collect();
+    if bound.is_empty() {
+        return BTreeMap::new();
+    }
+    raw.get("index_sets")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, decl)| {
+            let size = decl.get("size")?;
+            let mut names = Vec::new();
+            collect_names(size, &mut names);
+            names
+                .iter()
+                .any(|n| bound.contains(n.as_str()))
+                .then(|| (name.clone(), size.clone()))
+        })
+        .collect()
+}
+
 /// esm-spec §8.9.4: every `data_sources.<k>.extent.metaparameter` MUST name a
 /// metaparameter THIS document declares, or one a document it mounts declares.
 ///
@@ -3072,7 +3107,7 @@ pub(crate) fn resolve_template_machinery_scoped(
         mount_declared,
         mounted_leaf,
     )
-    .map(Some)
+    .map(|(resolved, _)| Some(resolved))
 }
 
 /// [`resolve_template_machinery_scoped`] on a document the caller gives up:
@@ -3084,7 +3119,7 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
     metaparameters: &BTreeMap<String, i64>,
     mount_declared: &BTreeSet<String>,
     mounted_leaf: bool,
-) -> Result<(), ExpressionTemplateError> {
+) -> Result<BTreeMap<String, i64>, ExpressionTemplateError> {
     if !has_import_machinery(value) {
         if let Some(resolved) = resolve_template_machinery_scoped(
             value,
@@ -3095,13 +3130,13 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
         )? {
             *value = resolved;
         }
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let doc_meta = collect_metaparam_decls(value, "document")?;
     let Value::Object(root) = std::mem::take(value) else {
         unreachable!("has_import_machinery implies an object");
     };
-    *value = resolve_machinery_owned(
+    let (resolved, values) = resolve_machinery_owned(
         root,
         doc_meta,
         base_path,
@@ -3109,7 +3144,8 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
         mount_declared,
         mounted_leaf,
     )?;
-    Ok(())
+    *value = resolved;
+    Ok(values)
 }
 
 /// The §9.7 resolution of a document with import machinery, consuming its
@@ -3121,7 +3157,7 @@ fn resolve_machinery_owned(
     metaparameters: &BTreeMap<String, i64>,
     mount_declared: &BTreeSet<String>,
     mounted_leaf: bool,
-) -> Result<Value, ExpressionTemplateError> {
+) -> Result<(Value, BTreeMap<String, i64>), ExpressionTemplateError> {
     let mut stack: Vec<String> = Vec::new();
 
     // Snapshot the §9.7.1 DECLARATIONS exactly as authored, before any phase
@@ -3223,7 +3259,7 @@ fn resolve_machinery_owned(
     if !doc_isets.is_empty() {
         root.insert("index_sets".to_string(), Value::Object(doc_isets));
     }
-    Ok(Value::Object(root))
+    Ok((Value::Object(root), values))
 }
 
 /// Phase 1 of [`resolve_template_machinery`]: resolve the ROOT document's own

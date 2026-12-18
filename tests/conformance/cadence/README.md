@@ -62,6 +62,7 @@ classifier + folder** — the §5.7 contract as code — and the committed golde
 | `loader_const_seed` | loader-seeded `CONST` + `CONTINUOUS` hot path | the matched-pair sibling: IDENTICAL model, but the loader declares **no** `temporal`, so the SAME `discrete`+`data_ingest` variable is refined to `CONST` (folds at bind, never refreshes) and materializes at `CONST→CONTINUOUS`; the per-event handler is empty. Toggling the loader's `temporal` block alone flips the variable between the two cadences. |
 | `observed_leaf_seeds` | all three classes | an OBSERVED unknown seeds the class of its defining equation's RHS (§5.7.2): state-free `CONST`, discrete-reading `DISCRETE`, state-reading `CONTINUOUS`, resolved transitively |
 | `arrayed_observed_seeds` | `CONST` reads in a `CONTINUOUS` hot path | the same rule for an ARRAYED observed: a definition is recognised through its LHS's base name at any rank (esm-spec §6.3.1), so the state-free `faq{i}(wf[i]) ~ …` and bare-index `wb[i] ~ …` definitions seed `CONST` and their reads cut at `CONST→CONTINUOUS`, while `faq{i}(D(u[i]))` stays a tendency. A pass that recognises only a bare-variable LHS — the narrower inlining set, which §6.3.1 says does not narrow the partition — seeds both `CONTINUOUS`, loses both frontier cuts, and disagrees with the two annotated reads. |
+| `const_exp_fold` | `CONST` fold through `exp` + `CONTINUOUS` hot path | a `CONST` buffer computed through an elementary function that is not correctly rounded: its golden entry carries a `tolerance` (`rtol`, `atol`) and is compared number by number rather than byte for byte (CONFORMANCE_SPEC.md §5.7.7(c)) |
 
 The numeric tail of the §7.3 worked example — the downstream `sum_product`
 geometric FAQ that consumes the materialized edge set as a *primitive* index set
@@ -90,8 +91,10 @@ and grid-conformance runners' `--self-test`:
    - **materialization set** — the frontier the reference derives (cadence drops
      across expression edges) matches the golden materialization-point set, and
      the hot-tree / per-event-handler emptiness matches;
-   - **`CONST`-fold byte-identity** — the buffers the reference folds serialize
-     **byte-for-byte** to the golden;
+   - **`CONST`-fold agreement** — the buffers the reference folds serialize
+     **byte-for-byte** to the golden, except an entry that carries a
+     `tolerance`, whose numbers are compared within it (a fold through `exp`,
+     `log`, `sin`, …, whose last ulp may differ between math libraries);
    - the harness actually **rejects** non-conforming input — a wrong
      `expect_cadence`, a `CONTINUOUS` relational node (guard 2), a `from_faq`
      cycle in the `≤DISCRETE` graph (guard 1), and a float topology key.

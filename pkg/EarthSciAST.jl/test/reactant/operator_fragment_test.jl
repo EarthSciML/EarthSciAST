@@ -39,8 +39,11 @@ function fragment_problem(; array = false, n = 4, stencil = false, version = "2.
 end
 
 # A model over `cell` (size `N`) whose states each get one equation
-# `D(name[i]) = rhs`, with constant arrays `arrays` (name => (values, set)).
-function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict())
+# `D(name[i]) = rhs`, with array parameters `arrays` (name => (values, shape)).
+function cell_problem(
+        eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(),
+        runtime_array_parameters = false, version = "2.0.0"
+    )
     op(name, args...) = Dict("op" => name, "args" => Any[args...])
     faq(expr) = merge(
         op("faq"), Dict(
@@ -55,19 +58,20 @@ function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = D
         lhs = faq(merge(op("D", op("index", name, "i")), Dict("wrt" => "t")))
         push!(equations, Dict("lhs" => lhs, "rhs" => faq(rhs)))
     end
-    for (name, (values, set)) in arrays
-        vars[name] = Dict{String, Any}("type" => "parameter", "default" => values, "shape" => [set])
+    for (name, (values, shape)) in arrays
+        dims = shape isa AbstractString ? [shape] : shape
+        vars[name] = Dict{String, Any}("type" => "parameter", "default" => values, "shape" => dims)
     end
     index_sets = Dict{String, Any}("cell" => Dict("kind" => "interval", "size" => N))
     for (name, n) in sets
         index_sets[name] = Dict("kind" => "interval", "size" => n)
     end
     doc = Dict(
-        "esm" => "2.0.0", "metadata" => Dict("name" => "Fragment test"),
+        "esm" => version, "metadata" => Dict("name" => "Fragment test"),
         "index_sets" => index_sets,
         "models" => Dict("M" => Dict("variables" => vars, "equations" => equations))
     )
-    return esm_problem(doc, (0.0, 1.0))
+    return esm_problem(doc, (0.0, 1.0); runtime_array_parameters)
 end
 
 _op(name, args...) = Dict("op" => name, "args" => Any[args...])
@@ -322,6 +326,116 @@ end
                 run_g = Reactant.@compile forcing_call(g, u, aux, p, t, forcing)
                 @test Array(run_g(g, u, aux, p, t, forcing)) ≈ du rtol = 1.0e-13
             end
+        end
+    end
+
+    @testset "computed forcing gathers read the fragment input" begin
+        # The cell-relative offset is 0 or 1 before converting to a one-based index.
+        # Proving that range in the merged kernel requires per-lane bounds.
+        row = _op("ifelse", _op(">", _ix("u", "i"), 0), "i", _op("+", "i", 1))
+        sub = _op("+", 1, _op("-", row, "i"))
+        prob = cell_problem(
+            [("u", _ix("K", sub))]; sets = Dict("row" => 2),
+            arrays = Dict("K" => ([10.0, 20.0], "row")), runtime_array_parameters = true
+        )
+        prog = rhs_program(prob)
+        ir = operator_ir(prog)
+        @test length(forcing_slots(ir)) == 1
+        frag = emit_fragment(ir)
+        u = ConcreteRArray([1.0, -1.0, -2.0, 2.0])
+        aux = ConcreteRArray(Float64[])
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+        first = (ConcreteRArray([10.0, 20.0]),)
+        second = (ConcreteRArray([30.0, 40.0]),)
+        run = Reactant.@compile donated_args = :none frag(u, aux, p, t, first)
+        @test Array(run(u, aux, p, t, first)) == [10.0, 20.0, 20.0, 10.0]
+        @test Array(run(u, aux, p, t, second)) == [30.0, 40.0, 40.0, 30.0]
+    end
+
+    @testset "computed forcing gather with a host scalar parameter" begin
+        row = _op("ifelse", _op(">", "rate", 0), _op("+", "rate", 0.6), 2)
+        prob = cell_problem(
+            [("u", _ix("K", row))]; N = 2, sets = Dict("row" => 2),
+            arrays = Dict("K" => ([10.0, 20.0], "row")), runtime_array_parameters = true
+        )
+        d = EarthSciAST.direct_rhs_with_buffers(operator_ir(prob).f)
+        u, t = ConcreteRArray(prob.u0), ConcreteRNumber(0.0)
+        p = NamedTuple{keys(prob.p)}((0.6,))
+        forcing = (ConcreteRArray([30.0, 40.0]),)
+        run = Reactant.@compile d(u, p, t, forcing)
+        @test Array(run(u, p, t, forcing)) == [30.0, 30.0]
+    end
+
+    @testset "forcing gather bounds follow fragment precision" begin
+        offset = _op("ifelse", _op(">", _ix("u", "i"), 0), Float64(prevfloat(1.0f0)), 0)
+        row = _op("floor", _op("+", "i", offset))
+        prob = cell_problem(
+            [("u", _op("index", "K", row, 1))]; N = 2, sets = Dict("row" => 2, "col" => 2),
+            arrays = Dict("K" => ([[10.0, 30.0], [20.0, 40.0]], ["row", "col"])),
+            runtime_array_parameters = true, version = "2.4.0"
+        )
+        prog = rhs_program(prob)
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+        forcing = (ConcreteRArray([10.0, 20.0, 30.0, 40.0]),)
+        f64 = emit_fragment(operator_ir(prog))
+        u64, aux64 = ConcreteRArray([1.0, 1.0]), ConcreteRArray(Float64[])
+        run = Reactant.@compile f64(u64, aux64, p, t, forcing)
+        @test Array(run(u64, aux64, p, t, forcing)) == [10.0, 20.0]
+
+        # In Float32, lane 2 can round to row 3 and spill into column 2.
+        f32 = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
+        u32, aux32 = ConcreteRArray(Float32[1, 1]), ConcreteRArray(Float32[])
+        @test_throws EarthSciAST.DirectEmitError Reactant.@compile f32(u32, aux32, p, t, forcing)
+    end
+
+    @testset "host gather subscripts preserve integer offsets and fractional precision" begin
+        gather_sum(bounds, expr) = Dict(
+            "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
+            "ranges" => Dict("k" => bounds), "expr" => expr
+        )
+        # This fractional offset rounds to one in Float32, selecting rows 2:13.
+        fractional = gather_sum([1, 12], _ix("K", _op("floor", _op("+", "k", 0.99999999))))
+        # Adjacent POSIX seconds must remain distinct until rebased to rows 1:12.
+        epoch = 1_700_000_000
+        seconds = [epoch, epoch + 11]
+        row = _op("+", 1, _op("-", "k", epoch))
+        integer = gather_sum(seconds, _ix("K", row))
+        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "u", 0), 1, 2)))
+        guarded = gather_sum(seconds, _op("ifelse", _op("<", "k", epoch), _ix("K", _op("+", 13, _op("-", "k", epoch - 1))), 0))
+        compound_guard = _op("and", _op(">=", "k", epoch - 13), _op("<", "k", epoch))
+        guarded_mixed = gather_sum(
+            seconds, _op(
+                "ifelse", compound_guard,
+                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "u", 0), 1, 2)),
+                0
+            )
+        )
+        data = collect(1.0:13.0)
+        doc = Dict(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
+            "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13), "col" => Dict("kind" => "interval", "size" => 2)),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "default" => 1.0),
+                        "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
+                        "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
+                    ),
+                    "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
+                )
+            )
+        )
+        cases = ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0), (guarded_mixed, 0))
+        for (rhs, expected) in cases, live in (false, true)
+            doc["models"]["M"]["equations"][1]["rhs"] = rhs
+            prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
+            prog = rhs_program(prob)
+            frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
+            u, aux = ConcreteRArray(Float32[1]), ConcreteRArray(Float32[])
+            p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+            forcing = Tuple(ConcreteRArray(buf) for buf in default_forcing_set(prog).bufs)
+            run = Reactant.@compile frag(u, aux, p, t, forcing)
+            @test Array(run(u, aux, p, t, forcing)) == Float32[expected]
         end
     end
 

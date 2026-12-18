@@ -1201,25 +1201,24 @@ fn two_on_clauses_over_one_symbol_pair_are_one_composite_gate() {
     );
 }
 
-/// A constant-key clause (the two loop symbols' own ids) and a data-column
-/// clause over the same pair stay two gates: merged, a composite of a literal
-/// key and a column that is not exact integers has no drivable form and the
-/// strict tape build refuses it, where each gate alone is driven (the literal
-/// on its integers, the column on its float bits).
+/// A constant-key clause (the two loop symbols' own ids) and a computed
+/// column clause over the same pair stay two gates: merged, a composite of a
+/// literal key and a column that is not exact integers has no drivable form
+/// and the strict tape build refuses it, where each gate alone is driven (the
+/// literal on its integers, the column on its float bits). The columns are
+/// computed observeds: a declared data column holding these values is refused
+/// with `float_join_key` (CONFORMANCE_SPEC §5.5.8).
 #[test]
 fn a_constant_key_clause_and_a_float_column_clause_stay_separate_gates() {
     let n = 200usize;
     // Non-integer keys: `kl[i] == kr[i]` for the first 20 rows only.
-    let kl: Vec<f64> = (1..=n).map(|i| i as f64 + 0.5).collect();
-    let kr: Vec<f64> = (1..=n)
-        .map(|i| {
-            if i <= 20 {
-                i as f64 + 0.5
-            } else {
-                (1000 + i) as f64 + 0.25
-            }
-        })
-        .collect();
+    let kl = json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "ls"}},
+                    "expr": {"op": "+", "args": ["i", 0.5]}});
+    let kr = json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "rs"}},
+                    "expr": {"op": "ifelse", "args": [
+                        {"op": "<=", "args": ["i", 20]},
+                        {"op": "+", "args": ["i", 0.5]},
+                        {"op": "+", "args": ["i", 1000.25]}]}});
     let doc = json!({
         "esm": "2.0.0",
         "metadata": {"name": "gate_planner", "authors": ["tape tests"]},
@@ -1232,8 +1231,8 @@ fn a_constant_key_clause_and_a_float_column_clause_stay_separate_gates() {
                 "total": {"type": "unknown", "units": "1", "default": 0.0}
             },
             "equations": [
-                {"lhs": "kl", "rhs": konst(json!(kl))},
-                {"lhs": "kr", "rhs": konst(json!(kr))},
+                {"lhs": "kl", "rhs": kl},
+                {"lhs": "kr", "rhs": kr},
                 {"lhs": {"op": "faq", "args": [], "output_idx": ["j"],
                          "expr": {"op": "D", "args": [idx(json!("v"), &[json!("j")])], "wrt": "t"},
                          "ranges": {"j": {"from": "rs"}}},

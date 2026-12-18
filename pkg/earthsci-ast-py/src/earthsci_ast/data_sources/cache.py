@@ -147,15 +147,11 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
       the hash), or not a regular file → ``False``: re-fetch, and the fetcher
       reports the absence;
     * the path cannot be examined or read for any other reason (no permission,
-      a path component that is not a directory, an I/O error) → ``True``:
-      abstain rather than claim a change that was not observed;
+      a path component that is not a directory, an I/O error) → ``False``;
     * a different length → ``False``, without hashing;
     * a different sha256 → ``False``. Length alone waves through every
       equal-length edit (a float re-encode, a corrected value);
     * otherwise ``True``.
-
-    Only a missing file (``ENOENT``) counts as gone, as in all three EarthSciIO
-    tracks.
 
     ``memo`` remembers the ``(size, mtime)`` of both files at the last verdict
     of "current", so a run hashes each source once rather than on every read.
@@ -167,12 +163,13 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
     source = _local_source_path(url)
     if source is None:
         return True
+    # A source that is absent or unreadable is never "current": the entry is
+    # re-fetched, and the fetch reports the read failure rather than serving
+    # bytes the source no longer backs (esm-spec §8.2.1).
     try:
         src_st = source.stat()
-    except FileNotFoundError:
-        return False
     except OSError:
-        return True
+        return False
     if not stat.S_ISREG(src_st.st_mode):
         return False
     try:
@@ -186,16 +183,16 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
             and remembered[0] == fingerprint
             and max(src_st.st_mtime_ns, cached_st.st_mtime_ns) < remembered[1] - _RACY_MARGIN_NS
         ):
-            return True
+            # Permissions can change without affecting the fingerprint.
+            with source.open("rb"):
+                return True
         hashed_at = time.time_ns()
         if _sha256_file(source) != _sha256_file(cached):
             return False
-    except FileNotFoundError:
-        # Either file vanished after its ``stat``: re-fetch rather than serve a
-        # copy whose source is gone (or a cache entry that is no longer there).
-        return False
     except OSError:
-        return True
+        # Either file vanished or became unreadable after its ``stat``: re-fetch
+        # rather than serve a copy the source no longer backs.
+        return False
     memo[os.fspath(cached)] = (fingerprint, hashed_at)
     return True
 

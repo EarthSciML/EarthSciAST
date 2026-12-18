@@ -105,7 +105,7 @@ pub(crate) fn run_simulate(
             ..Default::default()
         };
         if let Some(make) = &providers {
-            popts.providers = make()?.into_iter().collect();
+            popts.providers = make(&Default::default())?.into_iter().collect();
             popts.build_pipeline = true;
         }
         earthsci_ast::esm_problem(&esm_file, (0.0, time), popts)

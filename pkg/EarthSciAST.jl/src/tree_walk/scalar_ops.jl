@@ -56,7 +56,7 @@ end
 # (`_subscript_quotient`): the walker carries a fractional quotient into the
 # enclosing arithmetic, so no integer reading of an inexact one agrees with it.
 const _SUBSCRIPT_OPS = Dict{String, UnitRange{Int}}(
-    "+" => 1:typemax(Int), "*" => 1:typemax(Int), "-" => 1:2, "neg" => 1:1,
+    "+" => 1:typemax(Int), "*" => 1:typemax(Int), "-" => 1:typemax(Int), "neg" => 1:1,
     "/" => 2:2, "floor" => 1:1, "ceil" => 1:1, "mod" => 2:2,
     "max" => 2:typemax(Int), "min" => 2:typemax(Int), "ifelse" => 3:3,
     "<" => 2:2, "<=" => 2:2, ">" => 2:2, ">=" => 2:2, "==" => 2:2, "!=" => 2:2,
@@ -86,8 +86,8 @@ _check_subscript_arity(op::AbstractString, n::Int) =
 @inline _subscript_quotient(a::Int, b::Int) =
     (b != 0 && rem(a, b) == 0) ? div(a, b) : _inexact_subscript_quotient(a, b)
 
-# The integer meaning of a two-operand subscript operator (`-`, `/`, `mod`, the
-# comparisons) and of one step of an n-ary one (`+`, `*`, `max`, `min`).
+# The integer meaning of a two-operand subscript operator (`/`, `mod`, the
+# comparisons) and of one step of an n-ary one (`+`, `-`, `*`, `max`, `min`).
 function _subscript_binop(op::Symbol, x::Int, y::Int)::Int
     op === :+ && return x + y
     op === :* && return x * y

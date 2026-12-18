@@ -2145,7 +2145,20 @@ impl<'a> Emitter<'a> {
             BinCode::Mul => self.wrap(a.mul_(b), "mul"),
             BinCode::Div => self.wrap(a.div_(b), "div"),
             BinCode::Pow => self.wrap(a.pow(b), "pow"),
-            BinCode::Atan2 => self.wrap(a.atan2(b), "atan2"),
+            BinCode::Atan2 => {
+                // XLA can fold the denominator to 1 after emission (e.g. a
+                // fixed read from a constant array), then rewrite atan2 to
+                // the broken CPU atan kernel described in `Self::atan`.
+                // Doubling both operands only at b == 1 preserves the angle.
+                // If doubling a overflows, the angle already rounds to ±π/2.
+                let one = self.splat_like(b, 1.0)?;
+                let two = self.splat_like(b, 2.0)?;
+                let is_one = self.wrap(b.eq(&one), "atan2: denominator == 1")?;
+                let doubled = self.wrap(a.add_(a), "atan2: double numerator")?;
+                let numerator = self.wrap(is_one.select(&doubled, a), "atan2: numerator")?;
+                let denominator = self.wrap(is_one.select(&two, b), "atan2: denominator")?;
+                self.wrap(numerator.atan2(&denominator), "atan2")
+            }
             // A NaN operand makes the result NaN (esm-spec §4.2), as the
             // interpreter's `faq::nan_min` / `nan_max` kernels do. XLA's own
             // Min/Max are not relied on for that: the select pins it.
@@ -2186,6 +2199,52 @@ impl<'a> Emitter<'a> {
         let b_nan = self.wrap(b.ne(b), "b is NaN")?;
         let r = self.wrap(b_nan.select(b, &base), "min/max: b NaN")?;
         self.wrap(a_nan.select(a, &r), "min/max: a NaN")
+    }
+
+    /// `atan(x)`, as `2·atan2(x, 1 + sqrt(1 + x²))` (the half-angle identity),
+    /// never as `atan2(x, 1)`.
+    ///
+    /// XLA:CPU in `xla_extension` 0.11.0 rewrites an `atan2` whose second
+    /// operand is the constant 1 into its own vectorized `atan`, and at the
+    /// default 256-bit vector width that kernel returns wrong values for most
+    /// lanes (`atan(1)` comes back 0 or 0.64 depending on the element's
+    /// position, `atan(-0)` as -1.0039, `atan(inf)` as -1.0039; with the
+    /// lanes reading memory the kernel never wrote, a large program's result
+    /// even changes from run to run). 0.10.0 lowered the same `atan2` through
+    /// the scalar libm call and was exact; `--xla_cpu_prefer_vector_width=128`
+    /// or `--xla_backend_optimization_level=0` also avoid it. An `atan2`
+    /// whose second operand is not that constant is not rewritten and is
+    /// correct, so this spells `atan` through one: the half-angle identity
+    /// `atan(x) = 2·atan2(x, 1 + sqrt(1 + x²))`, whose second operand is at
+    /// least 2 and is exact in every special case — `±0` stays `±0`,
+    /// `±inf` gives `atan2(±inf, inf)·2 = ±π/2`, NaN stays NaN. Above
+    /// `|x| = 1` the root is taken as `|x|·sqrt(1 + (1/x)²)`, so `x²` never
+    /// overflows (it would above about 1.3e154, sending the second operand to
+    /// infinity and the result to 0). Within a few ulp of `f64::atan`: the
+    /// emitter's `transcendental` tolerance class.
+    fn atan(&self, a: &XlaOp) -> R<XlaOp> {
+        let one = self.splat_like(a, 1.0)?;
+        let two = self.splat_like(a, 2.0)?;
+        let ax = self.wrap(a.abs(), "atan: |x|")?;
+        let big = self.wrap(ax.gt(&one), "atan: |x| > 1")?;
+        let small_root = self.wrap(
+            a.mul_(a)
+                .and_then(|x2| x2.add_(&one))
+                .and_then(|s| s.sqrt()),
+            "atan: sqrt(1 + x^2)",
+        )?;
+        let big_root = self.wrap(
+            one.div_(a)
+                .and_then(|r| r.mul_(&r))
+                .and_then(|r2| r2.add_(&one))
+                .and_then(|s| s.sqrt())
+                .and_then(|s| s.mul_(&ax)),
+            "atan: |x| sqrt(1 + 1/x^2)",
+        )?;
+        let root = self.wrap(big.select(&big_root, &small_root), "atan: root")?;
+        let den = self.wrap(root.add_(&one), "atan: 1 + root")?;
+        let half = self.wrap(a.atan2(&den), "atan: half angle")?;
+        self.wrap(half.mul_(&two), "atan: 2·half")
     }
 
     /// `unary_kernel_of(op)` in XLA. XLA's op set has no `tan`, `asin`,
@@ -2247,7 +2306,7 @@ impl<'a> Emitter<'a> {
                 let s = self.wrap(r.sqrt(), "acos: sqrt")?;
                 self.wrap(s.atan2(a), "acos: atan2")
             }
-            UnCode::Atan => self.wrap(a.atan2(&one), "atan"),
+            UnCode::Atan => self.atan(a),
             UnCode::Sinh => {
                 // |x| <= 0.5: (expm1(x) + expm1(x)/(expm1(x)+1))/2, which has
                 // no cancellation as x -> 0. Outside: (exp(x) - exp(-x))/2,

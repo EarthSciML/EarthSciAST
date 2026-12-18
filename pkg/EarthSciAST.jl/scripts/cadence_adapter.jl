@@ -10,8 +10,8 @@
 # classified by the package's cadence classifier (src/cadence.jl), the one the
 # build's value-invention guard uses. This file holds only what the conformance
 # report needs on top of it: the partition summary (class counts of annotated
-# nodes, the materialization frontier) and the CONST-fold kernels over the
-# manifest's value inputs (the fixtures are value-free).
+# nodes and the materialization frontier), built constant observed fields, and
+# topology buffers derived from the manifest's inputs.
 #
 # test/cadence_test.jl includes this file; the `PROGRAM_FILE` guard at the
 # bottom keeps the command-line entry from running under an include.
@@ -198,6 +198,7 @@ module CadenceConformanceAdapter
     canonical_serialize(x::Integer) = string(x)
     canonical_serialize(v::AbstractVector) = "[" * join((canonical_serialize(e) for e in v), ",") * "]"
     canonical_serialize(t::Tuple) = "[" * join((canonical_serialize(e) for e in t), ",") * "]"
+    canonical_serialize(x::AbstractFloat) = repr(Float64(x))
 
     fold_to_zero_based(arr) = [[x - 1 for x in row] for row in arr]
     fold_identity(arr) = arr
@@ -212,6 +213,31 @@ module CadenceConformanceAdapter
             push!(pairs, mode == "undirected" && hi < lo ? (hi, lo) : (lo, hi))
         end
         return distinct(pairs)
+    end
+
+    """`exp` of each element. Not correctly rounded, so the golden carries a
+    `tolerance` and the buffer is compared by [`fold_buffer_matches`](@ref)
+    (§5.7.7(c))."""
+
+    _within(got::AbstractVector, want::AbstractVector, rtol, atol) =
+        length(got) == length(want) && all(_within(g, w, rtol, atol) for (g, w) in zip(got, want))
+    _within(got::Real, want::Real, rtol, atol) = abs(got - want) <= atol + rtol * abs(want)
+    _within(got, want, rtol, atol) = false
+
+    """
+        fold_buffer_matches(serialized, spec) -> Bool
+
+    A folded buffer's byte form against its golden entry: byte for byte, unless
+    the entry carries a `tolerance` (`rtol`, `atol`); then both parse to the
+    same nesting with every number within `atol + rtol * |golden|` (§5.7.7(c)).
+    """
+    function fold_buffer_matches(serialized::AbstractString, spec)
+        tol = get(spec, "tolerance", nothing)
+        tol === nothing && return serialized == spec["serialized"]
+        return _within(
+            JSON3.read(serialized), JSON3.read(spec["serialized"]),
+            Float64(get(tol, "rtol", 0.0)), Float64(get(tol, "atol", 0.0))
+        )
     end
 
     """Dense 0-based ids over the enumerated edge set."""
@@ -243,6 +269,12 @@ module CadenceConformanceAdapter
     repo_root_of(manifest_path) =
         normpath(joinpath(dirname(abspath(manifest_path)), "..", "..", ".."))
 
+    function fixture_fold(p, label, spec, inputs)
+        haskey(spec, "field") || return compute_fold(label, spec, inputs)
+        prob = esm_problem(p.file, (0.0, 1.0))
+        return observed_field(prob, spec["field"])
+    end
+
     function partition_fixture(fx, repo_root)
         p = load_partition(joinpath(repo_root, fx["fixture"]), fx["model"])
         # Guards must hold on a valid fixture; a violation is a real failure.
@@ -253,7 +285,7 @@ module CadenceConformanceAdapter
         cf = get(fx, "const_fold", Dict{String, Any}())
         inputs = get(cf, "inputs", Dict{String, Any}())
         for (label, spec) in get(cf, "expected", Dict{String, Any}())
-            buffers[label] = canonical_serialize(compute_fold(label, spec, inputs))
+            buffers[label] = canonical_serialize(fixture_fold(p, label, spec, inputs))
         end
         return Dict{String, Any}(
             "class_summary" => r.class_summary,

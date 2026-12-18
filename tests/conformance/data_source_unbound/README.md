@@ -54,19 +54,19 @@ not merely silence the refusal.
 evaluator and must still run, which is what attributes the refusals in this
 category to the unbound data feed rather than to the document's shape.
 
-## `unresolvable_source` accepts two codes
+## `unresolvable_source` is `data_source_undefined`
 
 `unresolvable_source.esm` names a source the document does not declare. That is
 a VALIDATION defect with its own code — `data_source_undefined`, esm-spec §8.5,
 pinned by `tests/invalid/data_source_undefined_reference.esm` — and a binding
 whose simulation front door runs structural validation reports it as such and
 never reaches the build. A binding whose front door does not must still refuse,
-and the reason it refuses is this category's: a source that does not resolve is
-not a source that is bound. The manifest therefore lists both codes in
-`accepts`, and a case is green under either. What no binding may do is what two
-of them did before this category existed: drop the loader field on the floor
-(because its source did not resolve), leave the parameter looking ordinary, and
-integrate it at its `default`.
+and with the same code: a source that does not resolve is not a source that is
+bound, and the defect is the undefined source. The manifest lists that one code
+in `accepts`. What no binding may do is what two of them did before this
+category existed: drop the loader field on the floor (because its source did
+not resolve), leave the parameter looking ordinary, and integrate it at its
+`default`.
 
 ## What each binding did before the ruling
 

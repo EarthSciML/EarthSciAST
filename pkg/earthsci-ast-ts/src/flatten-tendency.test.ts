@@ -99,3 +99,42 @@ describe('a lifted state resolves to its lifted right-hand side (esm-libraries-s
     expectExpr(flat.equations[1].rhs, faq(idx(rhsA, '_p0')))
   })
 })
+
+describe('an n-ary `-` resolves operand by operand (esm-spec §4.2)', () => {
+  // `-(x, y, z)` is the left fold `(x - y) - z`, so its derivative is the
+  // first operand's minus each of the others'.
+  const doc = {
+    esm: '2.2.0',
+    metadata: { name: 'narydiff' },
+    models: {
+      M: {
+        variables: {
+          a: { type: 'parameter', units: '1/s', default: 1.0 },
+          b: { type: 'parameter', units: '1/s', default: 2.0 },
+          c: { type: 'parameter', units: '1/s', default: 3.0 },
+          x: { type: 'unknown', units: '1', default: 0.0 },
+          y: { type: 'unknown', units: '1', default: 0.0 },
+          z: { type: 'unknown', units: '1', default: 0.0 },
+          w: { type: 'unknown', units: '1', default: 0.0 },
+        },
+        equations: [
+          { lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 'a' },
+          { lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs: 'b' },
+          { lhs: { op: 'D', args: ['z'], wrt: 't' }, rhs: 'c' },
+          {
+            lhs: { op: 'D', args: ['w'], wrt: 't' },
+            rhs: { op: 'D', args: [{ op: '-', args: ['x', 'y', 'z'] }], wrt: 't' },
+          },
+        ],
+      },
+    },
+  }
+
+  it('D(x - y - z) is D(x) - D(y) - D(z)', () => {
+    const eq = flatten(loadDocument(doc)).equations.find(
+      (e) => JSON.stringify(e.lhs) === JSON.stringify(D('M.w')),
+    )
+    expect(eq).toBeDefined()
+    expectExpr(eq!.rhs, { op: '-', args: [{ op: '-', args: ['M.a', 'M.b'] }, 'M.c'] })
+  })
+})

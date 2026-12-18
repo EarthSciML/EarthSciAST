@@ -86,6 +86,16 @@ fn test_scoped_reference() {
     );
 }
 
+/// A loop symbol is not substituted inside the node that binds it
+/// (CONFORMANCE_SPEC §2.2.3 rule 8).
+#[test]
+fn test_loop_binder_shadowing() {
+    run_substitution_fixture(
+        "loop_binder_shadowing",
+        include_str!("../../../tests/substitution/loop_binder_shadowing.json"),
+    );
+}
+
 /// Test substitution in model context
 #[test]
 fn test_model_substitution() {

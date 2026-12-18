@@ -237,6 +237,46 @@ func documentDeclaresAnExtent(view map[string]any) bool {
 	return false
 }
 
+// extentSizedIndexSets returns the `index_sets` of `view` whose authored
+// interval `size` mentions a metaparameter some `data_sources.<k>.extent`
+// binds (esm-spec §8.9.4). Such a size folds to the metaparameter's default at
+// the §9.7.6 close, but the axis's real extent is the record count the source
+// delivers, known only at build, so it is not a load-time extent (§6.3). Read
+// from the AUTHORED view because the close replaces the size expression with
+// its folded integer.
+func extentSizedIndexSets(view map[string]any) map[string]bool {
+	sources, _ := view["data_sources"].(map[string]any)
+	bound := map[string]bool{}
+	for _, srcRaw := range sources {
+		src, _ := srcRaw.(map[string]any)
+		extent, _ := src["extent"].(map[string]any)
+		if name, ok := extent["metaparameter"].(string); ok {
+			bound[name] = true
+		}
+	}
+	if len(bound) == 0 {
+		return nil
+	}
+	isets, _ := view["index_sets"].(map[string]any)
+	out := map[string]bool{}
+	for name, declRaw := range isets {
+		decl, _ := declRaw.(map[string]any)
+		size, present := decl["size"]
+		if !present || size == nil || isIntToken(size) {
+			continue
+		}
+		var names []string
+		collectMetaNames(&names, size)
+		for _, n := range names {
+			if bound[n] {
+				out[name] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
 // rootMountContext is the §4.7 mount context of a ROOT document: the
 // mount-declared metaparameter set (guarded, see documentDeclaresAnExtent) and
 // the §8.9.4 static `extent` check run against it.

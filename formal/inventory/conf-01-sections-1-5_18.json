@@ -16,8 +16,8 @@
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
-      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every Expression-valued child including operator-call binding values, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
-      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Python's raw operator-call bindings need follow-up under Q-47. Loop-symbol capture is ruled under Q-117 and lands in a follow-up PR."
+      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every Expression-valued child including operator-call binding values, preserves operator metadata, passes unbound names through, is the identity under an empty map, and leaves a bare loop symbol unchanged inside the node that binds it.",
+      "concern": "The former rule 3 listed a faq's `expr` among fields carried through unchanged, even though it is the faq body expression. Fixed editorially 2026-12-16 (Q-47). Python's raw operator-call bindings need follow-up under Q-47. The loop-symbol shadowing ruling (Q-117) is implemented in rule 8 and all five bindings' substitution paths."
     },
     {
       "id": "conf.2.2.3.substitute-empty-args",
@@ -40,12 +40,11 @@
     {
       "id": "conf.5.5.1.float-key-normalized",
       "section": "5.5.1",
-      "quote": "If a float is genuinely unavoidable it MUST be normalized (`-0.0`→`0.0`, `NaN` rejected) via the existing `canonicalize` float formatting before comparison",
+      "quote": "A key MUST NOT be compared through its",
       "class": "semantic",
       "phase": 2,
       "area": "determinism",
-      "note": "A float in a key is normalized (-0.0 to 0.0, NaN rejected) before ordering, so keys differing only in zero sign compare equal and NaN keys are an error.",
-      "concern": "It says normalization happens 'via the canonicalize float formatting' before comparison but not whether the comparison is then numeric or on the formatted string; a lexicographic comparison of formatted numbers is not numeric order (\"10\" < \"9\"), so the total order on float keys is unspecified. Editorial; lands in the follow-up PR (Q-14, 2026-12-16)."
+      "note": "Rule 1's only float key is the computed join.on key column, compared by exact binary64 == (+0 equals -0, NaN equals nothing); a declared data key column that is not exactly integral is refused with float_join_key; no key is compared through its formatted text."
     },
     {
       "id": "conf.5.5.1.distinct-not-insertion-order",
@@ -413,12 +412,11 @@
     {
       "id": "conf.5.5.7.computed-cell-position-rejected",
       "section": "5.5.7",
-      "quote": "A binding MUST reject such a document with a hard error naming the array and the subscript.",
+      "quote": "A binding MUST reject such a document with a hard error,",
       "class": "semantic",
       "phase": 3,
       "area": "diagnostics",
-      "note": "A cell-axis array read at a computed cell position in a recognised binning body makes the desugar fail rather than decline or rewrite.",
-      "concern": "Unlike the neighbouring rejections, no diagnostic code is assigned, so the cross-binding verdict can be pinned only as 'some error', not by code. Editorial; lands in the follow-up PR (Q-33, 2026-12-16)."
+      "note": "A cell-axis array read at a computed cell position in a recognised binning body makes the desugar fail with pushdown_computed_cell_position, naming the array and the subscript, rather than decline or rewrite."
     },
     {
       "id": "conf.5.5.7.mirrored-gate-only",
@@ -639,22 +637,20 @@
     {
       "id": "conf.5.5.8.same-lowering-same-check",
       "section": "5.5.8",
-      "quote": "A binding that implements the same lowering MUST check the same thing",
+      "quote": "A binding that lowers `join.on` to a predicate MUST evaluate that predicate",
       "class": "later",
       "phase": 7,
       "area": "precision",
-      "note": "A binding lowering join pairs into filter predicates marks them exact (binary64) independent of the precision pass.",
-      "concern": "'Check the same thing' has no stated referent (mark the comparison binary64? verify it at build?), and the follow-on conformance condition ('exactly when that precision separates its key values') depends on the data, so the clause cannot be stated precisely. Ruled 2026-12-16 (Q-87); lands in the follow-up PR."
+      "note": "A binding lowering join.on to a filter predicate evaluates it exactly over the key values whatever the precision context; a key binary32 cannot represent is refused before evaluation (esm-spec §11.3.3 P8, key_precision_insufficient)."
     },
     {
       "id": "conf.5.5.8.float-data-not-key",
       "section": "5.5.8",
-      "quote": "a binding MUST NOT treat it as a key",
+      "quote": "A binding MUST reject such a document at build with `float_join_key` (§7.1)",
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "A declared data column with a non-integral float value is not used as a gate key (either rejected or the gate declined).",
-      "concern": "The text then says declining the gate while the lowered predicate computes float equality is also conforming and that 'a document that can tell them apart is outside the contract', so the MUST NOT constrains no observable result and cannot be stated as a property. Ruled 2026-12-16 (Q-36); lands in the follow-up PR."
+      "note": "A declared data key column (ingested, caller-provided, inline parameter data, const-defined) holding a value that is not finite and exactly integral at a position the range reads is refused at build with float_join_key, naming the column, the position and the value; declining the gate is not conforming."
     },
     {
       "id": "conf.5.5.8.computed-key-exact-equality",
@@ -663,8 +659,7 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "Computed key columns match by IEEE binary64 ==: +0 matches -0, ±Inf match only themselves, NaN matches nothing.",
-      "concern": "Contradicts §5.5.1 rule 1 (floats forbidden in keys; NaN rejected; -0.0 normalized), and justifies itself by claiming the values are 'the same in every binding', which is false for computed values that pass through elementary functions (§5.9.2 and §5.18.1 both say libm results differ in the last ulp across bindings). Ruled 2026-12-16 (Q-35); lands in the follow-up PR."
+      "note": "Computed key columns match by IEEE binary64 ==: +0 matches -0, ±Inf match only themselves, NaN matches nothing."
     },
     {
       "id": "conf.5.6.identities-not-in-file",
@@ -755,8 +750,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "other",
-      "note": "Each node's cadence class, the set of materialization points, emptiness of hot tree and handler, and CONST-folded buffer contents are functions of the document.",
-      "concern": "Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries. Ruled 2026-12-16 (Q-61); lands in the follow-up PR."
+      "note": "Each node's cadence class, the set of materialization points, emptiness of hot tree and handler, and CONST-folded buffer contents are functions of the document."
     },
     {
       "id": "conf.5.8.2.sliver-not-fail",
@@ -863,12 +857,11 @@
     {
       "id": "conf.5.18.1.index-extent-below-2-24",
       "section": "5.18.1",
-      "quote": "a binding MUST reject a declared index-set extent above that rather than let a subscript round silently",
+      "quote": "A binding MUST therefore refuse",
       "class": "semantic",
       "phase": 7,
       "area": "precision",
-      "note": "Under binary32, a document declaring an index-set extent above 2^24 is rejected.",
-      "concern": "Rejecting extents above 2^24 does not ensure index arithmetic stays exact: a flat-offset subscript such as layer · N_C + c (used in §5.5.7) can exceed 2^24 with every extent below it; and the sentence is unconditional, so it reads as also rejecting such extents in Float64 documents. Ruled 2026-12-16 (Q-82); lands in the follow-up PR."
+      "note": "An index expression (an index subscript or any of its subexpressions) evaluated in binary32, under Float32 or inside a binary32-declared variable's equation in a binary64 document (precision as esm-spec 11.3.1 infers it), whose range, by interval arithmetic over the loop ranges known at build, exceeds 2^24 in magnitude is refused with float32_unsupported naming the expression; under Float32 a declared index-set extent above 2^24 is the simplest case."
     },
     {
       "id": "conf.5.18.2.refuse-unhonoured-clause",
@@ -969,6 +962,14 @@
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "A fixture expectation of the precision gate; the underlying rule is the mixed_element_type refusal of §5.18.2a."
+    },
+    {
+      "id": "conf.5.18.4.key-and-offset-fixtures-not-build",
+      "section": "5.18.4",
+      "quote": "Two more documents in the same directory MUST NOT build:",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Fixture expectations of the precision gate; the underlying rules are esm-spec §11.3.3 P8 (key_precision_insufficient) and §5.18.1 (the subscript range bound)."
     },
     {
       "id": "conf.5.18.6.precision-source-distinguishes-omission",

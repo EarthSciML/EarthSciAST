@@ -206,6 +206,958 @@ fn an_unaddressable_index_set_is_named() {
 // assertion cannot see this class of corruption at all.
 // ---------------------------------------------------------------------------
 
+/// The messages of every result of `name` under `compiler`, joined.
+fn messages(name: &str, compiler: earthsci_ast::Compiler) -> String {
+    let results = run_with(name, compiler);
+    assert!(
+        !results.is_empty(),
+        "{name}: the document must report a failure"
+    );
+    assert!(
+        results.iter().all(|r| !r.passed && r.actual.is_none()),
+        "{name}: must be refused, not answered: {results:?}"
+    );
+    results
+        .iter()
+        .map(|r| r.message.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A binary32 key whose values binary32 cannot represent is refused at build,
+/// naming the key (esm-spec §11.3.3 P8). Narrowing it would round 2265007010
+/// and 2265007015 to the same 2265007104 and make the `==` over them true.
+#[test]
+fn a_key_binary32_cannot_represent_is_refused() {
+    assert_eq!(2_265_007_010.0_f64 as f32, 2_265_007_015.0_f64 as f32);
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_key_not_representable.esm", compiler);
+        assert!(msg.contains("key_precision_insufficient"), "{msg}");
+        assert!(msg.contains("sccA") && msg.contains("2265007010"), "{msg}");
+    }
+}
+
+#[test]
+fn fixed_provider_key_is_checked_before_rounding_without_build_pipeline() {
+    use earthsci_ast::provider::{DataProvider, ProviderError};
+    use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
+    use serde_json::{Value, json};
+
+    struct Fixed(f64);
+    impl DataProvider for Fixed {
+        fn sample(&mut self) -> Result<ndarray::ArrayD<f64>, ProviderError> {
+            Ok(ndarray::arr1(&[self.0]).into_dyn())
+        }
+    }
+
+    let mut doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("f32_key_not_representable.esm")).unwrap(),
+    )
+    .unwrap();
+    let model = &mut doc["models"]["K"];
+    for key in ["sccA", "sccB"] {
+        model["variables"][key]["shape"] = json!(["one"]);
+        model["variables"][key]["default"] = json!(0.0);
+    }
+    model["equations"][0]["rhs"]["expr"]["args"][0]["args"] = json!([
+        {"op": "index", "args": ["sccA", "i"]},
+        {"op": "index", "args": ["sccB", "i"]}
+    ]);
+    let error = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            rhs: Rhs::Always,
+            providers: [
+                (
+                    "sccA".into(),
+                    Box::new(Fixed(2_265_007_010.0)) as Box<dyn DataProvider>,
+                ),
+                (
+                    "K.sccB".into(),
+                    Box::new(Fixed(2_265_007_015.0)) as Box<dyn DataProvider>,
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .expect_err("the fixed provider's raw sample should be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("key_precision_insufficient") && message.contains("sccA"),
+        "{message}"
+    );
+}
+
+/// A flat-offset subscript over small index sets can still reach past 2^24:
+/// `layer * 200000 + c` over 1..100 x 1..200000 reaches 20 200 000. It is
+/// refused naming the expression (CONFORMANCE_SPEC §5.18.1), though every
+/// index set passes the extent check.
+#[test]
+fn a_subscript_whose_range_passes_two_to_the_24_is_refused() {
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_flat_offset_subscript.esm", compiler);
+        assert!(msg.contains("float32_unsupported"), "{msg}");
+        assert!(msg.contains("200000"), "names the expression: {msg}");
+    }
+}
+
+/// The same flat-offset subscript in a binary64 document, inside the equation
+/// of a variable declared `"Float32"`: that equation, its subscripts included,
+/// is evaluated in binary32, so the range bound applies there too
+/// (CONFORMANCE_SPEC §5.18.1).
+#[test]
+fn a_binary32_variables_subscript_in_a_binary64_document_is_bounded() {
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_per_variable_offset_subscript.esm", compiler);
+        assert!(msg.contains("float32_unsupported"), "{msg}");
+        assert!(msg.contains("200000"), "names the expression: {msg}");
+    }
+}
+
+fn float32_gather(subscript: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "esm": "2.0.0", "metadata": {"name": "Float32Gather"},
+        "domain": {"element_type": "Float64"},
+        "index_sets": {
+            "cells": {"kind": "interval", "size": 4},
+            "samples": {"kind": "interval", "size": 2}
+        },
+        "models": {"M": {
+            "variables": {
+                "field": {"type": "parameter", "shape": ["cells"],
+                          "element_type": "Float32", "default": [10, 20, 30, 40]},
+                "gathered": {"type": "unknown", "shape": ["samples"], "element_type": "Float32"}
+            },
+            "equations": [{"lhs": "gathered", "rhs": {
+                "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "samples"}},
+                "expr": {"op": "index", "args": ["field", subscript]}
+            }}]
+        }}
+    })
+}
+
+#[test]
+fn a_float32_gather_accepts_large_offsets_inside_a_float64_predicate() {
+    use earthsci_ast::{ProblemOptions, Rhs, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = float32_gather(json!({"op": "ifelse", "args": [
+        {"op": "<", "args": [{"op": "+", "args": ["i", 16777216]}, "limit"]}, 1, 2
+    ]}));
+    doc["models"]["M"]["variables"]["limit"] =
+        json!({"type": "parameter", "element_type": "Float64", "default": 16777218});
+
+    for build_pipeline in [false, true] {
+        let prob = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                build_pipeline,
+                rhs: if build_pipeline {
+                    Rhs::Auto
+                } else {
+                    Rhs::Always
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if build_pipeline {
+            let gathered = observed_field(&prob, "M.gathered").unwrap();
+            assert_eq!(gathered.as_slice().unwrap(), [10.0, 20.0]);
+        }
+    }
+}
+
+#[test]
+fn a_float64_gather_checks_float32_subexpressions() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+    let mut doc = float32_gather(json!({"op": "ifelse", "args": [
+        {"op": "<=", "args": [{"op": "+", "args": ["i", 16777216]}, "limit"]}, 1, 2
+    ]}));
+    let vars = &mut doc["models"]["M"]["variables"];
+    vars["field"]["element_type"] = json!("Float64");
+    vars["gathered"]["element_type"] = json!("Float64");
+    vars["limit"] = json!({"type": "parameter", "element_type": "Float32", "default": 16777216});
+
+    let err = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            build_pipeline: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("the Float32 predicate can pick the wrong cell");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
+fn the_static_build_checks_float32_subscripts_before_evaluating_observeds() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+    let doc = float32_gather(json!({"op": "-", "args": [
+        {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+    ]}));
+    let err = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            build_pipeline: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("a static gather with a rounded index must be refused");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
+fn the_static_build_checks_gathers_where_an_operator_reads_them() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let bad_subscript = json!({"op": "-", "args": [
+        {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+    ]});
+    let mut doc = float32_gather(bad_subscript.clone());
+    doc["esm"] = json!("2.6.0");
+    let model = &mut doc["models"]["M"];
+    let gather = &mut model["equations"][0]["rhs"]["expr"];
+    *gather = json!({"op": "apply_operator", "args": [], "name": "read", "bindings": {
+        "unused": gather.clone(), "f": "field", "i": "i"
+    }});
+    model["operators"]["read"] = json!({"params": ["unused", "f", "i"], "body": 7});
+    let build = |doc: &serde_json::Value, build_pipeline| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                build_pipeline,
+                ..Default::default()
+            },
+        )
+    };
+    for build_pipeline in [false, true] {
+        let prob = build(&doc, build_pipeline).unwrap();
+        let field = observed_field(&prob, "M.gathered").unwrap();
+        assert_eq!(field.as_slice().unwrap(), [7.0, 7.0]);
+    }
+
+    for body in [
+        json!("unused"),
+        json!({"op": "index", "args": ["f", bad_subscript]}),
+    ] {
+        doc["models"]["M"]["operators"]["read"]["body"] = body;
+        for build_pipeline in [false, true] {
+            let err =
+                build(&doc, build_pipeline).expect_err("a live gather must be checked at its read");
+            assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+        }
+    }
+}
+
+fn derived_gather_doc() -> serde_json::Value {
+    use serde_json::json;
+    json!({
+        "esm": "2.6.0", "metadata": {"name": "DerivedGather"},
+        "domain": {"element_type": "Float32"},
+        "index_sets": {
+            "cells": {"kind": "interval", "size": 4},
+            "rows": {"kind": "interval", "size": 2},
+            "members": {"kind": "derived", "from_faq": "member_set"}
+        },
+        "models": {"M": {
+            "variables": {
+                "field": {"type": "parameter", "shape": ["cells"], "default": [10, 20, 30, 40]},
+                "present": {"type": "unknown", "shape": ["members"]},
+                "total": {"type": "unknown"}
+            },
+            "operators": {"read": {"params": ["f", "i"], "body": {
+                "op": "index", "args": ["f", {"op": "+", "args": ["i", 2]}]
+            }}},
+            "equations": [
+                {"lhs": {"op": "index", "args": ["present", "e"]}, "rhs": {
+                    "op": "faq", "id": "member_set", "args": [], "distinct": true,
+                    "semiring": "bool_and_or", "output_idx": ["e"], "ranges": {"j": {"from": "rows"}},
+                    "key": "j", "expr": {"op": "true", "args": []}
+                }},
+                {"lhs": "total", "rhs": {
+                    "op": "faq", "args": [], "output_idx": [], "ranges": {"i": {"from": "members"}},
+                    "expr": {"op": "apply_operator", "args": [], "name": "read",
+                             "bindings": {"f": "field", "i": "i"}}
+                }}
+            ]
+        }}
+    })
+}
+
+fn build_derived_gather(
+    doc: &serde_json::Value,
+) -> Result<earthsci_ast::EsmProblem, earthsci_ast::SimulateError> {
+    earthsci_ast::esm_problem(
+        doc,
+        (0.0, 0.0),
+        earthsci_ast::ProblemOptions {
+            compiler: Some(earthsci_ast::Compiler::Interpreter),
+            ..Default::default()
+        },
+    )
+}
+
+fn rounded_gather_subscript() -> serde_json::Value {
+    serde_json::json!({
+        "op": "-", "args": [
+            {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+        ]
+    })
+}
+
+#[test]
+fn algebraic_faq_preserves_an_empty_contraction() {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = float32_gather(rounded_gather_subscript());
+    let eq = &mut doc["models"]["M"]["equations"][0];
+    eq["lhs"] = json!({
+        "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+        "expr": {"op": "index", "args": ["gathered", "i"]}
+    });
+    eq["rhs"]["ranges"] = json!({"i": [1, 2], "j": [1, 0]});
+
+    for lo in [1, 2] {
+        let eq = &mut doc["models"]["M"]["equations"][0];
+        eq["lhs"]["ranges"]["i"] = json!([lo, 2]);
+        eq["rhs"]["ranges"]["i"] = json!([lo, 2]);
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let prob = esm_problem(
+                &doc,
+                (0.0, 0.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    ..Default::default()
+                },
+            )
+            .expect("an empty contraction performs no gather");
+            let gathered = observed_field(&prob, "M.gathered").unwrap();
+            assert_eq!(gathered.as_slice().unwrap(), [0.0, 0.0]);
+        }
+    }
+}
+
+#[test]
+fn operator_gathers_are_checked_over_materialized_derived_ranges() {
+    use earthsci_ast::observed_field;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let prob = build_derived_gather(&doc).expect("the exact gather can read both derived members");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [70.0]);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("binary32 can round cell 3 to cell 4");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+
+    doc["models"]["M"]["equations"][0]["rhs"]["filter"] = json!({"op": "false", "args": []});
+    let prob = build_derived_gather(&doc).expect("an empty derived range performs no gather");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [0.0]);
+}
+
+#[test]
+fn an_empty_derived_range_makes_the_entire_reduction_unreachable() {
+    use earthsci_ast::observed_field;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    doc["index_sets"]["other_members"] = json!({"kind": "derived", "from_faq": "other_set"});
+    let model = &mut doc["models"]["M"];
+    model["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    model["variables"]["other"] = json!({"type": "unknown", "shape": ["other_members"]});
+    let mut producer = model["equations"][0].clone();
+    producer["lhs"]["args"][0] = json!("other");
+    producer["rhs"]["id"] = json!("other_set");
+    producer["rhs"]["filter"] = json!({"op": "false", "args": []});
+    model["equations"][1]["rhs"]["ranges"]["k"] = json!({"from": "other_members"});
+    model["equations"].as_array_mut().unwrap().push(producer);
+
+    for gather_axis in ["members", "rows"] {
+        let mut doc = doc.clone();
+        let equations = &mut doc["models"]["M"]["equations"];
+        equations[1]["rhs"]["ranges"]["i"]["from"] = json!(gather_axis);
+        let prob = build_derived_gather(&doc).expect("the Cartesian product is empty");
+        let total = observed_field(&prob, "M.total").unwrap();
+        assert_eq!(total.as_slice().unwrap(), [0.0]);
+
+        doc["models"]["M"]["equations"][2]["rhs"]["filter"] = json!({"op": "true", "args": []});
+        let err = build_derived_gather(&doc).expect_err("a nonempty product reaches the gather");
+        assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+    }
+}
+
+#[test]
+fn explicit_initial_conditions_check_gathers_over_materialized_derived_ranges() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    let mut sum = model["equations"][1]["rhs"].take();
+    sum["expr"]["bindings"]["f"] = json!("f");
+    model["operators"]["sum_members"] = json!({"params": ["f"], "body": sum});
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "apply_operator", "args": [], "name": "sum_members",
+                "bindings": {"f": "field"}}
+    });
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
+    }));
+    let prob = build_derived_gather(&doc).expect("the exact gather can seed the state");
+    assert_eq!(initial_state(&prob).unwrap(), [70.0]);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("the initializer can read the wrong cell");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
+fn explicit_initial_conditions_use_materialized_output_bounds() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    model["equations"][1]["lhs"] = json!({"op": "ic", "args": ["total"]});
+    model["equations"][1]["rhs"]["output_idx"] = json!(["i"]);
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
+    }));
+
+    let prob = build_derived_gather(&doc).expect("the derived range initializes two cells");
+    assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0, 0.0, 0.0]);
+}
+
+/// The derived-gather document with `total` over `cells` initialized on the
+/// `members` cells by `cell` (an expression of the output index `i`), and a
+/// second state `v` it may name.
+fn partial_ic_doc(cell: serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    model["variables"]["v"] = json!({"type": "unknown", "shape": ["cells"], "default": 1});
+    model["operators"]["seven"] = json!({"params": ["unused"], "body": 7});
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
+                "expr": cell}
+    });
+    model["equations"].as_array_mut().unwrap().extend([
+        json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0}),
+    ]);
+    doc
+}
+
+fn solve_direct(
+    doc: &serde_json::Value,
+) -> Result<earthsci_ast::Solution, earthsci_ast::SimulateError> {
+    use earthsci_ast::{load_string, simulate_array::ArrayCompiled};
+    let file = load_string(&doc.to_string()).unwrap();
+    ArrayCompiled::from_file(&file).unwrap().solve(
+        (0.0, 0.0),
+        &Default::default(),
+        &Default::default(),
+        &SolveOptions::default(),
+    )
+}
+
+#[test]
+fn partial_initial_conditions_cannot_read_state_in_the_direct_array_solver() {
+    use serde_json::json;
+    let doc = partial_ic_doc(json!({"op": "index", "args": ["v", "i"]}));
+    let err = solve_direct(&doc).expect_err("a partial initial condition cannot read a state");
+    assert_eq!(err.code(), Some("ic_reads_state"), "{err}");
+}
+
+/// A state named only in a binding the operator's body never reads is no read
+/// of it: the call is `7`.
+#[test]
+fn partial_initial_conditions_may_bind_a_state_to_an_unread_operator_parameter() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let doc = partial_ic_doc(json!({
+        "op": "apply_operator", "args": [], "name": "seven",
+        "bindings": {"unused": {"op": "index", "args": ["v", "i"]}}
+    }));
+    solve_direct(&doc).expect("the call reads no state");
+    let prob = build_derived_gather(&doc).expect("the call reads no state");
+    let names = prob.state_variable_names();
+    let total: Vec<f64> = names
+        .iter()
+        .zip(initial_state(&prob).unwrap())
+        .filter(|(n, _)| n.starts_with("M.total"))
+        .map(|(_, x)| x)
+        .collect();
+    assert_eq!(total, [7.0, 7.0, 0.0, 0.0]);
+}
+
+#[test]
+fn solved_initialization_checks_gathers_over_materialized_derived_ranges() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["offset"] = json!({"type": "unknown", "default": 0});
+    let sum = model["equations"][1]["rhs"].take();
+    model["equations"].as_array_mut().unwrap().extend([
+        json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["offset"], "wrt": "t"}, "rhs": 0}),
+    ]);
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "+", "args": [{"op": "ic", "args": ["offset"]}, sum]}
+    });
+    let prob = build_derived_gather(&doc).expect("the exact gather can seed the state");
+    let slot = prob
+        .state_variable_names()
+        .iter()
+        .position(|name| name == "M.total")
+        .unwrap();
+    assert_eq!(initial_state(&prob).unwrap()[slot], 70.0);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("the initializer can read the wrong cell");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+/// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
+/// refused as a direct operand is (esm-spec §11.3.3 P8): binary32 rounds
+/// 2265007010 to 2265007104, which is `sccB`. `sccB` is representable, so the
+/// refusal names `sccA`.
+#[test]
+fn a_key_reaching_an_equality_through_arithmetic_is_refused() {
+    assert_eq!(f64::from(2_265_007_010.0_f64 as f32), 2_265_007_104.0);
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_key_through_arithmetic.esm", compiler);
+        assert!(msg.contains("key_precision_insufficient"), "{msg}");
+        assert!(
+            msg.contains("K.sccA") && msg.contains("2265007010"),
+            "{msg}"
+        );
+    }
+}
+
+fn operator_key_doc() -> serde_json::Value {
+    use serde_json::{Value, json};
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "fixtures/precision/f32_key_through_arithmetic.esm"
+    ))
+    .unwrap();
+    doc["esm"] = json!("2.6.0");
+    let model = &mut doc["models"]["K"];
+    model["operators"] = json!({"matches_code": {"params": ["a", "b"], "body": {
+        "op": "==", "args": [{"op": "+", "args": ["a", 0]}, "b"]
+    }}});
+    model["equations"][0]["rhs"]["expr"]["args"][0] = json!({
+        "op": "apply_operator", "args": [], "name": "matches_code",
+        "bindings": {"a": "sccA", "b": "sccB"}
+    });
+    doc
+}
+
+#[test]
+fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    let doc = operator_key_doc();
+    let err = esm_problem(&doc, (0.0, 0.0), ProblemOptions::default())
+        .expect_err("an inexact key bound to an operator comparison must be refused");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    assert!(err.to_string().contains("K.sccA"), "{err}");
+}
+
+#[test]
+fn operator_keys_are_checked_only_in_the_selected_model() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = operator_key_doc();
+    doc["models"]["A"] = json!({
+        "variables": {"result": {"type": "unknown"}},
+        "equations": [{"lhs": "result", "rhs": 7}]
+    });
+    let build = |doc: &serde_json::Value, model_name: Option<&str>| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: model_name.map(str::to_string),
+                build_pipeline: true,
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(&doc, Some("A")).unwrap();
+    let result = observed_field(&prob, "A.result").unwrap();
+    assert_eq!(result.as_slice().unwrap(), [7.0]);
+    for selected in [Some("K"), None] {
+        let err = build(&doc, selected).expect_err("K's key must still be checked when K is built");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    }
+    doc["models"]["A"] = json!({
+        "variables": {"p": {"type": "parameter", "default": 7}}, "equations": []
+    });
+    let err = build(&doc, Some("A")).expect_err("the full-document fallback reads K's key");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+}
+
+#[test]
+fn the_whole_document_fallback_checks_the_raw_parameter_override() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "FallbackKey"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "A": {"variables": {"code": {"type": "parameter", "default": 0}}, "equations": []},
+            "B": {
+                "variables": {"matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["A.code", 2265007104_i64]}, 1, 0]
+                }}]
+            }
+        }
+    });
+    let build = |code| {
+        esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("A".into()),
+                build_pipeline: true,
+                p: [("A.code".into(), code)].into(),
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(2_265_007_104.0).expect("an exactly representable override is valid");
+    let matches = observed_field(&prob, "B.matches").unwrap();
+    assert_eq!(matches.as_slice().unwrap(), [1.0]);
+
+    let err = build(2_265_007_010.0).expect_err("the fallback reads the inexact override");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("A.code") && message.contains("2265007010"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_whole_document_fallback_checks_the_raw_array_it_reads() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use ndarray::arr1;
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "FallbackArrayKey"},
+        "domain": {"element_type": "Float32"},
+        "index_sets": {"rows": {"kind": "interval", "size": 1}},
+        "models": {
+            "A": {"variables": {"codes": {
+                "type": "parameter", "shape": ["rows"], "default": [0]
+            }}, "equations": []},
+            "B": {
+                "variables": {"codes": {"type": "parameter", "shape": ["rows"], "default": [0]},
+                              "matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": [
+                        {"op": "index", "args": ["A.codes", 1]}, 2265007104_i64
+                    ]}, 1, 0]
+                }}]
+            }
+        }
+    });
+    let build = |doc: &serde_json::Value, key: &str, code| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("A".into()),
+                build_pipeline: true,
+                const_arrays: [(key.into(), arr1(&[code]).into_dyn())].into(),
+                ..Default::default()
+            },
+        )
+    };
+    for key in ["A.codes", "codes"] {
+        let prob = build(&doc, key, 2_265_007_104.0).expect("the exact key is valid");
+        let matches = observed_field(&prob, "B.matches").unwrap();
+        assert_eq!(matches.as_slice().unwrap(), [1.0]);
+
+        let err =
+            build(&doc, key, 2_265_007_010.0).expect_err("the bound array holds an inexact key");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+        let message = err.to_string();
+        assert!(
+            message.contains("A.codes") && message.contains("2265007010"),
+            "{message}"
+        );
+    }
+    let mut dynamic = doc;
+    let model = &mut dynamic["models"]["B"];
+    model["variables"]["x"] = json!({"type": "unknown", "default": 0});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0
+    }));
+    let prob = build(&dynamic, "A.codes", 2_265_007_010.0)
+        .expect("the static fallback cannot evaluate B when it has state");
+    assert!(observed_field(&prob, "B.matches").is_err());
+}
+
+/// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`
+/// and `K.codes` are keys; `Q.scc` and `Q.codes` share their bare names and
+/// are not. Unrepresentable host values for Q's — a scalar parameter, and an
+/// array that also reaches the source-data check where it is rounded on
+/// ingress — build, whether the whole document is built or Q alone; the same
+/// values for K's are refused.
+#[test]
+fn a_same_named_variable_of_another_model_is_not_a_key() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use ndarray::{ArrayD, IxDyn};
+    let file = load_path(fixture("f32_key_name_in_other_model.esm")).expect("fixture parses");
+    let results = run("f32_key_name_in_other_model.esm");
+    assert_eq!(results.len(), 2, "{results:?}");
+    for r in results {
+        assert!(r.passed, "{r:?}");
+    }
+    let code = 2_265_007_010.0;
+    let array = || ArrayD::from_elem(IxDyn(&[1]), code);
+    let build = |model: Option<&str>, p: &[(&str, f64)], arrays: &[&str]| {
+        esm_problem(
+            &file,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: model.map(str::to_string),
+                p: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+                const_arrays: arrays.iter().map(|k| ((*k).to_string(), array())).collect(),
+                ..Default::default()
+            },
+        )
+        .err()
+        .map(|e| e.to_string())
+    };
+    for (model, p, arrays) in [
+        (None, vec![("Q.scc", code)], vec!["Q.codes"]),
+        (Some("Q"), vec![("scc", code)], vec!["codes"]),
+    ] {
+        assert_eq!(
+            build(model, &p, &arrays),
+            None,
+            "{model:?}: Q's variables are not keys"
+        );
+    }
+    for (model, p, arrays, key) in [
+        (None, vec![("K.scc", code)], vec![], "K.scc"),
+        (None, vec![], vec!["K.codes"], "K.codes"),
+        (Some("K"), vec![("scc", code)], vec![], "K.scc"),
+    ] {
+        let e = build(model, &p, &arrays).expect("an unrepresentable key is refused");
+        assert!(
+            e.contains("key_precision_insufficient") && e.contains(key),
+            "{model:?} {key}: {e}"
+        );
+    }
+}
+
+#[test]
+fn the_dynamic_rhs_checks_the_qualified_scalar_override() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "DynamicKeyOverride"},
+        "domain": {"element_type": "Float32"},
+        "models": {"M": {
+            "variables": {
+                "code": {"type": "parameter", "default": 0},
+                "x": {"type": "unknown", "default": 0}
+            },
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+                "op": "ifelse", "args": [{"op": "==", "args": ["code", 2265007104_i64]}, 1, 0]
+            }}]
+        }}
+    });
+    for model_name in [None, Some("M".into())] {
+        let result = esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                model_name,
+                build_pipeline: true,
+                p: [("code".into(), 0.0), ("M.code".into(), 2_265_007_010.0)].into(),
+                ..Default::default()
+            },
+        );
+        let err = result.expect_err("the RHS reads the inexact qualified override");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    }
+}
+
+#[test]
+fn float32_key_overrides_follow_build_routing() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+
+    let mut doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "KeyOverrideRouting"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "K": {
+                "variables": {
+                    "sccA": {"type": "parameter", "default": 0},
+                    "matches": {"type": "unknown"}
+                },
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["sccA", 2265007104_i64]}, 1, 0]
+                }}]
+            },
+            "Q": {
+                "variables": {"sccA": {"type": "unknown"}},
+                "equations": [{"lhs": "sccA", "rhs": 0}]
+            }
+        }
+    });
+    for build_pipeline in [false, true] {
+        let build = |p: &[(&str, f64)]| {
+            esm_problem(
+                &doc,
+                (0.0, 0.0),
+                ProblemOptions {
+                    p: p.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+                    build_pipeline,
+                    ..Default::default()
+                },
+            )
+        };
+        let inexact = 2_265_007_010.0;
+        let exact = 2_265_007_104.0;
+        let err = build(&[("sccA", inexact)]).expect_err("the bare override supplies K.sccA");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+        let prob = build(&[("sccA", inexact), ("K.sccA", exact)])
+            .expect("the qualified override wins in the whole document");
+        assert_eq!(
+            observed_field(&prob, "K.matches")
+                .unwrap()
+                .as_slice()
+                .unwrap(),
+            [1.0]
+        );
+    }
+
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 1}});
+    let model = &mut doc["models"]["K"];
+    model["variables"]["sccA"]["shape"] = json!(["rows"]);
+    model["variables"]["x"] = json!({"type": "unknown", "default": 0});
+    model["equations"][0]["rhs"]["args"][0]["args"][0] =
+        json!({"op": "index", "args": ["sccA", 1]});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "matches"
+    }));
+    let build = |arrays: &[(&str, f64)]| {
+        esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                const_arrays: arrays
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), ndarray::arr1(&[*v]).into_dyn()))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+    };
+    let err = build(&[("sccA", 2_265_007_010.0)]).expect_err("the bare array supplies K.sccA");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    let prob = build(&[("sccA", 2_265_007_010.0), ("K.sccA", 2_265_007_104.0)])
+        .expect("the inline array binding uses the qualified override");
+    let sol = earthsci_ast::solve(&prob, &SolveOptions::default()).unwrap();
+    assert!((sol.get("K.x").unwrap().last().unwrap() - 1.0).abs() < 1e-6);
+}
+
+/// A host value is checked at the variable the build routes it to (esm-spec
+/// §11.3.3 P8). `K.sccA` is a scalar key and `Q.sccA` an observed of the same
+/// bare name: a scalar override reaches only parameters, so bare `sccA` is
+/// `K.sccA`'s value and not ambiguous. An exact `K.sccA` beside it wins, and
+/// the shadowed bare value is never read.
+#[test]
+fn a_scalar_key_override_is_checked_where_the_build_routes_it() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "RoutedScalarKey"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "K": {
+                "variables": {"sccA": {"type": "parameter", "default": 7},
+                              "matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["sccA", 2265007104_i64]}, 1, 0]
+                }}]
+            },
+            "Q": {
+                "variables": {"sccA": {"type": "unknown"}},
+                "equations": [{"lhs": "sccA", "rhs": 1}]
+            }
+        }
+    });
+    let build = |p: &[(&str, f64)]| {
+        esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                p: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+                ..Default::default()
+            },
+        )
+    };
+    let (exact, inexact) = (2_265_007_104.0, 2_265_007_010.0);
+    for p in [
+        vec![("sccA", exact)],
+        vec![("K.sccA", exact), ("sccA", inexact)],
+    ] {
+        let prob = build(&p).unwrap_or_else(|e| panic!("{p:?} reads an exact key: {e}"));
+        let matches = observed_field(&prob, "K.matches").unwrap();
+        assert_eq!(matches.as_slice().unwrap(), [1.0], "{p:?}");
+    }
+    for p in [
+        vec![("sccA", inexact)],
+        vec![("K.sccA", inexact), ("sccA", exact)],
+    ] {
+        let err = build(&p).expect_err("the routed override is an inexact key");
+        assert_eq!(
+            err.code(),
+            Some("key_precision_insufficient"),
+            "{p:?}: {err}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("K.sccA") && message.contains("2265007010"),
+            "{p:?}: {message}"
+        );
+    }
+}
+
 /// One document, two element types: the quantities round per operation in
 /// binary32 while the keys stay exact through ingress, through
 /// `floor(scc/1000)*1000`, and through an equality that binary32 would make two

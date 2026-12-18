@@ -384,8 +384,16 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "Inline array data (default, override or initial condition) whose nested extents, rank or nesting differ from the declared shape (after metaparameter folding) is rejected; it is never truncated, padded or broadcast.",
-      "concern": "The heading calls this a load-time error, but the text describes per-binding runners and language-specific build/run error types, and no diagnostic code is named although 'the CLASSIFICATION is the cross-binding contract'; when it is raised and with which code is unspecified. Ruled 2026-12-16 (Q-31); lands in the follow-up PR."
+      "note": "Inline array data (default, override or initial condition) whose nested extents, rank or nesting differ from the declared shape (after metaparameter folding) is rejected with inline_array_shape_mismatch at the value's pointer; it is never truncated, padded or broadcast."
+    },
+    {
+      "id": "conf.5.28.4.derived-axis-build-refusal",
+      "section": "5.28.4",
+      "quote": "`validate()` MUST accept and the build MUST refuse with\n`inline_array_shape_mismatch` naming the parameter",
+      "class": "semantic",
+      "phase": 3,
+      "area": "diagnostics",
+      "note": "A parameter over a derived index set whose inline default disagrees with the extent the build materializes validates clean and is refused at build with inline_array_shape_mismatch."
     },
     {
       "id": "conf.5.29.gather-distributes-to-leaves",
@@ -430,8 +438,25 @@
       "class": "semantic",
       "phase": 3,
       "area": "diagnostics",
-      "note": "A reference that mentions free a name that is both a dimension of the asserted field and bound in the build-time scope (parameters with their aliases, build-time arrays with their bare aliases) is rejected with an error naming it.",
-      "concern": "The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone. Ruled 2026-12-16 (Q-32); lands in the follow-up PR."
+      "note": "A reference that mentions free a name that is both a dimension of the asserted field and bound in the build-time scope (parameters with their three spellings, and every variable of the four build-time array kinds with their bare aliases) is rejected with an error naming it."
+    },
+    {
+      "id": "conf.5.30.clash-scope-every-array-kind",
+      "section": "5.30",
+      "quote": "a binding whose inspection does not carry a kind\nMUST add its names to the array half before calling `bind_dimension_names`.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "diagnostics",
+      "note": "The clash scope's array half is every variable of the four kinds (materialized state-free array observed, inline const array, shaped parameter's inline column, injected input field), independent of what a binding's evaluator reads by name."
+    },
+    {
+      "id": "conf.5.30.1.clash-refusal-fixtures",
+      "section": "5.30.1",
+      "quote": "every required binding MUST refuse the\nassertion",
+      "class": "semantic",
+      "phase": 3,
+      "area": "diagnostics",
+      "note": "Each of the four per-kind clash fixtures is refused at its assertion: no pass, no actual, and an error naming the clashing name."
     },
     {
       "id": "conf.5.31.dropped-prefix-validated",
@@ -495,7 +520,7 @@
       "phase": 5,
       "area": "diagnostics",
       "note": "A bare index(V, k...) ~ rhs runs only when V is named directly, every subscript is a plain symbol, rhs is a faq whose output_idx lists those symbols in order and the count matches V's rank; otherwise it is refused with indexed_definition_unsupported_form, or unbound_index_symbol when a subscript is bound by no faq.",
-      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59); lands in the follow-up PR."
+      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59): the right-hand output_idx binds the symbol anywhere in the left-hand subscripts, so the offset fixture is valid and refused at build (pinned by tests/valid/bare_index_offset_subscript.esm); the exemption now names a `distinct` producer."
     },
     {
       "id": "conf.5.37.2.unrecognised-token-fails",

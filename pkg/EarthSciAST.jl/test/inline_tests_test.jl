@@ -183,7 +183,10 @@ end
     # InlineTestError through showerror.
     @test all(r -> r.status == EarthSciAST.ERROR, results)
     @test occursin("InlineTestError", results[1].message)
-    @test occursin("names unknown dimension 'y'", results[1].message)
+    # One code for all three faults (esm-spec §6.6.5 convention 1), the one
+    # `validate()` reports them under.
+    @test all(r -> r.code == "assertion_coords_invalid", results)
+    @test occursin("coords key 'y' is not an index set", results[1].message)
     @test occursin("outside 1..8", results[2].message)
     @test occursin("resolves to index 0", results[2].message)
     @test occursin("resolves to index 9", results[3].message)
@@ -306,7 +309,8 @@ end
     bad = _pit_run(_pit_load(_pit_2d_doc(3)))
     @test length(bad) == 1
     @test !bad[1].passed
-    @test occursin("leaves dimension 'y' unpinned with 3 samples", bad[1].message)
+    @test bad[1].code == "assertion_coords_invalid"
+    @test occursin("coords leave axis 'y' (extent 3) unpinned", bad[1].message)
 end
 
 _pit_from_file_assert(refdict; reduce = "L2_error", abs_tol = 1.0e-12) =

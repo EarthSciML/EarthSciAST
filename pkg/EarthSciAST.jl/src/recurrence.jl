@@ -157,6 +157,14 @@ end
 # for those bounds when they cannot be proved. `nothing` for the whole result
 # when the expression is not affine at all.
 #
+# This is the coefficient walk of esm-spec §4.3.1.1, one procedure for the
+# validator and the build alike: the index is first put in its canonical form
+# (discretization RFC §5.4), so `1*k`, `-(-(k))` and `(k + k) - k` are read as
+# the spellings of `k` they are; a canonical form that is refused (a non-finite
+# literal, `0/0`) is not affine. The walk then reads n-ary `+`, unary and n-ary
+# `-`, and `*` with every factor but one pinned to a single integer, in checked
+# Int64 arithmetic: an overflow is not affine.
+#
 # The two halves carry different obligations, and the asymmetry is normative
 # (esm-spec §4.3.1.1 "Admitted lag"). The COEFFICIENT must be provable: without
 # it the read names no position relative to the cell being written, so which axis
@@ -175,55 +183,91 @@ function _recurrence_affine_in_sym(
         e::ASTExpr, sym::AbstractString,
         env::Dict{String, Tuple{Int, Int}}
     )
+    c = try
+        canonicalize(e)
+    catch err
+        err isa EarthSciASTError || rethrow()
+        return nothing
+    end
+    return try
+        _recurrence_affine_walk(c, sym, env)
+    catch err
+        err isa OverflowError || rethrow()
+        nothing
+    end
+end
+
+const _AffineBounds = Union{Nothing, Tuple{Int, Int}}
+
+_aff_add(a::_AffineBounds, b::_AffineBounds) =
+    (a === nothing || b === nothing) ? nothing :
+    (Base.checked_add(a[1], b[1]), Base.checked_add(a[2], b[2]))
+_aff_neg(a::_AffineBounds) =
+    a === nothing ? nothing : (Base.checked_neg(a[2]), Base.checked_neg(a[1]))
+function _aff_scale(a::_AffineBounds, k::Int)
+    a === nothing && return nothing
+    p, q = Base.checked_mul(a[1], k), Base.checked_mul(a[2], k)
+    return (min(p, q), max(p, q))
+end
+
+function _recurrence_affine_walk(
+        e::ASTExpr, sym::AbstractString,
+        env::Dict{String, Tuple{Int, Int}}
+    )::Union{Nothing, Tuple{Int, _AffineBounds}}
     if e isa IntExpr
-        n = Int(e.value)
+        v = e.value
+        (typemin(Int) <= v <= typemax(Int)) || return nothing
+        n = Int(v)
         return (0, (n, n))
     elseif e isa NumExpr
         # A JSON number that happens to be integral is still an integer offset.
-        (isfinite(e.value) && isinteger(e.value)) || return nothing
-        n = Int(e.value)
+        v = e.value
+        (isfinite(v) && isinteger(v) && -2.0^63 <= v < 2.0^63) || return nothing
+        n = Int(v)
         return (0, (n, n))
     elseif e isa VarExpr
         e.name == sym && return (1, (0, 0))
         # A symbol this checker cannot bound — a parameter, a derived axis —
         # contributes coefficient 0 with UNKNOWN bounds, and stays affine.
         return (0, get(env, e.name, nothing))
-    elseif e isa OpExpr && length(e.args) == 2
-        a = _recurrence_affine_in_sym(e.args[1], sym, env)
-        a === nothing && return nothing
-        b = _recurrence_affine_in_sym(e.args[2], sym, env)
-        b === nothing && return nothing
-        ca, ka = a
-        cb, kb = b
-        both = (ka === nothing || kb === nothing) ? nothing : (ka, kb)
-        if e.op == "+"
-            return (
-                ca + cb, both === nothing ? nothing :
-                    (both[1][1] + both[2][1], both[1][2] + both[2][2]),
-            )
-        elseif e.op == "-"
-            return (
-                ca - cb, both === nothing ? nothing :
-                    (both[1][1] - both[2][2], both[1][2] - both[2][1]),
-            )
-        elseif e.op == "*"
-            # One side must be a proved integer CONSTANT for the product to stay
-            # affine; the coefficient of the other side scales by it.
-            k, other = if ca == 0 && ka !== nothing && ka[1] == ka[2]
-                ka[1], b
-            elseif cb == 0 && kb !== nothing && kb[1] == kb[2]
-                kb[1], a
-            else
-                return nothing
-            end
-            co, ko = other
-            ko === nothing && return (co * k, nothing)
-            p, q = ko[1] * k, ko[2] * k
-            return (co * k, (min(p, q), max(p, q)))
-        end
-        return nothing
     end
-    return nothing
+    e isa OpExpr || return nothing
+    o = e::OpExpr
+    (o.op in ("+", "-", "*") && !isempty(o.args)) || return nothing
+    parts = Tuple{Int, _AffineBounds}[]
+    for a in o.args
+        r = _recurrence_affine_walk(a, sym, env)
+        r === nothing && return nothing
+        push!(parts, r)
+    end
+    if o.op == "+"
+        co, ko = parts[1]
+        for (c, k) in @view parts[2:end]
+            co = Base.checked_add(co, c)
+            ko = _aff_add(ko, k)
+        end
+        return (co, ko)
+    elseif o.op == "-"
+        co, ko = parts[1]
+        length(parts) == 1 && return (Base.checked_neg(co), _aff_neg(ko))
+        for (c, k) in @view parts[2:end]
+            co = Base.checked_sub(co, c)
+            ko = _aff_add(ko, _aff_neg(k))
+        end
+        return (co, ko)
+    end
+    # `*`: every factor but at most one must be PINNED (coefficient 0, a single
+    # proved integer); the remaining factor scales by their product.
+    pinned(p) = p[1] == 0 && p[2] !== nothing && p[2][1] == p[2][2]
+    rest = findall(!pinned, parts)
+    length(rest) <= 1 || return nothing
+    k = 1
+    for p in parts
+        pinned(p) && (k = Base.checked_mul(k, p[2][1]))
+    end
+    isempty(rest) && return (0, (k, k))
+    co, ko = parts[only(rest)]
+    return (Base.checked_mul(co, k), _aff_scale(ko, k))
 end
 
 # ── One self-read's lag, shared by the validator and the build ──────────────

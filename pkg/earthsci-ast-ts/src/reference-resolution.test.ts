@@ -25,10 +25,10 @@ import {
   EdgeKind,
   E_REF_UNDECLARED_INDEX_SET,
   E_REF_UNKNOWN_FAQ_NODE,
-  E_REF_DUPLICATE_NODE_ID,
   E_REF_UNRESOLVED_JOIN_FACTOR,
   E_REF_CYCLE,
 } from './reference-resolution.js'
+import { ERROR_CODES } from './errors.js'
 import { loadPath } from './parse.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
 import { dirname } from 'node:path'
@@ -93,7 +93,7 @@ describe('buildReferenceGraph', () => {
         }),
         'M',
       ),
-    ).toThrow(expect.objectContaining({ code: E_REF_DUPLICATE_NODE_ID }) as unknown as Error)
+    ).toThrow(expect.objectContaining({ code: ERROR_CODES.DUPLICATE_NODE_ID }) as unknown as Error)
   })
 
   it('links a derived index set to its from_faq node — even when the node comes LATER', () => {
@@ -232,6 +232,52 @@ describe('buildReferenceGraph', () => {
     expect(g.detectCycle()).not.toBeNull()
     expect(() => g.topologicalOrder()).toThrow(
       expect.objectContaining({ code: E_REF_CYCLE }) as unknown as Error,
+    )
+  })
+
+  // A from_faq producer for the derived set `edges`, inside an inline
+  // subsystem, ranging over `rangeSet`.
+  const subsystemProducerDoc = (rangeSet: string) => ({
+    index_sets: {
+      faces: { kind: 'interval', size: 8 },
+      edges: { kind: 'derived', from_faq: 'edge_faq' },
+    },
+    models: {
+      M: {
+        subsystems: {
+          Inner: {
+            equations: [
+              {
+                lhs: {
+                  op: 'faq',
+                  id: 'edge_faq',
+                  args: [],
+                  output_idx: ['edge'],
+                  ranges: { e: { from: rangeSet } },
+                },
+                rhs: 0,
+              },
+            ],
+          },
+        },
+      },
+    },
+  })
+
+  it('detects a reference cycle through a subsystem producer', () => {
+    // The set -> producer edge and the producer -> set edge must both reach
+    // the graph when the producer lives in an inline subsystem.
+    expect(() => resolveReferences(subsystemProducerDoc('edges'))).toThrow(
+      expect.objectContaining({ code: E_REF_CYCLE }) as unknown as Error,
+    )
+  })
+
+  it('resolves an acyclic subsystem producer', () => {
+    // Not a cycle; the range edge is recorded under the subsystem's path.
+    const g = resolveReferences(subsystemProducerDoc('faces')).get('M')!
+    expect(g.dependencies(`${VertexKind.NODE}:edge_faq`)).toContain(`${VertexKind.INDEX_SET}:faces`)
+    expect(g.vertices.get(`${VertexKind.NODE}:edge_faq`)?.path).toBe(
+      'subsystems/Inner/equations/0/lhs',
     )
   })
 
@@ -452,7 +498,7 @@ describe('from_faq resolves at DOCUMENT scope (esm-spec §9.7.5)', () => {
       },
     }
     expect(() => resolveReferences(doc)).toThrow(
-      expect.objectContaining({ code: E_REF_DUPLICATE_NODE_ID }) as unknown as Error,
+      expect.objectContaining({ code: ERROR_CODES.DUPLICATE_NODE_ID }) as unknown as Error,
     )
   })
 

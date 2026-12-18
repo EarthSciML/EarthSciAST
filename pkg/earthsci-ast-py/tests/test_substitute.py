@@ -5,12 +5,17 @@ This module tests substitution functionality using the substitution fixtures,
 verifying variable replacement, scoped references, and nested substitutions.
 """
 
-import pytest
+from __future__ import annotations
+
 import json
+
+import pytest
 from conftest import FIXTURES_ROOT
 
 from earthsci_ast import substitute, substitute_in_model, substitute_in_reaction_system
 from earthsci_ast.esm_types import ExprNode
+from earthsci_ast.parse import _parse_expression
+from earthsci_ast.serialize import _serialize_expression
 
 
 class TestSubstitutionFixtures:
@@ -62,6 +67,17 @@ class TestSubstitutionFixtures:
         if not fixture_file.exists():
             pytest.skip("nested_substitution.json fixture not found")
         self._run_fixture_cases(fixture_file)
+
+    def test_loop_binder_shadowing(self, fixtures_dir):
+        """CONFORMANCE §2.2.3 rule 8, on the dict form and on the typed form."""
+        fixture_file = fixtures_dir / "loop_binder_shadowing.json"
+        self._run_fixture_cases(fixture_file)
+        with open(fixture_file) as f:
+            cases = json.load(f)
+        for case in cases:
+            bindings = {k: _parse_expression(v) for k, v in case["bindings"].items()}
+            result = substitute(_parse_expression(case["input"]), bindings)
+            assert _serialize_expression(result) == case["expected"], case["description"]
 
 
 class TestSubstitutionFunctions:

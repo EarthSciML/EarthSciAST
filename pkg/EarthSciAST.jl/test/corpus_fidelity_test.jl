@@ -132,6 +132,8 @@ include("testutils.jl")
         # §4.7 subsystem `{ref}` resolution.
         "tests/valid/lib_solar_subsystem_inclusion.esm" =>
             "esm-spec §4.7: a `{ref}` subsystem is resolved and inlined at load",
+        "tests/valid/mount_binds_open_metaparameter.esm" =>
+            "esm-spec §4.7: a `{ref}` subsystem mount that binds the component's open metaparameter is closed and inlined at load",
         "tests/valid/subsystem_index_set_merge.esm" =>
             "esm-spec §4.7 + §9.7: a `{ref}` subsystem is inlined and its index sets merged",
         "tests/valid/mount_rename_two_columns.esm" =>

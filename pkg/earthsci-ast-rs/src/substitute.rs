@@ -22,17 +22,34 @@ use std::collections::HashMap;
 /// `resolve(name)` when it returns `Some` (leaving the variable untouched
 /// otherwise).
 ///
-/// Bound index symbols (`output_idx`, `ranges` keys, `int_var`) are not
-/// shadow-checked: callers must not substitute names that collide with loop
-/// indices — the same contract as the flatten pass and the Julia/Python
-/// bindings.
+/// A bare name a node binds as a loop symbol (`output_idx`, `ranges` keys,
+/// `int_var`) is that loop index everywhere inside the node, so it is not
+/// resolved there (CONFORMANCE_SPEC §2.2.3 rule 8, esm-spec §4.3
+/// "Shadowing"). A dotted name is never a loop symbol.
 fn substitute_expr(expr: &Expr, resolve: &mut dyn FnMut(&str) -> Option<Expr>) -> Expr {
+    substitute_scoped(expr, resolve, &mut Vec::new())
+}
+
+fn substitute_scoped(
+    expr: &Expr,
+    resolve: &mut dyn FnMut(&str) -> Option<Expr>,
+    bound: &mut Vec<String>,
+) -> Expr {
     match expr {
         Expr::Number(n) => Expr::Number(*n),
         Expr::Integer(n) => Expr::Integer(*n),
+        Expr::Variable(name) if bound.contains(name) => Expr::Variable(name.clone()),
         Expr::Variable(name) => resolve(name).unwrap_or_else(|| Expr::Variable(name.clone())),
         Expr::Operator(node) => {
-            Expr::operator(node.map_children(&mut |child| substitute_expr(child, resolve)))
+            let depth = bound.len();
+            node.for_each_binder(crate::binders::Binders::SCOPE, |n| {
+                bound.push(n.to_string())
+            });
+            let out = Expr::operator(
+                node.map_children(&mut |child| substitute_scoped(child, resolve, bound)),
+            );
+            bound.truncate(depth);
+            out
         }
     }
 }

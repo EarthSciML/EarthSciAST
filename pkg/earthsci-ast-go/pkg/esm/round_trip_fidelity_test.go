@@ -25,9 +25,9 @@ import (
 // conformance gate compares a binding against itself the same way.
 //
 // So: load each corpus fixture, save it, and diff the saved document against
-// the ORIGINAL FILE. Anything dropped, added, or altered is a failure unless it
-// is a load-time transform this binding performs BY DESIGN, in which case the
-// fixture is named in transformingFixtures with the transform that excuses it.
+// the ORIGINAL FILE. Anything dropped, added, or altered is a failure. For a
+// fixture with an expected resolved document, compare against that document.
+// Other intentional load-time transforms are listed in transformingFixtures.
 
 // jsonDiff collects the differences between two decoded JSON documents as
 // JSON-pointer-style paths. Object keys and array elements compare exactly,
@@ -270,7 +270,7 @@ func emptyEventListExempt(diff string, original any) bool {
 }
 
 // TestCorpusRoundTripIsLossless is the fidelity gate: for every fixture under
-// tests/valid, `save(load(F))` must reproduce F.
+// tests/valid, `save(load(F))` must reproduce the expected document.
 func TestCorpusRoundTripIsLossless(t *testing.T) {
 	root := validFixtureRoot(t)
 	var paths []string
@@ -297,9 +297,14 @@ func TestCorpusRoundTripIsLossless(t *testing.T) {
 			if why, skip := transformingFixtures[name]; skip {
 				t.Skipf("load-time transform by design: %s", why)
 			}
-			authored, err := os.ReadFile(path)
+			wantPath := path
+			if name == "mount_binds_open_metaparameter.esm" {
+				// The loader consumes the mount reference and bindings and inlines the subsystem.
+				wantPath = filepath.Join("testdata", "round_trip", "mount_binds_open_metaparameter.json")
+			}
+			expected, err := os.ReadFile(wantPath)
 			if err != nil {
-				t.Fatalf("read: %v", err)
+				t.Fatalf("read expected document: %v", err)
 			}
 			// LoadPath, not LoadString: relative `ref` and template-library
 			// paths resolve against the fixture's own directory.
@@ -312,7 +317,7 @@ func TestCorpusRoundTripIsLossless(t *testing.T) {
 				t.Fatalf("save: %v", err)
 			}
 
-			want := decodeJSONNumbers(t, "authored", authored)
+			want := decodeJSONNumbers(t, "expected", expected)
 			got := decodeJSONNumbers(t, "saved", saved)
 
 			var diffs []string
@@ -325,8 +330,8 @@ func TestCorpusRoundTripIsLossless(t *testing.T) {
 				}
 			}
 			if len(real) > 0 {
-				t.Errorf("save(load(F)) differs from F in %d place(s):\n  %s",
-					len(real), strings.Join(real, "\n  "))
+				t.Errorf("save(load(F)) differs from %s in %d place(s):\n  %s",
+					wantPath, len(real), strings.Join(real, "\n  "))
 			}
 		})
 	}

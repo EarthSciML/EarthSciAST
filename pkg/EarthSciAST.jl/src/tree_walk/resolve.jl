@@ -416,8 +416,10 @@ function _resolve_index_of_forcing(name::String, idx_args_expr::Vector{ASTExpr},
                 ci = _eval_const_int(a, _EMPTY_IDX_ENV, const_arrays)
                 # Out of range under a guard the build cannot show
                 # taken: the run-time gather checks it if evaluated.
-                (1 <= ci <= pg.dims[d]) || _guarded_oob_deferred(rc) ||
-                    _throw_pgather_oob(name, ci, pg.dims[d], d)
+                if !(1 <= ci <= pg.dims[d])
+                    _guarded_oob_deferred(rc) || _throw_pgather_oob(name, ci, pg.dims[d], d)
+                    rc.memo === nothing || (rc.memo.deferrals[] += 1)
+                end
                 sub_nodes[d] = IntExpr(Int64(ci))
             end
         end
@@ -435,11 +437,12 @@ function _resolve_index_of_forcing(name::String, idx_args_expr::Vector{ASTExpr},
         # The guarded out-of-range rule (above): a read the build
         # cannot show evaluated becomes the run-time gather, which
         # raises the same error if it is.
-        _guarded_oob_deferred(rc) && return OpExpr(
+        _guarded_oob_deferred(rc) || _throw_pgather_oob(name, int_indices[d], pg.dims[d], d)
+        rc.memo === nothing || (rc.memo.deferrals[] += 1)
+        return OpExpr(
             "index", ASTExpr[IntExpr(Int64(i)) for i in int_indices];
             value = _LiveGatherRef(pg.flat, pg.dims, name)
         )
-        _throw_pgather_oob(name, int_indices[d], pg.dims[d], d)
     end
     lin = LinearIndices(Tuple(pg.dims))[int_indices...]
     return OpExpr(

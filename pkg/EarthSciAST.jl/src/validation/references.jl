@@ -926,21 +926,34 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
         end
 
         # `transform` may be an EXPRESSION rather than one of the named string
-        # transforms. Its names are
-        # cross-system references, so they are fully qualified (§4.6) and are
-        # resolved by the qualified-reference resolver, not against a model scope.
+        # transforms. Its names are cross-system references, so they are fully
+        # qualified (§4.6) and are resolved by the qualified-reference resolver,
+        # not against a model scope. esm-spec §10.4 exempts the loop symbols the
+        # transform binds and the independent variable; any other bare name is
+        # `undefined_variable` at the transform, the code flatten refuses it with.
         if isa(coupling_entry.transform, ASTExpr)
             append!(
                 errors, validate_expression_references(
                     file, coupling_entry.transform, "$path/transform"
                 )
             )
-            for name in _referenced_var_names(coupling_entry.transform)
-                occursin('.', name) || continue
-                _check_resolvable!(
-                    errors, file, name, "$path/transform",
-                    "Cannot resolve reference", ERROR_CODES.UNRESOLVED_SCOPED_REF
-                )
+            independent = file.domain === nothing ? "t" : file.domain.independent_variable
+            for name in sort!(collect(free_variables(coupling_entry.transform)))
+                if occursin('.', name)
+                    _check_resolvable!(
+                        errors, file, name, "$path/transform",
+                        "Cannot resolve reference", ERROR_CODES.UNRESOLVED_SCOPED_REF
+                    )
+                elseif name != independent
+                    _report!(
+                        errors, ERROR_CODES.UNDEFINED_VARIABLE, "$path/transform",
+                        "Variable '$name' in a variable_map transform is not fully " *
+                            "scoped (`System.var`), not a loop symbol the transform " *
+                            "binds, and not the independent variable '$independent' " *
+                            "(esm-spec §10.4)",
+                        Dict{String, Any}("variable" => name)
+                    )
+                end
             end
         end
 

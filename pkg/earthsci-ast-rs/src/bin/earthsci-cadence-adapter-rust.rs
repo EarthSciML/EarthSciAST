@@ -12,7 +12,10 @@
 
 use earthsci_ast::adapter_support::{parse_manifest_output_args, write_report};
 use earthsci_ast::extension::cadence::model_with_loaders;
-use earthsci_ast::{MaterializationPoint, compute_fold, partition_model};
+use earthsci_ast::{
+    MaterializationPoint, ProblemOptions, compute_fold, esm_problem, observed_field,
+    partition_model,
+};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::process::ExitCode;
@@ -71,15 +74,28 @@ fn run(manifest_path: &Path, output_path: &Path) -> Result<(), Box<dyn std::erro
 
         let partition = partition_model(&model)?;
 
-        // CONST-folded buffers — the fixtures are value-free, so the document
-        // literals live in the manifest's `const_fold.inputs`; the partition
-        // pass folds them (topology via the relational engine).
+        // Read observed fields from the built fixture. The topology cases
+        // supply their inputs to the relational engine through the manifest.
         let mut buffers = Map::new();
         if let Some(cf) = fx.get("const_fold") {
             let inputs = cf.get("inputs").cloned().unwrap_or_else(|| json!({}));
             if let Some(expected) = cf.get("expected").and_then(|v| v.as_object()) {
                 for (label, spec) in expected {
-                    let serialized = compute_fold(label, spec, &inputs)?;
+                    let serialized = if let Some(field) = spec["field"].as_str() {
+                        let prob = esm_problem(
+                            &doc,
+                            (0.0, 1.0),
+                            ProblemOptions {
+                                build_pipeline: true,
+                                ..Default::default()
+                            },
+                        )?;
+                        let values: Vec<f64> =
+                            observed_field(&prob, field)?.iter().copied().collect();
+                        serde_json::to_string(&values)?
+                    } else {
+                        compute_fold(label, spec, &inputs)?
+                    };
                     buffers.insert(label.clone(), Value::String(serialized));
                 }
             }

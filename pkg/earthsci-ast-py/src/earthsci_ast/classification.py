@@ -427,6 +427,70 @@ def index_set_extent(entry: Any) -> int | None:
     return None
 
 
+def load_time_extent(entry: Any) -> int | None:
+    """The extent of an index set known at load (esm-spec §6.3): an
+    ``interval`` whose ``size`` is an integer, or a ``categorical`` set's
+    member count. ``None`` for every other kind (``derived``, ``ragged``) and
+    for an interval whose size is not yet an integer. An interval sized by a
+    metaparameter a data source's ``extent`` binds (§8.9.4) is not load-time
+    either; that exclusion needs the document and is the caller's."""
+    if _field(entry, "kind") not in ("interval", "categorical"):
+        return None
+    return index_set_extent(entry)
+
+
+class _NotNumeric(Exception):
+    pass
+
+
+def _nested_dims(value: Any) -> tuple[int, ...] | None:
+    """The per-axis lengths of a row-major nested array, or ``None`` when two
+    sibling entries disagree (a ragged array). Raises :class:`_NotNumeric` for a
+    leaf that is neither a number nor an array."""
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return (0,)
+        inner = [_nested_dims(v) for v in value]
+        if any(d is None or d != inner[0] for d in inner):
+            return None
+        return (len(value), *inner[0])
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return ()
+    raise _NotNumeric
+
+
+def inline_array_shape_fault(
+    value: Any, axes: list[str] | tuple[str, ...], extents: list[int] | tuple[int, ...]
+) -> str | None:
+    """Why the inline array ``value`` does not match the declared shape
+    ``axes`` with load-time ``extents`` (esm-spec §6.3: every array at nesting
+    depth k has exactly extent(axis k+1) entries, and every entry at depth
+    rank(shape) is a number), or ``None`` when it matches. A wrong extent, a
+    wrong rank and a ragged array are all ``inline_array_shape_mismatch``."""
+    shape = f"[{', '.join(axes)}]"
+    try:
+        dims = _nested_dims(value)
+    except _NotNumeric:
+        return f"inline array data holds an entry that is neither a number nor an array; it does not match the declared shape {shape}"
+    if dims is None:
+        return (
+            f"inline array data is ragged; it does not match the declared shape {shape} "
+            f"with extents [{', '.join(str(n) for n in extents)}]"
+        )
+    if len(dims) != len(extents):
+        return (
+            f"inline array data has rank {len(dims)} but the declared shape {shape} "
+            f"has rank {len(extents)}"
+        )
+    for axis, got, want in zip(axes, dims, extents):
+        if got != want:
+            return (
+                f"inline array data has extent {got} on axis '{axis}' but the declared "
+                f"extent is {want}"
+            )
+    return None
+
+
 def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     """The 1-based inclusive ``(lo, hi)`` of each output index of ``node``, a
     ``faq`` with output indices, in ``output_idx`` order: a singleton ``1``,

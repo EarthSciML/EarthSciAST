@@ -573,8 +573,48 @@ func collectStructuralErrors(file *ESMFile) []StructuralError {
 	// for every model and reaction system at any depth.
 	s.validateRecordsPerSample()
 	s.validateInlineTests()
+	// esm-spec §4.7: an expression-node `id` is unique per document.
+	s.validateDuplicateNodeIDs()
 
 	return s.errors
+}
+
+// validateDuplicateNodeIDs reports `duplicate_node_id` at EVERY expression node
+// whose `id` another node in the document also carries (esm-spec §4.7), so no
+// traversal order decides which occurrence is the duplicate. It reads the same
+// id-bearing nodes the reference graph resolves `from_faq` against
+// (walkDocumentNodeIDs), over the models' JSON form.
+func (s *structuralScan) validateDuplicateNodeIDs() {
+	raw, err := json.Marshal(map[string]any{"models": s.file.Models})
+	if err != nil {
+		return
+	}
+	document, err := decodeJSONView(raw)
+	if err != nil {
+		return
+	}
+	sites := map[string][]string{}
+	var ids []string
+	walkDocumentNodeIDs(document, func(nodeID, modelName, path string, _ map[string]any) bool {
+		if _, seen := sites[nodeID]; !seen {
+			ids = append(ids, nodeID)
+		}
+		sites[nodeID] = append(sites[nodeID], "/models/"+jsonPointerToken(modelName)+"/"+path)
+		return true
+	})
+	for _, id := range ids {
+		if len(sites[id]) < 2 {
+			continue
+		}
+		for _, pointer := range sites[id] {
+			s.addErr(StructuralError{
+				Path:    pointer,
+				Code:    ErrorDuplicateNodeID,
+				Message: fmt.Sprintf("Expression-node id '%s' is not unique in the document (esm-spec §4.7)", id),
+				Details: map[string]any{"id": id},
+			})
+		}
+	}
 }
 
 // validateEquationRefs checks reference integrity of BOTH sides of an equation.
@@ -1072,8 +1112,9 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// Subsystems are held untyped, so the walk is over raw JSON.
 	validateReservedSubsystemNames(s, model.Subsystems, basePath+"/subsystems")
 	// esm-spec §6.3: inline array data is a shaped variable's value, so on a
-	// variable with no `shape` it has nothing to fill.
-	validateArrayDefaultsHaveShape(s, model, basePath, fmt.Sprintf("Model '%s'", modelName))
+	// variable with no `shape` it has nothing to fill, and on one with a shape
+	// it must match it.
+	validateArrayDefaults(s, model, basePath, fmt.Sprintf("Model '%s'", modelName))
 
 	for i, event := range model.DiscreteEvents {
 		event := event
@@ -2580,31 +2621,26 @@ func validateReservedSubsystemNames(s *structuralScan, subsystems map[string]any
 	}
 }
 
-// validateArrayDefaultsHaveShape emits `array_default_without_shape` for every
-// variable of a model whose `default` is inline array data but which declares
-// no `shape` (esm-spec §6.3), then walks the model's inline subsystems.
+// validateArrayDefaults checks every variable of a model whose `default` is
+// inline array data (esm-spec §6.3), then walks the model's inline subsystems:
+// with no `shape` it is `array_default_without_shape`, and with one the data
+// must match it (`inline_array_shape_mismatch`, checkInlineArrayShape).
 //
 // Inline array data is a SHAPED variable's value: its nesting is matched against
 // the declared shape, so with no shape (omitted, null or empty) there is nothing
 // for the array to fill and no scalar reading of it. decode.go keeps any array
 // `default` as nested []any, which is what this looks for.
-func validateArrayDefaultsHaveShape(s *structuralScan, model *Model, basePath, owner string) {
+func validateArrayDefaults(s *structuralScan, model *Model, basePath, owner string) {
 	for _, name := range sortedKeys(model.Variables) {
 		v := model.Variables[name]
-		if _, isArray := v.Default.([]any); !isArray {
-			continue
-		}
-		if v.Shape != nil && len(*v.Shape) > 0 {
-			continue
-		}
-		s.addArrayDefaultWithoutShape(basePath, owner, name, fmt.Sprint(v.Type))
+		s.checkArrayDefault(v.Default, v.Dims(), basePath, owner, name, fmt.Sprint(v.Type))
 	}
 	validateArrayDefaultSubsystems(s, model.Subsystems, basePath+"/subsystems")
 }
 
-// validateArrayDefaultSubsystems applies validateArrayDefaultsHaveShape to every
-// INLINE subsystem, recursively. Subsystems are held as raw decoded JSON (an
-// entry may be an unresolved `{"ref": …}`, which has no `variables`).
+// validateArrayDefaultSubsystems applies validateArrayDefaults to every INLINE
+// subsystem, recursively. Subsystems are held as raw decoded JSON (an entry may
+// be an unresolved `{"ref": …}`, which has no `variables`).
 func validateArrayDefaultSubsystems(s *structuralScan, subsystems map[string]any, basePath string) {
 	for _, name := range sortedKeys(subsystems) {
 		sub, ok := subsystems[name].(map[string]any)
@@ -2618,19 +2654,34 @@ func validateArrayDefaultSubsystems(s *structuralScan, subsystems map[string]any
 				if !ok {
 					continue
 				}
-				if _, isArray := v["default"].([]any); !isArray {
-					continue
-				}
-				if shape, ok := v["shape"].([]any); ok && len(shape) > 0 {
-					continue
+				var shape []string
+				if axes, ok := v["shape"].([]any); ok {
+					for _, axis := range axes {
+						if axisName, ok := axis.(string); ok {
+							shape = append(shape, axisName)
+						}
+					}
 				}
 				varType, _ := v["type"].(string)
-				s.addArrayDefaultWithoutShape(subPath, fmt.Sprintf("Model '%s'", name), vname, varType)
+				s.checkArrayDefault(v["default"], shape, subPath, fmt.Sprintf("Model '%s'", name), vname, varType)
 			}
 		}
 		if nested, ok := sub["subsystems"].(map[string]any); ok {
 			validateArrayDefaultSubsystems(s, nested, subPath+"/subsystems")
 		}
+	}
+}
+
+// checkArrayDefault checks one variable's `default` when it is inline array data.
+func (s *structuralScan) checkArrayDefault(value any, shape []string, modelPath, owner, name, varType string) {
+	data, isArray := value.([]any)
+	switch {
+	case !isArray:
+	case len(shape) == 0:
+		s.addArrayDefaultWithoutShape(modelPath, owner, name, varType)
+	default:
+		s.checkInlineArrayShape(data, shape, name, fmt.Sprintf("Variable '%s'", name),
+			fmt.Sprintf("%s/variables/%s/default", modelPath, jsonPointerToken(name)), "§6.3")
 	}
 }
 

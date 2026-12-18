@@ -67,12 +67,13 @@
 //! tables. Float64 results are bit-unchanged by construction, not by testing.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 use std::sync::Arc;
 
 use crate::compile_error::CompileError;
+use crate::operator_refs::{Instances, reference};
 
 /// The minimum relative tolerance supported for a Float32 state (esm-spec §11.3.2).
 pub(crate) const FLOAT32_RELTOL_FLOOR: f64 = 2.0 * f32::EPSILON as f64;
@@ -307,6 +308,74 @@ thread_local! {
     /// therefore inert — for every document that declares none. Written only
     /// through [`EnvGuard`].
     static VARS: RefCell<Arc<VarPrecisions>> = RefCell::new(Arc::new(VarPrecisions::default()));
+    /// The binary32 variables whose value reaches an equality or `join.on`
+    /// key in the current document, by fully scoped name, read where external
+    /// data is rounded on ingress ([`refuse_inexact_key`]). Written only
+    /// through [`KeyColumnsGuard`].
+    static KEY_COLUMNS: RefCell<Arc<HashSet<String>>> = RefCell::new(Arc::default());
+}
+
+/// Restores the enclosing key-column set when dropped.
+#[must_use = "the key-column set is restored as soon as the guard is dropped"]
+pub struct KeyColumnsGuard {
+    prev: Arc<HashSet<String>>,
+}
+
+impl Drop for KeyColumnsGuard {
+    fn drop(&mut self) {
+        KEY_COLUMNS.with(|k| *k.borrow_mut() = Arc::clone(&self.prev));
+    }
+}
+
+/// Arm the binary32 key variables of the current document, by fully scoped
+/// name (`Model.var`, `Model.Sub.var`).
+pub fn enter_key_columns(names: HashSet<String>) -> KeyColumnsGuard {
+    let prev = KEY_COLUMNS.with(|k| std::mem::replace(&mut *k.borrow_mut(), Arc::new(names)));
+    KeyColumnsGuard { prev }
+}
+
+/// Refuse external data about to be rounded into a binary32 key column when
+/// binary32 cannot hold one of its values (esm-spec §11.3.3 P8,
+/// `key_precision_insufficient`): narrowing it would merge distinct keys.
+/// `name` is the fully scoped name of the variable the data fills, and only
+/// that spelling matches: a variable of the same bare name in another model
+/// is not a key. `Ok` for a variable that is not a binary32 key.
+///
+/// # Errors
+///
+/// The refusal message, starting with the code, naming the variable and the
+/// first value binary32 cannot represent.
+pub fn refuse_inexact_key(name: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
+    if of_variable(name).is_f32() && is_key_column(name) {
+        check_f32_key_values(name, values)?;
+    }
+    Ok(())
+}
+
+/// Is the variable spelled `name`, fully scoped, a binary32 key column of the
+/// current document ([`enter_key_columns`])?
+pub(crate) fn is_key_column(name: &str) -> bool {
+    KEY_COLUMNS.with(|k| k.borrow().contains(name))
+}
+
+/// Refuse `values` for the binary32 key `name` when binary32 cannot hold one
+/// of them (esm-spec §11.3.3 P8, `key_precision_insufficient`).
+pub(crate) fn check_f32_key_values(
+    name: &str,
+    values: impl IntoIterator<Item = f64>,
+) -> Result<(), String> {
+    match values
+        .into_iter()
+        .find(|v| v.is_finite() && f64::from(*v as f32) != *v)
+    {
+        Some(bad) => Err(format!(
+            "key_precision_insufficient: {name} is binary32 and its supplied data holds {bad}, \
+             which binary32 cannot represent (it would round to {}); declare it \"Float64\" \
+             (esm-spec §11.3.3 P8)",
+            f64::from(bad as f32)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The per-variable element types a document declared.
@@ -744,9 +813,303 @@ pub fn check_index_set_extent(name: &str, size: i64) -> Result<(), CompileError>
     Ok(())
 }
 
+/// Refuse an index expression evaluated in binary32 whose statically computed
+/// range reaches past `2^24` in magnitude (CONFORMANCE_SPEC §5.18.1).
+///
+/// Index arithmetic shares the value kernels, so a subscript is exact only
+/// while every value it produces stays within `2^24`. Capping each index-set
+/// extent ([`check_index_set_extent`]) does not keep a compound subscript
+/// exact: the flat offset `layer * 200000 + c` over two small extents reaches
+/// twenty million. The range of each `index` subscript, and of each of its
+/// subexpressions, is computed by interval arithmetic over the loop ranges the
+/// build knows (a `faq` range written as an interval or drawn from a sized
+/// index set). A subexpression that reads anything else — a parameter, a
+/// state — has no static range and is not bounded here.
+///
+/// A subscript is checked where it is evaluated in binary32, which is where
+/// the evaluator computes it: the precision of the variable its equation
+/// defines ([`of_variable`], the document's for an equation that defines
+/// none), re-armed by every precision boundary the inference pass marked
+/// ([`crate::precision_infer::MARKER_OP`]). So a binary32 variable's equation
+/// in a binary64 document is checked, and a binary64 subtree of a binary32
+/// document is not.
+///
+/// # Errors
+///
+/// [`CompileError::Float32Unsupported`] naming the first such subscript.
+pub fn check_subscript_ranges(
+    equations: &[crate::types::Equation],
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+) -> Result<(), CompileError> {
+    check_subscript_ranges_with_instances(equations, index_sets, None, false)
+}
+
+pub(crate) fn check_subscript_ranges_with_instances<'a>(
+    equations: impl IntoIterator<Item = &'a crate::types::Equation>,
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+    ops: Option<&Instances>,
+    defer_derived_ranges: bool,
+) -> Result<(), CompileError> {
+    use crate::classification::{LhsFormRef, lhs_form_ref};
+    if !document().is_f32() && !has_variable_overrides() {
+        return Ok(());
+    }
+    for eq in equations {
+        let prec = match lhs_form_ref(&eq.lhs) {
+            LhsFormRef::Derivative(v) | LhsFormRef::Bare(v) => of_variable(v),
+            LhsFormRef::Expression => document(),
+        };
+        for side in [&eq.lhs, &eq.rhs] {
+            check_expr_subscript_ranges(side, prec, index_sets, ops, defer_derived_ranges)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_expr_subscript_ranges(
+    expr: &crate::types::Expr,
+    prec: Precision,
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+    ops: Option<&Instances>,
+    defer_derived_ranges: bool,
+) -> Result<(), CompileError> {
+    if (prec.is_f32() || has_variable_overrides())
+        && let Some(bad) = (SubscriptRanges {
+            index_sets,
+            ops,
+            defer_derived_ranges,
+        })
+        .first_over(expr, prec, &mut Vec::new())
+    {
+        return Err(CompileError::Float32Unsupported {
+            construct: format!("index expression `{bad}`"),
+            reason: format!(
+                "it is evaluated in binary32 and its range, over the loop ranges \
+                 known at build, reaches past 2^24 ({F32_EXACT_INT_LIMIT}), so binary32 \
+                 subscript arithmetic would round and read the wrong cell"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The walk of [`check_subscript_ranges`].
+struct SubscriptRanges<'a> {
+    index_sets: &'a HashMap<String, crate::types::IndexSet>,
+    ops: Option<&'a Instances>,
+    defer_derived_ranges: bool,
+}
+
+impl SubscriptRanges<'_> {
+    /// The loop range `spec` binds, when the build knows it.
+    fn loop_range(&self, spec: &crate::types::RangeSpec) -> Option<(f64, f64)> {
+        use crate::types::RangeSpec;
+        match spec {
+            // Value invention can resolve an empty set to [1, 0].
+            RangeSpec::Interval([lo, hi]) if lo > hi => None,
+            RangeSpec::Interval([lo, hi]) | RangeSpec::Strided([lo, hi, _]) => {
+                Some((*lo as f64, *hi as f64))
+            }
+            RangeSpec::IndexSetRef { from, of: None } => {
+                let set = self.index_sets.get(from)?;
+                let n = match set.kind.as_str() {
+                    "interval" => set.size?,
+                    "categorical" => i64::try_from(set.members.as_ref()?.len()).ok()?,
+                    _ => return None,
+                };
+                Some((1.0, n as f64))
+            }
+            _ => None,
+        }
+    }
+
+    /// The first `index` subscript at or below `e` with a subexpression
+    /// evaluated in binary32 whose range exceeds `2^24` in magnitude. `prec`
+    /// is the precision `e` is evaluated in; `loops` holds the enclosing loop
+    /// symbols' ranges, innermost last.
+    fn first_over<'e>(
+        &self,
+        e: &'e crate::types::Expr,
+        prec: Precision,
+        loops: &mut Vec<(&'e str, Option<(f64, f64)>)>,
+    ) -> Option<crate::types::Expr> {
+        use crate::types::RangeSpec;
+        let crate::types::Expr::Operator(node) = e else {
+            return None;
+        };
+        let prec = crate::precision_infer::marker_precision(node).unwrap_or(prec);
+        if let Some(ops) = self.ops
+            && let Some(call) = reference(e)
+        {
+            // Substitute at the body's reads so unused bindings are skipped
+            // and live ones inherit the precision and loops at their reads.
+            let body = ops.instance(&call).ok()?.bound_body(&call);
+            return self.first_over(&body, prec, &mut loops.clone());
+        }
+        let outer = loops.len();
+        for (sym, spec) in node.ranges.iter().flatten() {
+            // A resolved empty interval leaves no tuple at which to evaluate
+            // the FAQ. An unresolved derived range may become empty, so wait
+            // for value invention. The literal singleton output always has size one.
+            let skip = match spec {
+                RangeSpec::Interval([lo, hi]) => lo > hi,
+                RangeSpec::IndexSetRef { from, .. } if self.defer_derived_ranges => self
+                    .index_sets
+                    .get(from)
+                    .is_some_and(|set| set.kind == "derived" && set.from_faq.is_some()),
+                _ => false,
+            };
+            if skip
+                && crate::faq::is_faq_op(&node.op)
+                && !(sym == "1"
+                    && node
+                        .output_idx
+                        .as_ref()
+                        .is_some_and(|out| out.contains(sym)))
+            {
+                loops.truncate(outer);
+                return None;
+            }
+            loops.push((sym.as_str(), self.loop_range(spec)));
+        }
+        let mut found = None;
+        if node.op == "index" {
+            for sub in node.args.iter().skip(1) {
+                let mut over = false;
+                range_of(sub, prec, loops, self.ops, &mut over);
+                if over {
+                    found = Some(sub.clone());
+                    break;
+                }
+            }
+        }
+        if found.is_none() {
+            node.for_each_child(&mut |child| {
+                if found.is_none() {
+                    found = self.first_over(child, prec, loops);
+                }
+            });
+        }
+        loops.truncate(outer);
+        found
+    }
+}
+
+/// The range of `e` over `loops` by interval arithmetic, or `None` when `e`
+/// reads something without a static range. Sets `over` when `e` or any of its
+/// subexpressions is evaluated in binary32 and ranges past `2^24` in magnitude.
+fn range_of(
+    e: &crate::types::Expr,
+    prec: Precision,
+    loops: &[(&str, Option<(f64, f64)>)],
+    ops: Option<&Instances>,
+    over: &mut bool,
+) -> Option<(f64, f64)> {
+    use crate::types::Expr;
+    let r = match e {
+        Expr::Integer(n) => Some((*n as f64, *n as f64)),
+        Expr::Number(v) => Some((*v, *v)),
+        Expr::Variable(name) => loops
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == name)
+            .and_then(|(_, r)| *r),
+        Expr::Operator(node) => {
+            if let Some(inner) = crate::precision_infer::marker_precision(node) {
+                return range_of(node.args.first()?, inner, loops, ops, over);
+            }
+            if let Some(ops) = ops
+                && let Some(call) = reference(e)
+            {
+                let body = ops.instance(&call).ok()?.bound_body(&call);
+                return range_of(&body, prec, loops, Some(ops), over);
+            }
+            let args: Vec<Option<(f64, f64)>> = node
+                .args
+                .iter()
+                .map(|a| range_of(a, prec, loops, ops, over))
+                .collect();
+            let all = || args.iter().copied().collect::<Option<Vec<_>>>();
+            let hull = |pts: &[f64]| {
+                pts.iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+                        (lo.min(x), hi.max(x))
+                    })
+            };
+            match (node.op.as_str(), args.len()) {
+                ("-", 1) => args[0].map(|a| (-a.1, -a.0)),
+                ("+" | "-" | "*", _) => {
+                    let mut args = args.into_iter();
+                    let first = args.next()??;
+                    args.try_fold(first, |a, b| {
+                        let b = b?;
+                        let acc = match node.op.as_str() {
+                            "+" => (a.0 + b.0, a.1 + b.1),
+                            "-" => (a.0 - b.1, a.1 - b.0),
+                            _ => hull(&[a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1]),
+                        };
+                        *over |= prec.is_f32() && range_over_limit(acc);
+                        Some(acc)
+                    })
+                }
+                ("/", 2) => {
+                    let (a, b) = (args[0]?, args[1]?);
+                    (b.0 > 0.0 || b.1 < 0.0)
+                        .then(|| hull(&[a.0 / b.0, a.0 / b.1, a.1 / b.0, a.1 / b.1]))
+                }
+                ("floor", 1) => args[0].map(|a| (a.0.floor(), a.1.floor())),
+                ("ceil", 1) => args[0].map(|a| (a.0.ceil(), a.1.ceil())),
+                ("abs", 1) => args[0].map(|a| {
+                    let m = a.0.abs().max(a.1.abs());
+                    if a.0 <= 0.0 && a.1 >= 0.0 {
+                        (0.0, m)
+                    } else {
+                        (a.0.abs().min(a.1.abs()), m)
+                    }
+                }),
+                ("min", _) => all()?
+                    .into_iter()
+                    .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))),
+                ("max", _) => all()?
+                    .into_iter()
+                    .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))),
+                ("ifelse", 3) => {
+                    let (a, b) = (args[1]?, args[2]?);
+                    Some((a.0.min(b.0), a.1.max(b.1)))
+                }
+                _ => None,
+            }
+        }
+    };
+    *over |= prec.is_f32() && r.is_some_and(range_over_limit);
+    r
+}
+
+fn range_over_limit((lo, hi): (f64, f64)) -> bool {
+    lo.abs().max(hi.abs()) > F32_EXACT_INT_LIMIT as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscript_range_checks_each_left_fold_accumulator() {
+        let expr = serde_json::from_value(serde_json::json!({
+            "op": "+", "args": ["i", 10000000, 7000000, -10000000, -7000000]
+        }))
+        .unwrap();
+        let mut over = false;
+        let range = range_of(
+            &expr,
+            Precision::Float32,
+            &[("i", Some((1.0, 2.0)))],
+            None,
+            &mut over,
+        );
+        assert_eq!(range, Some((1.0, 2.0)));
+        assert!(over);
+    }
 
     #[test]
     fn external_precision_record_serializes_with_sorted_keys() {
@@ -830,5 +1193,29 @@ mod tests {
         assert!(check_index_set_extent("rows", F32_EXACT_INT_LIMIT).is_ok());
         let err = check_index_set_extent("rows", F32_EXACT_INT_LIMIT + 1).unwrap_err();
         assert!(format!("{err}").contains("rows"), "{err}");
+    }
+
+    /// Source data rounded into a binary32 key column is refused when binary32
+    /// cannot hold it, matched by fully scoped name only: a same-named
+    /// variable of another model, a non-key column, a representable key and a
+    /// binary64 document pass.
+    #[test]
+    fn inexact_source_key_is_refused() {
+        let codes = [2_265_007_010.0, 2_265_007_015.0];
+        let keys = HashSet::from(["K.scc".to_string()]);
+        {
+            let _env = enter_env(Precision::Float32, Arc::default());
+            let _keys = enter_key_columns(keys.clone());
+            let err = refuse_inexact_key("K.scc", codes).unwrap_err();
+            assert!(err.starts_with("key_precision_insufficient"), "{err}");
+            assert!(err.contains("K.scc") && err.contains("2265007010"), "{err}");
+            assert!(refuse_inexact_key("Other.scc", codes).is_ok());
+            assert!(refuse_inexact_key("scc", codes).is_ok());
+            assert!(refuse_inexact_key("K.other", codes).is_ok());
+            assert!(refuse_inexact_key("K.scc", [1.0, 16_777_216.0]).is_ok());
+        }
+        let _env = enter_env(Precision::Float64, Arc::default());
+        let _keys = enter_key_columns(keys);
+        assert!(refuse_inexact_key("K.scc", codes).is_ok());
     }
 }

@@ -547,7 +547,11 @@ def _apply_scalar_initialization_system(
     state. ``y0`` holds the defaults, the explicit initial conditions and the
     supplied values; a state a step sets leaves ``unset``. This pathway takes
     no ``strip``, so a truly implicit part is refused."""
-    from .simulation_array import _apply_initialization_system, start_of_run_observeds
+    from .simulation_array import (
+        _apply_initialization_system,
+        _plan_initialization_system,
+        start_of_run_observeds,
+    )
 
     layout = {n: slice(i, i + 1) for i, n in enumerate(state_names)}
     overridden: set[int] = set()
@@ -570,14 +574,21 @@ def _apply_scalar_initialization_system(
     # An unset state starts as NaN, so a step that gives it a value is seen.
     for name in unset:
         y0[layout[name].start] = np.nan
-    _apply_initialization_system(
+    planned = _plan_initialization_system(
         flat,
-        y0,
         shapes={},
         state_layout=layout,
         field_ic_eqs=list(eq_ics.items()),
         overridden=overridden,
         defaulted=defaulted,
+        var_axes={},
+    )
+    _apply_initialization_system(
+        flat,
+        y0,
+        planned,
+        shapes={},
+        state_layout=layout,
         var_axes={},
         scope_arrays=arrays,
         param_values=params,
