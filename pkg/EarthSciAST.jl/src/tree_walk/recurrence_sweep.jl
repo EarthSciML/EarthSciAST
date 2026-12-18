@@ -134,7 +134,7 @@ function _recurrence_def(name::String, def::OpExpr)
     ct === nothing && return def
     tt = (ct::_CallTable).tt
     memo = IdDict{OpExpr, ASTExpr}()
-    views = IdDict{OpExpr, ASTExpr}()
+    views = _tpl_view_memo()
     function reveal(e::ASTExpr)
         e isa OpExpr || return e
         return get!(memo, e) do
