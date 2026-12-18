@@ -1253,6 +1253,8 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
     ) || return nothing
     # Column buffers accept named axes or dense positional axes starting at 1.
     # Other coordinate ranges still work through the ordinary element call.
+    # An axis named by a parameter is the index set this call binds it to.
+    params = _lift_params(decl)
     for o in _lift_outputs(body)
         r = get(_lift_ranges(body), o, nothing)
         if r isa AbstractVector
@@ -1260,6 +1262,7 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
         else
             axis = _raw_get(r, "from", nothing)
             (axis !== nothing && isempty(_raw_get(r, "of", ()))) || return nothing
+            axis in params && (axis = get(lb, axis, axis))
             set = _raw_get(cell.index_sets, axis, nothing)
             kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
             kind in ("interval", "derived") || return nothing
@@ -1268,7 +1271,6 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
     for f in _lift_free_names(refs, name)
         (f in bound || _mount_lift_resolve(cell.shapes, cell.path, f) === nothing) && return nothing
     end
-    params = _lift_params(decl)
     arr = _lift_array_params(refs, name)
     lifted_arr = String[]
     colp = OrderedDict{String, Any}()

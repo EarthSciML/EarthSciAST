@@ -190,7 +190,7 @@ function _resolve_index_op(expr::OpExpr, rc::_ResolveCtx)
     isempty(expr.args) &&
         throw(TreeWalkError("E_TREEWALK_INDEX_EMPTY", "index op requires at least one arg"))
     target = expr.args[1]
-    subs = expr.args[2:end]
+    subs = ASTExpr[_unround_bound_subscript(a, rc) for a in @view expr.args[2:end]]
     # Inside a template body being compiled, an array argument (call.jl).
     if target isa VarExpr && startswith((target::VarExpr).name, '\0')
         g = _arg_gather_resolve((target::VarExpr).name, subs, rc)

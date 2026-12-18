@@ -944,7 +944,8 @@ function _inl_mkey(v::ASTExpr)
     end
     if _is_faq_op(v.op) && v.expr_body !== nothing
         rg = join((string(k, "=", r) for (k, r) in sort!(collect(v.ranges); by = first)), ",")
-        return string("(", v.op, " ", v.reduce, " ", v.semiring, " ", rg, " ", _inl_mkey(v.expr_body), ")")
+        oi = v.output_idx === nothing ? "" : join(v.output_idx, ",")
+        return string("(", v.op, " ", v.reduce, " ", v.semiring, " [", oi, "] ", rg, " ", _inl_mkey(v.expr_body), ")")
     end
     return string("(", v.op, " ", join((_inl_mkey(x) for x in v.args), " "), ")")
 end
@@ -1136,7 +1137,13 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
         nb = Dict{String, ASTExpr}()
         for (k, x) in b
             s = _tpl_binding_sentinel(k)
-            nb[k] = s in info.arrays ? arr(x) :
+            # An array expression bound to an array parameter of the inner
+            # call stays an array expression, its element marked as a
+            # reduction's body is (its output indices names of its own): the
+            # inner call's instance reads it lazily in turn
+            # (`_call_mark_inlined`), so an element that reads a loop of the
+            # caller is evaluated inside that loop.
+            nb[k] = s in info.arrays ? (_tpl_array_expr(x) ? _inl_mark(leaf, arr, x, B, tt) : arr(x)) :
                 s in info.fixed ? x :
                 (startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) || s in info.scalars) ?
                 _inl_mark(leaf, arr, x, B, tt) : x
@@ -1144,9 +1151,9 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
         return reconstruct(v; bindings = nb)
     end
     if _is_faq_op(v.op) && v.expr_body !== nothing
-        # A scalar reduction: its indices stay names, read where it is
-        # evaluated in the instance, and a whole index set is the dense range
-        # it denotes, as in a body (`_call_iset_ranges`).
+        # A scalar reduction or an array expression: its indices stay names,
+        # read where it is evaluated in the instance, and a whole index set is
+        # the dense range it denotes, as in a body (`_call_iset_ranges`).
         rg = empty(v.ranges)
         for (k, r) in v.ranges
             n = r isa IndexSetRef ? _tpl_iset_extent(tt, r) : nothing

@@ -1794,6 +1794,12 @@ function _tpl_inlinable(v::ASTExpr, tt::Union{Nothing, _TplTable} = nothing)
     if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _constant_array_operand(tt, v.args[1]) !== nothing
         return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
     end
+    # An element read of an array expression (a lane a call reads of one):
+    # its element at the read's subscripts, evaluated in the instance.
+    if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _tpl_array_expr(v.args[1], tt) &&
+            length((v.args[1]::OpExpr).output_idx) == length(v.args) - 1
+        return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
+    end
     # A scalar reduction (`faq` with no output index) over literal ranges or
     # whole index sets, of such an expression: its own indices stay names in
     # the instance (call.jl `_inl_mark`), where it is evaluated as a body's
@@ -1820,7 +1826,8 @@ function _tpl_scalar_reduction(v::OpExpr)
 end
 
 # A template call inside a compiled-in binding (above): a scalar call the build
-# compiles, each array argument a name or inline const array, each fixed one a
+# compiles, each array argument a name, an inline const array or an array
+# expression read lazily (`_tpl_array_expr`), each fixed one a
 # literal, each value one compiled in as well (call.jl `_inl_mark`).
 function _tpl_inlinable_call(v::OpExpr, tt::_TplTable)
     info = _tpl_call_info(tt, v.name)
@@ -1831,7 +1838,9 @@ function _tpl_inlinable_call(v::OpExpr, tt::_TplTable)
     for (k, x) in v.bindings
         s = _tpl_binding_sentinel(k)
         if s in info.arrays
-            _tpl_array_binding(tt, x) || return false
+            # An array expression is read lazily in the inner call's instance
+            # (call.jl `_inl_mark`).
+            _tpl_array_binding(tt, x) || _tpl_array_expr(x, tt) || return false
         elseif s in info.fixed
             continue
         elseif startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) || s in info.scalars

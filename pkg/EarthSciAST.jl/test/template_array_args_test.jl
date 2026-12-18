@@ -224,6 +224,33 @@ end
     end
 end
 
+# The loop-dependent computed array is itself bound to a call nested in a
+# scalar binding: it is read lazily there too, inside the caller's loop.
+@testset "a nested computed array argument reads its caller's FAQ loop" begin
+    call(name, bindings) = """{"op": "apply_operator", "name": "$name", "args": [], "bindings": $bindings}"""
+    inner = call("first_cell", """{"a": $(call("profile", "{\"scale\": \"i\"}"))}""")
+    outer = call("first_cell", """{"a": $(call("offset_profile", "{\"offset\": $inner}"))}""")
+    doc = _taa_doc(
+        """{"u": {"type": "unknown", "shape": ["c"], "default": 0.0}}""",
+        """[{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": {"from": "c"}}, "expr": $outer}}]""";
+        templates = """{"first_cell": {"params": ["a"], "body": {"op": "index", "args": ["a", 1]}},
+        "profile": {"params": ["scale"], "body": {"op": "faq", "args": [],
+           "output_idx": ["j"], "ranges": {"j": {"from": "c"}},
+           "expr": {"op": "*", "args": ["scale", "j"]}}},
+        "offset_profile": {"params": ["offset"], "body": {"op": "faq", "args": [],
+           "output_idx": ["k"], "ranges": {"k": {"from": "c"}},
+           "expr": {"op": "+", "args": ["offset", "k"]}}}}"""
+    )
+    for compiler in (:interpreter, :native)
+        prob = EarthSciAST.esm_problem(EarthSciAST.load_string(doc), (0.0, 1.0); compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [2.0, 3.0, 4.0]
+    end
+end
+
 # Variants of that fixture: the computed array of `D(v)` (`face_difference`'s
 # F) replaced, or the reference moved to another site.
 function _caa_variant(f!)

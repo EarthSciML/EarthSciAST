@@ -455,6 +455,21 @@ end
             @test _liftref_rates(doc, :native) == repeat([10, 20, 30]; inner = 2)
         end
     end
+    @testset "a strided read at a loop index stays affine" begin
+        rounded(x) = EarthSciAST._rounded_subscript(x; integer_compatible = true)
+        k = EarthSciAST.VarExpr("k")
+        sub = EarthSciAST._faq_coordinate(Dict("j" => [1, 2, 5]), "j", k; normalize_stride = true)
+        @test EarthSciAST._rounded_operand(sub.args[2].args[1].args[1]) == k
+        rc = EarthSciAST._ResolveCtx(Dict{String, Tuple{Vector{Int}, Vector{Int}}}(), Dict{String, Int}())
+        # Bound: `k` is an integer loop index, so the rounding is dropped.
+        @test EarthSciAST._expr_equal(
+            EarthSciAST._unround_bound_subscript(sub, EarthSciAST._derive(rc; bound = Set(["k"]))),
+            EarthSciAST._faq_coordinate(Dict("j" => [1, 2, 5]), "j", k)
+        )
+        # Free: `k` may be fractional, so it is still rounded.
+        @test EarthSciAST._unround_bound_subscript(sub, rc) === sub
+        @test EarthSciAST._unround_bound_subscript(rounded(EarthSciAST.IntExpr(3)), rc) == EarthSciAST.IntExpr(3)
+    end
     @testset "a column profile reads its caller's shadowing loop" begin
         profile = _liftref_faq(1)
         profile["output_idx"] = ["j"]
@@ -494,5 +509,23 @@ end
         )
         @test haskey(serialize_esm_file(doc)["models"]["Col"]["operators"], "base__liftall")
         @test _liftref_rates(doc, :native) == repeat([30, 40, 50]; inner = 2)
+    end
+    @testset "a column over an axis named by a parameter is buffered" begin
+        profile = _liftref_faq(_liftref_op("*", 2, _liftref_op("index", "a", "j")))
+        profile["output_idx"] = ["j"]
+        profile["ranges"] = Dict("j" => Dict("from" => "axis"))
+        doc = _liftref_mount(
+            Dict(
+                "profile" => Dict("params" => ["a", "axis"], "body" => profile),
+                "sample" => Dict(
+                    "params" => ["a", "pos"],
+                    "body" => _liftref_op("index", _liftref_call("profile"; a = "a", axis = "lev"), "pos")
+                ),
+            ),
+            Dict("q" => q, "u" => state),
+            [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("sample"; a = "q", pos = "k")))]
+        )
+        @test haskey(serialize_esm_file(doc)["models"]["Col"]["operators"], "profile__liftall")
+        @test _liftref_rates(doc, :native) == repeat([20, 40, 60]; inner = 2)
     end
 end

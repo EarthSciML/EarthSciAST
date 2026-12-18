@@ -527,6 +527,37 @@ function _rounded_subscript(e::ASTExpr; integer_compatible::Bool = false)
     return OpExpr("floor", ASTExpr[arg])
 end
 
+# The `x` of a subscript `_rounded_subscript(x; integer_compatible = true)`
+# wrote, `nothing` for any other expression.
+function _rounded_operand(e::ASTExpr)
+    _is_op(e, "floor", 1) || return nothing
+    q = (e::OpExpr).args[1]
+    (_is_op(q, "/", 2) && _is_int_lit(q.args[2], 2)) || return nothing
+    n = q.args[1]
+    (_is_op(n, "+", 2) && _is_int_lit(n.args[2], 1)) || return nothing
+    d = n.args[1]
+    (_is_op(d, "*", 2) && _is_int_lit(d.args[1], 2)) || return nothing
+    return d.args[2]
+end
+_is_op(e, op, n) = e isa OpExpr && e.op == op && length(e.args) == n && e.expr_body === nothing && e.ranges === nothing
+_is_int_lit(e, v) = e isa IntExpr && e.value == v
+
+# The subscript `e` with each rounding `_rounded_subscript` wrote before the
+# loops of the read were known (a strided element read, `_faq_coordinate`)
+# dropped where its operand is an exact integer of the loops in scope (`rc`),
+# so the read stays affine in them: a state gather keeps its affine descriptor
+# rather than a table of slots. Only through `+`, `-`, `*`, `min` and `max`.
+function _unround_bound_subscript(e::ASTExpr, rc::_ResolveCtx)
+    e isa OpExpr || return e
+    x = _rounded_operand(e)
+    if x !== nothing
+        return _is_exact_int_subscript(x) && !_producer_runtime_subscript(x, rc) ? x : e
+    end
+    (e.op in ("+", "-", "*", "min", "max") && e.expr_body === nothing && e.ranges === nothing) || return e
+    args = ASTExpr[_unround_bound_subscript(a, rc) for a in e.args]
+    return all(i -> args[i] === e.args[i], eachindex(args)) ? e : reconstruct(e; args)
+end
+
 # A subscript whose value is the same in integer and in floating-point
 # arithmetic: integers and names under `+`, `-`, `*`, `min` and `max`, an
 # `ifelse` between two such subscripts, a sum of one over a reduction, the
