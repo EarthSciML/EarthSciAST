@@ -919,7 +919,7 @@ def _pd_detect(model: dict, index_sets: Any):
     diags: list[dict] = []
     if not variables:
         return None, diags
-    conc_specs: list[tuple[str, str]] = []
+    conc_specs: list[tuple[str, str, str, str]] = []
     a_names: list[str] = []
     # (E name, cell output symbol, gate src_env, gate tgt_env)
     e_specs: list[tuple[str, str, list[str], list[str]]] = []
@@ -1003,7 +1003,7 @@ def _pd_detect(model: dict, index_sets: Any):
             rep_ename, rep_csym, rep_rsym = ename, bind["c_sym"], bind["r_sym"]
         elif not (c_set == C and r_set == rcv_set):  # narrow: one cell set
             continue
-        conc_specs.append((cname, s_sym))
+        conc_specs.append((cname, s_sym, aname, ename))
         if aname not in a_names:
             a_names.append(aname)
         if not any(e[0] == ename for e in e_specs):
@@ -1447,7 +1447,7 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
             pexpr["join"] = [_pd_overlap_clause(p_src, p_tgt)]
 
     # --- restrict the conc reductions to the derived axis ---
-    for cname, ssym in plan["conc_specs"]:
+    for cname, ssym, _, _ in plan["conc_specs"]:
         _pd_observed_defs(d["models"][mname])[cname]["ranges"][ssym]["from"] = setname
 
     # --- generated `distinct` producer (reuses E's containment + geometry) ---
@@ -1524,6 +1524,36 @@ def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
     )
 
 
+def _pd_local_grid_read(model: dict, mname: str, plan: dict, compact: set[str]) -> bool:
+    from .expr_walk import iter_free_names
+    from .structural_checks import _model_expression_sites
+
+    definitions = {}
+    for i, eq in enumerate(model.get("equations") or []):
+        if isinstance(eq, dict) and isinstance(eq.get("lhs"), str):
+            definitions.setdefault(eq["lhs"], f"models/{mname}/equations[{i}]")
+    writes = {f"{definitions[name]}/lhs" for name, *_ in plan["E_specs"] if name in definitions}
+    reductions = {
+        f"{definitions[name]}/rhs": (a, e)
+        for name, _, a, e in plan["conc_specs"]
+        if name in definitions
+    }
+    for path, expr, *_ in _model_expression_sites(model, mname):
+        if "/tests[" in path or path in writes:
+            continue
+        if (factors := reductions.get(path)) is not None:
+            # Only the product and its listed operands follow the new axis.
+            args = [
+                arg
+                for arg in expr.get("args") or []
+                if not (isinstance(arg, str) and arg in factors)
+            ]
+            expr = {**expr, "expr": None, "args": args}
+        if not compact.isdisjoint(iter_free_names(expr)):
+            return True
+    return False
+
+
 def desugar_pushdown(
     esm: dict,
     model_name: str | None = None,
@@ -1567,14 +1597,22 @@ def desugar_pushdown(
         return esm
     from .structural_checks import _model_expression_sites, _reaction_system_expression_sites
 
-    compact = {f"{mname}.{v}" for v in plan["A_names"]}
-    compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
+    local_names = set(plan["A_names"])
+    local_names.update(spec[0] for spec in plan["E_specs"])
+    if _pd_local_grid_read(src["models"][mname], mname, plan, local_names):
+        return esm
+    compact = {f"{mname}.{name}" for name in local_names}
     # A scoped read outside the matched reduction keeps its full-grid indices.
     if any(
         _pd_scoped_read(component, sites, compact)
         for section, sites in (
             ("models", _model_expression_sites),
-            ("reaction_systems", _reaction_system_expression_sites),
+            (
+                "reaction_systems",
+                lambda component, name: _reaction_system_expression_sites(
+                    component, name, include_rates=True
+                ),
+            ),
         )
         for component in (src.get(section) or {}).values()
     ):
