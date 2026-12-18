@@ -259,22 +259,22 @@
       "note": "min/max (and the max/min faq reduction) return NaN when any argument is NaN, in every argument position (ruling 2026-10-26)."
     },
     {
-      "id": "spec.4.2.elementary-faithful-rounding",
+      "id": "spec.4.2.elementary-one-ulp",
       "section": "4.2",
-      "quote": "`max` are exact. Every other function in the list above MUST be faithfully",
+      "quote": "`max` are exact. Every other function in the list above MUST be within one",
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is faithfully rounded where its result is finite and it is defined: two bindings' results are equal or one binary64 step apart (ruling 2026-12-17, Q-119)."
+      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is within one binary64 step of the correctly rounded result where its result is finite and it is defined, so two bindings' results are at most two steps apart (rulings 2026-12-17 and 2026-12-18, Q-119)."
     },
     {
-      "id": "spec.4.2.elementary-faithful-result",
+      "id": "spec.4.2.elementary-admissible-result",
       "section": "4.2",
-      "quote": "operands, a binding MUST return the exact real result when it is a binary64",
+      "quote": "function is defined at its operands, a binding MUST return the correctly",
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "A faithfully rounded result is the exact real value when representable, otherwise one of its two binary64 neighbours."
+      "note": "An admissible result is the correctly rounded value or one of the binary64 values one step above or below it."
     },
     {
       "id": "spec.4.2.pow-ten-ulps",

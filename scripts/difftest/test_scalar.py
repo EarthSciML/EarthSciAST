@@ -204,11 +204,20 @@ class ElementaryFunctions(unittest.TestCase):
         stats = Counter()
         with patch("scalar.ask", side_effect=[lean, (ONE + 12, ONE + 12), (ONE, ONE + 12)]) as ask:
             compare(fixture, participants, 1, stats)
-        self.assertNotIn("go", [c.args[0] for c in ask.call_args_list])
-        self.assertEqual(stats["go exempt from ^"], 1)
+        self.assertNotIn(participants["go"], [c.args[0] for c in ask.call_args_list])
+        self.assertEqual(stats["go exempt (^)"], 1)
         with patch("scalar.ask", side_effect=[lean, (ONE + 13, ONE + 13), (ONE, ONE + 13)]):
             with self.assertRaisesRegex(Mismatch, "assertion=probe/1"):
                 compare(fixture, participants, 1)
+
+    def test_circular_functions_skip_exempt_participants(self):
+        fixture = document(node("tan", "a"), (1.0, 2.0, 3.0))
+        participants = {"lean": object(), "python": object(), "go": object()}
+        stats = Counter()
+        with patch("scalar.ask", side_effect=[(ONE, ONE), (ONE, ONE)]) as ask:
+            compare(fixture, participants, 1, stats)
+        self.assertNotIn(participants["go"], [c.args[0] for c in ask.call_args_list])
+        self.assertEqual(stats["go exempt (tan)"], 1)
 
     def test_unhoisted_functions_are_refused(self):
         fixture = document("a", (1.0, 2.0, 3.0))

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -50,18 +50,21 @@ VALUES = st.one_of(
 )
 COMPARISONS = ("<", "<=", ">", ">=", "==", "!=")
 # esm-spec §4.2 "Accuracy" (formal/QUESTIONS.md Q-119): the elementary
-# functions other than `sqrt` and `^` are faithfully rounded, so two bindings'
-# results are equal or one binary64 step apart.
+# functions other than `sqrt` and `^` are within one binary64 step of the
+# correctly rounded result, so the spec allows two between two bindings. As
+# for `^`, this bound covers the participants as measured instead: every
+# difference seen between them and glibc has been one step.
 LIBM_STEPS = 1
 # `^` is within 10 steps of the correctly rounded result, so the spec allows 20
 # between two bindings. This bound covers the participants as measured instead
 # (formal/QUESTIONS.md Q-119): the Rust XLA lane's spelled-out powers reach 8
 # steps and glibc's `pow` 1, about 9 apart, with margin.
 POW_STEPS = 12
-# Participants whose `^` is exempt from the bound (CONFORMANCE_SPEC.md §5.5.8,
-# formal/QUESTIONS.md Q-123: Go's `math.Pow`). A document with a `^` variable
-# is not sent to them.
-POW_EXEMPT = frozenset({"go"})
+# Participants exempt from the bounds of some functions, and those functions
+# (CONFORMANCE_SPEC.md §5.5.8, formal/QUESTIONS.md Q-123: Go's `math.Pow`,
+# `math.Sin`, `math.Cos` and `math.Tan`). A document using any of them is not
+# sent to the participant.
+EXEMPT = {"go": frozenset({"^", "pow", "sin", "cos", "tan"})}
 # The elementary functions the Lean model evaluates through the platform math
 # library (`Elem Float` in formal/Esm/Expr/Core.lean), with the number of
 # binary64 steps by which two bindings' results may differ. `sqrt` is
@@ -193,6 +196,20 @@ def adapter(command: list[str]):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def exemptions(fixture: dict, names: Iterable[str]) -> dict[str, str]:
+    """Map each participant exempt from a function the document uses to a label."""
+    used = {
+        equation["rhs"].get("op")
+        for equation in fixture["models"][MODEL]["equations"]
+        if isinstance(equation["rhs"], dict)
+    }
+    return {
+        name: f"{name} exempt ({', '.join(sorted(used & EXEMPT[name]))})"
+        for name in names
+        if used & EXEMPT.get(name, frozenset())
+    }
 
 
 def ask(proc: subprocess.Popen, request: dict, timeout: float) -> tuple[int, ...]:
@@ -401,13 +418,10 @@ def compare(
     request = {"document": fixture, "requests": requests}
     responses = {}
     errors = {}
-    if any(
-        isinstance(equation["rhs"], dict) and equation["rhs"].get("op") in ("^", "pow")
-        for equation in fixture["models"][MODEL]["equations"]
-    ):
-        for name in participants.keys() & POW_EXEMPT:
-            stats[f"{name} exempt from ^"] += 1
-        participants = {name: proc for name, proc in participants.items() if name not in POW_EXEMPT}
+    exempt = exemptions(fixture, participants)
+    for label in exempt.values():
+        stats[label] += 1
+    participants = {name: proc for name, proc in participants.items() if name not in exempt}
     for name, proc in participants.items():
         try:
             responses[name] = ask(proc, request, timeout)
@@ -576,7 +590,10 @@ def run(
                 except Mismatch:
                     print(f"Disagreement on {path}", file=sys.stderr)
                     raise
-                print(f"{path} passed for {', '.join(selected)}")
+                exempt = exemptions(fixture, selected)
+                compared = ", ".join(name for name in selected if name not in exempt)
+                held_out = "".join(f"; {label}" for label in exempt.values())
+                print(f"{path} passed for {compared}{held_out}")
             if args.shaped_cases is None:
                 return
         first = array_participants if args.shaped else participants

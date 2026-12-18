@@ -7,7 +7,7 @@ import (
 
 // The cases where amd64's math.Log, math.Exp, math.Log10 and math.Atan2 were
 // not within one step of the correctly rounded value (esm-spec §4.2).
-func TestLibmFaithfulWhereTheStandardLibraryIsNot(t *testing.T) {
+func TestLibmWithinOneUlpWhereTheStandardLibraryIsNot(t *testing.T) {
 	cases := []struct {
 		name string
 		got  float64

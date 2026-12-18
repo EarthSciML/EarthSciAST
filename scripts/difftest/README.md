@@ -33,9 +33,9 @@ separate test surfaces.
 The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
 `^` (with computed or small literal exponents) and `sqrt`, the functions the
 Lean evaluator computes with the platform math library. Only `sqrt` is
-correctly rounded. The others are faithfully rounded, so two bindings'
-results may be one ulp apart (esm-spec §4.2 "Accuracy"), and they cannot be
-compared bit for bit. A bound on the final result does not work either: one step in `exp`
+correctly rounded. The others are within one ulp of the correctly rounded
+result, so two bindings' results may differ (esm-spec §4.2 "Accuracy"), and
+they cannot be compared bit for bit. A bound on the final result does not work either: one step in `exp`
 feeding `exp(a) - b` can change the result by any relative amount.
 
 Each application therefore defines its own variable (`lib_1 = exp(a)`,
@@ -57,19 +57,25 @@ results get a tolerance. The driver refuses a document that places a
 function anywhere else.
 
 The allowed number of steps is `0` for `sqrt`, `POW_STEPS` (12) for `^` and
-`LIBM_STEPS` (one) for the others. One step is the spec's bound for the
-faithfully rounded functions (esm-spec §4.2 "Accuracy", ruled under
-`formal/QUESTIONS.md` Q-119): each binding's result is one of the two doubles
-around the real value, so two bindings' results are at most one step apart.
-The spec lets `^` be 10 steps from the correctly rounded value, 20 between two
-bindings; 12 covers the paths measured for Q-119 (the Rust XLA lane's
-spelled-out powers at 8, glibc at 1, Julia at 2). Go's `math.Pow` is exempt
-(Q-123), so a document with `^` is not sent to a participant named `go`.
-Go's `sin`, `cos` and `tan` are not faithful either (Q-123, open): the replay
-`tan_large_argument.esm` and generated cases such as `sin(atan2(-0, -0))`
-(`sin(π)`, 7 steps off) disagree for Go. The Go binding's own `exp`, `log`,
-`log10` and `atan2` replace the standard library's, which were wrong at
-subnormal arguments, near overflow and in the sign of `atan2`.
+`LIBM_STEPS` (one) for the others. The spec lets each binding's result of
+these functions be one step from the correctly rounded value (esm-spec §4.2
+"Accuracy", ruled under `formal/QUESTIONS.md` Q-119), so two bindings may be
+two steps apart, and `^` 10 steps, so 20 between two bindings. The driver's
+bounds are tighter and cover the paths measured instead: every difference
+seen between a participant and glibc in the other functions has been one
+step, and for `^` the Rust XLA lane's spelled-out powers reach 8, glibc 1 and
+Julia 2. A sweep that trips the one-step bound without breaking the spec's
+two would show up as a disagreement to look at, not a conformance failure.
+
+Go's `math.Pow`, `math.Sin`, `math.Cos` and `math.Tan` are exempt from these
+bounds (CONFORMANCE §5.5.8, Q-123, open): `math.Pow` is up to 128 steps off,
+and the circular functions reduce their argument too imprecisely (`sin(π)` is
+7 steps off, `tan(1e22)` 2). A document that uses `^`, `sin`, `cos` or `tan`
+is not sent to a participant named `go` (`EXEMPT` in `scalar.py`), in a
+sweep and in a replay alike; the summary counts those documents. The Go
+binding's own `exp`, `log`, `log10` and `atan2` replace the standard
+library's, which were wrong at subnormal arguments, near overflow and in the
+sign of `atan2`.
 The Lean model's `Bin64` instance rounds the real function once, which is an
 idealisation, and the executable evaluator calls glibc. A NaN against a
 number never counts as a step, and neither does a zero of the other sign.

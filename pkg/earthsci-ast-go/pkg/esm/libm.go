@@ -1,7 +1,8 @@
 package esm
 
-// exp, log and log10 for the scalar evaluator, faithfully rounded on every
-// input as esm-spec §4.2 requires (formal/QUESTIONS.md Q-119, Q-123).
+// exp, log and log10 for the scalar evaluator, within one ulp of the correctly
+// rounded result on every input as esm-spec §4.2 requires (formal/QUESTIONS.md
+// Q-119, Q-123).
 //
 // On amd64 the standard library's math.Exp and math.Log are assembly
 // routines: math.Log ignores the significand of a subnormal argument
