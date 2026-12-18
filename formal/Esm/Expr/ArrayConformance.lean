@@ -504,13 +504,22 @@ theorem eval_index_computed_outside (env : Env α) (base : Ast) (args : List Ast
     (built : eval base env = .ok (.shaped dims cells))
     (evaluated : evalList args env = .ok values)
     (subscripts : gatherSubscripts values = .ok indices)
+    (fullRank : dims.length = indices.length)
     (outside : outsideExtent dims indices = true) :
     eval (.node "index" (base :: args)) env = .ok (.num zero) := by
   have indexDispatch : Op.ofString "index" = .strict .index := rfl
   have ghost : zeroGhostRead base (.shaped dims cells) values = true := by
-    simp [zeroGhostRead, computed, subscripts, outside]
+    simp [zeroGhostRead, computed, subscripts, fullRank, outside]
   simp [eval, indexDispatch, evalIndex, notElementwise, built, evaluated, ghost,
     bind, Except.bind, pure, Except.pure]
+
+-- An out-of-range prefix alone does not turn a rank mismatch into a ghost.
+example (base : Ast) (valuesShort valuesLong : List (Val α))
+    (short : gatherSubscripts valuesShort = .ok [0])
+    (long : gatherSubscripts valuesLong = .ok [0, 1]) :
+    zeroGhostRead base (.shaped [2, 2] []) valuesShort = false ∧
+      zeroGhostRead base (.shaped [2] []) valuesLong = false := by
+  simp [zeroGhostRead, short, long]
 
 /-- A scalar conditional evaluates only its selected branch, including when
 the other branch contains a bad gather or an unbound name. -/

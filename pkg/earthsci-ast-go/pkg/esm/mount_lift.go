@@ -1057,6 +1057,18 @@ func (c mountLiftCell) wholeMakearray(node, ranges map[string]any, seen map[stri
 			return nil, c.unsupported("a makearray region has rank %d for a rank-%d variable", len(dims), len(c.own))
 		}
 		newRegions[i] = append(slices.Clone(liftBounds), dims...)
+		if slices.ContainsFunc(dims, func(raw any) bool {
+			pair, _ := raw.([]any)
+			if len(pair) != 2 {
+				return false
+			}
+			lo, loOK := asInt64Strict(pair[0])
+			hi, hiOK := asInt64Strict(pair[1])
+			return loOK && hiOK && hi < lo
+		}) {
+			newValues[i] = 0
+			continue
+		}
 		var err error
 		newValues[i], err = c.wholeRegionValue(values[i], ranges, dims, regionLoops)
 		if err != nil {

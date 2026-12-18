@@ -1756,7 +1756,7 @@ def _gather_rectangular_faq_map(
     finally:
         ctx.locals, ctx.index_box = previous_locals, previous_box
     prefix = np.ogrid[tuple(slice(1, n + 1) for n in lead)]
-    return _gather_index(mapped, [*prefix, *subscripts])
+    return _gather_index(mapped, [*prefix, *subscripts], zero_ghost=True)
 
 
 def _gather_faq_over_box(

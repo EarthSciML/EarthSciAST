@@ -601,6 +601,14 @@ function liftMakearray(
   const extraBounds = liftSizes.map((size) => [1, size])
   const regions = array(makearray.regions).map(array)
   const values = array(makearray.values).map((value, i) => {
+    const region = regions[i]
+    if (
+      region?.some((dim) => {
+        const [lower, upper] = array(dim).map(integer)
+        return lower !== undefined && upper !== undefined && upper < lower
+      })
+    )
+      return 0
     if (numericValue(value) !== undefined) return value
     if (isObject(value) && value.op === 'faq') {
       const outputs = strings(value.output_idx)
@@ -617,7 +625,6 @@ function liftMakearray(
         }
       }
     }
-    const region = regions[i]
     if (
       !region?.every((dim) => {
         const [lower, upper] = array(dim).map(integer)

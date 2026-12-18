@@ -264,7 +264,8 @@ pub(super) fn text_hash(text: &str) -> u128 {
 }
 
 /// A makearray of literal zeros over `bx`: what a gather of a region-free box
-/// reads, as one constant the lowering builds without reading anything.
+/// reads. If any axis is entirely below position 1, a rank-preserving
+/// empty producer supplies the zero ghost.
 fn zero_makearray(bx: &[(i64, i64)]) -> Expr {
     let mut node = ExpressionNode {
         op: "makearray".to_string(),
@@ -272,7 +273,7 @@ fn zero_makearray(bx: &[(i64, i64)]) -> Expr {
     };
     node.regions = Some(vec![
         bx.iter()
-            .map(|&(lo, hi)| [RegionBound::Int(lo), RegionBound::Int(hi)])
+            .map(|&(lo, hi)| [RegionBound::Int(lo.max(1)), RegionBound::Int(hi.max(0))])
             .collect(),
     ]);
     node.values = Some(vec![Expr::Number(0.0)]);

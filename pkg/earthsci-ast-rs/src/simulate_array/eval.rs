@@ -2461,6 +2461,17 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         };
     }
 
+    if let Expr::Operator(base) = &node.args[0]
+        && base.op == "makearray"
+        && base
+            .regions
+            .as_ref()
+            .and_then(|regions| regions.first())
+            .is_some_and(|region| !region.is_empty() && region.len() == node.args.len() - 1)
+    {
+        return eval_makearray_cell(base, node, ctx);
+    }
+
     // The gather's PROVENANCE is decided by the operand itself: a named const
     // factor, or a `const` literal written inline (esm-spec §4.3.3). A computed
     // array operand (`index(reshape(...), i)`) is never a const-array gather.
@@ -5606,107 +5617,110 @@ impl<'s> FaqCells<'s> {
     }
 }
 
-pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
-    // Borrow (don't clone) the region boxes and their value exprs — a boundary
-    // `makearray` is rebuilt on every observed materialization, and its `values`
-    // are full stencil subtrees; cloning them per call was pure allocation.
-    let regions: &[Vec<[crate::types::RegionBound; 2]>] = node.regions.as_deref().unwrap_or(&[]);
-    let values: &[Expr] = node.values.as_deref().unwrap_or(&[]);
-    if regions.is_empty() || values.len() != regions.len() {
-        return Value::Scalar(f64::NAN);
+fn makearray_shape(node: &ExpressionNode) -> Option<DimU> {
+    let regions = node.regions.as_deref()?;
+    let values = node.values.as_deref()?;
+    if regions.len() != values.len() {
+        return None;
     }
-    // Two region shapes would PANIC below if they reached it: a ragged
-    // `regions` list (rank taken from `regions[0]`, then every region sliced
-    // on that many axes) and an inverted pair like `[5, 2]` (extent
-    // `-2`, cast `as usize`, capacity-overflow in `ArrayD::zeros`). The registry
-    // rejects both at the compile gate; re-checking here keeps the ungated
-    // `eval_expression` entry point panic-free. The legal EMPTY spelling
-    // `stop == start - 1` (§4.3.2) survives this check; the loop skips it.
-    if crate::op_registry::check_makearray_regions(node).is_err() {
-        return Value::Scalar(f64::NAN);
-    }
-    // The extent is `1 ..= max stop` over the non-empty regions (§4.3.2);
-    // positions are absolute. An unfolded bound or a non-empty region below
-    // position 1 never survives load (§9.7.6, `makearray_region_out_of_range`);
-    // it is refused here the same way a malformed region is.
-    let Ok(extent) = crate::types::makearray_extent(regions) else {
-        return Value::Scalar(f64::NAN);
-    };
-    let shape: Vec<usize> = extent.iter().map(|&e| e as usize).collect();
+    // Ungated evaluation must also reject ragged, inverted, or unfolded
+    // regions before using their bounds as array coordinates.
+    crate::op_registry::check_makearray_regions(node).ok()?;
+    let extent = crate::types::makearray_extent(regions).ok()?;
+    Some(extent.into_iter().map(|e| e as usize).collect())
+}
 
-    let mut arr = ArrayD::<f64>::zeros(IxDyn(&shape));
-    for (region, value_expr) in regions.iter().zip(values.iter()) {
-        // Unreachable with a folded document (`makearray_extent` above already
-        // refused a symbolic bound), but keeps this loop total.
-        let Some(ranges) = region
+/// Walk the non-empty region values in AST order. Array values must match
+/// the region after omitting any singleton axes they do not cover.
+fn eval_makearray_regions(
+    node: &ExpressionNode,
+    ctx: &mut EvalCtx,
+    mut place: impl FnMut(RangeVec, DimU, Value, SmallVec<[bool; 4]>),
+) -> Option<()> {
+    for (region, expr) in node.regions.as_deref()?.iter().zip(node.values.as_deref()?) {
+        let ranges = region
             .iter()
             .map(|r| crate::types::region_bounds(r).map(|[lo, hi]| (lo, hi)))
-            .collect::<Option<Vec<(i64, i64)>>>()
-        else {
-            return Value::Scalar(f64::NAN);
-        };
-        // An empty region contributes nothing, and its value is never
-        // evaluated (§4.3.2).
+            .collect::<Option<RangeVec>>()?;
         if crate::types::region_is_empty(ranges.iter().map(|&(lo, hi)| [lo, hi])) {
             continue;
         }
-        let v = eval(value_expr, ctx);
-        // A region-aligned ARRAY value (e.g. a lowered stencil's interior
-        // aggregate) must span the region box exactly; each region cell then
-        // reads its aligned element (the tape's `Instr::Region` and the
-        // Julia/Python region semantics).
-        //
-        // A shape MISMATCH poisons the result with the NaN sentinel rather
-        // than leaving the region as the `zeros` fill, where a region `[1, 3]`
-        // given a 2-element `const` value would assemble to `[0.0, 0.0, 0.0]`
-        // with no sign that its value expression was discarded. This
-        // interpreter has no error channel (`eval` returns a `Value`, and the solver reads `NaN` as a step
-        // failure), so a loud `NaN` is the strongest signal available — and it is
-        // strictly better than a plausible-looking zero.
-        if let Value::Array(a) = &v
-            && a.ndim() > 0
-        {
-            let region_shape: Vec<usize> = ranges
-                .iter()
-                .map(|(lo, hi)| (hi - lo + 1) as usize)
-                .collect();
-            // The value must fit the region, excluding its singleton axes
-            // (esm-spec §4.3.2): the face region `[[1,1],[1,n]]` takes an
-            // `[n]` value.
-            let Some(covered) = region_value_axes(a.shape(), &region_shape) else {
-                return Value::Scalar(f64::NAN);
-            };
-            // Whole-region slice assign: a straight sub-block copy, with no
-            // per-cell index tuples. Both arrays are in the evaluator's
-            // row-major layout and the shapes were just checked equal, so
-            // every value lands at its region cell.
-            arr.slice_each_axis_mut(|ax| {
-                let d = ax.axis.index();
-                let s0 = (ranges[d].0 - 1) as usize;
-                ndarray::Slice::from(s0..s0 + region_shape[d])
-            })
-            .assign(&region_value_view(a.view(), &covered));
-            continue;
-        }
-        let scalar = match &v {
-            Value::Scalar(s) => *s,
-            Value::Array(a) if a.ndim() == 0 => a[IxDyn(&[])],
-            // Unreachable: the `ndim() > 0` array case returned/continued above.
-            _ => continue,
-        };
-        // Whole-region fill.
-        let region_shape: Vec<usize> = ranges
+        let shape: DimU = ranges
             .iter()
-            .map(|(lo, hi)| (hi - lo + 1) as usize)
+            .map(|&(lo, hi)| (hi - lo + 1) as usize)
             .collect();
-        arr.slice_each_axis_mut(|ax| {
+        let value = eval(expr, ctx);
+        let covered = match &value {
+            Value::Array(a) if a.ndim() > 0 => region_value_axes(a.shape(), &shape)?,
+            _ => SmallVec::new(),
+        };
+        place(ranges, shape, value, covered);
+    }
+    Some(())
+}
+
+pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
+    let Some(shape) = makearray_shape(node) else {
+        return Value::Scalar(f64::NAN);
+    };
+    let mut arr = ArrayD::<f64>::zeros(IxDyn(&shape));
+    let placed = eval_makearray_regions(node, ctx, |ranges, shape, value, covered| {
+        let mut dest = arr.slice_each_axis_mut(|ax| {
             let d = ax.axis.index();
-            let s0 = (ranges[d].0 - 1) as usize;
-            ndarray::Slice::from(s0..s0 + region_shape[d])
-        })
-        .fill(scalar);
+            let start = (ranges[d].0 - 1) as usize;
+            ndarray::Slice::from(start..start + shape[d])
+        });
+        if let Some(scalar) = value.as_scalar() {
+            dest.fill(scalar);
+        } else if let Value::Array(a) = value {
+            dest.assign(&region_value_view(a.view(), &covered));
+        }
+    });
+    if placed.is_none() {
+        return Value::Scalar(f64::NAN);
     }
     Value::Array(Box::new(arr))
+}
+
+/// Project a full gather through the makearray AST. Evaluate and check the
+/// live region values before the subscripts, as whole assembly does, then
+/// read the last region covering the requested coordinate. Work is
+/// independent of the dense extent of the assembled result.
+fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
+    let mut parts = SmallVec::<[_; 4]>::new();
+    if makearray_shape(base).is_none()
+        || eval_makearray_regions(base, ctx, |bounds, _, value, covered| {
+            parts.push((bounds, value, covered));
+        })
+        .is_none()
+    {
+        latch_index_on_scalar(&index.args[0], index.args.len() - 1);
+        return Value::Scalar(f64::NAN);
+    }
+    let (raw, scalar_indices) = eval_index_args(&index.args[1..], ctx);
+    if scalar_indices {
+        for (bounds, value, covered) in parts.into_iter().rev() {
+            if bounds
+                .iter()
+                .zip(&raw)
+                .all(|(&(lo, hi), &i)| lo <= i && i <= hi)
+            {
+                if let Some(scalar) = value.as_scalar() {
+                    return Value::Scalar(scalar);
+                }
+                if let Value::Array(a) = value {
+                    let offsets: DimU = bounds
+                        .iter()
+                        .zip(&raw)
+                        .zip(covered)
+                        .filter_map(|((&(lo, _), &i), axis)| axis.then(|| (i - lo) as usize))
+                        .collect();
+                    return Value::Scalar(a[IxDyn(&offsets)]);
+                }
+            }
+        }
+    }
+    Value::Scalar(0.0)
 }
 
 pub(super) fn eval_reshape(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {

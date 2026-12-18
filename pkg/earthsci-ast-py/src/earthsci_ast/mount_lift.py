@@ -623,7 +623,9 @@ def _lift_makearray(
         if len(region) != len(own_shape):
             raise cell.fail(f"cannot lift a makearray region of rank {len(region)} for {own_shape}")
         regions.append([*lift_bounds, *region])
-        if isinstance(value, (int, float)):
+        if is_empty_region(region):
+            values.append(0)
+        elif isinstance(value, (int, float)):
             values.append(value)
         elif _op(value) == "faq" and _output(value):
             value = _preserve_integral_axes(value, cell.lift_loops, cell.variables.index_sets)

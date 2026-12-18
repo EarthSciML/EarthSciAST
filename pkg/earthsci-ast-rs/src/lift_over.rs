@@ -1398,6 +1398,19 @@ fn lift_makearray(
     }
     let mut new_values = Vec::with_capacity(values.len());
     for (ri, v) in values.iter().enumerate() {
+        if regions
+            .get(ri)
+            .and_then(Value::as_array)
+            .is_some_and(|dims| {
+                crate::types::region_is_empty(dims.iter().filter_map(|dim| {
+                    let pair = dim.as_array()?;
+                    Some([pair.first()?.as_i64()?, pair.get(1)?.as_i64()?])
+                }))
+            })
+        {
+            new_values.push(json!(0));
+            continue;
+        }
         let nv = match v {
             Value::Number(_) => v.clone(),
             Value::Object(vo)

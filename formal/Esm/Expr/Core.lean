@@ -1222,7 +1222,7 @@ def zeroGhostRead (base : Ast) (value : Val α) (indices : List (Val α)) : Bool
     match value with
     | .shaped dims _ =>
       match gatherSubscripts indices with
-      | .ok ints => outsideExtent dims ints
+      | .ok ints => dims.length == ints.length && outsideExtent dims ints
       | .error _ => false
     | _ => false
 

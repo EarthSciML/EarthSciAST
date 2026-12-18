@@ -3480,7 +3480,15 @@ impl<'m> TapeBuilder<'m> {
             bail_tape!("index: arg count != source rank ({n} args vs rank {ndim})");
         }
         let subs = self.makearray_subs(node, bx);
-        let cell_scalar = values.iter().all(|v| self.cell_scalar(v, bx));
+        let live_values = || {
+            bounds
+                .regions
+                .iter()
+                .zip(values)
+                .filter(|(region, _)| !region_is_empty(region))
+                .map(|(_, value)| value)
+        };
+        let cell_scalar = live_values().all(|v| self.cell_scalar(v, bx));
         match subs {
             Some(subs) if cell_scalar => {
                 let txn = self.sub_txn();
@@ -3506,8 +3514,7 @@ impl<'m> TapeBuilder<'m> {
                 // A region value that reads a forcing the registry cannot
                 // size has no known rank, so it is refused here before the
                 // read would reach `forcing_read`; give that read's reason.
-                if let Some(name) = values
-                    .iter()
+                if let Some(name) = live_values()
                     .flat_map(free_variable_names)
                     .find(|v| self.forcing_unsized.contains(v) && self.name_rank(v).is_none())
                 {
@@ -4705,9 +4712,15 @@ fn mentions_unshadowed(e: &Expr, name: &str) -> bool {
             [&n.expr, &n.filter, &n.lower, &n.upper]
                 .into_iter()
                 .any(|x| x.as_deref().is_some_and(|x| mentions_unshadowed(x, name)))
-                || n.values
-                    .as_ref()
-                    .is_some_and(|vs| vs.iter().any(|x| mentions_unshadowed(x, name)))
+                || n.values.as_ref().is_some_and(|vs| {
+                    vs.iter().enumerate().any(|(i, value)| {
+                        !n.regions
+                            .as_ref()
+                            .and_then(|rs| rs.get(i))
+                            .is_some_and(|region| crate::types::makearray_region_is_empty(region))
+                            && mentions_unshadowed(value, name)
+                    })
+                })
                 || n.bindings
                     .as_ref()
                     .is_some_and(|bs| bs.values().any(|x| mentions_unshadowed(x, name)))

@@ -974,8 +974,8 @@ fn indexed_makearray_can_have_fewer_axes_than_its_column_rule() {
     let kbi = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "i": {"from": "ion"}});
     for region_value in [ix("a", &["k"]), ix("x", &["k", "b", "i"])] {
         let read = json!({"op": "index", "args": [
-            {"op": "makearray", "args": [], "regions": [[[1, 2]], [[2, 2]], [[4, 4]]],
-             "values": [region_value, ix("upper", &["k"]), -1.0]},
+            {"op": "makearray", "args": [], "regions": [[[1, 2]], [[2, 2]], [[4, 4]], [[101, 100]]],
+             "values": [region_value, ix("upper", &["k"]), -1.0, "a"]},
             "i"
         ]});
         let doc = json!({

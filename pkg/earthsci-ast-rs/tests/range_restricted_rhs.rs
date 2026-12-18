@@ -18,10 +18,16 @@ struct Counting;
 thread_local! {
     /// Allocations made by this thread (tests run on several threads).
     static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    static LARGE_ALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn count() {
+const MASK_SIZE: usize = 1024;
+
+fn count(bytes: usize) {
     let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+    if bytes >= MASK_SIZE * size_of::<f64>() {
+        let _ = LARGE_ALLOCS.try_with(|c| c.set(c.get() + 1));
+    }
 }
 
 fn allocs() -> usize {
@@ -30,14 +36,14 @@ fn allocs() -> usize {
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        count();
+        count(l.size());
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        count();
+        count(n);
         unsafe { System.realloc(p, l, n) }
     }
 }
@@ -163,6 +169,51 @@ fn a_steady_tile_call_allocates_nothing() {
             .expect("eval");
     }
     assert_eq!(allocs() - before, 0, "a warm tile call allocated");
+}
+
+#[test]
+fn the_interpreter_does_not_allocate_a_dense_makearray_mask_per_cell() {
+    let mut doc = stencil(MASK_SIZE as i64);
+    doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[MASK_SIZE, MASK_SIZE]]],
+         "values": [ix("u", vec![json!("i")])]},
+        "i"
+    ]});
+    let prog = program(&doc, Compiler::Interpreter);
+    let u = vec![5.0; MASK_SIZE];
+    let before = LARGE_ALLOCS.with(Cell::get);
+    let du = whole_du(&prog, &u, &[]);
+    assert!(LARGE_ALLOCS.with(Cell::get) - before < 32);
+    assert!(du[..MASK_SIZE - 1].iter().all(|&v| v == 0.0));
+    assert_eq!(du[MASK_SIZE - 1], 5.0);
+}
+
+#[test]
+fn a_one_cell_boundary_tile_reads_the_makearray_zero_ghost() {
+    let mut doc = stencil(8);
+    doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, 8]]], "values": [5]},
+        {"op": "-", "args": ["i", 1]}
+    ]});
+    let prog = program(&doc, Compiler::Native);
+    let tile = prog
+        .tile(&dec(), &tile_box((1, 1), (1, 1)))
+        .expect("boundary tile");
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let mut du = [f64::NAN];
+    tile.eval_into(
+        &[1.0],
+        &[],
+        &p,
+        0.0,
+        &prog.default_forcing(),
+        &mut du,
+        &mut tile.new_workspace(),
+    )
+    .expect("eval");
+    assert_eq!(du, [0.0]);
 }
 
 #[test]
