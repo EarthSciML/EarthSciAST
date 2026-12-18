@@ -52,7 +52,7 @@
 //! twice.
 
 use earthsci_ast::simulate_array::ArrayCompiled;
-use earthsci_ast::simulate_array::tape::TapeCensus;
+use earthsci_ast::simulate_array::tape::{BranchUse, TapeCensus};
 use earthsci_ast::{
     CompileError, Compiler, EsmProblem, ForcingSet, LaneKind, PassSwitches, ProblemInput,
     ProblemOptions, RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
@@ -804,6 +804,23 @@ fn cost_ns(ns: &BTreeMap<String, f64>, arithmetic: u64, costly: [u64; 3]) -> f64
         + costly[2] as f64 * ns["Ln"]
 }
 
+/// The costs of the entire branch and of only its elementwise-mapped work.
+fn branch_cost_ns(ns: &BTreeMap<String, f64>, b: &BranchUse) -> (f64, f64) {
+    let mapped_costly = std::array::from_fn(|i| b.costly[i] - b.unmapped_costly[i]);
+    (
+        cost_ns(ns, b.arithmetic, b.costly),
+        cost_ns(ns, b.arithmetic - b.unmapped, mapped_costly),
+    )
+}
+
+fn thrown_ns(b: &BranchUse, (full, mapped): (f64, f64)) -> Option<f64> {
+    Some(match (b.any_live?, b.live) {
+        (false, _) => full,
+        (true, Some(live)) => mapped * (1.0 - live),
+        (true, None) => 0.0,
+    })
+}
+
 /// What the selects of a batch of cells compute and throw away, added up
 /// over the batches of one width.
 #[derive(Default, Debug, Clone, Copy)]
@@ -914,12 +931,12 @@ fn selects(a: Args) -> Result<(), String> {
     {
         return Err("the cells' censuses differ in their branches".into());
     }
-    let branch_ns: Vec<f64> = first
+    let cell_ns = cost_ns(&ns, first.arithmetic, first.costly);
+    let branch_ns: Vec<_> = first
         .branches
         .iter()
-        .map(|b| cost_ns(&ns, b.arithmetic, b.costly))
+        .map(|b| branch_cost_ns(&ns, b))
         .collect();
-    let cell_ns = cost_ns(&ns, first.arithmetic, first.costly);
     let observed = first.selects.iter().filter(|s| s.pc.is_some()).count();
     eprintln!(
         "{}: {n} cells of {sets:?}; per cell {} element operations ({:.1} us of arithmetic in \
@@ -980,19 +997,17 @@ fn selects(a: Args) -> Result<(), String> {
                         select.taken_true == Some(rejected)
                     });
                 skipped.push(skip);
-                let thrown: Option<f64> = batch
-                    .iter()
-                    .map(|c| {
-                        c.branches[i]
-                            .thrown()
-                            .map(|x| x / b.arithmetic.max(1) as f64)
-                    })
-                    .sum();
-                let Some(thrown) = thrown else {
+                let thrown = batch.iter().try_fold((0.0, 0.0), |(ops, ns), c| {
+                    let branch = &c.branches[i];
+                    Some((
+                        ops + branch.thrown()?,
+                        ns + thrown_ns(branch, branch_ns[i])?,
+                    ))
+                });
+                let Some((ops, ns)) = thrown else {
                     t.ops_unobserved += (b.arithmetic as usize * batch.len()) as f64;
                     continue;
                 };
-                let (ops, ns) = (b.arithmetic as f64 * thrown, branch_ns[i] * thrown);
                 let class = first.selects[b.select].depends as usize;
                 t.ops_by_class[class] += ops;
                 t.ns_by_class[class] += ns;
@@ -1103,11 +1118,7 @@ fn selects(a: Args) -> Result<(), String> {
             .map(|(j, _)| {
                 per_cell
                     .iter()
-                    .filter_map(|c| {
-                        let b = &c.branches[j];
-                        b.thrown().map(|x| x / b.arithmetic.max(1) as f64)
-                    })
-                    .map(|share| branch_ns[j] * share)
+                    .filter_map(|c| thrown_ns(&c.branches[j], branch_ns[j]))
                     .sum::<f64>()
             })
             .sum::<f64>()
@@ -1276,6 +1287,40 @@ mod tests {
         // neither does the inner select at the second cell.
         assert_eq!(result["rows"][1]["ops_thrown"], 5.0);
         assert_eq!(result["rows"][1]["ops_skip"], 0.0);
+    }
+
+    #[test]
+    fn partial_masks_charge_only_mapped_operations() {
+        let ns = [
+            ("Add", 1.0),
+            ("Mul", 1.0),
+            ("Div", 1.0),
+            ("Lt", 1.0),
+            ("Select", 1.0),
+            ("Pow", 10.0),
+            ("Exp", 20.0),
+            ("Ln", 30.0),
+        ]
+        .into_iter()
+        .map(|(op, cost)| (op.to_string(), cost))
+        .collect();
+        // Four exponentials and four reduction steps feed one scalar
+        // sum, which is added to each of four levels.
+        let mut branch = BranchUse {
+            arithmetic: 12,
+            costly: [0, 4, 0],
+            unmapped: 8,
+            unmapped_costly: [0, 4, 0],
+            live: Some(0.25),
+            any_live: Some(true),
+            ..BranchUse::default()
+        };
+        assert_eq!(branch.thrown(), Some(3.0));
+        let costs = branch_cost_ns(&ns, &branch);
+        assert_eq!(thrown_ns(&branch, costs), Some(3.0));
+        branch.live = Some(0.0);
+        branch.any_live = Some(false);
+        assert_eq!(thrown_ns(&branch, costs), Some(88.0));
     }
 
     #[test]

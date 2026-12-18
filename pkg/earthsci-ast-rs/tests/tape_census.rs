@@ -394,9 +394,8 @@ fn select_census_classes_each_condition_by_what_it_depends_on() {
     assert!(c.selects.iter().all(|s| s.rule.is_some()));
 }
 
-#[test]
-fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
-    let d = json!({
+fn column_select(cond: Value, operand: Value) -> Value {
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "select over a column reduction", "authors": ["test"]},
         "index_sets": {
@@ -405,7 +404,8 @@ fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
         },
         "models": {"M": {
             "variables": {
-                "x": {"type": "unknown", "units": "1", "shape": ["lev", "col"], "default": 1.0}
+                "x": {"type": "unknown", "units": "1", "shape": ["lev", "col"], "default": 1.0},
+                "choose": {"type": "parameter", "units": "1", "default": 1.0}
             },
             "equations": [{
                 "lhs": {"op": "faq", "args": [], "output_idx": ["k", "c"],
@@ -413,41 +413,96 @@ fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
                     "expr": {"op": "D", "wrt": "t", "args": [{"op": "index", "args": ["x", "k", "c"]}]}},
                 "rhs": {"op": "faq", "args": [], "output_idx": ["k", "c"],
                     "ranges": {"k": {"from": "lev"}, "c": {"from": "col"}},
-                    "expr": {"op": "ifelse", "args": [
-                        {"op": ">", "args": [{"op": "index", "args": ["x", "k", "c"]}, 0.0]},
-                        {"op": "faq", "args": [], "output_idx": [], "reduce": "+",
-                            "ranges": {"j": {"from": "lev"}},
-                            "expr": {"op": "exp", "args": [{"op": "index", "args": ["x", "j", "c"]}]}},
-                        0.0
-                    ]}}
+                    "expr": {"op": "ifelse", "args": [cond, operand, 0.0]}}
             }]
         }}
-    });
-    let prog = build_passes(&d, "fuse=off,reroll=off,taken_branch=off");
+    })
+}
+
+fn column_sum(op: &str) -> Value {
+    json!({"op": "faq", "args": [], "output_idx": [], "reduce": "+",
+        "ranges": {"j": {"from": "lev"}},
+        "expr": {"op": op, "args": [{"op": "index", "args": ["x", "j", "c"]}]}})
+}
+
+fn column_census(d: &Value, u: &[f64; 6]) -> earthsci_ast::simulate_array::tape::SelectCensus {
+    let prog = build_passes(d, "fuse=off,reroll=off,taken_branch=off");
     let cp = prog.cell_program(&["col".into()], 1).unwrap();
-    let u = [1.0, -1.0, -2.0, 0.0, 0.0, 0.0];
     let p = prog.parameter_vector(&Default::default()).unwrap();
     let mut du = [0.0; 6];
-    let c = cp
-        .select_census(
-            &u,
-            &[],
-            &p,
-            0.0,
-            &prog.default_forcing(),
-            &[1],
-            &mut du,
-            &mut cp.new_workspace(),
-        )
-        .unwrap();
+    cp.select_census(
+        u,
+        &[],
+        &p,
+        0.0,
+        &prog.default_forcing(),
+        &[1],
+        &mut du,
+        &mut cp.new_workspace(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
+    let positive = json!({"op": ">", "args": [{"op": "index", "args": ["x", "k", "c"]}, 0.0]});
+    let d = column_select(positive, column_sum("exp"));
+    let c = column_census(&d, &[1.0, -1.0, -2.0, 0.0, 0.0, 0.0]);
     let branch = c.branches.iter().find(|b| b.costly[1] > 0).unwrap();
     assert_eq!(branch.costly[1], 3);
+    assert_eq!(branch.unmapped_costly[1], 3);
     assert_eq!(c.selects[branch.select].taken_true, Some(1));
     // The exponentials reach the select through the sum: one element takes
     // the branch, so none of them is counted as thrown away.
     assert_eq!(branch.unmapped, branch.arithmetic);
     assert_eq!(branch.any_live, Some(true));
     assert_eq!(c.discarded(), 0.0);
+}
+
+#[test]
+fn select_census_omits_unobserved_jump_work_from_discarded_operand() {
+    let positive = json!({"op": ">", "args": [{"op": "index", "args": ["x", "k", "c"]}, 0.0]});
+    let jump = json!({"op": "ifelse", "args": ["choose", column_sum("exp"), column_sum("cos")]});
+    let addition = json!({"op": "+", "args": [jump, {"op": "index", "args": ["x", "k", "c"]}]});
+    let d = column_select(positive, addition);
+    let c = column_census(&d, &[-1.0, -2.0, -3.0, 0.0, 0.0, 0.0]);
+    assert_eq!(c.costly[1], 3, "the static count still includes the jump");
+    assert_eq!(c.selects[0].taken_true, Some(0));
+    assert_eq!(
+        c.discarded(),
+        3.0,
+        "only the additions are guaranteed to run"
+    );
+}
+
+#[test]
+fn select_census_joins_state_dependency_from_a_jumps_true_arm() {
+    let sum = column_sum("exp");
+    let threshold = json!({"op": "ifelse", "args": [
+        "choose", {"op": "sqrt", "args": [sum]}, 1.0
+    ]});
+    let d = column_select(
+        json!({"op": "<", "args": ["k", threshold]}),
+        column_sum("cos"),
+    );
+    let c = column_census(&d, &[1.0, -1.0, -2.0, 0.0, 0.0, 0.0]);
+    assert_eq!(c.selects.len(), 1, "the scalar ifelse lowered to a jump");
+    assert_eq!(c.selects[0].taken_true, Some(1));
+    assert_eq!(c.selects[0].depends, CondDepends::State);
+}
+
+#[test]
+fn select_census_tracks_a_direct_parameter_subscript() {
+    let lookup = json!({"op": "index", "args": ["table", "k", "choose"]});
+    let mut d = column_select(json!({"op": ">", "args": [lookup, 0.0]}), column_sum("exp"));
+    let model = &mut d["models"]["M"];
+    model["variables"]["table"] = json!({"type": "unknown", "units": "1", "shape": ["lev", "col"]});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": "table", "rhs": {"op": "const", "args": [], "value": [[1, -1], [-1, 1], [-1, 1]]}
+    }));
+    let c = column_census(&d, &[1.0, -1.0, -2.0, 0.0, 0.0, 0.0]);
+    assert_eq!(c.selects[0].taken_true, Some(1));
+    assert_eq!(c.selects[0].depends, CondDepends::Parameter);
 }
 
 #[test]

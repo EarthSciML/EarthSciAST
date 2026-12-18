@@ -137,6 +137,8 @@ enum Side {
 struct Node {
     /// Element operations of arithmetic it computes.
     arithmetic: u64,
+    /// Its work may not run because a scalar jump chooses an arm.
+    behind_jump: bool,
     /// The bounds of what a called function discards inside itself.
     inner_min: u64,
     inner_max: u64,
@@ -492,10 +494,13 @@ pub struct BranchUse {
     /// (`None` at the top level).
     pub parent: Option<usize>,
     /// Element operations of arithmetic computed in this branch and in no
-    /// branch nested in it, per call.
+    /// branch nested in it, excluding work behind scalar jumps and calls
+    /// containing such work.
     pub arithmetic: u64,
     /// Of those, the calls of `pow`, `exp` and `log`.
     pub costly: [u64; 3],
+    /// Of `costly`, the calls included in `unmapped`.
+    pub unmapped_costly: [u64; 3],
     /// The share of the branch's elements whose value reached the call's
     /// outputs: their own select and every enclosing one took the operand
     /// they lie in. It applies to the work whose elements map one to one onto
@@ -520,7 +525,8 @@ pub struct BranchUse {
 /// the discarded work over all values; this counts it at one call's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SelectCensus {
-    /// Element operations of arithmetic of the call, in all.
+    /// Element operations of arithmetic in the static tape count,
+    /// including both arms of scalar jumps.
     pub arithmetic: u64,
     /// Of those, the calls of `pow`, `exp` and `log`.
     pub costly: [u64; 3],
@@ -683,13 +689,17 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         }
         out.inner_discarded.0 += nd.inner_min;
         out.inner_discarded.1 += nd.inner_max;
-        if r == 0 {
+        // No arithmetic in either jump arm is guaranteed to have run.
+        if r == 0 || nd.behind_jump {
             continue;
         }
         let b = &mut out.branches[r as usize - 1];
         b.arithmetic += nd.arithmetic;
         if !mapped[x] {
             b.unmapped += nd.arithmetic;
+            for (a, c) in b.unmapped_costly.iter_mut().zip(nd.costly) {
+                *a += c;
+            }
         }
         for (a, c) in b.costly.iter_mut().zip(nd.costly) {
             *a += c;
@@ -777,14 +787,20 @@ impl Counter<'_> {
                 ops.push(idx);
                 srcs.push(src);
             }
+            Instr::DataGather { src, spec, .. } => {
+                ops.extend(&prog.tables.data_gathers[*spec as usize].subs);
+                srcs.push(src);
+            }
+            Instr::ScalarRead { src, spec, .. } => {
+                ops.extend(&prog.tables.scalar_reads[*spec as usize].subs);
+                srcs.push(src);
+            }
             Instr::Gather { src, .. }
             | Instr::LoadElem { src, .. }
             | Instr::Reduce { src, .. }
             | Instr::Scan { src, .. }
             | Instr::TableGather { src, .. }
-            | Instr::DataGather { src, .. }
-            | Instr::Reshape { src, .. }
-            | Instr::ScalarRead { src, .. } => srcs.push(src),
+            | Instr::Reshape { src, .. } => srcs.push(src),
             Instr::Assemble { table, .. } => {
                 if let Some(a) = prog.tables.assemblies.get(*table as usize) {
                     ops.extend(a.parts.iter().map(|(o, _)| o));
@@ -928,32 +944,30 @@ impl Counter<'_> {
                     n_false,
                 } => {
                     self.census.jumps += times;
+                    let cd = self.operand_dep(cond);
                     let c = self.operand(cond);
                     self.plain(&[c], 0, None, true);
                     let mid = pc + 1 + *n_true as usize;
                     let end = mid + *n_false as usize;
-                    // Save the incoming definition of each slot either arm writes.
+                    // Save the incoming definition and dependency of each slot either arm writes.
                     let mut defs = BTreeMap::new();
                     let tables = prog.slot_tables();
                     for arm_instr in &prog.instrs[pc + 1..end] {
                         arm_instr.for_each_def(&tables, |s| {
-                            defs.entry(s)
-                                .or_insert_with(|| self.def[s as usize].clone());
+                            defs.entry(s).or_insert_with(|| {
+                                (self.def[s as usize].clone(), self.deps[s as usize])
+                            });
                         });
                     }
                     self.walk(pc + 1..mid, times, jump_depth + 1);
-                    for (&s, incoming) in &mut defs {
+                    for (&s, (incoming, dep)) in &mut defs {
                         std::mem::swap(&mut self.def[s as usize], incoming);
+                        std::mem::swap(&mut self.deps[s as usize], dep);
                     }
                     self.walk(mid..end, times, jump_depth + 1);
-                    // What either arm defines also depends on the condition.
-                    let cd = self.operand_dep(cond);
-                    for &s in defs.keys() {
-                        if let Some(d) = self.deps.get_mut(s as usize) {
-                            *d = (*d).max(cd);
-                        }
-                    }
-                    for (s, true_arm) in defs {
+                    for (s, (true_arm, true_dep)) in defs {
+                        let dep = &mut self.deps[s as usize];
+                        *dep = (*dep).max(true_dep).max(cd);
                         let reaching = &mut self.def[s as usize];
                         if true_arm != *reaching
                             && let Some(true_arm) = true_arm
@@ -972,7 +986,13 @@ impl Counter<'_> {
                 _ => {
                     self.pc = pc;
                     self.observable = jump_depth == 0 && self.sweep_depth == 0;
+                    let first_node = self.graph.nodes.len();
                     self.instr(instr, times);
+                    if jump_depth > 0 {
+                        for node in &mut self.graph.nodes[first_node..] {
+                            node.behind_jump = true;
+                        }
+                    }
                     self.observable = false;
                     self.note_deps(instr);
                 }
@@ -1105,6 +1125,7 @@ impl Counter<'_> {
                 reads.extend(spec.scalars.iter().map(|o| self.operand(o)));
                 let id = self.graph.node(Node {
                     arithmetic: body.arithmetic * times,
+                    behind_jump: body.behind_jumps != 0,
                     inner_min: body.discarded_min * times,
                     inner_max: body.discarded_max * times,
                     costly: [body.pow * times, body.exp * times, body.log * times],
