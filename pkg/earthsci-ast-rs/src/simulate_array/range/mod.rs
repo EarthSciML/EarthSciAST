@@ -19,6 +19,7 @@
 
 mod analysis;
 mod cells;
+mod census;
 mod column_tiles;
 mod forcing;
 mod kernels;

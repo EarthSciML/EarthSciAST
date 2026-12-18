@@ -55,26 +55,42 @@ end
         @test isapprox(got, expected; rtol = 1.0e-14)
     end
 
-    # The narrow-phase element reads the skeleton's loop symbols as IMPLICIT
-    # parameters (no declared `i`, `j`), and the build sees the registry
-    # unflattened, so the narrow phase passes them on as implicit bindings.
-    # Their values must be the skeleton's loop symbols, not caller names that
-    # happen to share the spelling: rename the loops to p, q, and feed the
-    # dense narrow phase (whose loops are output indices read through element
-    # calls) into the tendency in place of the gated one.
+    # The narrow phase must read the DENSE skeleton's output indices as
+    # implicit bindings even when those indices are renamed to p and q.
+    # Use the rectangle overlap for this case and let the reductions visit
+    # every pair. Disjoint rectangles still contribute zero.
     doc = JSON3.read(read(_NRC_PATH, String), Dict{String, Any})
     m = doc["models"]["NestedOverlapRegrid"]
-    delete!(m, "tests")
     ops = m["operators"]
-    for k in ("pairs_dense", "pairs_gated")
-        body = ops[k]["body"]
-        body["output_idx"] = ["p", "q"]
-        r = body["ranges"]
-        body["ranges"] = Dict("p" => r["i"], "q" => r["j"])
+    delete!(m, "tests")
+    delete!(m, "operator_imports")
+    delete!(m["variables"], "A_ij")
+    filter!(eq -> eq["lhs"] != "A_ij", m["equations"])
+    for k in ("A_ij_gated_planar", "pairs_gated")
+        delete!(ops, k)
     end
-    cell = ops["area_planar_ij"]["body"]["bindings"]
-    cell["cell_a"] = "p"
-    cell["cell_b"] = "q"
+    for k in ("A_j_gated", "apply_gated")
+        delete!(ops[k]["body"], "join")
+    end
+
+    # For these four-vertex rings, vertex nv - 1 is opposite vertex 1.
+    width(d) = jop(
+        "max", 0.0,
+        jop(
+            "-",
+            jop(
+                "min",
+                jidx("src_poly", "p", jop("-", "src_nv", 1), d),
+                jidx("tgt_poly", "q", jop("-", "tgt_nv", 1), d)
+            ),
+            jop("max", jidx("src_poly", "p", 1, d), jidx("tgt_poly", "q", 1, d))
+        )
+    )
+    ops["area_planar_ij"]["body"] = jop("*", width(1), width(2))
+    body = ops["pairs_dense"]["body"]
+    body["output_idx"] = ["p", "q"]
+    r = body["ranges"]
+    body["ranges"] = Dict("p" => r["i"], "q" => r["j"])
     for eq in m["equations"]
         b = get(eq["rhs"], "bindings", nothing)
         b !== nothing && get(b, "A_ij", nothing) == "A_ij" && (b["A_ij"] = "A_dense")

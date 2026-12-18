@@ -61,6 +61,7 @@ mod array_tests;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod census;
 #[cfg(test)]
 mod closed_template_tests;
 #[cfg(test)]
@@ -117,6 +118,8 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
+pub use census::TapeCensus;
+pub(crate) use census::census as tape_census;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{

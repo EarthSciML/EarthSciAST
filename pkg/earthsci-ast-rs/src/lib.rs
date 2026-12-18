@@ -439,8 +439,9 @@ pub use problem::{
 };
 #[cfg(feature = "solve")]
 pub use problem::{
-    Integrator, StepStatus, init, initial_state, observed_trajectories, observed_trajectory,
-    solution_from_states, solve, solve_ensemble, solve_to_completion, step,
+    Integrator, StepStatus, init, initial_state, initial_state_with_snapshot,
+    observed_trajectories, observed_trajectory, solution_from_states, solve, solve_ensemble,
+    solve_to_completion, step,
 };
 // Range-restricted and operator-restricted right-hand sides (API_SPEC §5.8).
 pub use simulate_array::range::{

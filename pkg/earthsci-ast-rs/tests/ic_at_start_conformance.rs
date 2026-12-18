@@ -14,7 +14,8 @@ use std::collections::HashMap;
 
 use earthsci_ast::provider::{DataProvider, ProviderError};
 use earthsci_ast::{
-    Compiler, ProblemOptions, SolveOptions, esm_problem, initial_state, remake, solve,
+    Compiler, ProblemOptions, SolveOptions, esm_problem, initial_state,
+    initial_state_with_snapshot, remake, solve,
 };
 use ndarray::ArrayD;
 use serde_json::Value;
@@ -417,6 +418,31 @@ fn an_evaluated_initialization_step_reads_its_provider_at_the_start() {
     let prob = late_provider_problem(equations, &[]).expect("builds");
     let err = initial_state(&prob).expect_err("the step reads q at t0 = 5");
     assert!(err.to_string().contains("unreadable record"), "{err}");
+}
+
+#[test]
+fn a_snapshot_skips_provider_reads_for_supplied_blocks() {
+    use serde_json::json;
+    for x_rhs in [
+        json!("q"),
+        json!({"op": "+", "args": [{"op": "ic", "args": ["z"]}, "q"]}),
+    ] {
+        let equations = json!([
+            {"lhs": {"op": "ic", "args": ["x"]}, "rhs": x_rhs},
+            {"lhs": {"op": "ic", "args": ["y"]},
+             "rhs": {"op": "+", "args": [{"op": "ic", "args": ["x"]}, 1]}}
+        ]);
+        let prob = late_provider_problem(equations, &[]).expect("builds");
+        let err = initial_state(&prob).expect_err("initializing x reads q at t0 = 5");
+        assert!(err.to_string().contains("unreadable record"), "{err}");
+
+        let snapshot = HashMap::from([("H.x", &[12.0][..])]);
+        let u0 = initial_state_with_snapshot(&prob, &snapshot).expect("x is supplied");
+        let got: HashMap<_, _> = prob.state_variable_names().into_iter().zip(u0).collect();
+        assert_eq!(got["H.x"], 12.0);
+        assert_eq!(got["H.y"], 13.0);
+        assert_eq!(got["H.z"], 5.0);
+    }
 }
 
 /// `initial_state` between two solves leaves the providers able to give the

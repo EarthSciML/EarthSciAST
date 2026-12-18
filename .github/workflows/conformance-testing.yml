@@ -286,17 +286,17 @@ jobs:
 
       # Manifest.toml is gitignored repo-wide, so `Pkg.develop` is what points
       # the suite's environment at THIS checkout rather than at a registered
-      # EarthSciAST (which EarthSciIntegrator would otherwise pull in).
+      # EarthSciAST (which EarthSciIntegrator would otherwise pull in). After a
+      # minor bump no registered EarthSciIntegrator accepts this checkout until
+      # this version is itself registered, and the release that registers it
+      # is gated on this job: the script skips the suite with a warning in
+      # that window only (see its header).
       - name: Instantiate the EarthSciIntegrator test environment
-        run: |
-          julia --project=pkg/EarthSciAST.jl/test/integrator -e '
-            using Pkg
-            Pkg.develop(path="pkg/EarthSciAST.jl")
-            Pkg.instantiate()
-            Pkg.precompile()
-          '
+        id: integrator-env
+        run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/instantiate.jl
 
       - name: Run the EarthSciIntegrator test suite
+        if: steps.integrator-env.outputs.integrator == 'true'
         run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/runtests.jl
 
   # The Julia checks that need ONE Julia, not a matrix: they used to ride on the
@@ -523,7 +523,8 @@ jobs:
       # standard conformance job builds and runs the adapter binaries.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
-      FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio,earthsci-ast-cli/integrator
+      # Plus `earthsci-ast-cli/integrator` unless the step below drops it.
+      FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio
     defaults:
       run:
         working-directory: pkg/earthsci-ast-rs
@@ -579,6 +580,23 @@ jobs:
         if: matrix.rust == 'stable'
         run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
 
+      # EarthSciIntegrator depends on the published `earthsci-ast`. After a
+      # minor bump it cannot accept this checkout until this version is itself
+      # on crates.io, and the release that publishes it is gated on this job:
+      # the script drops the `esm` tool's integrator feature, with a warning,
+      # in that window only (see its header). The MSRV leg never builds it.
+      - name: Check EarthSciIntegrator compatibility
+        if: matrix.rust != '1.89.0'
+        working-directory: .
+        run: |
+          # Assigned first so a failing check fails the step (`eval "$(...)"`
+          # would not).
+          compat=$(scripts/integrator-compat-rust.sh)
+          eval "$compat"
+          extra=""
+          [ "$integrator" = true ] && extra=",earthsci-ast-cli/integrator"
+          echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO$extra" >> "$GITHUB_ENV"
+
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
       - name: Check default Rust library and CLI features
@@ -619,8 +637,11 @@ jobs:
           # native s2 C++ kernel), which cannot compile for wasm32.
           cargo test --locked --target wasm32-unknown-unknown --features wasm --test wasm_suite
           # EarthSciIntegrator planning and running under wasm32. Its lock
-          # pins the same `wasm-bindgen` as this workspace's.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test integrator
+          # pins the same `wasm-bindgen` as this workspace's. Match the
+          # library workspace's test profile to reuse its compiled dependencies.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test integrator \
+            --config 'profile.test.package."*".opt-level=2' \
+            --config 'profile.test.package.earthsci-ast.opt-level=1'
 
       - name: Run Rust tests
         id: rust-tests
@@ -647,13 +668,14 @@ jobs:
         # for both: a second `cargo test -p earthsci-ast-cli` resolved the
         # library differently and recompiled it, which pushed this job past
         # its time limit. Each feature is qualified by its package. Off the
-        # MSRV leg the tool has both backends; the integrator pulls earthsciio
+        # MSRV leg the tool has both backends (the integrator one unless the
+        # compatibility step dropped it); the integrator pulls earthsciio
         # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           if [ "${{ matrix.rust }}" = "1.89.0" ]; then
             cargo test --verbose --timings --workspace --features "$FEATURES"
           else
-            cargo test --verbose --timings --workspace --features "$FEATURES,$FEATURES_ESIO"
+            cargo test --verbose --timings --workspace --features "$FEATURES_ALL"
           fi
 
       # The narrative crate (pkg/earthsci-narrative) prints its equations with
@@ -677,12 +699,14 @@ jobs:
       # holds the speed ratio to 3 (a fall-back-sized regression), so the
       # adapter is a release build with aligned loops (README, Timing builds);
       # the exact bars run on the scheduled clean sweep.
+      # Keep `solve` enabled as in the sweep so the timed build includes the
+      # constructor's initialization checks.
       - name: Scaling tier (PR gates, PR sizes)
         if: ${{ !cancelled() && matrix.rust == 'stable' }}
         env:
           RUSTFLAGS: -C llvm-args=-align-loops=64
         run: |
-          cargo run --release --features conformance-adapters \
+          cargo run --locked --release --features conformance-adapters \
             --bin earthsci-scaling-adapter-rust -- \
             --index ../../tests/conformance/scaling/fixtures/index.json --output scaling-rust.json
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
@@ -694,14 +718,14 @@ jobs:
         if: ${{ !cancelled() && matrix.rust != '1.89.0' }}
         run: |
           if [ "${{ matrix.rust }}" = "stable" ]; then
-            cargo check --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
+            cargo check --bench benchmarks --workspace --features "$FEATURES_ALL"
           else
-            cargo test --locked --no-run --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
+            cargo test --locked --no-run --bench benchmarks --workspace --features "$FEATURES_ALL"
           fi
 
       - name: Generate Rust documentation
         if: matrix.rust == 'stable'
-        run: cargo doc --no-deps --workspace --features "$FEATURES,$FEATURES_ESIO"
+        run: cargo doc --no-deps --workspace --features "$FEATURES_ALL"
 
       - name: Upload Cargo build timings
         if: ${{ !cancelled() }}
@@ -889,9 +913,20 @@ jobs:
 
       # Install dependencies for all languages
       - name: Install Julia dependencies
+        id: julia-install
         working-directory: pkg/EarthSciAST.jl
         run: |
           julia -e 'include("scripts/adapter_support.jl"); activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
+
+      # Bank the completed setup even when a newer push cancels the long
+      # conformance run. The depot key belongs to the project set up above.
+      - name: Save Julia depot
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-install.outcome == 'success' && steps.julia-cache.outcome == 'success' && steps.julia-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *standard-julia-cache
+          key: ${{ steps.julia-cache-key.outputs.key }}
 
       - name: Install TypeScript dependencies and build
         working-directory: pkg/earthsci-ast-ts
@@ -922,6 +957,22 @@ jobs:
             --bin earthsci-compiler-agreement-adapter-rust \
             --bin earthsci-inline-tests-adapter-rust
 
+      - name: Save Rust adapter dependencies
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *rust-adapter-cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Save Rust compiler cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-sccache
+          key: ${{ steps.compiler-cache.outputs.key }}
+
       # Make scripts executable
       - name: Make conformance scripts executable
         run: |
@@ -940,30 +991,9 @@ jobs:
         run: |
           ./scripts/test-conformance.sh --skip-binding-suites
 
-      - name: Save Julia depot
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-cache.outcome == 'success' && steps.julia-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: *standard-julia-cache
-          key: ${{ steps.julia-cache-key.outputs.key }}
-
-      - name: Save Rust adapter dependencies
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: *rust-adapter-cache
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-
       - name: Report Rust compiler cache statistics
         if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
         run: sccache --show-stats
-
-      - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/earthsci-sccache
-          key: ${{ steps.compiler-cache.outputs.key }}
 
       # Upload conformance results (best-effort — partial output is useful for debugging)
       - name: Upload standard conformance results
