@@ -49,7 +49,7 @@ import contextlib
 import copy
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -749,26 +749,6 @@ def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -
     return prob
 
 
-def _lowered_copy(flat: FlattenedSystem) -> tuple[FlattenedSystem, int]:
-    """A caller's flattened system with the power-lowering pass applied, and
-    how many powers it rewrote. The caller's system is not changed: a system
-    with a power to rewrite is copied, and the copy is kept on the system, so
-    every build from it reads one copy (and the compile cache it carries)."""
-    kept = getattr(flat, "_power_lowered", None)
-    if kept is None:
-        copied = copy.deepcopy(flat)
-        # A compile cache the caller's system carries holds its unrewritten
-        # right-hand side.
-        for cache in ("_simulate_compile_cache", "_simulate_compile_cache_no_cse"):
-            if getattr(copied, cache, None) is not None:
-                setattr(copied, cache, None)
-        fired = lower_flattened(copied)
-        kept = (copied if fired else None, fired)
-        flat._power_lowered = kept
-    copied, fired = kept
-    return (copied if copied is not None else flat), fired
-
-
 def _esm_problem_under(
     policy: CompilerPolicy,
     input: Any,
@@ -891,17 +871,6 @@ def _esm_problem_under(
         _refuse_reference_integrity_errors(file, base_path)
 
     flat = input if isinstance(input, FlattenedSystem) else flatten(file)
-    # The power-lowering document pass (esm-libraries-spec §2.5.14), on the
-    # flattened system the build evaluates.
-    document_passes_fired = {r.name: r.fired for r in policy.report.passes if r.ran}
-    if power_lowering:
-        if flat is input:
-            flat, fired = _lowered_copy(input)
-        else:
-            fired = lower_flattened(flat)
-        document_passes_fired["power_lowering"] = fired
-    policy.report.passes = document_pass_records(document_passes_fired)
-
     # esm-spec §4.7.6.12: an ODE backend MUST reject a system with a surviving
     # spatial dimension. A spatial independent variable means an unlowered
     # spatial operator reached the build, so this surfaces the uniform
@@ -940,6 +909,18 @@ def _esm_problem_under(
     # per-cell `faq` here, after flatten, so an array a coupling feeds into a
     # parameter the component declared scalar is seen too.
     flat = lift_elementwise_applications(flat)
+
+    # Lift first so both the expansion provenance and the sharing of any
+    # repeated base survive into the evaluator.
+    if power_lowering:
+        if isinstance(input, FlattenedSystem):
+            # The caller can edit its flat system between builds. Copy the
+            # current fields without carrying over cached compilation products.
+            flat = copy.deepcopy(replace(flat, _infer_shapes_cache=None))
+        fired = lower_flattened(flat)
+        counts = {r.name: r.fired for r in policy.report.passes if r.ran}
+        counts["power_lowering"] = fired
+        policy.report.passes = document_pass_records(counts)
 
     # esm-spec §9.6.6 `unsupported_construct`: neither evaluator runs a discrete
     # event or solves an implicit equation, so refuse both here, for every route,

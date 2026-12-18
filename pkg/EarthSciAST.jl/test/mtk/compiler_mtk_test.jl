@@ -267,6 +267,30 @@ end
 
 @testset "compiler = :mtk (§5.8)" begin
 
+    @testset "power lowering is reported by the MTK build" begin
+        doc = Dict(
+            "esm" => "2.6.0",
+            "metadata" => Dict("name" => "MtkPower"),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict("x" => Dict("type" => "unknown", "default" => 1.0)),
+                    "equations" => [
+                        Dict(
+                            "lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"),
+                            "rhs" => Dict("op" => "^", "args" => Any["x", 2]),
+                        ),
+                    ],
+                )
+            ),
+        )
+        for on in (true, false)
+            prob = esm_problem(doc, (0.0, 1.0); compiler = :mtk, passes = Dict("power_lowering" => on))
+            record = only(r for r in compiler_report(prob).passes if r.name == "power_lowering")
+            @test record.ran == on
+            @test record.fired == Int(on)
+        end
+    end
+
     # ── The plan this session takes: the AVAILABLE arm ──────────────────────
     #
     # Strict, and every right-hand-side tier off: this compiler emits none of

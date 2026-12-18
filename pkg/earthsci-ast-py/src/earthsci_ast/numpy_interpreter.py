@@ -154,6 +154,8 @@ class EvalContext:
     const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
     # Ranges of active Cartesian vector loops, for indexed FAQs that capture them.
     index_box: dict[str, Sequence[int]] = field(default_factory=dict)
+    # Local to one evaluation of the eager operations sharing an operand.
+    shared_values: dict[int, Any] | None = None
 
 
 def ragged_factor_scope(
@@ -1108,7 +1110,7 @@ def _const_value(expr: ExprNode) -> float | np.ndarray:
     )
 
 
-def eval_expr(expr: Expr, ctx: EvalContext) -> float | np.ndarray:
+def eval_expr(expr: Expr, ctx: EvalContext, *, _use_shared: bool = True) -> float | np.ndarray:
     """Recursively evaluate an ESM expression against ``ctx``.
 
     Returns a Python float for scalar results or a numpy ndarray for
@@ -1128,6 +1130,11 @@ def eval_expr(expr: Expr, ctx: EvalContext) -> float | np.ndarray:
         if isinstance(expr, (int, float)):
             return float(expr)
         raise NumpyInterpreterError(f"Cannot evaluate expression of type {type(expr).__name__}")
+
+    if _use_shared and (
+        expr.share_operands or (expr.shared_operand and ctx.shared_values is not None)
+    ):
+        return _compile_expr(expr)(ctx)
 
     op = expr.op
     # `index` is the most frequent interior op in a discretized stencil body
@@ -1335,6 +1342,10 @@ def _compile_delegate(node: Expr) -> Callable[[EvalContext], Any]:
     """Closure that re-evaluates ``node`` through the tree walker unchanged — the
     compiler's escape hatch for every op it does not lower (so behaviour, errors
     and numerics are byte-identical to :func:`eval_expr`)."""
+    if isinstance(node, ExprNode) and (node.share_operands or node.shared_operand):
+        # This node is already wrapped by its compiled closure. Its children
+        # still evaluate with the current scope.
+        return lambda ctx: eval_expr(node, ctx, _use_shared=False)
     return lambda ctx: eval_expr(node, ctx)
 
 
@@ -1369,8 +1380,36 @@ def _compile_expr(expr: Expr) -> Callable[[EvalContext], Any]:
     if cached is not None:
         return cached
     fn = _build_compiled_node(expr)
+    if expr.share_operands:
+        fn = _with_shared_operands(fn)
+    if expr.shared_operand:
+        fn = _shared_operand(id(expr), fn)
     expr._compiled_fn = fn
     return fn
+
+
+def _with_shared_operands(fn: Callable[[EvalContext], Any]) -> Callable[[EvalContext], Any]:
+    def evaluate(ctx: EvalContext) -> Any:
+        previous = ctx.shared_values
+        ctx.shared_values = {}
+        try:
+            return fn(ctx)
+        finally:
+            ctx.shared_values = previous
+
+    return evaluate
+
+
+def _shared_operand(key: int, fn: Callable[[EvalContext], Any]) -> Callable[[EvalContext], Any]:
+    def evaluate(ctx: EvalContext) -> Any:
+        values = ctx.shared_values
+        if values is None:
+            return fn(ctx)
+        if key not in values:
+            values[key] = fn(ctx)
+        return values[key]
+
+    return evaluate
 
 
 def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:

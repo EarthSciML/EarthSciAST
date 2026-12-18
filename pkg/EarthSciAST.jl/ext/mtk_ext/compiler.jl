@@ -903,6 +903,9 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     req.inspect === nothing || EarthSciAST._take_inspection!(req.inspect)
     products = EarthSciAST.BuildProducts()
     products.compiler_report = _mtk_report(flat, system, rev)
+    document_passes = Dict{String, Int}()
+    prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
+    append!(products.compiler_report.passes, EarthSciAST._document_pass_records(document_passes))
     merge!(
         products.params, Dict{String, Float64}(
             k => Float64(v) for (k, v) in resolved if v isa Real

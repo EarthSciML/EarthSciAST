@@ -781,7 +781,10 @@ an integer and `1 ≤ |2c| ≤ 8`: `c` is one of ±1/2, ±1, ±3/2, …, ±4. Ev
 other power stays as written and is evaluated as `^` is: one whose exponent is
 a name, an `index`, a `const` node, a constant expression such as `1/3`, or any
 other expression, and one whose literal exponent is outside the set (`0.25`,
-`5`). With `x` the base as written, `m = |c|`, `n = ⌊m⌋`, `r = x` when `c > 0`
+`5`). A literal substituted for an operator parameter does not make that
+parameter eligible. A power carrying an `id` or `expect_cadence` stays as
+written, as does a power whose replacement would repeat an expression with an
+`id`. With `x` the base as written, `m = |c|`, `n = ⌊m⌋`, `r = x` when `c > 0`
 and `r = {"op": "/", "args": [1, x]}` when `c < 0`, and `P` the n-ary product
 `{"op": "*", "args": [r, …, r]}` of `n` copies of `r` (`r` itself when
 `n = 1`), the node is replaced by:
@@ -798,7 +801,7 @@ and `r = {"op": "/", "args": [1, x]}` when `c < 0`, and `P` the n-ary product
 So `x^2` is `x * x`, `x^3` is `*(x, x, x)` (the left fold `(x · x) · x`),
 `x^-2` is `(1/x) * (1/x)`, `x^1.5` is `abs(x * sqrt(x))` and `x^-1.5` is
 `abs((1/x) / sqrt(x))`. A `^` node inside the base or the exponent is rewritten
-first. The replacement carries no field besides `op` and `args`.
+first. New operator nodes carry only `op` and `args`.
 
 - **The same bits everywhere.** Multiplication, division, `sqrt` and `abs` are
   correctly rounded IEEE 754 operations and an n-ary `*` is its left fold
@@ -814,10 +817,11 @@ first. The replacement carries no field besides `op` and `args`.
   name a value inside an expression, so `x` appears up to five times. An
   operator reference in `x` stays a reference. A binding keeps the copies one
   tree in memory, and a backend evaluates it once where it shares equal
-  sub-trees: the Rust tape's value numbering does, inside a conditional
-  branch too; the Julia native compiler's common-subexpression slots share a
-  sub-tree only when one of its occurrences is evaluated outside a lazily
-  evaluated branch.
+  sub-trees. The Rust tape's value numbering shares a base inside a conditional
+  branch. Python's NumPy evaluator reuses a computed base within each
+  evaluation of the replacement. The Julia native compiler's
+  common-subexpression slots share a sub-tree when one of its occurrences is
+  evaluated outside a lazily evaluated branch.
 - **Special values.** The rewritten tree gives `pow`'s value (C99 Annex F) at
   every special base, with one exception: for a half-integer exponent at the
   base −∞ it gives NaN, where `pow` gives +∞ (`c > 0`) or +0 (`c < 0`). The

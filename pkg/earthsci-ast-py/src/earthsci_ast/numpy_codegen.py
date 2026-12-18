@@ -61,9 +61,9 @@ from .numpy_interpreter import (
     _apply_ifelse,
     _apply_minmax,
     _apply_not,
-    _const_gather_subscripts,
     _compile_expr,
     _const_gather_name,
+    _const_gather_subscripts,
     _gather_index,
     _has_cell_conditional,
     _resolve_symbol,
@@ -246,6 +246,11 @@ class _Emitter:
                 return ("const", evaluate(self.fold_ctx))
             except (NumpyInterpreterError, ArithmeticError, IndexError, ValueError) as error:
                 raise _Decline from error
+        if expr.share_operands:
+            var = self.fresh("t")
+            self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
+            self.sym_vars.clear()
+            return ("dyn", var)
         op = expr.op
         if op not in _COMPILED_OPS:
             return ("dyn", self.delegate(expr))

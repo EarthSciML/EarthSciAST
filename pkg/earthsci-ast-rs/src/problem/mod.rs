@@ -948,6 +948,8 @@ pub struct EsmProblem {
     /// [`crate::range_rhs::rhs_program`] can select terms by provenance
     /// (API_SPEC §5.8). `None` for a problem with no array backend.
     pub(crate) program_source: Option<ProgramSource>,
+    /// Optimization switches inherited by kernels built from this Problem.
+    pub(crate) passes: PassSwitches,
     /// [`ProblemOptions::runtime_array_parameters`], for `rhs_program`.
     pub(crate) runtime_array_parameters: bool,
     /// What [`ProblemOptions::strip`] removed (empty when nothing was).
@@ -1447,23 +1449,23 @@ fn stripped_initialization(
     if !plan.has_implicit_part() {
         return Ok(out);
     }
-    let sys = &c.init_system;
     let flat = crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?;
     let mut counters: HashMap<String, usize> = HashMap::new();
     for &k in &plan.removed {
-        let e = &sys.equations[k];
-        let prefix = match &e.origin {
+        let e = &flat.initialization_equations[k];
+        let origin = &c.init_system.equations[k].origin;
+        let prefix = match origin {
             crate::flatten::TermOrigin::Component { component } => component.clone(),
             crate::flatten::TermOrigin::Coupling { coupling } => format!("coupling[{coupling}]"),
         };
         let j = counters.entry(prefix.clone()).or_insert(0);
         *j += 1;
-        let expr = crate::strip::residual_expr(&e.equation.lhs, &e.equation.rhs);
+        let expr = crate::strip::residual_expr(&e.lhs, &e.rhs);
         let sets = crate::strip::expr_sets(&crate::initialization::read_ic_as_value(&expr), &flat)
             .unwrap_or_default();
         out.residuals.push(crate::strip::StrippedResidual {
             id: format!("{prefix}.initialization[{j}]"),
-            origin: e.origin.clone(),
+            origin: origin.clone(),
             shape: crate::strip::set_sizes(&sets, &flat),
             expr,
             sets,
@@ -2190,6 +2192,7 @@ fn build_problem(
         #[cfg(not(target_arch = "wasm32"))]
         provider_keys,
         program_source,
+        passes: opts.passes,
         runtime_array_parameters: opts.runtime_array_parameters,
         stripped: Rc::default(),
         strip_source: None,
@@ -2610,7 +2613,7 @@ fn static_observed_fields(
         // a coupling-import error — is a build failure, raised as one
         // (esm-libraries-spec §2.5.2) rather than answered with no fields.
         (None, Some(file)) => {
-            owned_flat = crate::flatten::flatten(file).map_err(|e| {
+            owned_flat = crate::power_lowering::flatten_for_build(file).map_err(|e| {
                 SimulateError::Compile(crate::compile_error::CompileError::Flatten(e))
             })?;
             &owned_flat

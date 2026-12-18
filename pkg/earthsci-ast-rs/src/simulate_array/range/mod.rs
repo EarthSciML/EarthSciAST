@@ -964,18 +964,20 @@ impl RhsProgram {
         forcing: ForcingSource,
         runtime_array_parameters: bool,
         document_precision_source: PrecisionSource,
+        passes: crate::passes::PassSwitches,
     ) -> Result<RhsProgram, SimulateError> {
         // A selection is built at the shapes its parent was (esm-spec §4.3.4).
         let inherited = match &forcing {
             ForcingSource::Parent(p) => Some(&*p.shapes),
             ForcingSource::Problem(_) => None,
         };
-        let compiled = ArrayCompiled::from_flattened_shaped(
+        let mut compiled = ArrayCompiled::from_flattened_shaped(
             &flat,
             runtime_array_parameters,
             inherited,
             compiler,
         )?;
+        compiled.passes = passes;
         Self::from_compiled(
             compiled,
             flat,
@@ -1422,6 +1424,7 @@ impl RhsProgram {
             ForcingSource::Parent(&self.inner),
             self.inner.runtime_array_parameters,
             self.inner.document_precision_source,
+            self.inner.model.passes,
         )
     }
 
@@ -2190,6 +2193,26 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn selected_rhs_program_keeps_parent_pass_switches() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench/interp_bracket/interp_bracket_const_compose_N59.esm");
+        for on in [true, false] {
+            let prob = crate::esm_problem(
+                path.as_path(),
+                (0.0, 1.0),
+                ProblemOptions {
+                    passes: crate::PassSwitches::new().with("count_fold", on).unwrap(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let parent = rhs_program(&prob).unwrap();
+            let selected = parent.select(&RhsSelection::default()).unwrap();
+            assert_eq!(selected.inner.model.passes.is_on("count_fold"), Ok(on));
+        }
     }
 
     #[test]

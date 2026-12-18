@@ -28,18 +28,16 @@ _deep_eq(a, b) = isequal(a, b)
 
 _record(prob) = only(r for r in compiler_report(prob).passes if r.name == "power_lowering")
 
-# The value of a rewritten tree of `x`, each operation rounded as Float64.
-_eval(t::AbstractString, x) = (t == "x" || error(t); x)
-_eval(t::Real, x) = Float64(t)
-function _eval(t::AbstractDict, x)
-    a = [_eval(c, x) for c in t["args"]]
-    op = t["op"]
-    op == "*" && return foldl(*, a)
-    op == "/" && return a[1] / a[2]
-    op == "sqrt" && return sqrt(a[1])
-    op == "abs" && return abs(a[1])
-    return error(op)
-end
+_power_doc(rhs) = Dict(
+    "esm" => "2.6.0",
+    "metadata" => Dict("name" => "Powers"),
+    "models" => Dict(
+        "M" => Dict(
+            "variables" => Dict("x" => Dict("type" => "unknown", "units" => "1", "default" => 1.0)),
+            "equations" => [Dict("lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"), "rhs" => rhs)],
+        )
+    ),
+)
 
 @testset "Conformance: power lowering (manifest-driven)" begin
     manifest = JSON.parsefile(_MANIFEST_PATH)
@@ -79,16 +77,32 @@ end
         end
     end
 
+    @testset "tagged power base round-trips" begin
+        base = Dict("op" => "+", "args" => Any[Dict("op" => "abs", "args" => ["x"], "id" => "base"), 1])
+        doc = _power_doc(Dict("op" => "^", "args" => Any[base, 2]))
+        @test EA.validate(EA.load_string(JSON.json(doc))).is_valid
+        lowered, fired = lower_powers(doc)
+        @test fired == 0
+        @test _deep_eq(lowered, doc)
+        @test EA.validate(EA.load_string(JSON.json(lowered))).is_valid
+    end
+
     @testset "x^$(c): within the bound of the spec" for c in [k / 2 for k in -8:8 if k != 0]
-        tree, fired = lower_powers(Dict("op" => "^", "args" => Any["x", c]))
-        @test fired == 1
-        bound = 2.0 + ceil(abs(c))  # esm-libraries-spec §2.5.14, "Power lowering"
+        doc = _power_doc(Dict("op" => "^", "args" => Any["x", c]))
+        on = esm_problem(doc, (0.0, 1.0))
+        off = esm_problem(doc, (0.0, 1.0); passes = "power_lowering=off")
+        @test _record(on).fired == 1
+        bound = 2.0 + ceil(abs(c))
         worst = 0.0
         x = 1.0e-30
+        u, du_on, du_off = copy(on.u0), similar(on.u0), similar(off.u0)
         while x < 1.0e30
-            exact = x^c
-            if 0 < exact < Inf
-                worst = max(worst, abs(_eval(tree, x) - exact) / eps(exact))
+            u[1] = x
+            on.f!(du_on, u, on.p, 0.0)
+            off.f!(du_off, u, off.p, 0.0)
+            reference = du_off[1]
+            if 0 < reference < Inf
+                worst = max(worst, abs(du_on[1] - reference) / eps(reference))
             end
             x *= 1.0137
         end

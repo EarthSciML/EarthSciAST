@@ -642,8 +642,7 @@ fn expanded_coupling(file: &EsmFile) -> Result<Vec<CouplingEntry>, SimulateError
 pub(crate) fn strip_file(file: &EsmFile, set: StripSet) -> Result<Stripped, SimulateError> {
     // The stripped constructs are reported as the document wrote them, so
     // their powers are not lowered (esm-libraries-spec §2.5.14).
-    let flat = crate::power_lowering::unlowered(|| crate::flatten::flatten(file))
-        .map_err(|e| SimulateError::Compile(e.into()))?;
+    let flat = crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?;
     let mut out = file.clone();
     let mut constructs = StrippedConstructs {
         strip: set,

@@ -28,8 +28,8 @@ import math
 from dataclasses import replace
 from typing import Any
 
-from .esm_types import ExprNode
-from .expr_walk import map_children
+from .esm_types import NODE_ANNOTATION_KEYS, ExprNode, ParameterUpdate
+from .expr_walk import any_child, map_children
 
 __all__ = ["lower_powers", "lowers_exponent", "lower_flattened"]
 
@@ -73,6 +73,24 @@ def _typed_op(name: str, args: list) -> ExprNode:
     return ExprNode(op=name, args=list(args))
 
 
+def _repeats_base(form: tuple[bool, int, bool]) -> bool:
+    _, n, half = form
+    return n > 1 or (half and n > 0)
+
+
+def _has_id(e: Any, seen: set[int]) -> bool:
+    if not isinstance(e, ExprNode) or id(e) in seen:
+        return False
+    seen.add(id(e))
+    return e.id is not None or any_child(e, lambda child: _has_id(child, seen))
+
+
+def _json_has_id(v: Any) -> bool:
+    if isinstance(v, dict):
+        return ("op" in v and "id" in v) or any(_json_has_id(x) for x in v.values())
+    return isinstance(v, list) and any(_json_has_id(x) for x in v)
+
+
 def _lower_expr(e: Any, memo: dict, fired: list[int]) -> Any:
     """``e`` with every power the pass rewrites rewritten, innermost first."""
     if not isinstance(e, ExprNode):
@@ -82,11 +100,32 @@ def _lower_expr(e: Any, memo: dict, fired: list[int]) -> Any:
         return hit[1]
     mapped = map_children(e, lambda c: _lower_expr(c, memo, fired))
     out = mapped
-    if mapped.op == "^" and len(mapped.args) == 2:
-        form = _form(mapped.args[1])
-        if form is not None:
+    if (
+        mapped.op == "^"
+        and len(mapped.args) == 2
+        and not mapped.substituted_exponent
+        and mapped.id is None
+        and mapped.expect_cadence is None
+    ):
+        base, exponent = mapped.args
+        form = _form(exponent)
+        if form is not None and (not _repeats_base(form) or not _has_id(e.args[0], set())):
             fired[0] += 1
-            out = _build(mapped.args[0], form, _typed_op, lambda: 1)
+            share = _repeats_base(form) and isinstance(base, ExprNode)
+            if share:
+                base = replace(base, shared_operand=True)
+            out = _build(base, form, _typed_op, lambda: 1)
+            if share:
+                out.share_operands = True
+            if mapped.template_origin is not None:
+                if not isinstance(out, ExprNode):
+                    out = _typed_op("+", [out])
+                out = replace(
+                    out,
+                    template_origin=mapped.template_origin,
+                    template_call=mapped.template_call,
+                    template_dead_shapes=mapped.template_dead_shapes,
+                )
     memo[id(e)] = (e, out)
     return out
 
@@ -107,9 +146,14 @@ def _lower_json(v: Any, fired: list[int]) -> Any:
         return v
     mapped = {k: _lower_json(x, fired) for k, x in v.items()}
     args = mapped.get("args")
-    if mapped.get("op") == "^" and isinstance(args, list) and len(args) == 2:
+    if (
+        mapped.get("op") == "^"
+        and isinstance(args, list)
+        and len(args) == 2
+        and NODE_ANNOTATION_KEYS.isdisjoint(mapped)
+    ):
         form = _form(args[1])
-        if form is not None:
+        if form is not None and (not _repeats_base(form) or not _json_has_id(v["args"][0])):
             fired[0] += 1
             return _build(
                 args[0],
@@ -129,6 +173,24 @@ def lower_flattened(flat: Any) -> int:
 
     def f(e: Any) -> Any:
         return _lower_expr(e, memo, fired)
+
+    def update(rule: Any) -> Any:
+        if isinstance(rule, ParameterUpdate):
+            binding = rule.from_source
+            return replace(
+                rule,
+                when=f(rule.when),
+                expression=f(rule.expression),
+                from_source=(
+                    replace(binding, unit_conversion=f(binding.unit_conversion))
+                    if binding is not None
+                    else None
+                ),
+            )
+        return _lower_json(rule, fired) if isinstance(rule, dict) else rule
+
+    for field in flat.loader_fields:
+        field.unit_conversion = f(field.unit_conversion)
 
     # The contributions are the right-hand side's terms: rewritten alike, and
     # not counted twice.
@@ -163,8 +225,10 @@ def lower_flattened(flat: Any) -> int:
             if id(var) in seen:
                 continue
             seen.add(id(var))
-            if isinstance(var.update, (dict, list)):
-                var.update = _lower_json(var.update, fired)
+            if isinstance(var.update, list):
+                var.update = [update(rule) for rule in var.update]
+            else:
+                var.update = update(var.update)
             for side in ("lb", "ub"):
                 bound = getattr(var, side)
                 if isinstance(bound, ExprNode):

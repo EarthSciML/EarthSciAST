@@ -69,6 +69,20 @@ _power_literal(e::NumExpr) = e.value
 _power_literal(e::IntExpr) = e.value
 _power_literal(::ASTExpr) = nothing
 
+_repeats_power_base(form) = form.n > 1 || (form.half && form.n > 0)
+
+_has_power_base_id(::ASTExpr) = false
+function _has_power_base_id(e::OpExpr)
+    found = e.id !== nothing
+    foreach_child(c -> (found = found || _has_power_base_id(c)), e)
+    return found
+end
+
+_json_has_power_base_id(v) = false
+_json_has_power_base_id(v::AbstractVector) = any(_json_has_power_base_id, v)
+_json_has_power_base_id(v::AbstractDict) =
+    (haskey(v, "op") && haskey(v, "id")) || any(_json_has_power_base_id, values(v))
+
 # `e` with every power the pass rewrites rewritten, innermost first. `memo`
 # maps each rewritten node to its result by identity, so a shared sub-tree is
 # rewritten once and stays shared; `fired` counts the powers rewritten.
@@ -78,10 +92,11 @@ function _lower_powers_expr(e::OpExpr, memo::IdDict{Any, ASTExpr}, fired::Ref{In
     hit === nothing || return hit
     mapped = map_children(c -> _lower_powers_expr(c, memo, fired), e)
     out = mapped
-    if mapped isa OpExpr && mapped.op == "^" && length(mapped.args) == 2
+    if mapped isa OpExpr && mapped.op == "^" && length(mapped.args) == 2 &&
+            mapped.id === nothing && mapped.expect_cadence === nothing
         c = _power_literal(mapped.args[2])
         form = c === nothing ? nothing : _power_form(c)
-        if form !== nothing
+        if form !== nothing && (!_repeats_power_base(form) || !_has_power_base_id(e.args[1]))
             fired[] += 1
             out = _lowered_power(mapped.args[1], form, _typed_power_op, () -> IntExpr(1))
         end
@@ -108,11 +123,11 @@ _lower_powers_json(v, fired::Ref{Int}) = v
 _lower_powers_json(v::AbstractVector, fired::Ref{Int}) = Any[_lower_powers_json(x, fired) for x in v]
 function _lower_powers_json(v::AbstractDict, fired::Ref{Int})
     mapped = OrderedDict{String, Any}(String(k) => _lower_powers_json(x, fired) for (k, x) in v)
-    if get(mapped, "op", nothing) == "^"
+    if get(mapped, "op", nothing) == "^" && !any(k -> haskey(mapped, k), EXPRESSION_NODE_ANNOTATIONS)
         args = get(mapped, "args", nothing)
         if args isa AbstractVector && length(args) == 2 && args[2] isa Real && !(args[2] isa Bool)
             form = _power_form(args[2])
-            if form !== nothing
+            if form !== nothing && (!_repeats_power_base(form) || !_json_has_power_base_id(args[1]))
                 fired[] += 1
                 # Each operand a copy of its own, so no two places of the
                 # document share one mutable object.

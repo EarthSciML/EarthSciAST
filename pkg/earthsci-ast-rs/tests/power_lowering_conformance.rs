@@ -68,6 +68,97 @@ fn power_lowering_goldens_match_and_rewrite_is_idempotent_and_pure() {
     }
 }
 
+fn power_document(rhs: Value) -> Value {
+    serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "Powers"},
+        "models": {"M": {
+            "variables": {"x": {"type": "unknown", "units": "1", "default": 1.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": rhs}]
+        }}
+    })
+}
+
+#[test]
+fn a_tagged_power_base_round_trips() {
+    use serde_json::json;
+    let base = json!({"op": "+", "args": [{"op": "abs", "args": ["x"], "id": "base"}, 1]});
+    let doc = power_document(json!({"op": "^", "args": [base, 2]}));
+    assert!(earthsci_ast::validate_text(&doc.to_string(), None).is_valid);
+    let (lowered, fired) = lower_powers(&doc);
+    assert_eq!(fired, 0);
+    assert_eq!(lowered, doc);
+    assert!(earthsci_ast::validate_text(&lowered.to_string(), None).is_valid);
+}
+
+#[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn public_flatten_keeps_powers_during_a_build_callback() {
+    use std::sync::{Arc, Mutex};
+
+    use earthsci_ast::{Flow, ProblemOptions, esm_problem, flatten, load_string};
+    use serde_json::json;
+
+    let doc = power_document(json!({"op": "^", "args": ["x", 4]}));
+    let file = load_string(&doc.to_string()).unwrap();
+    let rhs = flatten(&file).unwrap().equations[0].rhs.clone();
+    let seen = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&seen);
+    let prob = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            build_pipeline: true,
+            progress: Some(Arc::new(move |_| {
+                let mut saved = saved.lock().unwrap();
+                if saved.is_none() {
+                    *saved = Some(flatten(&file).unwrap().equations[0].rhs.clone());
+                }
+                Flow::Continue
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(seen.lock().unwrap().as_ref(), Some(&rhs));
+    assert_eq!(
+        prob.compiler_report().pass("power_lowering").unwrap().fired,
+        1
+    );
+}
+
+#[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn stripped_initialization_keeps_authored_powers() {
+    use earthsci_ast::{ProblemOptions, StripSet, esm_problem, stripped};
+    use serde_json::json;
+
+    let mut doc = power_document(json!({"op": "^", "args": ["x", 2]}));
+    doc["models"]["M"]["variables"]["x"] = json!({"type": "unknown", "units": "1"});
+    doc["models"]["M"]["guesses"] = json!({"x": 1.0});
+    doc["models"]["M"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "lhs": {"op": "^", "args": [{"op": "ic", "args": ["x"]}, 2]}, "rhs": 4
+        }));
+    let prob = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            strip: StripSet::INITIALIZATION,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let removed = &stripped(&prob).initialization().residuals;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&removed[0].expr).unwrap(),
+        json!({"op": "-", "args": [{"op": "^", "args": [{"op": "ic", "args": ["M.x"]}, 2]}, 4]})
+    );
+}
+
 #[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
 #[test]
 fn power_lowering_is_reported_by_every_build() {

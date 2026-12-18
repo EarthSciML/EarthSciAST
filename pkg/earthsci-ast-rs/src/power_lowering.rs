@@ -29,11 +29,8 @@
 //! it once.
 //!
 //! The pass runs on the flattened system a build compiles ([`lower_flattened`]),
-//! from inside [`crate::flatten::flatten_with_options`] while a build's
-//! [`Scope`] is open, so every flattened system one build makes (the build
-//! pipeline's, the compiled right-hand side's, a state-free document's
-//! observed fields) is rewritten alike, and so is every program built later
-//! from the Problem, which re-enters the scope with the Problem's switches.
+//! at the build-owned flattening sites. Public flattening preserves powers.
+//! Programs built from a Problem inherit its switches.
 //! [`lower_powers`] is the same rewrite over a document's JSON, which the
 //! conformance corpus (`tests/conformance/power_lowering/`) pins.
 
@@ -128,6 +125,30 @@ fn typed_op(op: &str, args: Vec<Expr>) -> Expr {
     })
 }
 
+/// Whether the replacement uses the base in more than one position.
+fn repeats_base(f: Form) -> bool {
+    f.n > 1 || (f.half && f.n > 0)
+}
+
+fn has_id(e: &Expr) -> bool {
+    let Expr::Operator(node) = e else {
+        return false;
+    };
+    let mut found = node.id.is_some();
+    node.for_each_child(&mut |c| found = found || has_id(c));
+    found
+}
+
+fn json_has_id(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => {
+            (map.contains_key("op") && map.contains_key("id")) || map.values().any(json_has_id)
+        }
+        Value::Array(items) => items.iter().any(json_has_id),
+        _ => false,
+    }
+}
+
 /// `e` with every power the pass rewrites rewritten, innermost first, and
 /// the number of powers rewritten added to `fired`.
 pub(crate) fn lower_expr(e: &Expr, fired: &mut usize) -> Expr {
@@ -139,8 +160,11 @@ pub(crate) fn lower_expr(e: &Expr, fired: &mut usize) -> Expr {
     }
     let mapped = node.map_children(&mut |child| lower_expr(child, fired));
     if mapped.op == "^"
+        && mapped.id.is_none()
+        && mapped.expect_cadence.is_none()
         && let [base, exponent] = mapped.args.as_slice()
         && let Some(f) = literal(exponent).and_then(form)
+        && (!repeats_base(f) || !has_id(&node.args[0]))
     {
         *fired += 1;
         return build(base, f, &typed_op, &|| Expr::Integer(1));
@@ -183,9 +207,12 @@ fn lower_json(v: &Value, fired: &mut usize) -> Value {
                 .map(|(k, x)| (k.clone(), lower_json(x, fired)))
                 .collect();
             if mapped.get("op").and_then(Value::as_str) == Some("^")
+                && !mapped.contains_key("id")
+                && !mapped.contains_key("expect_cadence")
                 && let Some(Value::Array(args)) = mapped.get("args")
                 && let [base, Value::Number(exponent)] = args.as_slice()
                 && let Some(f) = exponent.as_f64().and_then(form)
+                && (!repeats_base(f) || !json_has_id(&map["args"][0]))
             {
                 *fired += 1;
                 let op =
@@ -282,36 +309,19 @@ thread_local! {
     static LAST_FIRED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A build's document-pass scope: while it is open, every system
-/// [`crate::flatten::flatten_with_options`] produces on this thread is
-/// rewritten when `lower` is set. Scopes nest; dropping one restores the
-/// scope it replaced. A program built later from a Problem opens the scope
-/// again with the Problem's switches.
+/// A Problem build's document-pass settings and counts. Only build-owned
+/// flattening sites consult this scope.
 pub(crate) struct Scope {
     previous: Option<bool>,
+    previous_fired: usize,
 }
 
 impl Scope {
     pub(crate) fn enter(switches: crate::passes::PassSwitches) -> Scope {
         let lower = switches.on(crate::passes::Pass::PowerLowering);
-        LAST_FIRED.with(|c| c.set(0));
         Scope {
             previous: SCOPE.with(|s| s.replace(Some(lower))),
-        }
-    }
-}
-
-impl Scope {
-    /// The scope of a program built later from `prob`: power lowering runs
-    /// when it ran in `prob`'s own build.
-    pub(crate) fn of_problem(prob: &crate::EsmProblem) -> Scope {
-        let ran = prob
-            .compiler_report()
-            .pass("power_lowering")
-            .is_some_and(|r| r.ran);
-        LAST_FIRED.with(|c| c.set(0));
-        Scope {
-            previous: SCOPE.with(|s| s.replace(Some(ran))),
+            previous_fired: LAST_FIRED.with(|c| c.replace(0)),
         }
     }
 }
@@ -319,6 +329,7 @@ impl Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         SCOPE.with(|s| s.set(self.previous));
+        LAST_FIRED.with(|c| c.set(self.previous_fired));
     }
 }
 
@@ -334,23 +345,16 @@ pub(crate) fn lowered_copy(flat: &FlattenedSystem) -> Option<FlattenedSystem> {
     (n > 0).then_some(copy)
 }
 
-/// `f` run with no power lowering: a flattened system it makes keeps the
-/// document's powers. For what a build reports in the document's own form
-/// rather than compiles (the constructs `strip` removed).
-pub(crate) fn unlowered<T>(f: impl FnOnce() -> T) -> T {
-    let _scope = Scope {
-        previous: SCOPE.with(|s| s.replace(None)),
-    };
-    f()
-}
-
-/// Apply the pass to a system just flattened, when the open build's scope
-/// asks for it (called by [`crate::flatten::flatten_with_options`]).
-pub(crate) fn apply_in_scope(flat: &mut FlattenedSystem) {
+/// Flatten for a Problem build and apply its document pass before compiling.
+pub(crate) fn flatten_for_build(
+    file: &crate::EsmFile,
+) -> Result<FlattenedSystem, crate::flatten::FlattenError> {
+    let mut flat = crate::flatten::flatten(file)?;
     if SCOPE.with(Cell::get) == Some(true) {
-        let n = lower_flattened(flat);
+        let n = lower_flattened(&mut flat);
         LAST_FIRED.with(|c| c.set(c.get().max(n)));
     }
+    Ok(flat)
 }
 
 /// How many powers the pass rewrote in the largest system flattened on this
