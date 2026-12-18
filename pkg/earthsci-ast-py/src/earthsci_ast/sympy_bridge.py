@@ -44,6 +44,7 @@ from .expression import (  # noqa: F401
     SimulationError,
     UnsupportedConstructError,
     _ess_numeric_abs,
+    _ess_pow,
     _expr_to_sympy,
 )
 from .flatten import FlattenedSystem
@@ -164,6 +165,10 @@ class _EsmNumPyPrinter(NumPyPrinter):
         if exponent.is_integer and exponent.is_negative:
             exponent = exponent.evalf()
         return f"_ess_pow({self._print(expr.base)}, {self._print(exponent)})"
+
+    def _print__ess_pow(self, expr: _ess_pow) -> str:
+        base, exponent = expr.args
+        return f"_ess_pow({self._print(base)}, {self._print(exponent.evalf())})"
 
     def _value_kind(self, value: Any) -> bool | None:
         """``True`` boolean, ``False`` numeric, ``None`` undetermined."""
@@ -496,10 +501,16 @@ def _flat_to_sympy_rhs(
                             if lhs in flat.state_variables and lhs in symbol_map
                             else first_bare_rhs[lhs]
                         )
-                        solutions = sp.solve(
-                            sp.Eq(lhs_expr, rhs_sym),
-                            target,
+                        # The solver can invert Pow. Leave powers independent
+                        # of the target wrapped so the solution can still
+                        # evaluate them with IEEE semantics.
+                        constraint = sp.Eq(lhs_expr, rhs_sym).replace(
+                            lambda term, target=target: (
+                                isinstance(term, _ess_pow) and term.has(target)
+                            ),
+                            lambda power: sp.Pow(*power.args),
                         )
+                        solutions = sp.solve(constraint, target)
                     except Exception as exc:
                         # sp.solve's failure surface is wide (NotImplementedError,
                         # PolynomialError, GeneratorsNeeded, …), so the catch stays

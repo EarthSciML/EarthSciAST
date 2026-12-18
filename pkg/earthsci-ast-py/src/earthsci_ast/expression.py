@@ -324,6 +324,10 @@ class _ess_numeric_abs(sp.Function):
         return None
 
 
+class _ess_pow(sp.Function):
+    """Explicit negative rational power kept opaque for IEEE code generation."""
+
+
 class _ess_loggamma(sp.Function):
     """``ln|Γ(x)|``, the ``loggamma`` op (esm-spec §4.2).
 
@@ -623,7 +627,7 @@ def _expr_to_sympy(
             # in the simulation tier. SymPy prints these Pow factors as a
             # denominator in products, bypassing the IEEE power helper.
             if not structural_ops and exp_arg.is_Rational and exp_arg.is_negative:
-                return sp.Function("_ess_pow")(base, exp_arg.evalf())
+                return _ess_pow(base, exp_arg)
             return base**exp_arg
         if expr.op == "abs":
             if len(sympy_args) != 1:
