@@ -218,7 +218,7 @@ _ALL: tuple[OpSpec, ...] = (
         "arithmetic",
         "variadic",
         arity_bounds=(1, None),
-        note="unary negation .. n-ary subtraction (corpus has a 3-operand `-`)",
+        note="unary negation; two or more operands: the left fold of subtraction (esm-spec §4.2)",
     ),
     OpSpec(
         "neg",

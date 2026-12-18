@@ -416,7 +416,6 @@ _strip_time_suffix(s::AbstractString) = endswith(s, "(t)") ? s[1:(end - 3)] : s
         sp = [EarthSciAST.Species("A"), EarthSciAST.Species("B")]
         ps = [EarthSciAST.Parameter("k", 1.0)]
         for rate in (
-                OpExpr("-", EarthSciAST.ASTExpr[VarExpr("k"), NumExpr(1.0), NumExpr(2.0)]),
                 OpExpr("/", EarthSciAST.ASTExpr[VarExpr("k"), NumExpr(1.0), NumExpr(2.0)]),
                 OpExpr("exp", EarthSciAST.ASTExpr[VarExpr("k"), NumExpr(1.0)]),
             )

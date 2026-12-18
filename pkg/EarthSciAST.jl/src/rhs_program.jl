@@ -990,7 +990,7 @@ function _program_build(
     cap = _WsCapture()
     (f!, u0, p, _ts, var_map), passes = _capturing_passes() do
         _with_ws_capture(cap) do
-            _with_range_spec(_CaptureSpec(front, memo)) do;
+            _with_range_spec(_CaptureSpec(front, memo)) do
                 _with_pass_switches(seed.passes) do
                     _build_run(
                         file; compiler = seed.compiler, form = :inplace,
@@ -1000,7 +1000,7 @@ function _program_build(
                         runtime_array_parameters = seed.runtime_array_parameters,
                         live_fed_parameters = true,
                         ic_t0 = seed.ic_t0,
-                        ic_data = seed.ic_data,
+                        ic_sample = seed.ic_sample,
                         products = products, param_classes = param_classes,
                         caller_u0 = caller_u0
                     )

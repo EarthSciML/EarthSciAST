@@ -1,0 +1,11 @@
+{
+  "esm": "1.0.0",
+  "metadata": { "name": "mount_binds_open_metaparameter", "description": "Mounts tests/invalid/template_imports/metaparameter_unbound.esm, whose metaparameter NX has no default, and closes NX at the mount edge (`bindings`: {\"NX\": 3}). A mounted document closes its names at its own edge, so the edge binding is what makes it complete and the document is valid (esm-spec 9.7.6 site 3). The negative twin is tests/invalid/template_imports/metaparameter_unbound_at_mount.esm." },
+  "models": {
+    "Root": {
+      "subsystems": { "C": { "ref": "../invalid/template_imports/metaparameter_unbound.esm", "bindings": { "NX": 3 } } },
+      "variables": { "z": { "type": "unknown", "units": "1", "default": 0.0 } },
+      "equations": [ { "lhs": { "op": "D", "args": ["z"], "wrt": "t" }, "rhs": 0.0 } ]
+    }
+  }
+}

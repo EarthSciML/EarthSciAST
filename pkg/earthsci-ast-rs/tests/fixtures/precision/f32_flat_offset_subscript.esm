@@ -1,0 +1,110 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "Float32FlatOffsetSubscript",
+    "description": "A Float32 document whose index sets are each far below binary32's exact-integer limit of 2^24 (16777216), but whose flat-offset subscript layer * 200000 + c over 1..100 x 1..200000 reaches 20200000. Binary32 index arithmetic would round there and read the wrong cell, so the document is refused at build with float32_unsupported, naming the expression (CONFORMANCE_SPEC \u00a75.18.1)."
+  },
+  "domain": {
+    "element_type": "Float32"
+  },
+  "index_sets": {
+    "layers": {
+      "kind": "interval",
+      "size": 100
+    },
+    "cells": {
+      "kind": "interval",
+      "size": 200000
+    },
+    "flat": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "models": {
+    "F": {
+      "variables": {
+        "field": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "flat"
+          ],
+          "default": [
+            1.0
+          ],
+          "description": "A flat array the offset addresses."
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "flat"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "flat"
+              },
+              "layer": {
+                "from": "layers"
+              },
+              "c": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "field",
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        "layer",
+                        200000
+                      ]
+                    },
+                    "c"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "never_evaluated",
+          "description": "Refused at build.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "flat": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

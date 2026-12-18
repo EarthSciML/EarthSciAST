@@ -98,6 +98,37 @@ end
         "pde_inline_reference_dimension_names", TSIT5; solver_from_manifest = true,
         extra = (fx, by_key, tol) -> declared_match(fx, by_key, tol; reduce = true)
     )
+
+    # CONFORMANCE_SPEC §5.30: the clash scope holds every variable of the four
+    # build-time array kinds. One fixture per kind mentions its array `lev`
+    # free in a reference on a field over `lev`; the assertion is refused,
+    # naming `lev`, with no actual. An `inject`ed field is supplied through
+    # the runner's caller channel, a seed beneath the test's own overrides.
+    dir, manifest = conformance_manifest("pde_inline_reference_dimension_names")
+    @test length(manifest.refusals) == 4
+    for ref in manifest.refusals
+        @testset "refusal: $(ref.id)" begin
+            inject = haskey(ref, :inject) ?
+                Dict{String, Any}(String(k) => collect(Float64, v) for (k, v) in pairs(ref.inject)) :
+                nothing
+            results = run_inline_tests(
+                joinpath(dir, String(ref.path));
+                model_name = String(ref.model), alg = TSIT5, compiler = :native,
+                options_for = _ -> EarthSciAST.InlineTestOptions(parameter_overrides = inject)
+            )
+            refused = filter(
+                r -> r.test_id == String(ref.test_id) && r.assertion_idx == Int(ref.assertion_idx),
+                results
+            )
+            @test length(refused) == 1
+            for r in refused
+                @test !r.passed
+                @test r.actual === nothing
+                @test occursin("'$(ref.names)'", r.message)
+                @test occursin("build-time", r.message)
+            end
+        end
+    end
 end
 
 @testset "Conformance: elementwise_observed_gather" begin
@@ -143,13 +174,51 @@ end
             @test sim[Symbol("Slab.a[$(i),$(j)]")][1] == declared[i, j]
         end
     end
-    @testset "shape mismatch is a load-time error" begin
+    # CONFORMANCE_SPEC §5.28.4: a mismatch is `inline_array_shape_mismatch`,
+    # decided by the build for an array no document carries (a call-site `p`)
+    # and for an axis sized only at build.
+    function build_refusal(f)
+        try
+            f()
+        catch err
+            return err
+        end
+        return nothing
+    end
+    @testset "shape mismatch is inline_array_shape_mismatch" begin
         # A 2-element column for a `lev`-shaped (=4) parameter is refused,
         # never truncated or broadcast.
         col_path = joinpath(dir, "fixtures", "column_array_overrides.esm")
-        @test_throws EarthSciAST.TreeWalkError EarthSciAST.esm_problem(
-            col_path, (0.0, 1.0); p = Dict("theta0" => [1.0, 2.0])
-        )
+        err = build_refusal() do
+            EarthSciAST.esm_problem(col_path, (0.0, 1.0); p = Dict("theta0" => [1.0, 2.0]))
+        end
+        @test err isa EarthSciAST.TreeWalkError
+        @test EarthSciAST.error_code(err) == "inline_array_shape_mismatch"
+        @test occursin("theta0", EarthSciAST.error_message(err))
+    end
+    _, manifest = conformance_manifest("pde_inline_array_overrides")
+    @test !isempty(manifest.refusals)
+    for ref in manifest.refusals
+        @testset "refusal: $(ref.id)" begin
+            path = joinpath(dir, String(ref.path))
+            @test String(ref.validate) == "accepts"
+            @test EarthSciAST.validate(EarthSciAST.load_path(path)).is_valid
+            err = build_refusal(() -> EarthSciAST.esm_problem(path, (0.0, 1.0)))
+            @test err isa EarthSciAST.EarthSciASTError
+            @test EarthSciAST.error_code(err) == String(ref.code)
+            @test occursin(String(ref.names), EarthSciAST.error_message(err))
+            results = run_inline_tests(
+                path; model_name = String(ref.model), alg = TSIT5, compiler = :native
+            )
+            @test !isempty(results)
+            for r in results
+                @test r.test_id == String(ref.test_id)
+                @test !r.passed
+                @test r.actual === nothing
+                @test r.code == String(ref.code)
+                @test occursin(String(ref.names), r.message)
+            end
+        end
     end
 end
 

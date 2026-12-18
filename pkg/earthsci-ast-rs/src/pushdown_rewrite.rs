@@ -34,11 +34,16 @@
 //! by value, key order free — see the corpus README).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use crate::coupling_imports::{
+    CouplingImportOptions, expand_coupling_imports, rewrite_entry_in_place,
+};
 use crate::operator_refs::OperatorRegistry;
+use crate::parse::{LoadOptions, load_document_with_options};
 
 use serde_json::{Map, Value, json};
 
@@ -300,8 +305,9 @@ fn pd_filter_ref(
 ) -> Value {
     let used: Vec<String> = params
         .iter()
-        .filter(|p| pd_reads_param(&f, p))
-        .map(|p| String::from(*p))
+        .copied()
+        .filter(|&p| pd_reads_name(&f, &|name| name == p))
+        .map(String::from)
         .collect();
     if used.is_empty() {
         return f;
@@ -319,17 +325,16 @@ fn pd_filter_ref(
     json!({"op": APPLY_OP, "name": dname, "args": [], "bindings": bindings})
 }
 
-/// Does the raw body `n` read parameter `p`: a string leaf `p` anywhere but a
-/// reference's `name`?
-fn pd_reads_param(n: &Value, p: &str) -> bool {
+/// Does the raw body read a matching string leaf outside a reference's `name`?
+fn pd_reads_name(n: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     match n {
-        Value::String(s) => s == p,
+        Value::String(s) => matches(s),
         Value::Object(m) => {
             let apply = m.get("op").and_then(Value::as_str) == Some(APPLY_OP);
             m.iter()
-                .any(|(k, v)| !(apply && k == "name") && pd_reads_param(v, p))
+                .any(|(k, v)| !(apply && k == "name") && pd_reads_name(v, matches))
         }
-        Value::Array(xs) => xs.iter().any(|x| pd_reads_param(x, p)),
+        Value::Array(xs) => xs.iter().any(|x| pd_reads_name(x, matches)),
         _ => false,
     }
 }
@@ -1604,14 +1609,15 @@ fn pd_refuse_ungatherable(
         .collect::<Vec<_>>()
         .join("; ");
     Err(PushdownRewriteError(format!(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis array \
+        "[{}] projection-pushdown desugar: the binning aggregate reads a cell-axis array \
          at a COMPUTED cell position ({detail}). The rewrite re-points the reduction \
          onto the derived support set '{setname}', which renumbers '{c_set}' — \
          support position i is grid cell member_factor[i], and no arithmetic on i \
          survives that renumbering. A gather can carry `F[c]`, and `F[c, …]`, but \
          not `F[f(c)]`. Index the array with the bare cell symbol, or move the value \
          off the '{c_set}' axis (declare it over the axis it is really indexed by, \
-         so it stays full-grid and is left alone)."
+         so it stays full-grid and is left alone).",
+        crate::diagnostic::codes::PUSHDOWN_COMPUTED_CELL_POSITION
     )))
 }
 
@@ -2180,6 +2186,55 @@ fn pd_apply(
     Ok(d)
 }
 
+fn pd_scoped_equation_read(component: &Value, compact: &HashSet<String>) -> bool {
+    [
+        "equations",
+        "initialization_equations",
+        "constraint_equations",
+    ]
+    .iter()
+    .any(|key| pd_reads_name(&component[key], &|name| compact.contains(name)))
+        || component["subsystems"].as_object().is_some_and(|subs| {
+            subs.values()
+                .any(|sub| pd_scoped_equation_read(sub, compact))
+        })
+}
+
+fn pd_coupling_exposes(
+    esm: &Value,
+    mname: &str,
+    compact: &HashSet<String>,
+    options: &LoadOptions,
+) -> Option<bool> {
+    let Some(coupling) = esm["coupling"].as_array() else {
+        return Some(false);
+    };
+    let expanded;
+    let coupling = if coupling
+        .iter()
+        .any(|entry| entry["type"] == "coupling_import")
+    {
+        // Leave load and expansion diagnostics to the ordinary build.
+        let file = load_document_with_options(esm, options).ok()?;
+        let edges = expand_coupling_imports(&file, &CouplingImportOptions::default()).ok()?;
+        expanded = serde_json::to_value(edges).ok()?;
+        expanded.as_array()?
+    } else {
+        coupling
+    };
+    Some(coupling.iter().any(|entry| {
+        // Compose can match variables by name without an explicit endpoint.
+        let compose = entry["type"] == "operator_compose";
+        let exposed = Cell::new(false);
+        let visit = |name: &str| {
+            exposed.set(exposed.get() || compact.contains(name) || (compose && name == mname));
+            name.to_string()
+        };
+        rewrite_entry_in_place(&mut entry.clone(), &visit, &visit);
+        exposed.get()
+    }))
+}
+
 /// Recognise the projection-pushdown pattern in `esm`'s named model and, when
 /// it matches, return a NEW document (`Cow::Owned`) with the four constructs
 /// desugared in (a `kind:"derived"` index set, a `distinct:true` overlap-gated
@@ -2198,13 +2253,23 @@ pub fn desugar_pushdown<'a>(
     esm: &'a Value,
     model_name: Option<&str>,
 ) -> Result<Cow<'a, Value>, PushdownRewriteError> {
+    desugar_pushdown_with_options(esm, model_name, &LoadOptions::default())
+}
+
+pub(crate) fn desugar_pushdown_with_options<'a>(
+    esm: &'a Value,
+    model_name: Option<&str>,
+    options: &LoadOptions,
+) -> Result<Cow<'a, Value>, PushdownRewriteError> {
     // A document as written may spell its definitions and references with
     // the esm-2.3 names (esm-spec §9.6.12): it is read as a load reads it.
     if let Some(read) = crate::old_spellings::read_silently(esm) {
-        return Ok(match desugar_pushdown(&read, model_name)? {
-            Cow::Borrowed(_) => Cow::Borrowed(esm),
-            Cow::Owned(v) => Cow::Owned(v),
-        });
+        return Ok(
+            match desugar_pushdown_with_options(&read, model_name, options)? {
+                Cow::Borrowed(_) => Cow::Borrowed(esm),
+                Cow::Owned(v) => Cow::Owned(v),
+            },
+        );
     }
     if !esm.is_object() || pushdown_record(esm).is_some() {
         return Ok(Cow::Borrowed(esm));
@@ -2234,6 +2299,23 @@ pub fn desugar_pushdown<'a>(
     let Some(plan) = plan else {
         return Ok(Cow::Borrowed(esm));
     };
+    let compact = plan
+        .a_names
+        .iter()
+        .map(String::as_str)
+        .chain(plan.e_specs.iter().map(|spec| spec.ename.as_str()))
+        .map(|name| format!("{mname}.{name}"))
+        .collect();
+    if ["models", "reaction_systems"].iter().any(|key| {
+        esm[key].as_object().is_some_and(|components| {
+            components
+                .values()
+                .any(|component| pd_scoped_equation_read(component, &compact))
+        })
+    }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
+    {
+        return Ok(Cow::Borrowed(esm));
+    }
     pd_apply(esm, &mname, &plan, templates.as_ref()).map(Cow::Owned)
 }
 

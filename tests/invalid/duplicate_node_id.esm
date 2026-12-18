@@ -1,0 +1,93 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DuplicateNodeId",
+    "description": "Invalid: two models each carry an expression node with `id: \"decay_rate\"`. Expression-node ids are unique per DOCUMENT, not per model (esm-spec §4.7), so this is a load-time error reported at every node carrying the duplicated id. Expected errors: duplicate_node_id @ /models/A/equations/0/rhs and /models/B/equations/0/rhs.",
+    "authors": [
+      "EarthSciML"
+    ],
+    "created": "2026-12-16T00:00:00Z"
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1.0,
+          "description": "Rate."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "id": "decay_rate",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "x"
+            ]
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1.0,
+          "description": "Rate."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "id": "decay_rate",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "y"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

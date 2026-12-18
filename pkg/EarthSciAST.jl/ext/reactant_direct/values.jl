@@ -910,6 +910,10 @@ function _de_buffer_read(ctx::_DECtx, arr, positions; why = :pgather)
         ctx.bufvals[j] = val
         _de_tally!(ctx, :forcing_input)
     end
+    if positions === nothing
+        val.len == length(arr) || throw(DimensionMismatch("computed forcing gather needs the full buffer"))
+        return val
+    end
     if val.len != length(arr)
         window = ctx.windows === nothing ? nothing : ctx.windows[j]
         window !== nothing && val.len == _E._tile_window_length(window) ||

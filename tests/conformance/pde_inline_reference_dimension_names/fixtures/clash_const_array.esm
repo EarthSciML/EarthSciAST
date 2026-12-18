@@ -1,0 +1,125 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "reference_dimension_clash_const_array",
+    "description": "CONFORMANCE §5.30 clash scope, second kind: an INLINE `const` ARRAY. `lev` is an unknown over `lev` defined by `lev ~ const([1, 4, 9])`. The asserted field `u` is shaped over the index set `lev`, and the assertion's inline `reference`, `index(lev, lev)`, mentions `lev` free. `lev` is therefore both a dimension name of the field and a name the build-time scope already binds, so every simulating binding MUST refuse the reference with an error naming `lev` rather than binding it to the cell position.",
+    "authors": [
+      "EarthSciAST"
+    ],
+    "tags": [
+      "conformance",
+      "pde-inline-test",
+      "esm-spec-6.6.5",
+      "reference",
+      "dimension-names",
+      "clash"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0,
+          "description": "Held constant at 1 in every cell."
+        },
+        "lev": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Inline const array."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "lev",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              1.0,
+              4.0,
+              9.0
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": 0
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "clash",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 0.0,
+              "reduce": "Linf_error",
+              "reference": {
+                "op": "index",
+                "args": [
+                  "lev",
+                  "lev"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

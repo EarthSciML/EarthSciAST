@@ -905,8 +905,12 @@ function _geo_cg_raw(g::_GeoCG, n::_Node)
         return acc
     elseif op === :- || op === :neg
         length(c) == 1 && return :(-$(em(c[1])))
-        length(c) == 2 || _decline(:unsupported_op, "$(op) with $(length(c)) operands")
-        return :($(em(c[1])) - $(em(c[2])))
+        op === :- || _decline(:unsupported_op, "$(op) with $(length(c)) operands")
+        acc = em(c[1])
+        for i in 2:length(c)
+            acc = :($acc - $(em(c[i])))
+        end
+        return acc
     elseif haskey(_GEO_CG_BINARY, op)
         length(c) == 2 || _decline(:unsupported_op, "$(op) with $(length(c)) operands")
         return Expr(:call, _GEO_CG_BINARY[op], em(c[1]), em(c[2]))

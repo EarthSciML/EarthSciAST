@@ -611,7 +611,7 @@ fn makearray_region_self_read_is_refused_as_unsupported_form() {
 // ---------------------------------------------------------------------------
 //
 // `tests/conformance/recurrence/rejections.json` is the cross-binding pin: the
-// same eight malformed documents, driven by every binding, each asserted on its
+// same malformed documents, driven by every binding, each asserted on its
 // (code, path) pair. The per-binding tests above and below are the readable
 // ones; this is the one that keeps five bindings from drifting apart, which is
 // why the boundary case `unprovable_offset_on_two_axes` lives there rather than
@@ -640,7 +640,7 @@ fn the_shared_rejection_corpus_agrees_on_code_and_path() {
     );
 
     let cases = corpus["cases"].as_array().expect("cases is an array");
-    assert_eq!(cases.len(), 14, "the corpus size is itself a pin");
+    assert_eq!(cases.len(), 16, "the corpus size is itself a pin");
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let want_code = case["expected_code"].as_str().expect("expected_code");
@@ -776,6 +776,38 @@ fn the_valid_corpus_recurrence_validates_clean() {
         recurrence.is_empty(),
         "a well-founded recurrence must validate clean, got {recurrence:?}"
     );
+}
+
+/// Every spelling of `k - 1` that esm-spec §4.3.1.1's coefficient walk admits
+/// after the canonical form validates clean AND evaluates as the read it
+/// names, on both compilers: the walk decides admission, while the read is
+/// evaluated as written (a three-operand `-` as its left fold).
+#[test]
+fn canonical_index_spellings_validate_and_evaluate() {
+    let path = common::repo_fixture("valid/recurrence_index_canonical_forms.esm");
+    let file = load_path(&path).expect("fixture parses");
+    let report = earthsci_ast::validate(&file);
+    assert!(
+        report.structural_errors.is_empty(),
+        "every canonical spelling must validate clean, got {:?}",
+        report.structural_errors
+    );
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let results = earthsci_ast::run_inline_tests_with_options(
+            &file,
+            &earthsci_ast::InlineTestOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        );
+        assert_eq!(results.len(), 15, "{compiler:?}: one result per assertion");
+        for r in &results {
+            assert!(r.passed, "{compiler:?}: {}", r.message);
+        }
+    }
 }
 
 /// A two-variable cycle must NOT be mistaken for a recurrence, and admitting a

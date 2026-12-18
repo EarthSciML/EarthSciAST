@@ -18,8 +18,10 @@ REFUSAL_CODES = {
     "E_TREEWALK_CONSTARRAY_OOB",
     "E_TREEWALK_JOIN_OVERLAP",
     "array_shape_mismatch",
+    "assertion_coords_invalid",
     "float32_unsupported",
     "indexed_definition_unsupported_form",
+    "inline_array_shape_mismatch",
     "invalid_broadcast_fn",
     "unsupported_construct",
 }

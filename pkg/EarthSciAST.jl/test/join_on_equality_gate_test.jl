@@ -191,7 +191,7 @@ end
     catch e
         e
     end
-    @test err isa ESS.TreeWalkError && err.code == "E_TREEWALK_JOIN_FLOAT_KEY"
+    @test err isa ESS.TreeWalkError && err.code == "float_join_key"
 end
 
 # ===========================================================================

@@ -531,3 +531,33 @@ describe('a self-reference that is NOT a recurrence keeps its cycle rejection', 
     expect(() => new CadenceSeeder(model).leaf('s')).toThrow(CadenceCycleError)
   })
 })
+
+// ---------------------------------------------------------------------------
+// The coefficient walk (§4.3.1.1): the index argument's canonical form, then
+// n-ary `+`, unary and n-ary `-`, and `*` with at most one unpinned factor.
+// The shared corpus pins the cross-binding spellings
+// (tests/valid/recurrence_index_canonical_forms.esm and the rejection corpus);
+// these are the binding-local edges of the same walk.
+// ---------------------------------------------------------------------------
+describe('the coefficient walk (§4.3.1.1)', () => {
+  const admitted: Array<[string, Expression]> = [
+    ['an n-ary product of pinned factors', { op: '-', args: [{ op: '*', args: [1, 'k', 1] }, 1] }],
+    [
+      'a zero product the canonical form drops, around a non-affine factor',
+      { op: '+', args: ['k', { op: '*', args: [0, { op: 'sin', args: ['k'] }] }, -1] },
+    ],
+    ['a negated difference', { op: '-', args: [{ op: '-', args: [1, 'k'] }] }],
+  ]
+  it.each(admitted)('admits %s', (_name, idx) => {
+    expect(findings(validate(recurrenceDoc(selfIndex(idx))))).toEqual([])
+  })
+
+  const refused: Array<[string, Expression]> = [
+    ['a product of two unpinned factors', { op: '-', args: [{ op: '*', args: ['k', 'k'] }, 1] }],
+    ['a scale outside the signed 64-bit range', { op: '*', args: ['k', 4611686018427387904, 4] }],
+    ['a three-operand difference that cancels the symbol', { op: '-', args: ['k', 1, 'k'] }],
+  ]
+  it.each(refused)('refuses %s', (_name, idx) => {
+    expect(onlyFinding(recurrenceDoc(selfIndex(idx))).code).toBe('recurrence_not_wellfounded')
+  })
+})

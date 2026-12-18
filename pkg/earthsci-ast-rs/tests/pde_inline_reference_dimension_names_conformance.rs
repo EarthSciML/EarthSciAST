@@ -35,3 +35,58 @@ fn reference_dimension_names_are_bound_per_cell() {
         ..Default::default()
     });
 }
+
+/// CONFORMANCE_SPEC §5.30, the manifest's `refusals`: one fixture per kind of
+/// build-time array the clash scope lists (normative). In each, `lev` is both
+/// the asserted field's dimension and a build-time array the inline `reference`
+/// `index(lev, lev)` mentions free, so the assertion must be refused — it does
+/// not pass and has no actual — with an error naming `lev`. A case's `inject`
+/// fields reach the run through the runner's caller-supplied overrides, the
+/// `p` channel of `esm_problem` that carries a field the caller injects.
+#[test]
+fn a_reference_dimension_clashing_with_each_build_array_kind_is_refused() {
+    let dir = crate::common::category_dir("pde_inline_reference_dimension_names");
+    let manifest = crate::common::tier_manifest("pde_inline_reference_dimension_names");
+    let refusals = manifest["refusals"].as_array().expect("refusals");
+    assert_eq!(refusals.len(), 4, "one refusal per array kind");
+    for case in refusals {
+        let id = case["id"].as_str().expect("id");
+        let names = case["names"].as_str().expect("names");
+        let idx = case["assertion_idx"].as_u64().expect("assertion_idx") as usize;
+        let path = dir.join(case["path"].as_str().expect("path"));
+        let file = earthsci_ast::load_path(&path).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let parameter_overrides = case["inject"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| {
+                let value = serde_json::from_value(v.clone()).expect("inline value");
+                (k.clone(), value)
+            })
+            .collect();
+        let results = earthsci_ast::run_inline_tests_with_options(
+            &file,
+            &earthsci_ast::InlineTestOptions {
+                model_name: case["model"].as_str().map(str::to_string),
+                test_filter: case["test_id"].as_str().map(str::to_string),
+                base_dir: Some(dir.clone()),
+                parameter_overrides,
+                ..Default::default()
+            },
+        );
+        let r = results
+            .iter()
+            .find(|r| r.assertion_idx == idx)
+            .unwrap_or_else(|| panic!("{id}: no assertion #{idx} in {results:?}"));
+        assert!(
+            !r.passed && r.actual.is_none(),
+            "{id} ({}): the clash must be refused, got {r:?}",
+            case["kind"]
+        );
+        assert!(
+            r.message.contains(&format!("'{names}'")) && r.message.contains("already binds"),
+            "{id}: the refusal must be the clash, naming '{names}': {}",
+            r.message
+        );
+    }
+}

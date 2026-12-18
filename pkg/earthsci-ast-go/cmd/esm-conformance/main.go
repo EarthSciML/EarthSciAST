@@ -224,11 +224,13 @@ func runSubstitution(m *manifest) map[string]any {
 			results[c.ID] = map[string]any{"result": nil, "error": err.Error()}
 			continue
 		}
-		// Round-trip through JSON so the emitted AST is the dict form the corpus
-		// and the other bindings speak, not Go's internal ExprNode shape.
+		// Round-trip through the package's own expression serializer so the
+		// emitted AST is the dict form the corpus and the other bindings speak,
+		// with the fields a plain json.Marshal would drop (an empty
+		// `output_idx`) kept, not Go's internal ExprNode shape.
 		var normalized any
-		if b, err := json.Marshal(out); err == nil {
-			_ = json.Unmarshal(b, &normalized)
+		if text, err := esm.SerializeExpressionCompact(out); err == nil {
+			_ = json.Unmarshal([]byte(text), &normalized)
 		}
 		results[c.ID] = map[string]any{"result": normalized}
 	}

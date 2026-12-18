@@ -644,10 +644,15 @@ impl<'a> DtState<'a> {
                 Some(sum(terms))
             }
             "-" if args.len() == 1 => Some(negate(self.deriv(&args[0], ctx, acc, active)?)),
-            "-" if args.len() == 2 => {
-                let a = self.deriv(&args[0], ctx, acc, active)?;
-                let b = self.deriv(&args[1], ctx, acc, active)?;
-                Some(difference(a, b))
+            // An n-ary `-` is the left fold of subtraction (esm-spec §4.2),
+            // so its derivative is the same fold over the operands'.
+            "-" => {
+                let (first, rest) = args.split_first()?;
+                let mut d = self.deriv(first, ctx, acc, active)?;
+                for b in rest {
+                    d = difference(d, self.deriv(b, ctx, acc, active)?);
+                }
+                Some(d)
             }
             "neg" if args.len() == 1 => Some(negate(self.deriv(&args[0], ctx, acc, active)?)),
             // Product rule over an n-ary `*`: one term per factor, that

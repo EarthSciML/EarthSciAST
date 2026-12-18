@@ -89,12 +89,17 @@ pub enum ReferenceResolutionError {
         model: String,
     },
 
-    /// Two expression nodes in the same DOCUMENT share an explicit `id`.
+    /// Two expression nodes in the same DOCUMENT share an explicit `id`:
+    /// `duplicate_node_id` (esm-spec §4.7), which `validate()` also reports,
+    /// at every node carrying the id ([`duplicate_node_id_errors`]).
     ///
     /// Node ids are unique per document, not per model (esm-spec.md §9.7.5);
     /// when the two occurrences are in different models the paths are
     /// model-qualified and `model` names the second occurrence's model.
-    #[error("duplicate expression-node id '{id}' in model '{model}' (at {path} and {first})")]
+    #[error(
+        "{code}: duplicate expression-node id '{id}' in model '{model}' (at {path} and {first})",
+        code = crate::diagnostic::codes::DUPLICATE_NODE_ID
+    )]
     DuplicateNodeId {
         id: String,
         model: String,
@@ -608,6 +613,62 @@ fn walk(
 /// The model members whose expression trees carry addressable nodes.
 const WALK_ROOTS: [&str; 2] = ["equations", "initialization_equations"];
 
+/// `duplicate_node_id` (esm-spec §4.7) at the pointer of EVERY expression
+/// node whose `id` another node of the document also carries, so no
+/// traversal order decides which occurrence is the duplicate. Walks the
+/// places [`collect_document_node_ids`] does — each model's [`WALK_ROOTS`] —
+/// over the typed document, models in sorted order.
+pub(crate) fn duplicate_node_id_errors(
+    file: &crate::EsmFile,
+) -> Vec<crate::validate::StructuralError> {
+    fn walk(expr: &crate::Expr, path: String, out: &mut IndexMap<String, Vec<String>>) {
+        let crate::Expr::Operator(node) = expr else {
+            return;
+        };
+        if let Some(id) = node.id.as_deref().filter(|id| !id.is_empty()) {
+            out.entry(id.to_string()).or_default().push(path.clone());
+        }
+        node.for_each_child_keyed(&mut |key, child| walk(child, format!("{path}/{key}"), out));
+    }
+    let mut occurrences: IndexMap<String, Vec<String>> = IndexMap::new();
+    let mut models: Vec<_> = file.models.iter().flatten().collect();
+    models.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, model) in models {
+        use crate::types::{TreeOrder, component_tree};
+        let token = crate::inline_test_checks::pointer_token(name);
+        for node in component_tree(model, name, &format!("/models/{token}"), TreeOrder::Sorted) {
+            let model = node.component;
+            let roots = [
+                (WALK_ROOTS[0], Some(&model.equations)),
+                (WALK_ROOTS[1], model.initialization_equations.as_ref()),
+            ];
+            for (root, equations) in roots {
+                for (i, eq) in equations.into_iter().flatten().enumerate() {
+                    let base = format!("{}/{root}/{i}", node.pointer);
+                    walk(&eq.lhs, format!("{base}/lhs"), &mut occurrences);
+                    walk(&eq.rhs, format!("{base}/rhs"), &mut occurrences);
+                }
+            }
+        }
+    }
+    occurrences
+        .into_iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .flat_map(|(id, paths)| {
+            paths
+                .into_iter()
+                .map(move |path| crate::validate::StructuralError {
+                    path,
+                    code: crate::validate::StructuralErrorCode::DuplicateNodeId,
+                    message: format!(
+                        "Expression-node id '{id}' is not unique in the document (esm-spec §4.7)"
+                    ),
+                    details: serde_json::json!({ "id": id }),
+                })
+        })
+        .collect()
+}
+
 /// Collect every explicit expression-node `id` under one model's `value`.
 fn collect_ids(
     value: &Value,
@@ -668,14 +729,28 @@ fn collect_ids(
 fn collect_document_node_ids(
     document: &Value,
 ) -> Result<IndexMap<String, DocNode>, ReferenceResolutionError> {
+    fn collect_model(
+        model: &Value,
+        name: &str,
+        prefix: &str,
+        nodes: &mut IndexMap<String, DocNode>,
+    ) -> Result<(), ReferenceResolutionError> {
+        for root in WALK_ROOTS {
+            if let Some(v) = model.get(root) {
+                collect_ids(v, &format!("{prefix}{root}"), name, nodes)?;
+            }
+        }
+        if let Some(subs) = model.get("subsystems").and_then(Value::as_object) {
+            for (key, sub) in subs {
+                collect_model(sub, name, &format!("{prefix}subsystems/{key}/"), nodes)?;
+            }
+        }
+        Ok(())
+    }
     let mut nodes = IndexMap::new();
     if let Some(models) = document.get("models").and_then(|v| v.as_object()) {
         for (model_name, model) in models {
-            for root in WALK_ROOTS {
-                if let Some(v) = model.get(root) {
-                    collect_ids(v, root, model_name, &mut nodes)?;
-                }
-            }
+            collect_model(model, model_name, "", &mut nodes)?;
         }
     }
     Ok(nodes)
@@ -771,29 +846,59 @@ fn build_reference_graph_impl(
         }
     }
 
-    // The model's declared variable registry. A `join` `on` key column may name
-    // a declared component-local variable — a value-invention bin buffer written
-    // by an earlier equation — one of the three binder classes esm-spec §4.9.5
-    // makes an `on` column polymorphic over. See `join_binder_class`.
-    let variables = model.get("variables").and_then(|v| v.as_object());
-
-    // Pass 2 — walk every expression node: assign a stable address, register
-    // aggregate / id-bearing nodes, and add the within-node reference edges
-    // (ranges[*].from, join.on). Builds id -> address for from_faq.
-    let mut id_to_addr: IndexMap<String, DocNode> = IndexMap::new();
-    for root in WALK_ROOTS {
-        if let Some(v) = model.get(root) {
-            walk(
-                v,
-                root,
-                model_name,
-                index_sets,
-                variables,
-                &mut graph,
-                &mut id_to_addr,
-            )?;
+    // Pass 2 — walk every expression node of the model and of its inline
+    // subsystems (the places `collect_document_node_ids` searches for a
+    // `from_faq` producer): assign a stable address, register aggregate /
+    // id-bearing nodes, and add the within-node reference edges
+    // (ranges[*].from, join.on). Builds id -> address for from_faq. A node's
+    // outgoing edges must be in the graph wherever pass 3 can point a
+    // derived index set at it, or a producer that ranges over its own
+    // derived set would escape cycle detection.
+    //
+    // Each component's declared variable registry scopes its own `join` `on`
+    // key columns: a column may name a component-local variable — a
+    // value-invention bin buffer written by an earlier equation — one of the
+    // three binder classes esm-spec §4.9.5 makes an `on` column polymorphic
+    // over. See `join_binder_class`.
+    fn walk_component(
+        component: &Value,
+        prefix: &str,
+        model_name: &str,
+        index_sets: Option<&Map<String, Value>>,
+        graph: &mut ReferenceGraph,
+        id_to_addr: &mut IndexMap<String, DocNode>,
+    ) -> Result<(), ReferenceResolutionError> {
+        let variables = component.get("variables").and_then(|v| v.as_object());
+        for root in WALK_ROOTS {
+            if let Some(v) = component.get(root) {
+                walk(
+                    v,
+                    &format!("{prefix}{root}"),
+                    model_name,
+                    index_sets,
+                    variables,
+                    graph,
+                    id_to_addr,
+                )?;
+            }
         }
+        if let Some(subs) = component.get("subsystems").and_then(Value::as_object) {
+            for (key, sub) in subs {
+                let prefix = format!("{prefix}subsystems/{key}/");
+                walk_component(sub, &prefix, model_name, index_sets, graph, id_to_addr)?;
+            }
+        }
+        Ok(())
     }
+    let mut id_to_addr: IndexMap<String, DocNode> = IndexMap::new();
+    walk_component(
+        model,
+        "",
+        model_name,
+        index_sets,
+        &mut graph,
+        &mut id_to_addr,
+    )?;
 
     // Pass 3 — derived index sets resolve their from_faq to a node by id, at
     // DOCUMENT scope (esm-spec.md §9.7.5): the producing node may live in any
@@ -1144,6 +1249,53 @@ mod tests {
             err,
             ReferenceResolutionError::ReferenceCycle { .. }
         ));
+    }
+
+    #[test]
+    fn reference_cycle_through_subsystem_producer_is_detected() {
+        // The self-dependent producer of `reference_cycle_is_detected`, moved
+        // into an inline subsystem: the set -> producer edge and the
+        // producer -> set edge must both reach the graph.
+        let producer = agg(json!({"id": "edge_faq", "output_idx": ["edge"],
+                                  "ranges": {"e": {"from": "edges"}}}));
+        let doc = json!({
+            "index_sets": {"edges": {"kind": "derived", "from_faq": "edge_faq"}},
+            "models": {"M": {"subsystems": {"Inner": {
+                "equations": [{"lhs": producer, "rhs": 0}]
+            }}}}
+        });
+        let err = resolve_references(&doc).unwrap_err();
+        assert!(matches!(
+            err,
+            ReferenceResolutionError::ReferenceCycle { .. }
+        ));
+    }
+
+    #[test]
+    fn acyclic_subsystem_producer_resolves() {
+        // A subsystem producer ranging over an unrelated set is not a cycle;
+        // its range edge is recorded under the subsystem's path.
+        let producer = agg(json!({"id": "edge_faq", "output_idx": ["edge"],
+                                  "ranges": {"f": {"from": "faces"}}}));
+        let doc = json!({
+            "index_sets": {
+                "faces": {"kind": "interval", "size": 8},
+                "edges": {"kind": "derived", "from_faq": "edge_faq"}
+            },
+            "models": {"M": {"subsystems": {"Inner": {
+                "equations": [{"lhs": producer, "rhs": 0}]
+            }}}}
+        });
+        let graphs = resolve_references(&doc).unwrap();
+        let g = &graphs["M"];
+        assert!(
+            g.dependencies("node:edge_faq")
+                .contains(&"index_set:faces".to_string())
+        );
+        assert_eq!(
+            g.vertices["node:edge_faq"].path.as_deref(),
+            Some("subsystems/Inner/equations/0/lhs")
+        );
     }
 
     // additive: no references -> empty graph --------------------------------

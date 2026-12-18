@@ -816,6 +816,36 @@ macro_rules! expr_child_visit {
         }
     };
 
+    // for_each_child_keyed: as for_each_child, with each child's JSON-pointer
+    // suffix relative to the node (`args/0`, `expr`, `bindings/<key>`).
+    (@keyed array, $node:tt, $f:ident, $field:ident) => {
+        for (i, a) in $node.$field.iter().enumerate() {
+            $f(format!(concat!(stringify!($field), "/{}"), i), a);
+        }
+    };
+    (@keyed opt_array, $node:tt, $f:ident, $field:ident) => {
+        if let Some(vs) = &$node.$field {
+            for (i, v) in vs.iter().enumerate() {
+                $f(format!(concat!(stringify!($field), "/{}"), i), v);
+            }
+        }
+    };
+    (@keyed scalar, $node:tt, $f:ident, $field:ident) => {
+        if let Some(e) = $node.$field.as_deref() {
+            $f(stringify!($field).to_string(), e);
+        }
+    };
+    (@keyed map, $node:tt, $f:ident, $field:ident) => {
+        if let Some(m) = &$node.$field {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            for k in keys {
+                let token = k.replace('~', "~0").replace('/', "~1");
+                $f(format!(concat!(stringify!($field), "/{}"), token), &m[k]);
+            }
+        }
+    };
+
     // for_each_child_mut: mutable; maps visited in sorted-key order.
     (@each_mut array, $node:tt, $f:ident, $field:ident) => {
         for a in &mut $node.$field {
@@ -934,6 +964,14 @@ macro_rules! expr_children {
             /// callers that resolve variable names decide how to treat them.
             pub fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
                 $( expr_child_visit!(@each $shape, self, f, $field); )*
+            }
+
+            /// [`Self::for_each_child`], also handing `f` each child's
+            /// JSON-pointer suffix relative to this node (`args/0`, `expr`,
+            /// `bindings/<key>`), for a diagnostic that names the child's
+            /// own position.
+            pub(crate) fn for_each_child_keyed<'a>(&'a self, f: &mut impl FnMut(String, &'a Expr)) {
+                $( expr_child_visit!(@keyed $shape, self, f, $field); )*
             }
 
             /// Mutable variant of [`Self::for_each_child`], visiting the same

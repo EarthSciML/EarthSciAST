@@ -125,6 +125,7 @@ __all__ = [
     "fold_rank",
     "compute_fold",
     "canonical_serialize",
+    "fold_buffer_matches",
     "model_from_doc",
     "model_rhs_nodes",
     "MaterializationPoint",
@@ -661,6 +662,32 @@ def fold_rank(
     """Dense 0-based ids over the deduped edge set: each key's position in the
     ``distinct`` sequence (Python's native 0-based numbering, §5.5.1 rule 3)."""
     return list(range(len(distinct(_edge_keys(face_lo, face_hi, mode)))))
+
+
+def _within(got: Any, want: Any, rtol: float, atol: float) -> bool:
+    if isinstance(want, list):
+        return (
+            isinstance(got, list)
+            and len(got) == len(want)
+            and all(_within(g, w, rtol, atol) for g, w in zip(got, want))
+        )
+    return not isinstance(got, list) and abs(got - want) <= atol + rtol * abs(want)
+
+
+def fold_buffer_matches(serialized: str, spec: Mapping[str, Any]) -> bool:
+    """Does a folded buffer's byte form match its golden entry? Byte for byte,
+    unless the entry carries a ``tolerance`` (``rtol``, ``atol``): then the two
+    parse to the same nesting with every number within ``atol + rtol * |golden|``
+    (§5.7.7(c))."""
+    tol = spec.get("tolerance")
+    if tol is None:
+        return serialized == spec["serialized"]
+    return _within(
+        json.loads(serialized),
+        json.loads(spec["serialized"]),
+        tol.get("rtol", 0.0),
+        tol.get("atol", 0.0),
+    )
 
 
 def compute_fold(label: str, spec: Mapping[str, Any], inputs: Mapping[str, Any]) -> list[Any]:

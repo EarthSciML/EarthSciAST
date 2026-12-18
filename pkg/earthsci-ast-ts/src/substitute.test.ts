@@ -10,6 +10,7 @@ import {
   type SubstitutionContext,
 } from './substitute.js'
 import type { Expr, Model, ReactionSystem, EsmFile, Reaction } from './types.js'
+import { readFixture } from './test-helpers.js'
 
 describe('substitute', () => {
   it('handles number literals unchanged', () => {
@@ -522,4 +523,29 @@ describe('substitute — single-pass (cyclic and chained bindings)', () => {
       wrt: 't',
     })
   })
+})
+
+// The shared cross-language substitution corpus (CONFORMANCE §2.2.3), read
+// file by file so a case added to any of them runs here too.
+describe('substitute — shared corpus tests/substitution/', () => {
+  const files = [
+    'simple_var_replace.json',
+    'nested_substitution.json',
+    'scoped_reference.json',
+    'cyclic_bindings.json',
+    'loop_binder_shadowing.json',
+  ]
+  for (const file of files) {
+    const cases = JSON.parse(readFixture('substitution', file)) as Array<{
+      description: string
+      input: Expr
+      bindings: Record<string, Expr>
+      expected: Expr
+    }>
+    for (const c of cases) {
+      it(`${file}: ${c.description}`, () => {
+        expect(substitute(c.input, c.bindings)).toEqual(c.expected)
+      })
+    }
+  }
 })

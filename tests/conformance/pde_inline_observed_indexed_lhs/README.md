@@ -136,7 +136,7 @@ whose `ranges` bind `k`. §6.3.1's worked example writes the other one, a bare
 |---|---|
 | `fixtures/observed_bare_index_lhs.esm` | The runnable form, on the shelled fixture's numbers: `wb` state-free, `wbs` state-dependent, and `wn` with no declared `shape`, read through the state `z` it drives. Golden minted by Julia's `run_inline_tests`. |
 | `fixtures/refuse_scalar_rhs.esm` | `w_scalar[k] ~ 5.0`: no `faq` on the right, so nothing binds `k`; `unbound_index_symbol`. |
-| `fixtures/refuse_offset_subscript.esm` | `w_offset[k+1] ~ faq{k}(2*k)`: a shifted window, not the whole array. |
+| `fixtures/refuse_offset_subscript.esm` | `w_offset[k+1] ~ faq{k}(2*k)`: a shifted window, not the whole array. Structurally valid (the right-hand `output_idx` binds `k`), refused at build; `tests/valid/bare_index_offset_subscript.esm` pins the validation verdict. |
 | `fixtures/refuse_nested_index.esm` | `index(index(w_nested, j), k) ~ faq{k}(2*k)`: its base name is `w_nested`, but it addresses a cell of a cell rather than the whole array, and nothing binds `j`; `unbound_index_symbol`. |
 
 The three refusal fixtures sit under the manifest's `refusals` key. A runner must

@@ -8,11 +8,16 @@
 //!   name under the §6.6.2 rules is `unknown_override_key`; skipped when the
 //!   document still holds an unresolved `{ref}` mount a key could name into;
 //! - an assertion whose form does not match the declared rank of its target is
-//!   `assertion_rank_mismatch` (§6.6.5).
+//!   `assertion_rank_mismatch` (§6.6.5);
+//! - an override value that is inline array data not filling its target's
+//!   declared shape is `inline_array_shape_mismatch` (§6.6.2), and an
+//!   assertion's `coords` that do not name exactly one cell of its target is
+//!   `assertion_coords_invalid` (§6.6.5 convention 1), each decided where the
+//!   axes it depends on are sized at load ([`LoadTimeExtents`]).
 
 use std::collections::{HashMap, HashSet};
 
-use crate::structural::independent_variable;
+use crate::structural::{LoadTimeExtents, independent_variable};
 use crate::types::HasSubsystems;
 use crate::validate::{StructuralError, StructuralErrorCode};
 use crate::{EsmFile, Expr, Model, ModelTest};
@@ -275,12 +280,17 @@ fn check_tests(
     errors: &mut Vec<StructuralError>,
 ) {
     let independent = independent_variable(file);
+    let extents = LoadTimeExtents::of(file);
     for (ti, test) in tests.iter().enumerate() {
         let base = format!("{component_path}/tests/{ti}");
         if declared.complete {
-            for (field, keys) in [
-                ("initial_conditions", &test.initial_conditions),
-                ("parameter_overrides", &test.parameter_overrides),
+            for (field, label, keys) in [
+                (
+                    "initial_conditions",
+                    "Initial condition",
+                    &test.initial_conditions,
+                ),
+                ("parameter_overrides", "Override", &test.parameter_overrides),
             ] {
                 let mut entries: Vec<_> = keys.iter().flatten().collect();
                 entries.sort_unstable_by_key(|(key, _)| *key);
@@ -302,15 +312,28 @@ fn check_tests(
                             || key == target
                             || !keys.as_ref().is_some_and(|map| map.contains_key(target)))
                         && let Some((component, variable)) = target.rsplit_once('.')
-                        && declared_shape(file, component, variable)
-                            .is_some_and(|shape| shape.unwrap_or_default().is_empty())
+                        && let Some(shape) = declared_shape(file, component, variable)
                     {
-                        errors.push(StructuralError {
-                            path,
-                            code: StructuralErrorCode::ArrayOverrideWithoutShape,
-                            message: format!("Inline array override \"{key}\" in {field} requires a non-empty shape"),
-                            details: serde_json::json!({ "key": key, "field": field }),
-                        });
+                        let shape = shape.unwrap_or_default();
+                        if shape.is_empty() {
+                            errors.push(StructuralError {
+                                path,
+                                code: StructuralErrorCode::ArrayOverrideWithoutShape,
+                                message: format!("Inline array override \"{key}\" in {field} requires a non-empty shape"),
+                                details: serde_json::json!({ "key": key, "field": field }),
+                            });
+                        } else if key == bare_key
+                            && let Some(finding) = extents.shape_mismatch(
+                                value,
+                                variable,
+                                &shape,
+                                path,
+                                &format!("{label} '{key}'"),
+                                "§6.6.2",
+                            )
+                        {
+                            errors.push(finding);
+                        }
                     }
                 }
             }
@@ -378,9 +401,57 @@ fn check_tests(
                     ),
                     details: serde_json::json!({ "variable": bare, "shape": [] }),
                 });
+            } else if let Some(coords) = &assertion.coords
+                && let Some((axis, fault)) = coords_fault(coords, shape, &extents)
+            {
+                errors.push(StructuralError {
+                    path: pointer,
+                    code: StructuralErrorCode::AssertionCoordsInvalid,
+                    message: format!("Assertion on \"{bare}\": {fault} (esm-spec §6.6.5)"),
+                    details: serde_json::json!({ "variable": bare, "shape": shape, "axis": axis }),
+                });
             }
         }
     }
+}
+
+/// The first way `coords` fails to name exactly one cell of a field over
+/// `shape` (esm-spec §6.6.5 convention 1), as `(axis, reason)`: a key that is
+/// not an index set of `shape` (always decided), a position whose resolved
+/// index `ceil(c - 1/2)` lies outside `1..size`, or an unpinned axis of
+/// extent > 1 (each decided only for an axis with a load-time extent). The
+/// inline-test runner refuses the same three at build, under the same code.
+fn coords_fault(
+    coords: &HashMap<String, f64>,
+    shape: &[String],
+    extents: &LoadTimeExtents<'_>,
+) -> Option<(String, String)> {
+    let mut keys: Vec<&String> = coords.keys().collect();
+    keys.sort();
+    if let Some(key) = keys.into_iter().find(|k| !shape.contains(*k)) {
+        return Some((
+            key.clone(),
+            format!(
+                "coords key '{key}' is not an index set of its shape [{}]",
+                shape.join(", ")
+            ),
+        ));
+    }
+    shape.iter().find_map(|axis| {
+        let size = extents.extent(axis)?;
+        let fault = match coords.get(axis) {
+            Some(&c) => {
+                let idx = (c - 0.5).ceil() as i64;
+                (idx < 1 || idx as usize > size).then(|| {
+                    format!("coords {axis} = {c} resolves to index {idx}, outside 1..{size}")
+                })
+            }
+            None => {
+                (size > 1).then(|| format!("coords leave axis '{axis}' (extent {size}) unpinned"))
+            }
+        }?;
+        Some((axis.clone(), fault))
+    })
 }
 
 #[cfg(test)]

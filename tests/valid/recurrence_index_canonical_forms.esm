@@ -1,0 +1,466 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "RecurrenceIndexCanonicalForms",
+    "description": "esm-spec 4.3.1.1, \"The coefficient walk\": a self-read's index is read after its canonical form, so every spelling of k - 1 below names the previous cell with coefficient 1 and is ADMITTED: a literal factor 1, a sum whose frame-symbol terms cancel to one, a three-operand `+` and `-`, and a double negation. Each variable is the doubling recurrence [1, 2, 4, 8]. The rejected neighbours (a parameter factor, a negated frame symbol) are in tests/conformance/recurrence/rejections.json.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "recurrence",
+      "faq",
+      "causal-self-reference",
+      "canonical-form"
+    ]
+  },
+  "index_sets": {
+    "steps": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "RecurrenceIndexCanonicalForms": {
+      "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+      },
+      "variables": {
+        "s_unit_factor": {
+          "type": "unknown",
+          "shape": [
+            "steps"
+          ],
+          "units": "1",
+          "description": "1 at the first step, twice the previous value after it, read at 1*k - 1: the literal factor 1 drops out in the canonical form."
+        },
+        "s_cancelled_sum": {
+          "type": "unknown",
+          "shape": [
+            "steps"
+          ],
+          "units": "1",
+          "description": "1 at the first step, twice the previous value after it, read at (k + k) - k - 1, an n-ary `-`: coefficients 2 - 1 = 1."
+        },
+        "s_three_operand_sum": {
+          "type": "unknown",
+          "shape": [
+            "steps"
+          ],
+          "units": "1",
+          "description": "1 at the first step, twice the previous value after it, read at k + (-1) + 0, a three-operand `+`."
+        },
+        "s_double_negation": {
+          "type": "unknown",
+          "shape": [
+            "steps"
+          ],
+          "units": "1",
+          "description": "1 at the first step, twice the previous value after it, read at -(-(k)) - 1: the double negation collapses."
+        },
+        "s_three_operand_difference": {
+          "type": "unknown",
+          "shape": [
+            "steps"
+          ],
+          "units": "1",
+          "description": "1 at the first step, twice the previous value after it, read at k - 1 - 0, an n-ary `-`."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "s_unit_factor",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "steps"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_unit_factor",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "*",
+                              "args": [
+                                1,
+                                "k"
+                              ]
+                            },
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s_cancelled_sum",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "steps"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_cancelled_sum",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "k",
+                                "k"
+                              ]
+                            },
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s_three_operand_sum",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "steps"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_three_operand_sum",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            -1,
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s_double_negation",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "steps"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_double_negation",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "-",
+                                  "args": [
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            },
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s_three_operand_difference",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "steps"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_three_operand_difference",
+                        {
+                          "op": "-",
+                          "args": [
+                            "k",
+                            1,
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "every_spelling_doubles",
+          "description": "Each spelling reads the previous cell: [1, 2, 4, 8].",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "s_unit_factor",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "steps": 1
+              }
+            },
+            {
+              "variable": "s_unit_factor",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "steps": 2
+              }
+            },
+            {
+              "variable": "s_unit_factor",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "steps": 4
+              }
+            },
+            {
+              "variable": "s_cancelled_sum",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "steps": 1
+              }
+            },
+            {
+              "variable": "s_cancelled_sum",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "steps": 2
+              }
+            },
+            {
+              "variable": "s_cancelled_sum",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "steps": 4
+              }
+            },
+            {
+              "variable": "s_three_operand_sum",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "steps": 1
+              }
+            },
+            {
+              "variable": "s_three_operand_sum",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "steps": 2
+              }
+            },
+            {
+              "variable": "s_three_operand_sum",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "steps": 4
+              }
+            },
+            {
+              "variable": "s_double_negation",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "steps": 1
+              }
+            },
+            {
+              "variable": "s_double_negation",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "steps": 2
+              }
+            },
+            {
+              "variable": "s_double_negation",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "steps": 4
+              }
+            },
+            {
+              "variable": "s_three_operand_difference",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "steps": 1
+              }
+            },
+            {
+              "variable": "s_three_operand_difference",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "steps": 2
+              }
+            },
+            {
+              "variable": "s_three_operand_difference",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "steps": 4
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

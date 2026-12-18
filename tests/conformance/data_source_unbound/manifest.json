@@ -35,9 +35,9 @@
       "source": "NoSuchSource",
       "expect": "refuse",
       "accepts": [
-        "data_source_undefined",
-        "data_source_unbound"
-      ]
+        "data_source_undefined"
+      ],
+      "note": "The source the update names is not a `data_sources` key: `data_source_undefined` (esm-spec §8.5), whether a front door reports it from structural validation or the build refuses it."
     },
     {
       "id": "control_caller_pins_the_forcing",

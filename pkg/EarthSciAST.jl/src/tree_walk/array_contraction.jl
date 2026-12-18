@@ -1008,11 +1008,14 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
         elseif (op === :- && length(ch) == 1) || (op === :neg && length(ch) == 1)
             a = _cg_int_span(kc, ch[1], inner)
             a === nothing ? nothing : (-a[2], -a[1])
-        elseif op === :- && length(ch) == 2
-            a = _cg_int_span(kc, ch[1], inner)
-            a === nothing && return nothing
-            b = _cg_int_span(kc, ch[2], inner)
-            b === nothing ? nothing : (a[1] - b[2], a[2] - b[1])
+        elseif op === :- && length(ch) >= 2
+            acc = _cg_int_span(kc, ch[1], inner)
+            for c in @view ch[2:end]
+                acc === nothing && break
+                b = _cg_int_span(kc, c, inner)
+                acc = b === nothing ? nothing : (acc[1] - b[2], acc[2] - b[1])
+            end
+            acc
         elseif (op === :max || op === :min) && !isempty(ch)
             acc = nothing
             for c in ch

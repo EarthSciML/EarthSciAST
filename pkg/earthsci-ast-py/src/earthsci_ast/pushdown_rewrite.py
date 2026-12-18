@@ -43,8 +43,11 @@ import warnings
 from typing import Any
 
 from .classification import observed_definitions
-from .error_handling import OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE
-from .json_walk import APPLY_OP, ExpressionTemplateError
+from .error_handling import (
+    OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE,
+    PUSHDOWN_COMPUTED_CELL_POSITION,
+)
+from .json_walk import APPLY_OP, ExpressionTemplateError, walk_dict_exprs
 
 __all__ = [
     "desugar_pushdown",
@@ -58,6 +61,13 @@ __all__ = [
 class PushdownRewriteError(Exception):
     """A malformed gate/record encountered while deriving provider gates
     (mirrors the Julia ``RefreshError`` sites in pushdown_rewrite.jl)."""
+
+
+class PushdownComputedCellPositionError(PushdownRewriteError):
+    """``pushdown_computed_cell_position``: a binning body reads a cell-axis
+    array at a computed cell position (CONFORMANCE_SPEC §5.5.7)."""
+
+    code = PUSHDOWN_COMPUTED_CELL_POSITION
 
 
 # --------------------------------------------------------------------------- #
@@ -1201,8 +1211,9 @@ def _pd_refuse_ungatherable(bad: dict, C: str, setname: str) -> None:
     if not bad:
         return
     detail = "; ".join(f"'{f}' at [{s}]" for f, s in sorted(bad.items()))
-    raise PushdownRewriteError(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis array "
+    raise PushdownComputedCellPositionError(
+        f"{PUSHDOWN_COMPUTED_CELL_POSITION}: projection-pushdown desugar: the binning "
+        "aggregate reads a cell-axis array "
         f"at a COMPUTED cell position ({detail}). The rewrite re-points the reduction "
         f"onto the derived support set '{setname}', which renumbers '{C}' — support "
         "position i is grid cell member_factor[i], and no arithmetic on i survives "
@@ -1500,6 +1511,19 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
     return d
 
 
+def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
+    if not isinstance(component, dict):
+        return False
+    return any(
+        isinstance(node, str) and node in compact
+        for path, expr, *_ in sites(component, "")
+        if "/tests[" not in path
+        for node in walk_dict_exprs(expr)
+    ) or any(
+        _pd_scoped_read(sub, sites, compact) for sub in (component.get("subsystems") or {}).values()
+    )
+
+
 def desugar_pushdown(
     esm: dict,
     model_name: str | None = None,
@@ -1541,6 +1565,20 @@ def desugar_pushdown(
         warnings.warn(_pd_diagnostic_message(d), UserWarning, stacklevel=2)
     if plan is None:
         return esm
+    from .structural_checks import _model_expression_sites, _reaction_system_expression_sites
+
+    compact = {f"{mname}.{v}" for v in plan["A_names"]}
+    compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
+    # A scoped read outside the matched reduction keeps its full-grid indices.
+    if any(
+        _pd_scoped_read(component, sites, compact)
+        for section, sites in (
+            ("models", _model_expression_sites),
+            ("reaction_systems", _reaction_system_expression_sites),
+        )
+        for component in (src.get(section) or {}).values()
+    ):
+        return esm
     coupling = src.get("coupling")
     if isinstance(coupling, list) and coupling:
         from .coupling_imports import _rewrite_entry_in_place, expand_coupling_imports
@@ -1551,8 +1589,6 @@ def desugar_pushdown(
 
             file = load_document(src, base_path=base_path, metaparameters=metaparameters)
             coupling = [_serialize_coupling_entry(e) for e in expand_coupling_imports(file)]
-        compact = {f"{mname}.{v}" for v in plan["A_names"]}
-        compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
         refs: set[str] = set()
 
         def visit(ref):

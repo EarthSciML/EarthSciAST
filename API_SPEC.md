@@ -150,8 +150,9 @@ name:
   (`providers_from_document`, `DataProvider`), and Rust's binding of a
   document's `data_sources` to readers (`bind_data_sources`, returning a
   `BoundDocument`: the document re-loaded with every metaparameter a source's
-  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`; a
-  build without the `esio` feature refuses a document that consumes a source).
+  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`
+  that reads only the sources with a consumer the build does not pin; a build
+  without the `esio` feature refuses a build that would read a source).
 - **Julia's EarthSciIntegrator algorithm** — `EarthSciIntegratorAlg`, the
   `alg` that runs `run_inline_tests` on EarthSciIntegrator instead of a SciML
   ODE solver (package extension `EarthSciASTEarthSciIntegratorExt`, active
@@ -679,8 +680,13 @@ Julia, Python, TypeScript and Rust. Julia, Python, TypeScript and Go also name
 `CoupleMultiplicativeNoTendencyError`. A refusal no named type covers is a
 `FlattenError` with a code in Julia (the unexported `FlattenRefusal`:
 `nothing_to_flatten`, `unsupported_construct`,
-`variable_map_transform_missing_from`); Python raises a bare `FlattenError` or
-`ValueError` there.
+`variable_map_transform_missing_from`, `undefined_variable`); Python raises a
+bare `FlattenError` or `ValueError` there, except for the two esm-spec §10.4
+transform refusals, which every binding raises with their code
+(`variable_map_transform_missing_from`, `undefined_variable`): Python as an
+unexported `FlattenError` subclass carrying `code`, Rust through
+`FlattenError::code()`, TypeScript as a `FlattenError` with `code`, and Go as
+an error satisfying `DiagnosticError`.
 
 The options are reachable five different ways today: keywords (Julia),
 positional (Python), an options object (TypeScript), and **a separate function**

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -422,8 +423,8 @@ func TestReferenceGraphDuplicateNodeID(t *testing.T) {
 	}
 	_, err := BuildReferenceGraph(model, "M", nil)
 	var refErr *ReferenceResolutionError
-	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != CodeRefDuplicateNodeID {
-		t.Fatalf("want E_REF_DUPLICATE_NODE_ID, got %v", err)
+	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != ErrorDuplicateNodeID {
+		t.Fatalf("want duplicate_node_id, got %v", err)
 	}
 	if !strings.Contains(refErr.Message, "dup") {
 		t.Fatalf("message does not name the duplicated id: %s", refErr.Message)
@@ -495,6 +496,56 @@ func TestReferenceGraphCycle(t *testing.T) {
 	doc := map[string]any{"index_sets": indexSets, "models": map[string]any{"M": model}}
 	if _, err := ResolveReferences(doc); err == nil {
 		t.Fatal("ResolveReferences must reject a cyclic model eagerly")
+	}
+}
+
+// subsystemProducerDoc puts a from_faq producer for the derived set "edges"
+// into an inline subsystem, ranging over `rangeSet`.
+func subsystemProducerDoc(rangeSet string) map[string]any {
+	producer := map[string]any{
+		"op": "faq", "id": "edge_faq", "args": []any{},
+		"output_idx": []any{"edge"},
+		"ranges":     map[string]any{"e": map[string]any{"from": rangeSet}},
+	}
+	return map[string]any{
+		"index_sets": map[string]any{
+			"faces": map[string]any{"kind": "interval", "size": 8},
+			"edges": map[string]any{"kind": "derived", "from_faq": "edge_faq"},
+		},
+		"models": map[string]any{"M": map[string]any{"subsystems": map[string]any{
+			"Inner": map[string]any{"equations": []any{
+				map[string]any{"lhs": producer, "rhs": 0},
+			}},
+		}}},
+	}
+}
+
+// TestReferenceCycleThroughSubsystemProducerIsDetected moves the
+// self-dependent producer into an inline subsystem: the set -> producer edge
+// and the producer -> set edge must both reach the graph.
+func TestReferenceCycleThroughSubsystemProducerIsDetected(t *testing.T) {
+	_, err := ResolveReferences(subsystemProducerDoc("edges"))
+	var refErr *ReferenceResolutionError
+	if !asReferenceError(err, &refErr) || refErr.Code != CodeRefCycle {
+		t.Fatalf("want E_REF_CYCLE, got %v", err)
+	}
+}
+
+// TestAcyclicSubsystemProducerResolves: a subsystem producer ranging over an
+// unrelated set is not a cycle; its range edge is recorded under the
+// subsystem's path.
+func TestAcyclicSubsystemProducerResolves(t *testing.T) {
+	graphs, err := ResolveReferences(subsystemProducerDoc("faces"))
+	if err != nil {
+		t.Fatalf("ResolveReferences: %v", err)
+	}
+	g := graphs["M"]
+	if !slices.Contains(g.Dependencies("node:edge_faq"), "index_set:faces") {
+		t.Fatalf("producer lacks its range edge: %v", g.Dependencies("node:edge_faq"))
+	}
+	v, _ := g.Vertex("node:edge_faq")
+	if v.Path != "subsystems/Inner/equations/0/lhs" {
+		t.Fatalf("producer path = %q", v.Path)
 	}
 }
 
@@ -667,8 +718,8 @@ func TestDuplicateNodeIDAcrossModels(t *testing.T) {
 	}
 	_, err := ResolveReferences(doc)
 	var refErr *ReferenceResolutionError
-	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != CodeRefDuplicateNodeID {
-		t.Fatalf("want E_REF_DUPLICATE_NODE_ID, got %v", err)
+	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != ErrorDuplicateNodeID {
+		t.Fatalf("want duplicate_node_id, got %v", err)
 	}
 	// Model-qualified on both sides, so the cross-model clash is visible.
 	if !strings.Contains(refErr.Message, "models/A/") || !strings.Contains(refErr.Message, "models/B/") {

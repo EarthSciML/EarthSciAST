@@ -292,6 +292,10 @@ fn leaf_reads(
             continue;
         }
         let Some(g) = &clause.on_gate else { continue };
+        if g.sym_l == g.sym_r {
+            // The filter already accounts for both columns in the signature.
+            continue;
+        }
         // A key column naming the observed being defined reads it whole.
         if g.cols_l
             .iter()
@@ -344,6 +348,10 @@ fn rewrite_leaves(
         let Some(g) = &mut clause.on_gate else {
             continue;
         };
+        if g.sym_l == g.sym_r {
+            // Validation still reads the original columns.
+            continue;
+        }
         let side = if g.sym_l == sym {
             &mut g.cols_l
         } else if g.sym_r == sym {

@@ -1,0 +1,11 @@
+{
+  "esm": "1.0.0",
+  "metadata": { "name": "metaparameter_unbound_at_mount", "description": "Mounts metaparameter_unbound.esm as a subsystem with no `bindings`. A mounted document closes every name it declares at its own edge (edge bindings, then loader-API bindings, then its own defaults); its NX has no default and the edge binds nothing, so the mount fails with metaparameter_unbound there. Nothing upstream may close it (esm-spec 9.7.6 site 3). The positive twin is tests/valid/mount_binds_open_metaparameter.esm." },
+  "models": {
+    "Root": {
+      "subsystems": { "C": { "ref": "./metaparameter_unbound.esm" } },
+      "variables": { "z": { "type": "unknown", "units": "1", "default": 0.0 } },
+      "equations": [ { "lhs": { "op": "D", "args": ["z"], "wrt": "t" }, "rhs": 0.0 } ]
+    }
+  }
+}

@@ -230,6 +230,42 @@ function _document_declares_an_extent(raw)::Bool
 end
 
 """
+    _extent_sized_index_sets(raw) -> Set{String}
+
+The `interval` index sets of the authored document `raw` whose `size` — a
+metaparameter name or a metaparameter expression — mentions a metaparameter
+some `data_sources.*.extent` binds (esm-spec §8.9.4). Read before the §9.7.6
+fold turns every size into an integer, and kept on the loaded `EsmFile`
+(`extent_sized_index_sets`): such an axis has its extent only at build, which
+is what `validate()` needs to know (esm-spec §6.3 "load-time extent"). Only
+the root document's own `data_sources` and `index_sets` are read.
+"""
+function _extent_sized_index_sets(raw)::Set{String}
+    out = Set{String}()
+    _is_object(raw) || return out
+    sources = _raw_get(raw, "data_sources")
+    isets = _raw_get(raw, "index_sets")
+    (sources !== nothing && _is_object(sources) && isets !== nothing && _is_object(isets)) ||
+        return out
+    bound = Set{String}()
+    for (_, src) in pairs(sources)
+        _is_object(src) || continue
+        extent = _raw_get(src, "extent")
+        (extent !== nothing && _is_object(extent)) || continue
+        name = _raw_get(extent, "metaparameter")
+        name isa AbstractString && push!(bound, String(name))
+    end
+    isempty(bound) && return out
+    for (name, decl) in pairs(isets)
+        _is_object(decl) && _raw_get(decl, "kind") == "interval" || continue
+        sz = _raw_get(decl, "size")
+        (sz === nothing || sz isa Number) && continue
+        any(in(bound), _collect_names!(String[], sz)) && push!(out, string(name))
+    end
+    return out
+end
+
+"""
     check_data_source_extents(raw, base, src, mount_declared=nothing)
 
 esm-spec §8.9.4: every `data_sources.<k>.extent.metaparameter` MUST name a

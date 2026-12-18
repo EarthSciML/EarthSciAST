@@ -330,7 +330,10 @@ def _vi_eval(node: Any, ctx: _ViCtx, bindings: dict[str, Any]) -> Any:
         if op == "-":
             if len(args) == 1:
                 return -float(_vi_eval(args[0], ctx, bindings))
-            return float(_vi_eval(args[0], ctx, bindings)) - float(_vi_eval(args[1], ctx, bindings))
+            acc = float(_vi_eval(args[0], ctx, bindings))
+            for a in args[1:]:
+                acc = acc - float(_vi_eval(a, ctx, bindings))
+            return acc
         if op in ("<", ">", "<=", ">=", "==", "!="):
             a = float(_vi_eval(args[0], ctx, bindings))
             b = float(_vi_eval(args[1], ctx, bindings))
