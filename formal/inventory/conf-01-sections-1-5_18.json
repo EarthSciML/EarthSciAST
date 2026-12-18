@@ -873,6 +873,15 @@
       "note": "Binary32 elementary-function results are faithfully rounded, as in binary64 (esm-spec §4.2 Accuracy)."
     },
     {
+      "id": "conf.5.18.1.binary32-pow-ten-ulps",
+      "section": "5.18.1",
+      "quote": "another's by one ulp, and `^` MUST be within 10 binary32 ulps of the correctly",
+      "class": "semantic",
+      "phase": 7,
+      "area": "precision",
+      "note": "Binary32 `^` is within 10 binary32 steps of the correctly rounded result, as in binary64."
+    },
+    {
       "id": "conf.5.18.2.refuse-unhonoured-clause",
       "section": "5.18.2",
       "quote": "A binding that cannot honour a clause MUST refuse it.",

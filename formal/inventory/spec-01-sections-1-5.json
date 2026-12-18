@@ -261,20 +261,29 @@
     {
       "id": "spec.4.2.elementary-faithful-rounding",
       "section": "4.2",
-      "quote": "`max` are exact. Every other function in the list above, and `^`, MUST be",
+      "quote": "`max` are exact. Every other function in the list above MUST be faithfully",
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min and max, and `^`, is faithfully rounded where its result is finite and it is defined: two bindings' results are equal or one binary64 step apart (ruling 2026-12-17, Q-119)."
+      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is faithfully rounded where its result is finite and it is defined: two bindings' results are equal or one binary64 step apart (ruling 2026-12-17, Q-119)."
     },
     {
       "id": "spec.4.2.elementary-faithful-result",
       "section": "4.2",
-      "quote": "its operands, a binding MUST return the exact real result when it is a",
+      "quote": "operands, a binding MUST return the exact real result when it is a binary64",
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
       "note": "A faithfully rounded result is the exact real value when representable, otherwise one of its two binary64 neighbours."
+    },
+    {
+      "id": "spec.4.2.pow-ten-ulps",
+      "section": "4.2",
+      "quote": "`^` MUST be within 10 ulps of the correctly rounded result, a looser bound",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt pending Q-123."
     },
     {
       "id": "spec.4.2.sign-zero-and-nan",

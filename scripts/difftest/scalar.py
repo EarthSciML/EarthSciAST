@@ -50,15 +50,28 @@ VALUES = st.one_of(
 )
 COMPARISONS = ("<", "<=", ">", ">=", "==", "!=")
 # esm-spec §4.2 "Accuracy" (formal/QUESTIONS.md Q-119): the elementary
-# functions other than `sqrt` are faithfully rounded, so two bindings' results
-# are equal or one binary64 step apart.
+# functions other than `sqrt` and `^` are faithfully rounded, so two bindings'
+# results are equal or one binary64 step apart.
 LIBM_STEPS = 1
+# `^` is within 10 steps of the correctly rounded result, so the spec allows 20
+# between two bindings. This bound covers the participants as measured instead
+# (formal/QUESTIONS.md Q-119): the Rust XLA lane's spelled-out powers reach 8
+# steps and glibc's `pow` 1, about 9 apart, with margin.
+POW_STEPS = 12
+# Participants whose `^` is exempt from the bound (CONFORMANCE_SPEC.md §5.5.8,
+# formal/QUESTIONS.md Q-123: Go's `math.Pow`). A document with a `^` variable
+# is not sent to them.
+POW_EXEMPT = frozenset({"go"})
 # The elementary functions the Lean model evaluates through the platform math
 # library (`Elem Float` in formal/Esm/Expr/Core.lean), with the number of
 # binary64 steps by which two bindings' results may differ. `sqrt` is
 # correctly rounded. Each application gets its own variable (`hoist`).
 LIBM_UNARY = ("exp", "log", "log10", "sin", "cos", "tan")
-FUNCTIONS = {"sqrt": 0} | dict.fromkeys((*LIBM_UNARY, "^", "pow", "atan2"), LIBM_STEPS)
+FUNCTIONS = (
+    {"sqrt": 0}
+    | dict.fromkeys((*LIBM_UNARY, "atan2"), LIBM_STEPS)
+    | dict.fromkeys(("^", "pow"), POW_STEPS)
+)
 EXPONENTS = st.sampled_from((-3, -2, -1, 0.5, 2, 3, 4))
 
 
@@ -367,6 +380,13 @@ def compare(
     request = {"document": fixture, "requests": requests}
     responses = {}
     errors = {}
+    if any(
+        isinstance(equation["rhs"], dict) and equation["rhs"].get("op") in ("^", "pow")
+        for equation in fixture["models"][MODEL]["equations"]
+    ):
+        for name in participants.keys() & POW_EXEMPT:
+            stats[f"{name} exempt from ^"] += 1
+        participants = {name: proc for name, proc in participants.items() if name not in POW_EXEMPT}
     for name, proc in participants.items():
         try:
             responses[name] = ask(proc, request, timeout)

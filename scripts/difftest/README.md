@@ -54,10 +54,15 @@ function results, however badly conditioned they are. Only the function
 results get a tolerance. The driver refuses a document that places a
 function anywhere else.
 
-The allowed number of steps is `0` for `sqrt` and `LIBM_STEPS` (one) for the
-others. That is the spec's bound (esm-spec §4.2 "Accuracy", ruled under
+The allowed number of steps is `0` for `sqrt`, `POW_STEPS` (12) for `^` and
+`LIBM_STEPS` (one) for the others. One step is the spec's bound for the
+faithfully rounded functions (esm-spec §4.2 "Accuracy", ruled under
 `formal/QUESTIONS.md` Q-119): each binding's result is one of the two doubles
 around the real value, so two bindings' results are at most one step apart.
+The spec lets `^` be 10 steps from the correctly rounded value, 20 between two
+bindings; 12 covers the paths measured for Q-119 (the Rust XLA lane's
+spelled-out powers at 8, glibc at 1, Julia at 2). Go's `math.Pow` is exempt
+(Q-123), so a document with `^` is not sent to a participant named `go`.
 The Lean model's `Bin64` instance rounds the real function once, which is an
 idealisation, and the executable evaluator calls glibc. A NaN against a
 number never counts as a step. Zeros of different sign match for the
@@ -157,7 +162,8 @@ returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
 `tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
 of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
 takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
-`0^-1`, which Python declines (Q-120). `sign_zero_and_nan.esm` checks
+`0^-1`, which Python declines (Q-120). `pow_negative_two_julia.esm` is
+`c^-2`, where Julia's integer power is two steps from glibc's value. `sign_zero_and_nan.esm` checks
 `sign(-0)`, `sign(+0)` and `sign(NaN)`, where Python and Rust returned `+0`
 for `-0` and Rust returned `+0` for NaN.
 

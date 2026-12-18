@@ -1224,15 +1224,22 @@ encoding of clamp / clip / limiter primitives — `clamp(x, lo, hi)` is
 
 **Accuracy (normative).** In binary64, `+ - * /` and `sqrt` are correctly
 rounded, as IEEE 754 requires, and `abs`, `sign`, `floor`, `ceil`, `min` and
-`max` are exact. Every other function in the list above, and `^`, MUST be
-faithfully rounded: where the result is finite and the function is defined at
-its operands, a binding MUST return the exact real result when it is a
-binary64 value and otherwise one of the two binary64 values on either side of
-it. Two conforming bindings' results for the same operands are therefore equal
-or one binary64 step (one ulp) apart, and a cross-binding comparison of such a
-result allows exactly that (CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under
-`"Float32"` the same rule holds in binary32 (CONFORMANCE_SPEC.md §5.18.1).
-Poles, overflow and out-of-domain operands are outside this rule.
+`max` are exact. Every other function in the list above MUST be faithfully
+rounded: where the result is finite and the function is defined at its
+operands, a binding MUST return the exact real result when it is a binary64
+value and otherwise one of the two binary64 values on either side of it, so it
+is within one binary64 step (one ulp) of the correctly rounded result. Two
+conforming bindings' results for these functions are therefore equal or one
+ulp apart.
+
+`^` MUST be within 10 ulps of the correctly rounded result, a looser bound
+that admits exponents spelled as products, reciprocals and square roots
+(for example `x^-2` as `(1/x)*(1/x)`). Between two implementations of `^` the
+allowed difference is the sum of their own bounds, measured in binary64 steps.
+A cross-binding comparison of these results allows exactly these differences
+(CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
+binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
+operands are outside this rule.
 
 **`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
 `sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,
