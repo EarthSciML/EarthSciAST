@@ -1194,6 +1194,60 @@ end
         L = tile_layout(prog)
         @test whole == -rate .* (0.5 .+ (1:L.n_u) ./ (L.n_u + 1))
     end
+
+    @testset "uses the scoped ragged factor" begin
+        doc = deepcopy(ragged_doc)
+        model = doc["models"]["M"]
+        model["variables"]["count"] = p("parents", [1, 2, 3])
+        filter!(eq -> eq["lhs"] != "count", model["equations"])
+        model["subsystems"] = Dict(
+            "Child" => Dict(
+                "variables" => Dict(
+                    "w" => Dict("type" => "unknown", "default" => 1.0),
+                    "count" => Dict("type" => "unknown")
+                ),
+                "equations" => [
+                    Dict("lhs" => jD("w"), "rhs" => 0.0),
+                    Dict("lhs" => "count", "rhs" => "w"),
+                ]
+            )
+        )
+        prob = esm_problem(doc, (0.0, 1.0))
+        sel = select(rhs_program(prob); writes = ["M.u"], terms = [TermOrigin(component = "M")])
+        @test tile_layout(sel).n_aux == 0
+        @test !haskey(sel.flat.observed_variables, "M.Child.count")
+        @test _rrt_eval(sel, prob.p) == -[10.0, 50.0, 150.0] .* (0.5 .+ (1:3) ./ 4)
+    end
+end
+
+@testset "an index set does not read a same-named observed" begin
+    axis = "Ocean.depth"
+    ranges = Dict("i" => Dict("from" => axis))
+    doc = jdoc(
+        Dict("u" => Dict("type" => "unknown", "shape" => [axis], "default" => 1.0)),
+        [
+            Dict(
+                "lhs" => jfaq(jD(jidx("u", "i")), ["i"], ranges),
+                "rhs" => jfaq(jop("-", jidx("u", "i")), ["i"], ranges)
+            ),
+        ];
+        name = "Tracer", index_sets = Dict(axis => Dict("kind" => "interval", "size" => 2))
+    )
+    doc["models"]["Ocean"] = Dict{String, Any}(
+        "variables" => Dict(
+            "surface" => Dict("type" => "unknown", "default" => 1.0),
+            "depth" => Dict("type" => "unknown")
+        ),
+        "equations" => [
+            Dict("lhs" => jD("surface"), "rhs" => 0.0),
+            Dict("lhs" => "depth", "rhs" => "surface"),
+        ]
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    sel = select(rhs_program(prob); writes = ["Tracer.u"], terms = [TermOrigin(component = "Tracer")])
+    @test tile_layout(sel).n_aux == 0
+    @test !haskey(sel.flat.observed_variables, axis)
+    @test _rrt_eval(sel, prob.p) == -(0.5 .+ (1:2) ./ 3)
 end
 
 @testset "lanes at their own times" begin

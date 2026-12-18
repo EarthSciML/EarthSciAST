@@ -429,6 +429,136 @@ fn select_keeps_a_computed_ragged_extent() {
 }
 
 #[test]
+fn select_follows_ranges_in_nested_operator_instances() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/value_invention_geometry/fixtures/bin_skolem_count_ode.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["BinSkolemCountODE"];
+    let rhs = &mut model["equations"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["rhs"];
+    let call = |name| json!({"op": "apply_operator", "name": name, "args": [], "bindings": {}});
+    let count = std::mem::replace(rhs, call("count_pairs"));
+    model["operators"] = json!({
+        "count_pairs": {"params": [], "body": call("reduce_pairs")},
+        "reduce_pairs": {"params": [], "body": count}
+    });
+    let prog = program(&doc, Compiler::Native);
+    assert_eq!(whole_du(&prog, &[0.0], &[]), [5.0]);
+    let op = prog
+        .select(&RhsSelection::default())
+        .expect("selects the operator's range producer");
+    assert_eq!(whole_du(&op, &[0.0], &[]), [5.0]);
+}
+
+#[test]
+fn select_keeps_the_producer_of_a_gathered_member_factor() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/static_array_semantics/fixtures/overlap_distinct_point_rect.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["Probe"];
+    model["variables"]["u"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": d_of(json!("u")), "rhs": "member_3"
+    }));
+    let prog = program(&doc, Compiler::Native);
+    assert_eq!(whole_du(&prog, &[0.0], &[]), [4.0]);
+    let op = prog
+        .select(&RhsSelection::default())
+        .expect("selects the member factor's producer");
+    assert_eq!(whole_du(&op, &[0.0], &[]), [4.0]);
+}
+
+#[test]
+fn select_keeps_index_sets_separate_from_variables() {
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "depth", "authors": ["test"]},
+        "index_sets": {"Ocean.depth": {"kind": "interval", "size": 2}},
+        "models": {
+            "Ocean": {
+                "variables": {"surface": {"type": "unknown", "default": 1.0}, "depth": {"type": "unknown"}},
+                "equations": [
+                    {"lhs": d_of(json!("surface")), "rhs": 0.0},
+                    {"lhs": "depth", "rhs": "surface"}
+                ]
+            },
+            "Tracer": {
+                "variables": {"u": {"type": "unknown", "shape": ["Ocean.depth"], "default": 1.0}},
+                "equations": [faq_eq(
+                    d_of(ix("u", vec![json!("i")])),
+                    json!({"op": "-", "args": [ix("u", vec![json!("i")])]}),
+                    json!({"i": {"from": "Ocean.depth"}}), &["i"]
+                )]
+            }
+        }
+    });
+    let prog = program(&doc, Compiler::Native);
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["Tracer.u".to_string()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "Tracer".to_string(),
+            }]),
+        })
+        .expect("selects tracer decay");
+    assert_eq!(op.layout().aux_len, 0);
+    assert!(
+        !op.flattened()
+            .observed_variables
+            .contains_key("Ocean.depth")
+    );
+    assert_eq!(whole_du(&op, &[2.0, 3.0], &[]), [-2.0, -3.0]);
+}
+
+#[test]
+fn select_uses_the_compilers_ragged_factor_scope() {
+    let mut doc = model(
+        json!({
+            "parents": {"kind": "interval", "size": 1},
+            "slots": {"kind": "interval", "size": 2},
+            "members": {"kind": "ragged", "of": ["parents"], "offsets": "count", "values": "member"}
+        }),
+        json!({
+            "u": {"type": "unknown", "shape": ["parents"], "default": 1.0},
+            "count": {"type": "parameter", "shape": ["parents"], "default": [2]},
+            "member": {"type": "parameter", "shape": ["parents", "slots"], "default": [[3, 4]]}
+        }),
+        json!([{
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "parents"}},
+                    "expr": d_of(ix("u", vec![json!("i")]))},
+            "rhs": {"op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+                   "ranges": {"i": {"from": "parents"}, "j": {"from": "members", "of": ["i"]}},
+                   "expr": ix("member", vec![json!("i"), json!("j")])}
+        }]),
+    );
+    doc["models"]["M"]["subsystems"] = json!({"Child": {
+        "variables": {"w": {"type": "unknown", "default": 1.0}, "count": {"type": "unknown"}},
+        "equations": [{"lhs": d_of(json!("w")), "rhs": 0.0}, {"lhs": "count", "rhs": "w"}]
+    }});
+    let prog = program(&doc, Compiler::Native);
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["M.u".to_string()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "M".to_string(),
+            }]),
+        })
+        .expect("selects the mesh operator");
+    assert_eq!(op.layout().aux_len, 0);
+    assert!(
+        !op.flattened()
+            .observed_variables
+            .contains_key("M.Child.count")
+    );
+    assert_eq!(whole_du(&op, &[1.0], &[]), [7.0]);
+}
+
+#[test]
 fn select_builds_an_unshaped_mixed_ifelse_at_its_whole_system_shape() {
     // esm-spec §4.3.4: `X = ifelse(w > 1, 0.0, F * 2)` is built at `F`'s
     // shape, which the inference decides from `w` being an unshaped ODE state.

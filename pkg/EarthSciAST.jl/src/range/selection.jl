@@ -42,23 +42,24 @@ end
 # The names a definition of `e` depends on: the variables it reads, the names
 # its `join` clauses hold as strings (`_join_read_names!`), and the index sets
 # its ranges draw from (`_index_set_dependencies`).
-function _selection_reads(e, acc::Set{String} = Set{String}())
-    _join_read_names!(_referenced_var_names(e, acc), e)
+function _selection_reads!(names::Set{String}, sets::Set{String}, e)
+    _join_read_names!(_referenced_var_names(e, names), e)
+    return _selection_ranges!(sets, e)
+end
+
+function _selection_ranges!(sets::Set{String}, e)
     e isa ASTExpr && foreach_subexpr_once(e) do x
         (x isa OpExpr && (x::OpExpr).ranges !== nothing) || return
         for r in values((x::OpExpr).ranges)
-            r isa IndexSetRef && push!(acc, r.from)
+            r isa IndexSetRef && push!(sets, r.from)
         end
     end
-    return acc
+    return nothing
 end
 
 # What a range over each index set of `flat` depends on, which the set names
-# rather than any expression: a ragged set's `offsets` and `values`, a derived
-# set's `member_factor` and the definition in `defs` holding its `from_faq`
-# producer node, and the parent sets a ragged set ranges `of`. A set spells a
-# name as its model wrote it, so a name matches a definition it is the dotted
-# tail of.
+# rather than any expression: a ragged set's `offsets` and `values`, and the
+# definition in `defs` holding a derived set's `from_faq` producer node.
 function _index_set_dependencies(flat::FlattenedSystem, defs)
     holds_id(e, id) = begin
         found = false
@@ -68,14 +69,21 @@ function _index_set_dependencies(flat::FlattenedSystem, defs)
         found
     end
     out = Dict{String, Vector{String}}()
+    factor_scope = if any(s -> s.kind == "ragged", values(flat.index_sets))
+        variables = merge(flat.state_variables, flat.parameters, flat.observed_variables)
+        _ragged_factor_scope(flat.index_sets, variables)
+    else
+        _EMPTY_FACTOR_SCOPE
+    end
     for (name, s) in flat.index_sets
-        named = String[n for n in (s.offsets, s.values, s.member_factor) if n !== nothing]
-        deps = String[
-            d for (d, rhss) in defs
-                if any(n -> d == n || endswith(d, "." * n), named) ||
-                (s.from_faq !== nothing && any(r -> holds_id(r, s.from_faq), rhss))
-        ]
-        s.of === nothing || append!(deps, s.of)
+        deps = String[]
+        if s.kind == "ragged"
+            for n in (s.offsets, s.values)
+                n === nothing || push!(deps, get(factor_scope, n, n))
+            end
+        elseif s.kind == "derived" && s.from_faq !== nothing
+            append!(deps, (d for (d, rhss) in defs if any(r -> holds_id(r, s.from_faq), rhss)))
+        end
         isempty(deps) || (out[name] = deps)
     end
     return out
@@ -152,35 +160,42 @@ function _select_flat(
     xeqs = _tpl_augmented_equations(eqs, flat.template_registry)
     defs = Dict{String, Vector{ASTExpr}}()
     roots = Set{String}()
+    ranges = Set{String}()
     for eq in xeqs
         if _d_target(eq.lhs) !== nothing
-            _selection_reads(eq.rhs, roots)
+            _selection_reads!(roots, ranges, eq.rhs)
+            _selection_ranges!(ranges, eq.lhs)
         elseif eq.lhs isa VarExpr
             push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
         else
-            _selection_reads(eq.lhs, roots)
-            _selection_reads(eq.rhs, roots)
+            _selection_reads!(roots, ranges, eq.lhs)
+            _selection_reads!(roots, ranges, eq.rhs)
         end
     end
     set_deps = _index_set_dependencies(flat, defs)
     reached = Set{String}()
-    function reach!(todo)
-        while !isempty(todo)
+    reached_sets = Set{String}()
+    function reach!(todo, todo_sets)
+        while !isempty(todo) || !isempty(todo_sets)
+            while !isempty(todo_sets)
+                s = pop!(todo_sets)
+                s in reached_sets && continue
+                push!(reached_sets, s)
+                union!(todo, get(set_deps, s, ()))
+                iset = get(flat.index_sets, s, nothing)
+                (iset !== nothing && iset.of !== nothing) && union!(todo_sets, iset.of)
+            end
+            isempty(todo) && break
             n = pop!(todo)
             n in reached && continue
             push!(reached, n)
-            for r in get(set_deps, n, String[])
-                r in reached || push!(todo, r)
-            end
-            for d in get(defs, n, ASTExpr[])
-                for r in _selection_reads(d)
-                    r in reached || push!(todo, r)
-                end
+            for d in get(defs, n, ())
+                _selection_reads!(todo, todo_sets, d)
             end
         end
         return reached
     end
-    reach!(collect(roots))
+    reach!(roots, ranges)
     R = Set{String}(n for n in reached if haskey(states, n))
     live_states = union(W, R)
     # A kept state's initial condition — its explicit `ic` (`flat.field_ics`)
@@ -215,11 +230,12 @@ function _select_flat(
             obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)
         )
         ic_reads = Set{String}()
+        ic_ranges = Set{String}()
         for eq in ic_eqs
-            _selection_reads(eq.lhs, ic_reads)
-            _selection_reads(eq.rhs, ic_reads)
+            _selection_reads!(ic_reads, ic_ranges, eq.lhs)
+            _selection_reads!(ic_reads, ic_ranges, eq.rhs)
         end
-        reach!(collect(setdiff(ic_reads, reached)))
+        reach!(ic_reads, ic_ranges)
     end
     live = union(reached, live_states)
     # ---- drop what no kept rule reaches ----
