@@ -65,6 +65,9 @@ func (p *probe) value(name string) (float64, error) {
 	case esm.VarTypeParameter:
 		literal, overridden := p.overrides[name]
 		if !overridden {
+			literal, overridden = p.overrides[modelName+"."+name]
+		}
+		if !overridden {
 			literal = variable.Default
 		}
 		if literal == nil {
@@ -93,15 +96,7 @@ func (p *probe) evaluate(name string, expr esm.Expression) (float64, error) {
 	}
 	p.visiting[name] = true
 	defer delete(p.visiting, name)
-	bindings := map[string]float64{}
-	for free := range esm.FreeVariables(expr) {
-		v, err := p.value(free)
-		if err != nil {
-			return 0, err
-		}
-		bindings[free] = v
-	}
-	return esm.Evaluate(expr, bindings)
+	return esm.EvaluateWithLookup(expr, p.value)
 }
 
 func answer(line []byte) ([]string, error) {

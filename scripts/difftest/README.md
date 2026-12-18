@@ -67,7 +67,7 @@ python scripts/difftest/scalar.py \
 TypeScript and Go take part in scalar cases only. Add them with
 `--scalar-adapter NAME=COMMAND`. The driver does not send shaped documents to
 these participants, so they neither agree nor disagree on them. A document is
-shaped when it declares `index_sets`, a variable `shape`, assertion `coords`,
+shaped when it declares `index_sets`, a non-empty variable `shape`, assertion `coords`,
 an array `const`, or an array operator such as `index` or `faq`. Each sweep
 and replay prints the participants it compared. An `error` reply to a scalar
 case is a disagreement, as for any participant. Both adapters also reply with

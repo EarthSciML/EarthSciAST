@@ -413,6 +413,7 @@ jobs:
     - name: Compare generated scalar and shaped cases with native binding compilers
       run: |
         python scripts/difftest/test_scalar.py
+        node --test scripts/difftest/scalar_typescript.test.mjs
         seed=20261026
         scalar_cases=200
         shaped_cases=140

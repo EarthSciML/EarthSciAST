@@ -218,17 +218,25 @@ def edge(value: float) -> str | None:
     return None
 
 
+def has_shaped_variables(model: dict) -> bool:
+    return any(variable.get("shape") for variable in model.get("variables", {}).values()) or any(
+        has_shaped_variables(subsystem) for subsystem in model.get("subsystems", {}).values()
+    )
+
+
 def is_shaped(fixture: dict) -> bool:
     """Whether a document needs array evaluation, which scalar-only participants skip."""
-    return "index_sets" in fixture or any(
+    if "index_sets" in fixture:
+        return True
+    models = fixture["models"]
+    return any(has_shaped_variables(model) for model in models.values()) or any(
         isinstance(term, dict)
         and (
-            "shape" in term
-            or "coords" in term
+            "coords" in term
             or term.get("op") in ARRAY_OPS
             or (term.get("op") == "const" and isinstance(term.get("value"), list))
         )
-        for term in walk(fixture["models"])
+        for term in walk(models)
     )
 
 

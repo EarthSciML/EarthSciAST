@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "ScalarProbe",
-    "description": "IEEE binary64 division by signed zero gives a signed infinity, and zero over zero gives NaN."
+    "description": "IEEE division by signed zero gives signed infinities or NaN, and extrema propagate NaN even with infinite operands."
   },
   "models": {
     "Probe": {
@@ -27,7 +27,9 @@
           "type": "unknown",
           "units": "1",
           "description": "Negative zero over negative zero"
-        }
+        },
+        "maximum": {"type": "unknown", "units": "1", "description": "Maximum of positive infinity and NaN"},
+        "minimum": {"type": "unknown", "units": "1", "description": "Minimum of negative infinity and NaN"}
       },
       "equations": [
         {"lhs": "positive", "rhs": {"op": "/", "args": [1, "zero"]}},
@@ -35,7 +37,9 @@
         {
           "lhs": "indeterminate",
           "rhs": {"op": "/", "args": [{"op": "-", "args": ["zero"]}, {"op": "-", "args": ["zero"]}]}
-        }
+        },
+        {"lhs": "maximum", "rhs": {"op": "max", "args": ["positive", "indeterminate"]}},
+        {"lhs": "minimum", "rhs": {"op": "min", "args": ["negative", "indeterminate"]}}
       ],
       "tests": [
         {
@@ -44,7 +48,9 @@
           "assertions": [
             {"variable": "positive", "time": 0, "expected": 0},
             {"variable": "negative", "time": 0, "expected": 0},
-            {"variable": "indeterminate", "time": 0, "expected": 0}
+            {"variable": "indeterminate", "time": 0, "expected": 0},
+            {"variable": "maximum", "time": 0, "expected": 0},
+            {"variable": "minimum", "time": 0, "expected": 0}
           ]
         }
       ]

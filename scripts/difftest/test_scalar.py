@@ -72,12 +72,12 @@ class DifferentialFailures(unittest.TestCase):
         )
 
     def test_scalar_only_participants_skip_shaped_documents(self):
-        scalar = ROOT / "tests/differential/scalar/negative_zero_min.esm"
+        scalar = ROOT / "tests/differential/scalar/rank_zero.esm"
         shaped = ROOT / "tests/differential/shaped/lazy_cell_gather_parameter_index.esm"
         args = SimpleNamespace(
             **(vars(self.args) | {"fixture": [scalar, shaped], "shaped_cases": 7})
         )
-        processes = {"lean": object(), "go": object()}
+        processes = {"lean": object(), "go": object(), "typescript": object()}
         asked = []
         sweeps = []
         with (
@@ -92,9 +92,10 @@ class DifferentialFailures(unittest.TestCase):
                 ),
             ),
         ):
-            run({"lean": ["lean"], "go": ["go"]}, args, frozenset({"go"}))
-        self.assertEqual(asked, [["lean", "go"], ["lean"]])
-        self.assertEqual(sweeps, [(["lean", "go"], False), (["lean"], True)])
+            run({name: [name] for name in processes}, args, frozenset({"go", "typescript"}))
+        scalar_participants = ["lean", "go", "typescript"]
+        self.assertEqual(asked, [scalar_participants, ["lean"]])
+        self.assertEqual(sweeps, [(scalar_participants, False), (["lean"], True)])
 
     def test_shaped_documents_are_recognized(self):
         for path in sorted((ROOT / "tests/differential").glob("*/*.esm")):

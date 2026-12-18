@@ -151,6 +151,11 @@ func TestSimplify(t *testing.T) {
 			expected: 6.0,
 		},
 		{
+			name:     "overflowed product followed by zero stays unfolded",
+			expr:     ExprNode{Op: "*", Args: []any{1e308, 1e308, 0.0}},
+			expected: ExprNode{Op: "*", Args: []any{1e308, 1e308, 0.0}},
+		},
+		{
 			name:     "subtraction with zero",
 			expr:     ExprNode{Op: "-", Args: []any{"x", 0.0}},
 			expected: "x",

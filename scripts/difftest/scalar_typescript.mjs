@@ -11,7 +11,7 @@ import readline from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const { evaluateExpression, freeVariables, loadString, observedDefinitions } = await import(
+const { evaluateExpression, loadDocument, observedDefinitions } = await import(
   pathToFileURL(path.join(root, 'pkg/earthsci-ast-ts/dist/esm/index.js')).href
 )
 
@@ -22,13 +22,12 @@ function probe(model, overrides) {
   const definitions = observedDefinitions(model)
   const values = new Map()
   const visiting = new Set()
+  const bindings = { get: value }
 
   function evaluate(name, expr) {
     if (visiting.has(name)) throw new Error(`observed variable ${name} depends on itself`)
     visiting.add(name)
     try {
-      const bindings = new Map()
-      for (const free of freeVariables(expr)) bindings.set(free, value(free))
       return evaluateExpression(expr, bindings)
     } finally {
       visiting.delete(name)
@@ -46,7 +45,7 @@ function probe(model, overrides) {
     }
     let result
     if (variable.type === 'parameter') {
-      const literal = overrides?.[name] ?? variable.default
+      const literal = overrides?.[name] ?? overrides?.[`${MODEL}.${name}`] ?? variable.default
       if (literal === undefined) throw new Error(`parameter ${name} has no value`)
       result = evaluateExpression(literal, new Map())
     } else if (variable.type === 'unknown' && definitions.has(name)) {
@@ -63,7 +62,7 @@ function probe(model, overrides) {
 
 function answer(line) {
   const request = JSON.parse(line)
-  const model = loadString(JSON.stringify(request.document)).models?.[MODEL]
+  const model = loadDocument(request.document).models?.[MODEL]
   if (model === undefined) throw new Error(`document has no ${MODEL} model`)
   return request.requests.map(({ test_id: testId, assertion_idx: index }) => {
     const test = model.tests?.find((candidate) => candidate.id === testId)
