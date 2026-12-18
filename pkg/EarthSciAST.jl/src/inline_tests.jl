@@ -1289,12 +1289,25 @@ function _test_providers(target::EsmFile, time_span, cache_root, scoped_p, scope
     isempty(loaders) && return nothing
     pins = _overrides_or_empty(scoped_p)
     renames = scope === nothing ? nothing : last(scope)
+    pin_key(key) = renames === nothing ? key : get(renames, key, key)
     # Whole-parameter overrides supply the values. The source may still size
     # the grid when no active provider can discover its extent.
-    skip_consumer = isempty(pins) ? nothing :
-        key -> haskey(pins, renames === nothing ? key : get(renames, key, key))
+    skip_consumer = isempty(pins) ? nothing : key -> haskey(pins, pin_key(key))
+    function pin_supplies_extent(key, shape, mp)
+        value = pins[pin_key(key)]
+        value isa AbstractArray && !isempty(value) || return false
+        shape isa AbstractVector && !isempty(shape) || return false
+        # Extent discovery reads the leading delivered axis. A whole pin that
+        # fills that axis on the resolved grid can also supply its length.
+        axis_metaparameters = target.extent_axis_metaparameters
+        axis_metaparameters === nothing && return false
+        get(axis_metaparameters, first(shape), nothing) == mp || return false
+        extents = _declared_shape_extents(shape, target.index_sets, _EMPTY_DERIVED_EXTENTS)
+        return extents !== nothing && size(value) == Tuple(extents)
+    end
     return providers_from_document(
-        target; cache_root, window, loaders, _skip_consumer = skip_consumer, _extent_providers = extent_providers
+        target; cache_root, window, loaders, _skip_consumer = skip_consumer,
+        _pin_supplies_extent = pin_supplies_extent, _extent_providers = extent_providers
     )
 end
 

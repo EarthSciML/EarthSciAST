@@ -732,8 +732,10 @@ function _lower_and_coerce(
         component_templates = comp_tpls, esm = esm_stamp,
         coordinates = raw_coordinates
     )
-    extent_sized = _extent_sized_index_sets(raw_data)
-    return isempty(extent_sized) ? file : reconstruct(file; extent_sized_index_sets = extent_sized)
+    extent_axes = _extent_axis_metaparameters(raw_data)
+    return isempty(extent_axes) ? file : reconstruct(
+        file; extent_sized_index_sets = keys(extent_axes), extent_axis_metaparameters = extent_axes
+    )
 end
 
 # A deep, plain-`Dict` copy of a top-level declaration block, or `nothing`.

@@ -2269,6 +2269,8 @@ struct EsmFile
     # `coords` against them (esm-spec §6.3 "load-time extent"). Read off the
     # root document only. NOT a wire field; never emitted.
     extent_sized_index_sets::Set{String}
+    # The authored extent names for axes sized directly by a source count.
+    extent_axis_metaparameters::Union{Dict{String, Union{String, Nothing}}, Nothing}
 
     # Constructor with optional parameters
     EsmFile(
@@ -2288,7 +2290,8 @@ struct EsmFile
         solver = nothing,
         document_base = nothing,
         coupling_import_base = nothing,
-        extent_sized_index_sets = Set{String}()
+        extent_sized_index_sets = Set{String}(),
+        extent_axis_metaparameters = nothing
     ) =
         new(
         esm, metadata,
@@ -2302,6 +2305,6 @@ struct EsmFile
         component_templates === nothing ? nothing :
             OrderedDict{String, Any}(component_templates),
         coordinates, coupling_roles, solver, document_base, coupling_import_base,
-        Set{String}(extent_sized_index_sets)
+        Set{String}(extent_sized_index_sets), extent_axis_metaparameters
     )
 end

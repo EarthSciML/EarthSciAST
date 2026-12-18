@@ -230,18 +230,18 @@ function _document_declares_an_extent(raw)::Bool
 end
 
 """
-    _extent_sized_index_sets(raw) -> Set{String}
+    _extent_axis_metaparameters(raw)
 
-The `interval` index sets of the authored document `raw` whose `size` — a
-metaparameter name or a metaparameter expression — mentions a metaparameter
-some `data_sources.*.extent` binds (esm-spec §8.9.4). Read before the §9.7.6
-fold turns every size into an integer, and kept on the loaded `EsmFile`
-(`extent_sized_index_sets`): such an axis has its extent only at build, which
-is what `validate()` needs to know (esm-spec §6.3 "load-time extent"). Only
-the root document's own `data_sources` and `index_sets` are read.
+The `interval` index sets of the authored document `raw` whose size depends
+on a `data_sources.*.extent` binding (esm-spec §8.9.4). Each axis maps to its
+metaparameter name when it takes that extent directly, and to `nothing` when
+it uses a size expression. Record these before §9.7.6 folds sizes to integers.
+Validation uses the axis names, and inline overrides use the direct bindings
+to identify the axis a source would size. Only the root document's own
+`data_sources` and `index_sets` are read.
 """
-function _extent_sized_index_sets(raw)::Set{String}
-    out = Set{String}()
+function _extent_axis_metaparameters(raw)
+    out = Dict{String, Union{String, Nothing}}()
     _is_object(raw) || return out
     sources = _raw_get(raw, "data_sources")
     isets = _raw_get(raw, "index_sets")
@@ -260,7 +260,8 @@ function _extent_sized_index_sets(raw)::Set{String}
         _is_object(decl) && _raw_get(decl, "kind") == "interval" || continue
         sz = _raw_get(decl, "size")
         (sz === nothing || sz isa Number) && continue
-        any(in(bound), _collect_names!(String[], sz)) && push!(out, string(name))
+        any(in(bound), _collect_names!(String[], sz)) || continue
+        out[string(name)] = sz isa AbstractString ? String(sz) : nothing
     end
     return out
 end

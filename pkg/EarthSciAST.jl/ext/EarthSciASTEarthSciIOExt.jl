@@ -1359,6 +1359,7 @@ function providers_from_document(
         window = nothing,
         records_per_sample::AbstractDict = Dict{String, Int}(),
         _skip_consumer = nothing,
+        _pin_supplies_extent = nothing,
         _extent_providers = nothing
     )
     raw = _doc_raw(doc)
@@ -1386,10 +1387,13 @@ function providers_from_document(
         ld = _with_reader(lname, ld)
         isempty(binds) && continue
         if _skip_consumer !== nothing && all(b -> _skip_consumer(b.key), binds)
-            if pending_extents !== nothing
-                mp = _declared_extent(ld)
-                mp === nothing || get!(pending_extents, mp, (lname, ld))
-            end
+            pending_extents === nothing && continue
+            mp = _declared_extent(ld)
+            mp === nothing && continue
+            _pin_supplies_extent !== nothing && any(
+                b -> _pin_supplies_extent(b.key, get(b.decl, "shape", nothing), mp), binds
+            ) && continue
+            get!(pending_extents, mp, (lname, ld))
             continue
         end
         src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
@@ -1404,9 +1408,7 @@ function providers_from_document(
         for (lname, ld) in values(pending_extents)
             binds = consumers[lname]
             src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
-            _source_providers!(
-                _extent_providers, raw, src, binds, records_per_sample, origin, run_window, !=(first(binds).key)
-            )
+            _source_providers!(_extent_providers, raw, src, binds, records_per_sample, origin, run_window, nothing)
         end
     end
     return out

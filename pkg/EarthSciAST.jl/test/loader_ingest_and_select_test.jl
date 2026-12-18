@@ -480,7 +480,7 @@ end
     end
 end
 
-@testset "pinning the only consumer preserves its source extent" begin
+@testset "inline pins and source extents" begin
     mktempdir() do dir
         fixture = joinpath(
             TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes",
@@ -488,23 +488,56 @@ end
         )
         doc = JSON.parsefile(fixture)
         csv = joinpath(dir, "rows.csv")
-        write(csv, "val\n1\n4\n9\n")
         source = doc["data_sources"]["rows_table"]
         source["source"]["url_template"] = "file://" * csv
         source["reader_options"] = Dict("numeric_columns" => ["val"])
         delete!(source, "metadata")
-        test = only(doc["models"]["AssertIngestedParameter"]["tests"])
-        test["parameter_overrides"] = Dict("m_val" => 2.0)
+        model = doc["models"]["AssertIngestedParameter"]
+        test = only(model["tests"])
         test["assertions"] = [
             Dict("variable" => "v_total", "time" => 0.0, "expected" => 6.0),
             Dict("variable" => "m_val", "time" => 0.0, "coords" => Dict("rows" => 3), "expected" => 2.0),
         ]
         path = joinpath(dir, "pinned_extent.esm")
-        write(path, JSON.json(doc))
 
-        results = run_inline_tests(path)
-        @test all(r -> r.passed, results)
-        @test [r.actual for r in results] == [6.0, 2.0]
+        @testset "whole-array pin uses the resolved grid offline" begin
+            offline = deepcopy(doc)
+            offline["metaparameters"]["n_rows"]["default"] = 3
+            offline_test = only(offline["models"]["AssertIngestedParameter"]["tests"])
+            offline_test["parameter_overrides"] = Dict("m_val" => [3.0, 1.0, 2.0])
+            write(path, JSON.json(offline))
+
+            results = run_inline_tests(path)
+            @test all(r -> r.passed, results)
+            @test [r.actual for r in results] == [6.0, 2.0]
+        end
+
+        @testset "scalar pin preserves its source extent" begin
+            write(csv, "val\n1\n4\n9\n")
+            test["parameter_overrides"] = Dict("m_val" => 2.0)
+            write(path, JSON.json(doc))
+
+            results = run_inline_tests(path)
+            @test all(r -> r.passed, results)
+            @test [r.actual for r in results] == [6.0, 2.0]
+        end
+
+        @testset "extent discovery compares every pinned binding's selection" begin
+            write(csv, "val,other\n1,10\n4,20\n9,30\n")
+            source["reader_options"]["numeric_columns"] = ["val", "other"]
+            other = deepcopy(model["variables"]["m_val"])
+            other["update"]["from"] = Dict{String, Any}(
+                "file_variable" => "other",
+                "select" => Dict("axes" => [Dict("range" => Dict("start" => 0, "stop" => 2))])
+            )
+            model["variables"]["m_other"] = other
+            test["parameter_overrides"] = Dict("m_val" => 2.0, "m_other" => 2.0)
+            write(path, JSON.json(doc))
+
+            results = run_inline_tests(path)
+            @test !isempty(results)
+            @test all(r -> r.code == "provider_extent_conflict", results)
+        end
     end
 end
 
