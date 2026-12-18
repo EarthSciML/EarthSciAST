@@ -30,6 +30,7 @@ def usage : String :=
   "  parse-md <doc.md>            read a Markdown document, print its canonical JSON\n" ++
   "  print-typ <doc.esm>          print a document as Typst\n" ++
   "  parse-typ <doc.typ>          read a Typst document, print its canonical JSON\n" ++
+  "  doc-round-trip <doc.esm> <output-stem> check both source formats and write the rendered files\n" ++
   "  determinism --manifest <manifest.json> --output <result.json> run the exact relational producers\n"
 
 def main (args : List String) : IO UInt32 := do
@@ -43,6 +44,7 @@ def main (args : List String) : IO UInt32 := do
   | "static-assertions-jsonl" :: rest => Adapter.Static.batch rest
   | "units" :: rest => Adapter.Units.main rest
   | "expressions" :: rest => Adapter.Expressions.main rest
+  | "doc-round-trip" :: rest => Adapter.Doc.roundTrip rest
   | m :: rest =>
     if m == "canonical-json" then Adapter.CanonicalExpr.main rest
     else if m ∈ ["canon", "print-md", "parse-md", "print-typ", "parse-typ"] then Adapter.Doc.main m rest
