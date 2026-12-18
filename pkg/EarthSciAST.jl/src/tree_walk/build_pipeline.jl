@@ -1686,6 +1686,7 @@ function _level_recurrence(
         name, mat_defs[name],
         layout.mat_dims[name], get(model.variables, name, nothing), resolved_obs, cs
     )
+    _range_lane_padding!(_range_spec_now(), sw.base:(sw.base + sw.ncells - 1))
     _record_rule!(name, :observed, _recurrence_tier(sw))
     products === nothing ||
         push!(products.recurrences, _recurrence_info(name, mat_defs[name], sw))

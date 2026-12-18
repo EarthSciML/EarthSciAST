@@ -671,7 +671,13 @@ end
 
 # Record that `K`'s loop nest binds `oln` over its own cells.
 function _cg_note_nest!(ctx::_CGFunction, K::_AccKernel)
-    ctx.space.nst > 0 && !haskey(ctx.space.olnext, K) && (ctx.space.olnext[K] = _cg_oln_extent(K.cells))
+    cs = K.cells
+    ctx.space.nst > 0 && !haskey(ctx.space.olnext, K) && (ctx.space.olnext[K] = _cg_oln_extent(cs))
+    # Check the emitted cell set, after any leading-axis fusion.
+    spec = _range_spec_now()
+    if _range_lane_count(spec) > 1 && _cg_lane_entry(ctx, cs, _cellset_ncells(cs), :n) === nothing
+        _range_lane_padding!(spec, cs)
+    end
     return nothing
 end
 
@@ -3955,6 +3961,10 @@ function _make_kernel_section(
         kernels = _AccKernel[acc_kernels[j] for j in resid]
         n_emitted = count(cg.covered)
         reasons = Symbol[cg.reasons[j] for j in resid]
+    end
+    spec = _range_spec_now()
+    for K in kernels
+        _range_lane_padding!(spec, K.cells)
     end
     walk = isempty(kernels) ? nothing : _kernel_walk_license(kernels, reasons)
     return _KernelSection(

@@ -151,6 +151,8 @@ struct LaneProgram{F}
     # (`RhsWorkspace.gbufs`) that a call sets to its active lanes
     # (`_lane_geometry!`): `(position, kind, value)`.
     geo::Vector{Vector{NTuple{3, Int}}}
+    # A fixed-bound section evaluates inactive lanes and needs their inputs.
+    pad_lanes::Bool
 end
 
 """
@@ -223,6 +225,7 @@ mutable struct _LaneSpec <: _RangeSpec
     percall::Vector{Union{Nothing, StateLayout}}
     lanemaps::IdDict{StateLayout, Vector{Int32}}
     geos::Vector{Tuple{Vector{Int}, Vector{NTuple{3, Int}}}}
+    pad_lanes::Bool
     # Bumped by a call whose lanes hold other cells than the last call's
     # (`_lane_cells_moved!`): the lane cadence tier's epoch (range_hooks.jl).
     lepoch::_ForcingEpoch
@@ -231,7 +234,7 @@ _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
-    Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], _new_forcing_epoch()
+    Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
@@ -285,10 +288,9 @@ _range_is_lane_buffer(spec::_LaneSpec, buf) =
 # times its count per lane), or a list of cells whose first `q·m` are the cells
 # of lanes `1..m` (its cell count becomes `q·m`). Each cell still computes the
 # same operations on the same operands, so a lane's value is bit for bit the
-# same at every `m`. A loop whose cells are neither stays over all `C` lanes;
-# its values on lanes past `m` are not read. The program built for the
-# accelerators (an out-of-place fragment) is not touched: its batch has a
-# fixed shape.
+# same at every `m`. A section that can still evaluate inactive lanes needs
+# valid padding, including any values it reads from earlier sections. The
+# out-of-place fragment for accelerators always keeps its fixed batch shape.
 
 function _range_lanes_per_call(f, spec::_LaneSpec, layout)
     (spec.fragment || spec.C <= 1 || !(layout isa StateLayout)) && return f()
@@ -311,6 +313,19 @@ _range_lane_count(spec::_LaneSpec) =
 function _range_lane_geometry!(spec::_LaneSpec, geo::Vector{Int}, entries)
     isempty(entries) && return nothing
     push!(spec.geos, (geo, collect(NTuple{3, Int}, entries)))
+    return nothing
+end
+
+function _range_lane_padding!(spec::_LaneSpec, slots)
+    (_range_lane_count(spec) <= 1 || spec.pad_lanes) && return nothing
+    lane = _lane_slot_map(spec)
+    spec.pad_lanes = any(s -> 1 <= s <= length(lane) && lane[s] > 1, slots)
+    return nothing
+end
+
+function _range_lane_padding!(spec::_LaneSpec, cs::_CellSet)
+    (_range_lane_count(spec) <= 1 || spec.pad_lanes) && return nothing
+    _cellset_foreach_slot(s -> _range_lane_padding!(spec, (s,)), cs)
     return nothing
 end
 
@@ -1709,7 +1724,7 @@ function _lanes(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
         ), inst.tbuf, inst.tshared, false, inst.passes,
-        Vector{NTuple{3, Int}}[e for (_, e) in inst.geos]
+        Vector{NTuple{3, Int}}[e for (_, e) in inst.geos], inst.pad_lanes
     )
 end
 
@@ -1741,7 +1756,7 @@ function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Int}[], Vector{Float64}[], Int[],
         uplan, aplan,
         Dict{String, Int}(), op.shared, nothing, String[], true, op.passes,
-        Vector{NTuple{3, Int}}[]
+        Vector{NTuple{3, Int}}[], false
     )
 end
 
@@ -1837,7 +1852,7 @@ function _lane_instance(
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
         passes = vcat(_document_records(op.passes), passes),
-        geos = spec.geos, lepoch = spec.lepoch,
+        geos = spec.geos, lepoch = spec.lepoch, pad_lanes = spec.pad_lanes,
     )
 end
 
@@ -1860,7 +1875,8 @@ rhs_workspace(lp::LaneProgram) = _instantiate(lp.shared)
 
 Buffers for the non-state inputs of an `L`-lane batch: each lane set's global
 index and every pre-gathered array read. Fill them with
-[`gather_lane_inputs!`](@ref).
+[`gather_lane_inputs!`](@ref). Non-affine subscripts with more than 1,048,576
+possible lane index tuples are evaluated when gathered and can allocate.
 """
 lane_inputs(lp::LaneProgram, L::Integer) =
     LaneInputs(
@@ -1877,7 +1893,8 @@ lane_inputs(lp::LaneProgram, L::Integer) =
 end
 
 # Every pre-gathered input of lanes `c = 1..w`, lane `c` at the cell of lane
-# `s0 + min(c, m)` of `cells`, stored into `bufs[off + k][d0 + c]`: per group of
+# `s0 + c` of `cells` (padding copies the chunk's first cell), stored into
+# `bufs[off + k][d0 + c]`: per group of
 # gathers that read the same position (`_lane_gather_groups`), the position
 # once, then each gather's value there. The first gather of a group is the
 # first of the group in gather order, so a subscript that throws raises the
@@ -1889,7 +1906,7 @@ function _lane_gather_chunk!(
     @inbounds for grp in lp.ggroups
         k1 = grp[1]
         for c in 1:w
-            pos = _lane_gather_pos(lp, k1, cells, s0 + min(c, m))
+            pos = _lane_gather_pos(lp, k1, cells, s0 + (c <= m ? c : 1))
             for k in grp
                 bufs[off + k][d0 + c] = pos == 0 ? 0.0 : _lane_gather_src(lp, k, fs)[pos]
             end
@@ -2046,12 +2063,10 @@ function _lane_check(lp::LaneProgram, ws::RhsWorkspace, du, u, aux, p, cells, n)
 end
 
 # The lanes of a chunk of `m` active lanes whose inputs a call writes: the
-# active ones, or every one of the `C` (a padding lane copying an active lane's
-# inputs) until the workspace has evaluated every lane once. A loop the call
-# cannot cut to the active lanes (`_lane_geometry!`) still computes the
-# padding lanes, from the inputs an earlier chunk left there, and nothing
-# reads what it computes for them.
-@inline _lane_width(lp::LaneProgram, ws::RhsWorkspace, m::Int) = ws.glanes == 0 ? lp.C : m
+# active ones, or all `C` on the first call or when a section evaluates
+# inactive lanes. In that case all preceding fills also cover the padding.
+@inline _lane_width(lp::LaneProgram, ws::RhsWorkspace, m::Int) =
+    (lp.pad_lanes || ws.glanes == 0) ? lp.C : m
 
 # When a chunk's lanes hold other cells than the workspace's last chunk (or
 # another number of them), the values of the lane cadence tier, which read the
@@ -2088,7 +2103,7 @@ function _lane_chunk!(
                 base = (pl.offset + e - 1) * L + s0
                 s1 = pl.slot1[e]
                 for c in 1:w
-                    U[s1 + (c - 1) * pl.lstride] = buf[base + min(c, m)]
+                    U[s1 + (c - 1) * pl.lstride] = buf[base + (c <= m ? c : 1)]
                 end
             end
         end
@@ -2130,8 +2145,8 @@ function rhs!(
 end
 
 # The lanes `1..n` in chunks of the program's `C` lanes, lane `l` at time
-# `tof(l)`; a padding lane copies an active lane's inputs and takes the first
-# lane's time, `tof(1)`.
+# `tof(l)`; a padding lane copies the chunk's first active lane, including
+# its time.
 function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs::ForcingSet, cells, n, L) where {F}
     lp.scalar && return _scalar_lane_rhs!(du, lp, ws, u, aux, p, tof, fs, n, L)
     _prime!(ws, fs)
@@ -2144,13 +2159,13 @@ function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs
         w = _lane_width(lp, ws, m)
         moved = w != ws.glanes
         for c in 1:w
-            l = s0 + min(c, m)
+            l = s0 + (c <= m ? c : 1)
             for k in 1:ni
                 v = Float64(cells[k, l])
                 moved |= lb[k][c] != v
                 lb[k][c] = v
             end
-            tb === nothing || (tb[c] = c <= m ? tof(l) : tof(1))
+            tb === nothing || (tb[c] = tof(l))
         end
         _lane_cells_moved!(ws, moved)
         _lane_gather_chunk!(lb, ni, lp, fs, cells, s0, m, w)
@@ -2168,7 +2183,7 @@ function rhs!(
 end
 
 # The pre-gathered form of `_lane_rhs!`: every lane input from `li`, lane `l`
-# at time `tof(l)` and a padding lane at `tof(1)`.
+# at time `tof(l)` and a padding lane copying the chunk's first lane.
 function _lane_gathered_rhs!(
         du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, li::LaneInputs, n, L
     ) where {F}
@@ -2196,7 +2211,7 @@ function _lane_gathered_rhs!(
         w = _lane_width(lp, ws, m)
         moved = w != ws.glanes
         for c in 1:w
-            l = s0 + min(c, m)
+            l = s0 + (c <= m ? c : 1)
             for k in 1:ni
                 v = li.index[k][l]
                 moved |= lb[k][c] != v
@@ -2205,7 +2220,7 @@ function _lane_gathered_rhs!(
             for k in eachindex(lp.gathers)
                 lb[ni + k][c] = li.gathered[k][l]
             end
-            tb === nothing || (tb[c] = c <= m ? tof(l) : tof(1))
+            tb === nothing || (tb[c] = tof(l))
         end
         _lane_cells_moved!(ws, moved)
         _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
@@ -2219,7 +2234,7 @@ end
 Each lane at its own time (U19): lane `l ≤ n` evaluates at `ts[l]`, and its
 value equals the whole-domain program's at `cells[:, l]` and time `ts[l]`,
 bit for bit, whatever the other lanes' times. `ts` holds at least `n` and at
-most `L` times; a padding lane takes `ts[1]`.
+most `L` times. Each internal padding lane copies the first lane of its chunk.
 
 One pass over the batch, whatever its times: the lane program reads `t` from a
 lane buffer of times, and every 0-d observed that depends on `t` is computed

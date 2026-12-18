@@ -1575,6 +1575,7 @@ function _try_codegen_array_contraction(
         mask = _ACMask(mf, _CSE_INVALID, 0)
     end
     tabpack = _cg_tabpack(ctx, fns)
+    q == 0 && _range_lane_padding!(_range_spec_now(), outs)
     _cg_lane_done!(ctx)
     # Output slots are globally unique — each was claimed in `covered` at build,
     # which throws on a second claim — so the cell axis chunks like the kernel

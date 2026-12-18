@@ -2123,6 +2123,53 @@ end
     @test all(isfinite, du)
 end
 
+@testset "short column call refreshes padding for a full-width contraction" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    nz = 16
+    ranges = Dict{String, Any}(
+        "i" => Dict("from" => "x"), "j" => Dict("from" => "z"), "k" => [nz, -1, 1]
+    )
+    weight = Dict("op" => "const", "args" => Any[], "value" => [ones(nz) for _ in 1:nz])
+    term = op("sqrt", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k"))))
+    prob = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
+        _rrt_doc_of(
+            "lane_padding", Dict("x" => 2, "z" => nz),
+            Dict(
+                "u" => _rrt_st(["x", "z"]),
+                "p" => Dict("type" => "parameter", "default" => 0.0)
+            ),
+            [
+                Dict(
+                    "lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"),
+                    "rhs" => faq(["i", "j"], ranges, term)
+                ),
+            ]
+        )
+    end
+    prog = rhs_program(prob)
+    lp = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
+        lanes(prog, :columns, ["x"]; chunk = 2)
+    end
+    @test !isempty(lp.f!.state.contractions)
+    cells = Int32[1 2]
+    u = repeat([3.0, 1.0], nz)
+    du = similar(u)
+    fs = default_forcing_set(lp)
+    p0 = parameter_vector(prog)
+    p2 = parameter_vector(prog, Dict("M.p" => 2.0))
+    li = lane_inputs(lp, 2)
+    gather_lane_inputs!(li, lp, p0, 0.0, fs, cells, 2)
+    for inputs in (fs, li)
+        ws = rhs_workspace(lp)
+        rhs!(du, lp, ws, u, Float64[], p0, 0.0, inputs, cells, 2)
+        @test du[2:2:end] == fill(Float64(nz), nz)
+        fill!(du, NaN)
+        rhs!(du, lp, ws, u, Float64[], p2, 0.0, inputs, cells, 1)
+        @test du[1:2:end] == fill(Float64(nz), nz)
+        @test all(isnan, du[2:2:end])
+    end
+end
+
 # A non-affine pre-gathered subscript whose table would be larger than
 # `_LANE_SUBSCRIPT_TABLE_MAX` is evaluated per lane at the call instead; the
 # values are the table's, bit for bit.
@@ -2169,6 +2216,15 @@ end
     @test bits.(du_e) == bits.(du_t)
     @test bits.(dg_e) == bits.(dg_t)
     @test all(k -> bits.(g_e[k]) == bits.(g_t[k]), eachindex(g_t))
+    # Reusing the gathered values avoids the allocating subscript evaluation.
+    ws = rhs_workspace(lp_eval)
+    li = lane_inputs(lp_eval, n)
+    aux = Float64[]
+    p = prob.p
+    gather_lane_inputs!(li, lp_eval, p, 0.25, fs, cells, n)
+    gathered_call() = rhs!(dg_e, lp_eval, ws, u, aux, p, 0.25, li, cells, n)
+    gathered_call()
+    @test minimum(_ -> @allocated(gathered_call()), 1:3) == 0
 end
 
 # #840: :cells lanes over x leave out a state over x × z that no lane rule

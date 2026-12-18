@@ -102,6 +102,9 @@ _range_lane_count(::_AnySpec) = 0
 # follow the active lanes (`(position, kind, value)`, `_lane_geometry!`).
 _range_lane_geometry!(::_AnySpec, geo::Vector{Int}, entries) = nothing
 
+# A section with fixed bounds can still evaluate these output slots.
+_range_lane_padding!(::_AnySpec, slots) = nothing
+
 # The view the affine tier lowers one `faq` equation through so that a tile's
 # kernels come out with the whole-domain structure every sharing tile emits
 # (`_RangeAffineView`), with the equation's whole-domain ranges, or `nothing`.

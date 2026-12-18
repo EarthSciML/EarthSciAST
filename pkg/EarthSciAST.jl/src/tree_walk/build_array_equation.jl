@@ -135,6 +135,14 @@ function _compile_derivative_equations(
     # `percell_scalar` holds per-cell trees the in-place `f!` walks on every
     # call. Only `_compile_faq_percell!` fills it, and in the in-place form that
     # takes a license, so a strict plan's list is empty by construction.
+    spec = _range_spec_now()
+    if _range_lane_count(spec) > 1
+        _range_lane_padding!(spec, (s for (s, _) in scalar_entries))
+        _range_lane_padding!(spec, (s for (s, _) in percell_scalar))
+        for scan in scan_folds
+            _range_lane_padding!(spec, scan.slots)
+        end
+    end
     return _CompiledEquations(
         scalar_entries, percell_scalar, acc_kernels, scan_folds, array_contractions
     )
