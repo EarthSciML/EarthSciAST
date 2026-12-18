@@ -262,11 +262,10 @@ func simplifyExponentiation(node ExprNode) Expression {
 // (tryConstantFolding), so the two can never again disagree on which ops exist,
 // their arity, or how they reduce. maxArgs < 0 means unbounded (n-ary).
 //
-// apply returns an error on a domain violation (division by zero, log/sqrt of
-// an out-of-domain value). The evaluator surfaces that error; folding treats
-// ANY apply error (or an arity mismatch) as "cannot fold" and leaves the node
-// untouched, so a constant subexpression folds only when it would evaluate
-// without error.
+// apply returns an error on a domain violation (log/sqrt of an out-of-domain
+// value). The evaluator surfaces that error; folding treats ANY apply error (or
+// an arity mismatch) as "cannot fold" and leaves the node untouched, so a
+// constant subexpression folds only when it would evaluate without error.
 type arithOp struct {
 	minArgs, maxArgs int
 	apply            func(args []float64) (float64, error)
@@ -349,12 +348,9 @@ var arithOpTable = map[string]arithOp{
 		}
 		return d, nil
 	}},
-	"/": {2, 2, func(a []float64) (float64, error) {
-		if a[1] == 0 {
-			return 0, fmt.Errorf("division by zero")
-		}
-		return a[0] / a[1], nil
-	}},
+	// IEEE binary64 division: a zero denominator gives ±Inf or NaN, never an
+	// error (esm-spec §11.3.1, CONFORMANCE_SPEC §5.5).
+	"/":   {2, 2, func(a []float64) (float64, error) { return a[0] / a[1], nil }},
 	"^":   {2, 2, powApply},
 	"pow": {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
 	"**":  {2, 2, powApply}, // evaluator leniency for ^; not a format operator
@@ -564,8 +560,10 @@ var closedNonScalarOps = map[string]struct{}{
 // tryConstantFolding evaluates a node whose op is in arithOpTable and whose
 // arguments are all numeric literals, returning (foldedValue, true). It returns
 // (node, false) when the op is not foldable, the arity is wrong, an argument is
-// non-numeric, or evaluation would error (e.g. log of a non-positive constant —
-// left unfolded rather than folded to NaN). Numeric coercion is STRICT: a bare
+// non-numeric, evaluation would error (e.g. log of a non-positive constant), or
+// the result is not finite (`1/0`, an overflowing product): no JSON literal can
+// carry an infinity or a NaN, so such a node stays as written. Numeric coercion
+// is STRICT: a bare
 // string is a variable, never a literal, so a variable named "0" never folds.
 func tryConstantFolding(node ExprNode) (Expression, bool) {
 	op, ok := arithOpTable[node.Op]
@@ -581,7 +579,7 @@ func tryConstantFolding(node ExprNode) (Expression, bool) {
 		nums[i] = f
 	}
 	result, err := op.apply(nums)
-	if err != nil {
+	if err != nil || math.IsInf(result, 0) || math.IsNaN(result) {
 		return node, false
 	}
 	return result, true

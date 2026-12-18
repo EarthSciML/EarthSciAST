@@ -133,10 +133,9 @@ export const OPS: Record<string, OpInfo> = {
     scalar: true,
     arityName: 'Division',
     cost: 4,
-    evaluate: (args) => {
-      if (args[1] === 0) throw new Error('Division by zero')
-      return args[0] / args[1]
-    },
+    // IEEE binary64 division: a zero denominator gives ±Infinity or NaN,
+    // never an error (esm-spec §11.3.1, CONFORMANCE_SPEC §5.5).
+    evaluate: (args) => args[0] / args[1],
   },
   '^': {
     arity: { min: 2, max: 2 },

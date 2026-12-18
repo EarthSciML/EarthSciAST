@@ -282,11 +282,6 @@ func TestEvaluate(t *testing.T) {
 			expected: 1.5,
 		},
 		{
-			name:      "division by zero",
-			expr:      ExprNode{Op: "/", Args: []any{"x", 0.0}},
-			expectErr: true,
-		},
-		{
 			name:     "exponentiation",
 			expr:     ExprNode{Op: "^", Args: []any{"x", "y"}},
 			expected: 8.0, // 2^3
@@ -546,5 +541,32 @@ func TestEvaluateNaryLeftFold(t *testing.T) {
 		if err != nil || got != 0 || !math.Signbit(got) {
 			t.Errorf("+%v = %v (err %v), want -0.0", args, got, err)
 		}
+	}
+}
+
+// Division is IEEE binary64 (esm-spec §11.3.1): a zero denominator gives a
+// signed infinity or NaN rather than an error, and folding leaves such a node
+// as written because no literal can carry the result.
+func TestEvaluateDivisionByZeroIsIEEE(t *testing.T) {
+	vars := map[string]float64{"x": 2, "zero": 0, "nz": math.Copysign(0, -1)}
+	cases := []struct {
+		name string
+		args []any
+		want float64
+	}{
+		{"positive over zero", []any{"x", "zero"}, math.Inf(1)},
+		{"positive over negative zero", []any{"x", "nz"}, math.Inf(-1)},
+		{"zero over zero", []any{"zero", "zero"}, math.NaN()},
+	}
+	for _, c := range cases {
+		node := ExprNode{Op: "/", Args: c.args}
+		got, err := Evaluate(node, vars)
+		if err != nil || math.Float64bits(got) != math.Float64bits(c.want) && !(math.IsNaN(got) && math.IsNaN(c.want)) {
+			t.Errorf("%s: got %v (err %v), want %v", c.name, got, err, c.want)
+		}
+	}
+	literal := ExprNode{Op: "/", Args: []any{1.0, 0.0}}
+	if got := Simplify(literal); !reflect.DeepEqual(got, literal) {
+		t.Errorf("Simplify(1/0) = %#v, want the node unfolded", got)
 	}
 }

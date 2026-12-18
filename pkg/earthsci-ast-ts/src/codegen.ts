@@ -288,7 +288,6 @@ function evalExprNode(expr: Expr, bindings: Map<string, number>): number {
     // propagates:
     //
     //     ifelse(x > 0, log(x), 0)   at x = -1   ->  threw "log argument must be positive"
-    //     ifelse(x != 0, 1/x, 0)     at x = 0    ->  threw "Division by zero"
     //     or(1, <unbound>)                       ->  threw "Unbound variable"
     //
     // all of which must instead yield the guarded value. (Julia's `_eval_node_op`
