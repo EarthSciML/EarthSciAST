@@ -25,7 +25,12 @@ class FormalWorkflow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             package = root / "pkg" / "EarthSciAST.jl"
-            inputs = ("Project.toml", "src/EarthSciAST.jl", "ext/TestExt.jl", "data/esm-schema.json")
+            inputs = (
+                "Project.toml",
+                "src/EarthSciAST.jl",
+                "ext/TestExt.jl",
+                "data/esm-schema.json",
+            )
             files = [package / name for name in inputs]
             for path in files:
                 path.parent.mkdir(parents=True, exist_ok=True)
