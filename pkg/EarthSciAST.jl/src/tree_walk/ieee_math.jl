@@ -38,33 +38,34 @@ for f in (:sin, :cos, :tan)
 end
 
 # `x ^ y`. An integer exponent never throws in Base and gets Base's own
-# integer power. For a float exponent, a positive base is Base's `^` behind one
-# comparison; zero, negative and NaN bases take `_ieee_pow_slow`.
+# integer power. For a float exponent, a positive base is Base's `^` behind
+# one comparison, inlined at the call and constant-propagated as Base's `^` is
+# when written in a kernel: a wrapper that leaves it an out-of-line call loses
+# the specialization on a constant `y` and costs about a quarter more per
+# power. Zero, negative and NaN bases take `_ieee_pow_nonpositive`.
 @inline _ieee_pow(x::Real, y::Integer) = x^y
-@inline function _ieee_pow(x::T, y::T) where {T <: _IEEEF}
-    x > zero(T) && return x^y
-    return _ieee_pow_slow(x, y)
+Base.@constprop :aggressive @inline function _ieee_pow(x::T, y::T) where {T <: _IEEEF}
+    x > zero(T) && return @inline x^y
+    return _ieee_pow_nonpositive(x, y)
 end
-@inline _ieee_pow(x::_IEEEF, y::_IEEEF) = _ieee_pow(promote(x, y)...)
+Base.@constprop :aggressive @inline _ieee_pow(x::_IEEEF, y::_IEEEF) = _ieee_pow(promote(x, y)...)
 @inline function _ieee_pow(x::Real, y::Real)
     (x < zero(x) && isfinite(y) && !isinteger(y)) && return oftype(float(x), NaN)
     return x^y
 end
 
-# `y` an odd integer (every float of magnitude at least 2^53 is even).
-@inline _odd_integral(y::AbstractFloat) = isinteger(y) && !isinteger(y / 2)
-
-@noinline function _ieee_pow_slow(x::T, y::T) where {T <: _IEEEF}
-    # Annex F at a zero base: `(±0)^y` is `±0` (y > 0) or `±∞` (y < 0) for an
-    # odd integer y, else `+0` / `+∞`; `abs(x)^y` is the unsigned value. Base
-    # loses the sign of zero for a large odd y.
-    iszero(x) && return _odd_integral(y) ? copysign(abs(x)^y, x) : abs(x)^y
-    if x < zero(T) && isfinite(y) && !isinteger(y)
-        # A negative base with a non-integral exponent: NaN, but `(-∞)^y` is
-        # `+∞` (y > 0) or `+0` (y < 0).
-        return isinf(x) ? (y > zero(T) ? T(Inf) : zero(T)) : T(NaN)
-    end
-    return x^y
+# Base's `^` of `|x|` never throws, and its magnitude is Base's `x ^ y`
+# wherever that does not throw (a power by squaring is symmetric under
+# negation). Selects give a negative base its sign for an odd integral `y`
+# (`-0` included, where Base loses it for a large odd `y`) and NaN for a
+# non-integral `y` (NaN included: `|-1|^NaN` is 1) at a finite negative base.
+# `(-∞)^y`, `(-1)^±∞` and `x^±∞` are already `|x|`'s value.
+@noinline function _ieee_pow_nonpositive(x::T, y::T) where {T <: _IEEEF}
+    r = abs(x)^y
+    yint = isinteger(y)
+    odd = yint & !isinteger(y / 2)
+    bad = (x < zero(T)) & isfinite(x) & !yint & !isinf(y)
+    return ifelse(bad, T(NaN), ifelse(signbit(x) & odd, -r, r))
 end
 
 # The Base function name of a registry row and the name of its IEEE form.

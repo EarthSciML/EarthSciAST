@@ -33,6 +33,11 @@ _im_pow_ok(a, b) = _im_same(a, b) ||
         end
         @test _IM._ieee_pow(-0.0, 3) === -0.0 && _IM._ieee_pow(2.0, -1) === 0.5
         @test isnan(_IM._ieee_pow(-8.0f0, 1.0f0 / 3))
+        # Large odd exponents, where Base's own `^` loses the sign of `(-0)^n`.
+        for n in (4097.0, 2.0^20 + 1, 2147483647.0, -4097.0, -2147483647.0)
+            @test _im_same(_IM._ieee_pow(-0.0, n), cpow(-0.0, n))
+            @test _im_same(_IM._ieee_pow(-0.0f0, Float32(n)), Float32(cpow(-0.0, Float64(Float32(n)))))
+        end
     end
 
     @testset "host constant folder" begin
@@ -47,12 +52,14 @@ _im_pow_ok(a, b) = _im_same(a, b) ||
         ("log", Any["m"], NaN), ("log", Any["z"], -Inf), ("log10", Any["m"], NaN),
         ("sqrt", Any["m"], NaN), ("sin", Any["inf"], NaN), ("cos", Any["inf"], NaN),
         ("tan", Any["inf"], NaN), ("^", Any["z", "m"], Inf), ("^", Any["m", "h"], NaN),
-        ("^", Any["m", "inf"], 1.0),
+        ("^", Any["m", "inf"], 1.0), ("^", Any["z", -1], Inf), ("^", Any["nz", 3], -0.0),
+        ("^", Any["nz", -3], -Inf), ("^", Any["m", 3], -1.0), ("^", Any["m", 0.5], NaN),
     ]
     vars = Dict{String, Any}(
         "m" => Dict("type" => "parameter", "units" => "1", "default" => -1.0),
         "z" => Dict("type" => "parameter", "units" => "1", "default" => 0.0),
         "h" => Dict("type" => "parameter", "units" => "1", "default" => 0.5),
+        "nz" => Dict("type" => "parameter", "units" => "1", "default" => -0.0),
         "inf" => Dict("type" => "parameter", "units" => "1", "default" => 1.0e308),
     )
     eqs = Any[]
