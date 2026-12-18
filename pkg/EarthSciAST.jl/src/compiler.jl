@@ -68,6 +68,13 @@ struct CompilerPlan
     # each takes its per-cell reference form.
     setup_map_compile_once::Bool
     geom_overlap_gate::Bool
+    # ---- elementary functions ----
+    # Emitted kernels call the IEEE forms of `log`, `log10`, `sqrt`, `sin`,
+    # `cos`, `tan` and `^` (tree_walk/ieee_math.jl, esm-spec §4.2). Off, they
+    # call Base's, which throw `DomainError` outside the real domain: faster,
+    # and not conformant there. On for every vocabulary plan; the interpreter
+    # and the build-time folds always take the IEEE forms.
+    ieee_math::Bool
 end
 
 # Threading is not a plan field: a chunked kernel writes disjoint slots and is
@@ -75,14 +82,17 @@ end
 # `_Tuning.thread_min_work`.
 
 # A plan by keyword: every tier flag defaults to `compiled` (all on for a
-# compiling plan, all off for the interpreter's). Tests and bisections switch
-# single tiers off by naming them.
+# compiling plan, all off for the interpreter's), and `ieee_math` to on. Tests
+# and bisections switch single tiers off by naming them.
 function CompilerPlan(name::Symbol; strict::Bool, compiled::Bool, tiers...)
     flags = fieldnames(CompilerPlan)[3:end]
     for k in keys(tiers)
         k in flags || throw(ArgumentError("CompilerPlan: no tier flag `$k`"))
     end
-    return CompilerPlan(name, strict, (Bool(get(tiers, f, compiled)) for f in flags)...)
+    return CompilerPlan(
+        name, strict,
+        (Bool(get(tiers, f, f === :ieee_math ? true : compiled)) for f in flags)...
+    )
 end
 
 _plan_all(name::Symbol, strict::Bool, on::Bool) = CompilerPlan(name; strict = strict, compiled = on)

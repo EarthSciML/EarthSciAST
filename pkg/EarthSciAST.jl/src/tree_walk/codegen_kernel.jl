@@ -1350,18 +1350,18 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     n = length(operands)
     if sh === :fold
         n == 1 && return operands[1]
-        return _cg_foldl(ctx, _op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_emit_fnsym(s), operands)
     elseif sh === :minmax
-        return _cg_foldl(ctx, _op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_emit_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
         return _cg_foldl(ctx, :-, operands)
     elseif sh === :negate
         return :(-$(operands[1]))
     elseif sh === :binary
-        return Expr(:call, _op_fnsym(s), operands[1], operands[2])
+        return Expr(:call, _op_emit_fnsym(s), operands[1], operands[2])
     elseif sh === :compare
-        return :($(Expr(:call, _op_fnsym(s), operands[1], operands[2])) ? 1.0 : 0.0)
+        return :($(Expr(:call, _op_emit_fnsym(s), operands[1], operands[2])) ? 1.0 : 0.0)
     elseif sh === :and || sh === :or
         cond = _cg_chain(sh === :and ? :&& : :||, Any[:($o != 0) for o in operands])
         return :($cond ? 1.0 : 0.0)
@@ -1370,7 +1370,7 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     elseif sh === :select
         return :($(operands[1]) != 0 ? $(operands[2]) : $(operands[3]))
     elseif sh === :unary
-        return Expr(:call, _op_fnsym(s), operands[1])
+        return Expr(:call, _op_emit_fnsym(s), operands[1])
     elseif sh === :atan
         n == 1 && return :(atan($(operands[1])))
         return :(atan($(operands[1]), $(operands[2])))

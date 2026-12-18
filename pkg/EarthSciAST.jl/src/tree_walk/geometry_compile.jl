@@ -741,8 +741,10 @@ end
 @inline _geo_body_eval(n::_Node, u) = _eval_node(n, u, nothing, 0.0, Float64)
 @inline _geo_body_eval(k::_GeoKernel, u) = k.f(u, k.srcs, k.fns)
 
-const _GEO_CG_UNARY = Dict{Symbol, Function}(r.sym => r.fn for r in _UNARY_ELEMENTWISE_OPS)
-const _GEO_CG_BINARY = Dict{Symbol, Symbol}(r.sym => r.fnsym for r in _BINARY_ELEMENTWISE_OPS)
+const _GEO_CG_UNARY = Dict{Symbol, Function}(
+    r.sym => getfield(@__MODULE__, _ieee_fnsym(nameof(r.fn))) for r in _UNARY_ELEMENTWISE_OPS
+)
+const _GEO_CG_BINARY = Dict{Symbol, Symbol}(r.sym => _ieee_fnsym(r.fnsym) for r in _BINARY_ELEMENTWISE_OPS)
 const _GEO_CG_CMP = Dict{Symbol, Symbol}(r.sym => r.fnsym for r in _COMPARISON_ELEMENTWISE_OPS)
 const _GEO_CG_MINMAX = Dict{Symbol, Symbol}(r.sym => r.fnsym for r in _NARY_MINMAX_OPS)
 
