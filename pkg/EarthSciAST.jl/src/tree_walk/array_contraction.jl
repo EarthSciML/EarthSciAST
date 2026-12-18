@@ -1778,16 +1778,21 @@ end
 
 const _SECTION_TUPLE_WIDTH = 16
 
-function _tuple_tree(xs::Tuple)
+# Built from a vector of untyped elements: a step that took the elements'
+# tuple would be compiled for the types of all of them, every build anew.
+function _tuple_tree(xs::AbstractVector)
     w = _SECTION_TUPLE_WIDTH
-    length(xs) <= w && return xs
-    return _tuple_tree(Tuple(xs[i:min(i + w - 1, length(xs))] for i in 1:w:length(xs)))
+    v = collect(Any, xs)
+    while length(v) > w
+        v = Any[Tuple(v[i:min(i + w - 1, length(v))]) for i in 1:w:length(v)]
+    end
+    return Tuple(v)
 end
 
 # The section is what the right-hand side keeps, so the re-emission closures
 # (`remit`), which only the build's consumer pass reads, are dropped here.
 _make_contraction_section(acs::AbstractVector) =
-    _ContractionSection(_tuple_tree(Tuple(map(_ac_drop_remit, acs))))
+    _ContractionSection(_tuple_tree(Any[_ac_drop_remit(a) for a in acs]))
 
 Base.isempty(s::_ContractionSection) = isempty(s.gens)
 

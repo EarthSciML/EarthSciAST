@@ -197,9 +197,9 @@ end
 
 # `nothing` when nothing is materialized.
 function _rhs_observed(
-        n_total::Int, n_states::Int, levels::Tuple, const_levels::Tuple = (),
-        forcing_levels::Tuple = (), time_levels::Tuple = (),
-        epoch::_ForcingEpoch = _new_forcing_epoch(), lane_levels::Tuple = (),
+        n_total::Int, n_states::Int, levels::AbstractVector, const_levels::AbstractVector = Any[],
+        forcing_levels::AbstractVector = Any[], time_levels::AbstractVector = Any[],
+        epoch::_ForcingEpoch = _new_forcing_epoch(), lane_levels::AbstractVector = Any[],
         lepoch::Union{Nothing, _ForcingEpoch} = nothing
     )
     isempty(levels) && isempty(const_levels) && isempty(forcing_levels) &&

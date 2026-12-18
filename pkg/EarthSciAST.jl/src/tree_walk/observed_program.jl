@@ -272,7 +272,7 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
         scalar = _compile_in(cs, _resolve_in(cs, body))
     end
     return _ObservedProgram(
-        name, dims, cells, _tuple_tree(Tuple(levels)), scalar, nothing,
+        name, dims, cells, _tuple_tree(levels), scalar, nothing,
         n_total, ctx.n_states, out_slots, st, tm
     )
 end
