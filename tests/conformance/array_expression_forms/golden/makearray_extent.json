@@ -1,0 +1,55 @@
+{
+  "fixture": "makearray_extent",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "extent",
+      "assertion_idx": 1,
+      "variable": "shifted",
+      "actual": 0.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 2,
+      "variable": "shifted",
+      "actual": 5.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 3,
+      "variable": "shifted",
+      "actual": 5.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 4,
+      "variable": "padded",
+      "actual": 4.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 5,
+      "variable": "padded",
+      "actual": 4.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 6,
+      "variable": "padded",
+      "actual": 4.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 7,
+      "variable": "shifted_first",
+      "actual": 0.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 8,
+      "variable": "padded_last",
+      "actual": 4.0
+    }
+  ]
+}

@@ -289,11 +289,11 @@ with a pending question among its own clauses.
 - Pending ruling on the legality of the direct spellings and, if excluded, the diagnostic and phase of refusal.
 
 ## Q-118 esm-spec.md §4.3.2: the extent of an assembled `makearray`
-- Clauses: `spec.4.3.2.makearray-region-inverted`
+- Clauses: `spec.4.3.2.makearray-region-inverted`, `spec.4.3.2.makearray-extent`
 - Phase: 3
 - Found by: phase-3 audit (2026-12-17)
 - Problem: §4.3.2 says how regions fill and overwrite one another, but not how many elements the assembled array has, or where its first element sits. The model takes the bounding box of the regions, from the smallest `start` to the largest `stop` on each axis, so `regions: [[[2, 3]]]` assembles two elements and the first is position 2 (`ArrayData.makearray` in `formal/Esm/Expr/Array.lean`). Python's interpreter takes `1 … max stop` (`_makearray_shape` in `numpy_interpreter.py`), so the same node assembles three elements and the first is an uncovered 0. Both count an empty region's bound pair, so regions `[[1, 3]]` and `[[101, 100]]` assemble 100 elements in both, although the section says an empty region "contributes nothing to the assembled array". Every fixture seen starts its first region at 1, where the two readings agree.
-- Pending ruling: is the extent of each axis `1 … max stop` or the regions' bounding box, and does an empty region's bound pair count toward it?
+- Ruling: Ruled 2026-12-17: the extent of each axis is `1 … max stop`, the maximum taken over the NON-EMPTY regions only. Positions are absolute and 1-based, and a position no region covers holds 0. An empty region (a bound pair `stop = start − 1` on any axis; a further-inverted pair is already refused with `makearray_region_inverted`) contributes nothing, not even to the extent. When every region is empty the extent is 0 on every axis: an array of the regions' rank with no elements. DONE in the makearray extent change: esm-spec §4.3.2 "Extent and positions" (clause `spec.4.3.2.makearray-extent`); `ArrayData.makearray` in `formal/Esm/Expr/Array.lean` now assembles over `regionDims` (`axisExtent` per axis), with `makearray_dims`, `le_axisExtent`, `axisExtent_attained` and `makearray_empty_region_unchanged` proved in `formal/Esm/Expr/ShapeConformance.lean`; Python, Rust, Julia, Go and TypeScript skip empty regions in every extent computation; `tests/conformance/array_expression_forms/fixtures/makearray_extent.esm` pins a first region starting at 2 and an empty region with bound `[101, 100]`.
 
 ## Q-39 CONFORMANCE_SPEC.md §5.8.5: bin key integer
 - Clauses: `conf.5.8.5.bin-key-integer`

@@ -105,6 +105,38 @@
       "theorem": "Esm.Expr.eval_makearray_ignores_empty"
     },
     {
+      "id": "P-makearray-extent",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "Whenever the array assembly behind makearray succeeds, its extent on every axis is axisExtent of the regions on that axis: 1 … max stop over the non-empty regions.",
+      "lean_statement": "∀ {β : Type} (regions : List (List (Int × Int))) (values : List (Esm.Expr.ArrayData β)) (zero : β) (data : Esm.Expr.ArrayData β), Esm.Expr.ArrayData.makearray regions values zero = some data → data.dims = (List.range data.dims.length).map (Esm.Expr.ArrayData.axisExtent regions)",
+      "status": "proven",
+      "theorem": "Esm.Expr.makearray_dims"
+    },
+    {
+      "id": "P-makearray-axis-extent-covers-stops",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "The extent of an axis is at least the stop on that axis of every non-empty region.",
+      "lean_statement": "∀ (regions : List (List (Int × Int))) (axis : Nat) (region : List (Int × Int)), region ∈ regions → Esm.Expr.ArrayData.emptyRegion region = false → ∀ (bound : Int × Int), region[axis]? = some bound → bound.2.toNat ≤ Esm.Expr.ArrayData.axisExtent regions axis",
+      "status": "proven",
+      "theorem": "Esm.Expr.le_axisExtent"
+    },
+    {
+      "id": "P-makearray-axis-extent-attained",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "The extent of an axis is 0 or the stop on that axis of some non-empty region, so an empty region's bound can never set it.",
+      "lean_statement": "∀ (regions : List (List (Int × Int))) (axis : Nat), Esm.Expr.ArrayData.axisExtent regions axis = 0 ∨ ∃ region ∈ regions, Esm.Expr.ArrayData.emptyRegion region = false ∧ region[axis]?.map (fun b => b.2.toNat) = some (Esm.Expr.ArrayData.axisExtent regions axis)",
+      "status": "proven",
+      "theorem": "Esm.Expr.axisExtent_attained"
+    },
+    {
+      "id": "P-makearray-empty-region-unchanged",
+      "clauses": ["spec.4.3.2.makearray-extent", "spec.4.3.2.makearray-region-inverted"],
+      "statement": "Inserting an empty region (with any value) anywhere among other regions of the same rank leaves the assembled array, or its failure, exactly as it was: no cell, no extent, no value read.",
+      "lean_statement": "∀ {β : Type} (pre post : List (List (Int × Int))) (region : List (Int × Int)) (valuesPre valuesPost : List (Esm.Expr.ArrayData β)) (value : Esm.Expr.ArrayData β) (zero : β), pre.length = valuesPre.length → Esm.Expr.ArrayData.emptyRegion region = true → Esm.Expr.ArrayData.invertedRegion region = false → (∀ x ∈ pre ++ post, x.length = region.length) → pre ++ post ≠ [] → Esm.Expr.ArrayData.makearray (pre ++ region :: post) (valuesPre ++ value :: valuesPost) zero = Esm.Expr.ArrayData.makearray (pre ++ post) (valuesPre ++ valuesPost) zero",
+      "status": "proven",
+      "theorem": "Esm.Expr.makearray_empty_region_unchanged"
+    },
+    {
       "id": "P-broadcast-invalid-fn-faults-before-operands",
       "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
       "statement": "A broadcast whose fn is not a scalar operator at its operand count fails with invalid_broadcast_fn in every environment, without evaluating any operand.",

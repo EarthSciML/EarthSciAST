@@ -30,7 +30,7 @@ regridding tier, and `tests/invalid`.
 
 | Group | Meaning | Clauses |
 |---|---|---|
-| 1 | The model implements it and a scored check exercises it | 24 |
+| 1 | The model implements it and a scored check exercises it | 25 |
 | 2 | The model implements it, but no scored check exercises it | 13 |
 | 3 | The model does not implement it, or implements it differently | 36 (3 of them fixed here) |
 | 4 | Misclassified: moved to phase 5 in the inventory | 8 |
@@ -107,7 +107,8 @@ in `properties/array-shape.json`, `properties/array-faq.json` and
 | `spec.4.3.1.1.recurrence-no-reordered-path` | No vectorized, fused or reordered evaluation of a recurrence. | 3 | Recurrences are not modelled (see conf.5.19.*). |
 | `spec.4.3.1.1.recurrence-rejections-table` | Each rejection situation yields its listed code. | 3 | Recurrences are not modelled (see conf.5.19.*). |
 | `spec.4.3.1.1.cycle-exemption-gated-on-candidacy` | An ill-founded self-read in a candidate is a `recurrence_*` code, never `observed_cycle`. | 3 | Recurrences are not modelled (see conf.5.19.*). The static adapter reports `observed_cycle` instead. |
-| `spec.4.3.2.makearray-region-inverted` | A region with stop < start − 1 is `makearray_region_inverted`; stop = start − 1 is empty. | 2 | `eval`/`evalCell` check `invertedRegion` first; `evalRegions` skips empty regions. Only the empty case is scored (`with_empty_region` in `test_shape_operators_and_parameter_overrides`). Now proven (P-makearray-assembly-refuses-inverted, P-makearray-inverted-faults-before-values, P-makearray-inverted-faults-per-cell, P-makearray-empty-region-value-unread). The assembled extent is unspecified: Q-118. |
+| `spec.4.3.2.makearray-region-inverted` | A region with stop < start − 1 is `makearray_region_inverted`; stop = start − 1 is empty. | 2 | `eval`/`evalCell` check `invertedRegion` first; `evalRegions` skips empty regions. Only the empty case is scored (`with_empty_region` in `test_shape_operators_and_parameter_overrides`). Now proven (P-makearray-assembly-refuses-inverted, P-makearray-inverted-faults-before-values, P-makearray-inverted-faults-per-cell, P-makearray-empty-region-value-unread). The assembled extent is the next clause (Q-118, ruled). |
+| `spec.4.3.2.makearray-extent` | The assembled array runs from position 1 to the largest `stop` among the non-empty regions on each axis; an uncovered position is 0 and an empty region does not count. | 1 | `ArrayData.makearray` assembles over `regionDims` (`axisExtent` per axis). Scored by the `makearray_extent` fixture of `array_expression_forms` (a first region starting at 2, an empty region with bound `[101, 100]`). Now proven (P-makearray-extent, P-makearray-axis-extent-covers-stops, P-makearray-axis-extent-attained, P-makearray-empty-region-unchanged; the worked examples `makearray_starts_at_one`, `makearray_empty_bound_ignored` and `makearray_all_empty` are checked by `rfl`). |
 | `spec.4.3.4.invalid-broadcast-fn-load-fails` | An absent, non-scalar or wrong-arity `fn` fails with `invalid_broadcast_fn`. | 1 | Absent `fn`: `Templates.astOf`; otherwise `eval`/`evalCell`. Scored by `test_shape_operators_and_parameter_overrides`. Now proven (P-broadcast-invalid-fn-faults-before-operands, P-broadcast-invalid-fn-faults-per-cell). |
 | `spec.4.3.4.named-operand-not-subset-rejected` | An operand whose index sets are not a subset of the result's is `array_shape_mismatch`. | 1 | `Static.alignNamed`; `test_shape_operators_and_parameter_overrides` (`named_broadcast` declared over `rows` only). Reported when the equation is evaluated; the model has no separate `validate()`. |
 | `spec.4.3.4.named-broadcast-equals-faq` | A bare elementwise expression over named operands equals the pointwise faq bit for bit. | 1 | `Static.alignNamed` rewrites named operands into the pointwise faq itself; scored fixtures `static_named_broadcast`, `bare_axis_permuted_operand`, `permuted_static_alias` (broadcast_alignment). `alignNamed` is a `partial` adapter function, so no theorem. |
@@ -154,4 +155,6 @@ in `properties/array-shape.json`, `properties/array-faq.json` and
   driven join fold against the full product with the key equality in the
   filter, `JoinPartners.ofKeys` equality on binary64 keys, and the
   named-operand alignment (`alignNamed` is a `partial` adapter function).
-- **Open question.** Q-118: the extent of an assembled `makearray`.
+- **Ruled question.** Q-118, the extent of an assembled `makearray`, was ruled
+  2026-12-17 (`1 … max stop` over the non-empty regions) and is now the clause
+  `spec.4.3.2.makearray-extent`.

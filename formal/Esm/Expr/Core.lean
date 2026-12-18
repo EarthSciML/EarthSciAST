@@ -1440,7 +1440,7 @@ def expressionDims (ast : Ast) (env : Env α) (forGather : Bool := false) :
     let some shapes := (← expressionDimsList args env forGather).mapM id | return none
     some <$> shapeResult (ArrayData.concatDims axis shapes)
   | .array (.makearray regions) _, _ =>
-    some <$> shapeResult ((ArrayData.regionBounds regions).map (List.map ArrayData.extent))
+    some <$> shapeResult (ArrayData.regionDims regions)
   | .faq [] _ _ _ _, _ | .faqWhere [] _ _ _ _ _, _ | .faqJoin [] _ _ _ _ _ _, _ => return some []
   | .faq out _ rs body _, env => do
     if rs.raggedUses.any (fun range => (outputNames out).contains range.name) then

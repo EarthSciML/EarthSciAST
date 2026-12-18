@@ -455,6 +455,15 @@
       "note": "After metaparameter folding, a makearray bound pair with stop < start − 1 is rejected with makearray_region_inverted; stop = start − 1 is an empty region."
     },
     {
+      "id": "spec.4.3.2.makearray-extent",
+      "section": "4.3.2",
+      "quote": "on each axis it MUST run from position 1 to the largest `stop` on that axis among the **non-empty** regions",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "The assembled makearray has extent 1 … max stop on each axis over the non-empty regions; positions are absolute and 1-based, an uncovered position holds 0, an empty region does not count toward the extent, and an all-empty makearray has extent 0 on every axis."
+    },
+    {
       "id": "spec.4.3.4.broadcast-one-operand-not-identity",
       "section": "4.3.4",
       "quote": "A one-operand `broadcast` MUST NOT be treated as the identity on its operand",

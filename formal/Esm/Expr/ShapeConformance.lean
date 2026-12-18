@@ -6,7 +6,8 @@ import Esm.Expr.ArrayConformance
 extents: inline array data must have exactly those extents, and a scalar is
 the value of every cell (esm-spec §6.3, §6.6.2; CONFORMANCE §5.28.4, §5.32,
 §5.41). The static adapter applies it to defaults, overrides and computed
-observeds. The remaining laws concern how the evaluator rejects inverted
+observeds. The remaining laws concern the extent of an assembled `makearray`
+(`1 … max stop` over its non-empty regions), how the evaluator rejects inverted
 `makearray` regions and invalid `broadcast` operators (§4.3.2, §4.3.4), and
 the shape of a pointwise conditional with one array branch. -/
 
@@ -87,13 +88,11 @@ theorem conformDims_ragged (dims : List Nat) (rows : List (List α)) (first seco
 
 /-! ## `makearray` regions -/
 
-/-- The array assembly itself refuses an inverted region. -/
-theorem makearray_inverted {β : Type} (regions : List (List (Int × Int)))
-    (values : List (ArrayData β)) (zero : β)
+/-- An inverted region leaves the assembled array without extents. -/
+theorem regionDims_inverted (regions : List (List (Int × Int)))
     (inverted : regions.any ArrayData.invertedRegion = true) :
-    ArrayData.makearray regions values zero = none := by
+    ArrayData.regionDims regions = none := by
   obtain ⟨region, member, isInverted⟩ := List.any_eq_true.mp inverted
-  unfold ArrayData.makearray ArrayData.regionBounds
   cases regions with
   | nil => simp at member
   | cons first rest =>
@@ -103,8 +102,180 @@ theorem makearray_inverted {β : Type} (regions : List (List (Int × Int)))
       rcases List.mem_cons.mp member with rfl | inRest
       · simp [isInverted] at head
       · simp [(tail region inRest).2] at isInverted
-    by_cases sameCount : (first :: rest).length = values.length <;>
-      simp [sameCount, blocked, guard, failure]
+    simp [ArrayData.regionDims, blocked]
+
+/-- The array assembly itself refuses an inverted region. -/
+theorem makearray_inverted {β : Type} (regions : List (List (Int × Int)))
+    (values : List (ArrayData β)) (zero : β)
+    (inverted : regions.any ArrayData.invertedRegion = true) :
+    ArrayData.makearray regions values zero = none := by
+  unfold ArrayData.makearray
+  by_cases sameCount : regions.length = values.length <;>
+    simp [sameCount, regionDims_inverted regions inverted, guard, failure]
+
+private theorem le_foldr_max (l : List Nat) (x : Nat) (member : x ∈ l) : x ≤ l.foldr max 0 := by
+  induction l with
+  | nil => simp at member
+  | cons y ys ih =>
+    rcases List.mem_cons.mp member with rfl | rest
+    · exact le_max_left _ _
+    · exact le_trans (ih rest) (le_max_right _ _)
+
+private theorem foldr_max_mem (l : List Nat) : l.foldr max 0 = 0 ∨ l.foldr max 0 ∈ l := by
+  induction l with
+  | nil => simp
+  | cons y ys ih =>
+    rcases max_choice y (ys.foldr max 0) with here | there
+    · exact .inr (by rw [List.foldr_cons, here]; exact List.mem_cons_self)
+    · rcases ih with zero | member
+      · exact .inl (by rw [List.foldr_cons, there, zero])
+      · exact .inr (by rw [List.foldr_cons, there]; exact List.mem_cons_of_mem _ member)
+
+/-- The extent of an axis is at least the `stop` of every non-empty region on
+that axis. -/
+theorem le_axisExtent (regions : List (List (Int × Int))) (axis : Nat)
+    (region : List (Int × Int)) (member : region ∈ regions)
+    (nonEmpty : ArrayData.emptyRegion region = false) (bound : Int × Int)
+    (at_axis : region[axis]? = some bound) :
+    bound.2.toNat ≤ ArrayData.axisExtent regions axis := by
+  unfold ArrayData.axisExtent
+  apply le_foldr_max
+  refine List.mem_map.mpr ⟨region, ?_, by simp [at_axis]⟩
+  simp [ArrayData.nonEmptyRegions, member, nonEmpty]
+
+/-- The extent of an axis is 0 or the `stop` of some non-empty region on that
+axis: nothing but a non-empty region's bound can set it. -/
+theorem axisExtent_attained (regions : List (List (Int × Int))) (axis : Nat) :
+    ArrayData.axisExtent regions axis = 0 ∨
+      ∃ region ∈ regions, ArrayData.emptyRegion region = false ∧
+        region[axis]?.map (fun b => b.2.toNat) = some (ArrayData.axisExtent regions axis) := by
+  unfold ArrayData.axisExtent
+  rcases foldr_max_mem ((ArrayData.nonEmptyRegions regions).map
+      fun r => (r[axis]?.map fun b => b.2.toNat).getD 0) with zero | member
+  · exact .inl zero
+  · obtain ⟨region, kept, value⟩ := List.mem_map.mp member
+    simp only [ArrayData.nonEmptyRegions, List.mem_filter, Bool.not_eq_true'] at kept
+    cases at_axis : region[axis]? with
+    | none => exact .inl (by simp [at_axis] at value; exact value.symm)
+    | some bound =>
+      refine .inr ⟨region, kept.1, kept.2, ?_⟩
+      simp [at_axis] at value ⊢
+      exact value
+
+private theorem regionDims_dims (regions : List (List (Int × Int))) (dims : List Nat)
+    (built : ArrayData.regionDims regions = some dims) :
+    dims = (List.range dims.length).map (ArrayData.axisExtent regions) := by
+  cases regions with
+  | nil => simp [ArrayData.regionDims] at built
+  | cons first rest =>
+    simp only [ArrayData.regionDims] at built
+    split at built
+    · cases built
+      simp
+    · cases built
+
+/-- The assembled array has extent `axisExtent regions axis` on each axis:
+`1 … max stop` over the non-empty regions (§4.3.2). -/
+theorem makearray_dims {β : Type} (regions : List (List (Int × Int)))
+    (values : List (ArrayData β)) (zero : β) (data : ArrayData β)
+    (assembled : ArrayData.makearray regions values zero = some data) :
+    data.dims = (List.range data.dims.length).map (ArrayData.axisExtent regions) := by
+  unfold ArrayData.makearray ArrayData.assemble at assembled
+  cases dimsOf : ArrayData.regionDims regions with
+  | none => by_cases sameCount : regions.length = values.length <;>
+      simp [dimsOf, sameCount, guard, failure] at assembled
+  | some dims =>
+    cases cellsOf : ArrayData.assembleCells dims (ArrayData.regionEntries regions values) zero with
+    | none => by_cases sameCount : regions.length = values.length <;>
+        simp [dimsOf, cellsOf, sameCount, guard, failure] at assembled
+    | some cells =>
+      by_cases sameCount : regions.length = values.length <;>
+        simp [dimsOf, cellsOf, sameCount, guard, failure, pure] at assembled
+      subst data
+      exact regionDims_dims regions dims dimsOf
+
+private theorem regionDims_of_rank (regions : List (List (Int × Int))) (n : Nat)
+    (nonempty : regions ≠ []) (rank : ∀ x ∈ regions, x.length = n) :
+    ArrayData.regionDims regions =
+      if regions.all (fun r => !ArrayData.invertedRegion r) then
+        some ((List.range n).map (ArrayData.axisExtent regions))
+      else none := by
+  cases regions with
+  | nil => exact absurd rfl nonempty
+  | cons first rest =>
+    have firstRank : first.length = n := rank first List.mem_cons_self
+    have sameAll : ((first :: rest).all fun r => r.length == first.length &&
+        !ArrayData.invertedRegion r) = (first :: rest).all (fun r => !ArrayData.invertedRegion r) := by
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.all_eq_true, Bool.and_eq_true, beq_iff_eq]
+      constructor
+      · intro all x member
+        exact (all x member).2
+      · intro all x member
+        exact ⟨(rank x member).trans firstRank.symm, all x member⟩
+    simp only [ArrayData.regionDims]
+    rw [sameAll, firstRank]
+
+/-- An empty region (one with a bound pair `stop = start − 1`) leaves the
+assembled array exactly as it is without that region: it adds no cell, does
+not grow any extent, and its value is never read. -/
+theorem makearray_empty_region_unchanged {β : Type}
+    (pre post : List (List (Int × Int))) (region : List (Int × Int))
+    (valuesPre valuesPost : List (ArrayData β)) (value : ArrayData β) (zero : β)
+    (aligned : pre.length = valuesPre.length)
+    (empty : ArrayData.emptyRegion region = true)
+    (notInverted : ArrayData.invertedRegion region = false)
+    (rank : ∀ x ∈ pre ++ post, x.length = region.length)
+    (others : pre ++ post ≠ []) :
+    ArrayData.makearray (pre ++ region :: post) (valuesPre ++ value :: valuesPost) zero =
+      ArrayData.makearray (pre ++ post) (valuesPre ++ valuesPost) zero := by
+  have extents : ∀ axis, ArrayData.axisExtent (pre ++ region :: post) axis =
+      ArrayData.axisExtent (pre ++ post) axis := by
+    intro axis
+    simp [ArrayData.axisExtent, ArrayData.nonEmptyRegions, List.filter_append, empty]
+  have rankWith : ∀ x ∈ pre ++ region :: post, x.length = region.length := by
+    intro x member
+    simp only [List.mem_append, List.mem_cons] at member
+    rcases member with inPre | rfl | inPost
+    · exact rank x (List.mem_append_left _ inPre)
+    · rfl
+    · exact rank x (List.mem_append_right _ inPost)
+  have dims : ArrayData.regionDims (pre ++ region :: post) = ArrayData.regionDims (pre ++ post) := by
+    rw [regionDims_of_rank _ region.length (by simp) rankWith,
+      regionDims_of_rank _ region.length others rank, funext extents]
+    simp [List.all_append, notInverted]
+  have entries : ArrayData.regionEntries (pre ++ region :: post) (valuesPre ++ value :: valuesPost) =
+      ArrayData.regionEntries (pre ++ post) (valuesPre ++ valuesPost) := by
+    unfold ArrayData.regionEntries
+    rw [List.zip_append aligned, List.zip_append aligned]
+    simp [List.filter_append, empty]
+  have counts : (pre.length + (post.length + 1) = valuesPre.length + (valuesPost.length + 1)) ↔
+      (pre.length + post.length = valuesPre.length + valuesPost.length) := by
+    omega
+  unfold ArrayData.makearray
+  rw [dims, entries]
+  simp only [guard, List.length_append, List.length_cons, counts]
+
+/-- A first region that starts at 2 still assembles from position 1: the
+array has three elements and the first, which no region covers, is zero. -/
+theorem makearray_starts_at_one :
+    ArrayData.makearray [[((2 : Int), (3 : Int))]] [ArrayData.scalar (5 : Nat)] 0 =
+      some ⟨[3], [0, 5, 5]⟩ := by
+  rfl
+
+/-- An empty region's large bound does not grow the array. -/
+theorem makearray_empty_bound_ignored :
+    ArrayData.makearray [[((1 : Int), (3 : Int))], [((101 : Int), (100 : Int))]]
+        [ArrayData.scalar (4 : Nat), ArrayData.scalar 9] 0 =
+      some ⟨[3], [4, 4, 4]⟩ := by
+  rfl
+
+/-- When every region is empty the array has extent 0 on every axis. -/
+theorem makearray_all_empty :
+    ArrayData.makearray [[((2 : Int), (1 : Int)), ((1 : Int), (4 : Int))]]
+        [ArrayData.scalar (4 : Nat)] 0 =
+      some ⟨[0, 0], []⟩ := by
+  rfl
 
 section Eval
 
