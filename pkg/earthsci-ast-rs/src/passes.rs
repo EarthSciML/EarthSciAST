@@ -105,13 +105,14 @@ pub(crate) enum Pass {
     Reroll,
     Narrow,
     Prune,
+    TakenBranch,
     Fuse,
     CallBatching,
 }
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 11] = [
+    pub(crate) const ALL: [Pass; 12] = [
         Pass::ProjectionPushdown,
         Pass::ValueNumbering,
         Pass::CountFold,
@@ -121,6 +122,7 @@ impl Pass {
         Pass::Reroll,
         Pass::Narrow,
         Pass::Prune,
+        Pass::TakenBranch,
         Pass::Fuse,
         Pass::CallBatching,
     ];
@@ -147,7 +149,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 11] = [
+pub const PASSES: [PassInfo; 12] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -227,6 +229,17 @@ pub const PASSES: [PassInfo; 11] = [
         may_change: PassEffect::Nothing,
         summary: "observeds no derivative reads move after the derivative part, which a \
                   right-hand-side call runs alone",
+    },
+    PassInfo {
+        name: "taken_branch",
+        level: PassLevel::Backend,
+        // A run-time decision of a central processor's executor: an
+        // accelerator program keeps every select (EarthSciIntegrator#293).
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "the instructions only one operand of a select reads run in a guarded region \
+                  that a call skips when no element of the batch takes that operand",
     },
     PassInfo {
         name: "fuse",

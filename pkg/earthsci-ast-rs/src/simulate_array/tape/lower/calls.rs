@@ -317,7 +317,8 @@ pub(super) enum Layout {
 
 /// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
-/// state layout, rerolling, narrowing, pruning, fusion (with the sinking of
+/// state layout, rerolling, narrowing, pruning, guarding branches
+/// (`taken_branch`), fusion (with the sinking of
 /// build-time broadcasts it folds), and call batching; then liveness and slab
 /// coloring, which give every slot its storage and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
@@ -368,6 +369,10 @@ pub(super) fn finish_program(
         super::super::prune::split_output_only(prog);
     } else {
         prog.n_rhs = cont;
+    }
+    if passes.on(Pass::TakenBranch) {
+        let n = super::super::taken_branch::guard_branches(prog, funcs_fault);
+        counts.note(Pass::TakenBranch, n);
     }
     if passes.on(Pass::Fuse) {
         let sunk = super::super::sink::sink_const_broadcasts(prog);

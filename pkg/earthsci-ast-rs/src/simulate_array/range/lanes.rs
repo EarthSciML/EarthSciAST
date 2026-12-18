@@ -290,6 +290,28 @@ impl LaneProgram {
         census
     }
 
+    /// Puts a select probe on `ws`'s lane context (`Some`) or takes it back
+    /// (`None`), returning the one it held: the measuring tool behind
+    /// [`super::CellProgram::select_census`].
+    pub(super) fn swap_probe(
+        ws: &mut RhsWorkspace,
+        probe: Option<Box<crate::simulate_array::tape::SelectProbe>>,
+    ) -> Option<Box<crate::simulate_array::tape::SelectProbe>> {
+        match &mut ws.exec {
+            super::WsExec::Lanes { ctx, .. } => std::mem::replace(&mut ctx.exec.probe, probe),
+            _ => None,
+        }
+    }
+
+    /// The census of the selects of the call `ws` just probed (see
+    /// [`super::CellProgram::select_census`]).
+    pub(super) fn select_census(
+        &self,
+        seen: &crate::simulate_array::tape::SelectProbe,
+    ) -> crate::simulate_array::tape::SelectCensus {
+        crate::simulate_array::tape::select_census(&self.inner.prog, &seen.seen)
+    }
+
     fn gather_bufs(&self) -> GatherBufs {
         let inner = &*self.inner;
         GatherBufs {

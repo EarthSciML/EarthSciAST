@@ -35,7 +35,8 @@
 //! * any instruction that READS a slot defined by an open group flushes that
 //!   group first, so no reader ever precedes the `Fused` that defines it;
 //! * `JmpIfZero` regions flush every open group, so their exact skip counts
-//!   are preserved;
+//!   are preserved; a guarded region of the `taken_branch` pass flushes them
+//!   too, and its body fuses on its own, its count set to what it became;
 //! * passed-through instructions keep their original relative order.
 //!
 //! Coloring runs AFTER fusion, so liveness (and the alias discipline — a
@@ -2669,6 +2670,28 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
         {
             open[gi].deferred.push(i as u32);
             i += 1;
+            continue;
+        }
+
+        // A guarded region (`taken_branch`) fuses on its own: every open
+        // group is flushed at its start, its body is fused as a range of its
+        // own, nested regions likewise, and its count is what the body
+        // became. No group spans either end, so the region holds exactly the
+        // work it guards.
+        if let Instr::Guard { guard, n } = ins {
+            for g in open.drain(..) {
+                flush_one(g, fx);
+            }
+            let header = fx.sink.instrs.len();
+            fx.sink.passthrough(prog, i);
+            let end = (i + 1 + *n as usize).min(range.end);
+            fuse_section(fx, i + 1..end);
+            let len = (fx.sink.instrs.len() - header - 1) as u32;
+            fx.sink.instrs[header].0 = Instr::Guard {
+                guard: *guard,
+                n: len,
+            };
+            i = end;
             continue;
         }
 

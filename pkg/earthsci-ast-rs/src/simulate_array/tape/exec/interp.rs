@@ -385,6 +385,13 @@ pub(super) fn run_range(
                     pc += *n_true as usize; // skip straight to the false region
                 }
             }
+            Instr::Guard { guard, n } => {
+                // A guarded region (`taken_branch`): run it only when some
+                // element of the batch takes its operand.
+                if !guard_taken(&prog.guards[*guard as usize], env, slab) {
+                    pc += *n as usize;
+                }
+            }
             Instr::Call { .. } => {
                 // One call, or a batch of calls of one function run as one
                 // execution. SAFETY: as for the instruction loop: this thread
@@ -460,6 +467,46 @@ pub(super) fn run_range(
             }
         }
         pc += 1;
+    }
+}
+
+/// Whether some element of `g`'s condition, broadcast over its select's
+/// result as the select reads it, takes the operand `g` guards: is nonzero
+/// for the true operand, zero for the false one (a NaN is nonzero, as
+/// the select reads it).
+pub(super) fn guard_taken(g: &GuardSpec, env: &Env, slab: Slab) -> bool {
+    let takes = |c: f64| (c != 0.0) == g.when;
+    if g.shape.is_empty() {
+        return takes(resolve_scalar(&g.cond, env, slab));
+    }
+    match resolve_rv(&g.cond, &g.shape, env, slab) {
+        Rv::S(c) => takes(c),
+        Rv::V { ptr, strides } => {
+            let n: usize = g.shape.iter().product();
+            if n == 0 {
+                return false;
+            }
+            let rank = g.shape.len();
+            let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, rank);
+            let mut off: isize = 0;
+            for _ in 0..n {
+                // SAFETY: `resolve_rv` aligned the condition's strides to the
+                // select's shape, and every offset stays inside it.
+                if takes(unsafe { *ptr.offset(off) }) {
+                    return true;
+                }
+                for d in (0..rank).rev() {
+                    idx[d] += 1;
+                    off += strides[d] as isize;
+                    if idx[d] < g.shape[d] {
+                        break;
+                    }
+                    off -= strides[d] as isize * g.shape[d] as isize;
+                    idx[d] = 0;
+                }
+            }
+            false
+        }
     }
 }
 

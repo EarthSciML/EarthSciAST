@@ -48,6 +48,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             -2.0,
             2.0,
         ),
+        (
+            "branches",
+            super::taken_branch_tests::branches_doc(),
+            -2.0,
+            2.0,
+        ),
     ]
 }
 

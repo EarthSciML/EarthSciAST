@@ -181,3 +181,131 @@ fn a_census_changes_no_result() {
         after.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
     );
 }
+
+/// Per level: `ifelse(x > 0.5, ifelse(y > 1, exp(x) * y, sqrt(y)), y ^ 2.5)`.
+fn nested() -> Value {
+    let mut d = doc();
+    let at = |v: &str| json!({"op": "index", "args": [v, "k"]});
+    d["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "ifelse", "args": [
+        {"op": ">", "args": [at("x"), 0.5]},
+        {"op": "ifelse", "args": [
+            {"op": ">", "args": [at("y"), 1.0]},
+            {"op": "*", "args": [{"op": "exp", "args": [at("x")]}, at("y")]},
+            {"op": "sqrt", "args": [at("y")]}
+        ]},
+        {"op": "^", "args": [at("y"), 2.5]}
+    ]});
+    d
+}
+
+fn build_passes(doc: &Value, passes: &str) -> RhsProgram {
+    let prob = esm_problem(
+        doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            passes: passes.parse().expect("switches"),
+            ..Default::default()
+        },
+    )
+    .expect("builds");
+    rhs_program(&prob).expect("program")
+}
+
+#[test]
+fn select_census_counts_the_branches_each_cell_throws_away() {
+    let prog = build_passes(&nested(), "fuse=off,reroll=off,taken_branch=off");
+    let sets = vec!["lev".to_string()];
+    let cells = prog.cell_program(&sets, 1).expect("cell program");
+    let plain = rhs_program(
+        &esm_problem(
+            &nested(),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .cell_program(&sets, 1)
+    .unwrap();
+    // Per level (x, y): the outer select false (the inner select, its
+    // comparison `y > 1`, `exp`, `*` and `sqrt` thrown away: 5), true with `y > 1` (`^` and `sqrt`: 2),
+    // true with `y <= 1` (`^`, `exp` and `*`: 3). At level 4 the thrown
+    // `exp` is infinite, at level 5 every thrown value is NaN.
+    let xs = [0.3, 0.8, 0.8, 800.0, f64::NAN, 0.7];
+    let ys = [2.0, 2.0, 0.5, 0.5, 4.0, 3.0];
+    let thrown = [5.0, 2.0, 3.0, 3.0, 5.0, 2.0];
+    let mut u: Vec<f64> = xs.to_vec();
+    u.extend(ys);
+    let p = prog.parameter_vector(&Default::default()).unwrap();
+    let forcing = prog.default_forcing();
+    let mut ws = cells.new_workspace();
+    let mut pws = plain.new_workspace();
+    for k in 0..NLEV {
+        let cell = [k as i32 + 1];
+        let mut du = vec![f64::NAN; u.len()];
+        let c = cells
+            .select_census(&u, &[], &p, 0.0, &forcing, &cell, &mut du, &mut ws)
+            .expect("census");
+        assert_eq!(c.selects.len(), 2, "two selects, both observed");
+        assert!(c.selects.iter().all(|s| s.pc.is_some()));
+        assert_eq!(c.branches.len(), 4);
+        assert_eq!(c.unobserved(), 0);
+        assert_eq!(c.costly, [1, 1, 0], "one `pow`, one `exp`");
+        // The inner select's branches lie in the outer true branch.
+        let outer_true = c
+            .branches
+            .iter()
+            .position(|b| b.parent.is_none() && b.when_true)
+            .unwrap();
+        assert_eq!(
+            c.branches[outer_true].arithmetic, 2,
+            "the inner select and its comparison"
+        );
+        assert_eq!(
+            c.branches
+                .iter()
+                .filter(|b| b.parent == Some(outer_true))
+                .count(),
+            2
+        );
+        assert_eq!(c.discarded(), thrown[k], "level {}", k + 1);
+        let outer = &c.selects[c.branches[outer_true].select];
+        assert_eq!(outer.taken_true, Some(u64::from(xs[k] > 0.5)));
+        // The probe changes no value: the same bits as the default build.
+        let mut plain_du = vec![f64::NAN; u.len()];
+        plain
+            .eval_cells_into(&u, &[], &p, 0.0, &forcing, &cell, &mut plain_du, &mut pws)
+            .unwrap();
+        assert_eq!(du[k].to_bits(), plain_du[k].to_bits(), "level {}", k + 1);
+        assert!(
+            du[k].is_finite(),
+            "a NaN or infinity thrown away is not seen"
+        );
+    }
+    // Fused selects are not instructions of their own: not observed. (The
+    // default build guards the branches, `taken_branch`, which keeps its
+    // selects out of the groups.)
+    let fused = build_passes(&nested(), "taken_branch=off")
+        .cell_program(&sets, 1)
+        .unwrap();
+    let mut fws = fused.new_workspace();
+    let c = fused
+        .select_census(
+            &u,
+            &[],
+            &p,
+            0.0,
+            &forcing,
+            &[1],
+            &mut vec![0.0; u.len()],
+            &mut fws,
+        )
+        .unwrap();
+    assert!(c.selects.iter().all(|s| s.pc.is_none()));
+    assert_eq!(c.discarded(), 0.0);
+    assert!(c.unobserved() > 0);
+}

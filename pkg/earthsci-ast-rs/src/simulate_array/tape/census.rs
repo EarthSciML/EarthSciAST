@@ -145,6 +145,32 @@ struct Node {
     sink: bool,
     /// Whether it is a select (whose branch operands open two regions).
     select: bool,
+    /// Of `arithmetic`, the calls of `pow`, `exp` and `log`.
+    costly: [u64; 3],
+    /// For a select instruction a call runs once, outside any recurrence
+    /// sweep, jump region or fused group: its position in the program, where
+    /// [`select_census`] finds what its condition held.
+    select_pc: Option<u32>,
+}
+
+/// The region of a node whose value reaches no output of the call.
+const DEAD: u32 = u32::MAX;
+
+/// The regions of a call's data-flow graph ([`Graph::regions`]).
+struct Regions {
+    /// Per node, its region: the innermost branch every path from it to the
+    /// call's outputs passes through (0, the root, when there is none), or
+    /// [`DEAD`].
+    region: Vec<u32>,
+    /// Per region, the region it lies in (the root's is itself).
+    parent: Vec<u32>,
+    /// Per select node, the regions of its true and false operands.
+    branches: Vec<(u32, u32)>,
+    /// Per region, the select node that opened it and which operand it is
+    /// (the root's is `(u32::MAX, true)`).
+    opened_by: Vec<(u32, bool)>,
+    /// Per node, whether a use the region guarantees needs it.
+    needed_in_region: Vec<bool>,
 }
 
 /// The data-flow graph of one call, in program order.
@@ -168,18 +194,17 @@ impl Graph {
         }
     }
 
-    /// The bounds of the discarded work and the work under any select:
-    /// `(discarded_min, discarded_max, under_select, unused)`.
-    fn discarded(&self) -> (u64, u64, u64, u64) {
-        const DEAD: u32 = u32::MAX;
+    /// Every node's region, with the tree of regions: see [`Regions`].
+    fn regions(&self) -> Regions {
+        let n = self.nodes.len();
         // Regions: 0 is the root (work with no exclusive branch); every other is
         // one branch of one select, inside the region of the select itself.
         let mut parent: Vec<u32> = vec![0];
         let mut depth: Vec<u32> = vec![0];
-        let n = self.nodes.len();
         let mut region = vec![DEAD; n];
         let mut needed_in_region = vec![false; n];
         let mut branches = vec![(0u32, 0u32); n];
+        let mut opened_by: Vec<(u32, bool)> = vec![(u32::MAX, true)];
         let lca = |mut a: u32, mut b: u32, parent: &[u32], depth: &[u32]| {
             while depth[a as usize] > depth[b as usize] {
                 a = parent[a as usize];
@@ -232,8 +257,30 @@ impl Graph {
                 depth.push(d);
                 let a = (parent.len() - 2) as u32;
                 branches[x] = (a, a + 1);
+                opened_by.push((x as u32, true));
+                opened_by.push((x as u32, false));
             }
         }
+        Regions {
+            region,
+            parent,
+            branches,
+            opened_by,
+            needed_in_region,
+        }
+    }
+
+    /// The bounds of the discarded work and the work under any select:
+    /// `(discarded_min, discarded_max, under_select, unused)`.
+    fn discarded(&self) -> (u64, u64, u64, u64) {
+        let Regions {
+            region,
+            parent,
+            branches,
+            needed_in_region,
+            ..
+        } = self.regions();
+        let n = self.nodes.len();
         let n_regions = parent.len();
         // Each region's work, its own and its subregions' (a subregion is
         // made after its parent, so has a larger number).
@@ -296,6 +343,17 @@ impl Graph {
     }
 }
 
+/// Of `n` element operations named `name`, the calls of `pow`, `exp` and
+/// `log`.
+fn costly(name: &str, n: u64) -> [u64; 3] {
+    match name {
+        "Pow" => [n, 0, 0],
+        "Exp" => [0, n, 0],
+        "Ln" | "Log10" => [0, 0, n],
+        _ => [0; 3],
+    }
+}
+
 fn bin_name(op: BinCode) -> String {
     format!("{op:?}")
 }
@@ -307,12 +365,27 @@ fn un_name(op: UnCode) -> String {
 /// The census of one call of `prog`: the instructions of its
 /// right-hand-side part, with priming accounted for separately.
 pub(crate) fn census(prog: &TapeProgram) -> TapeCensus {
+    let (mut census, graph) = count(prog);
+    let (lo, hi, under, unused) = graph.discarded();
+    census.discarded_min = lo;
+    census.discarded_max = hi;
+    census.under_select = under;
+    census.unused = unused;
+    census
+}
+
+/// The counts of one call of `prog` and the data-flow graph of its
+/// right-hand-side part.
+fn count(prog: &TapeProgram) -> (TapeCensus, Graph) {
     let mut c = Counter {
         prog,
         census: TapeCensus::default(),
         graph: Graph::default(),
         def: vec![None; prog.tables.slots.len()],
         functions: Default::default(),
+        pc: 0,
+        observable: false,
+        sweep_depth: 0,
     };
     let prime_end = (prog.n_const + prog.n_segment) as usize;
     let end = (prime_end + prog.n_rhs as usize).min(prog.instrs.len());
@@ -324,12 +397,184 @@ pub(crate) fn census(prog: &TapeProgram) -> TapeCensus {
         c.def.fill(None);
     }
     c.walk(prime_end..end, 1, 0);
-    let (lo, hi, under, unused) = c.graph.discarded();
-    c.census.discarded_min = lo;
-    c.census.discarded_max = hi;
-    c.census.under_select = under;
-    c.census.unused = unused;
-    c.census
+    (c.census, c.graph)
+}
+
+/// What the condition of one select instruction held in one call, element
+/// by element over the select's result (see [`select_census`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CondSeen {
+    /// The select's position in the program.
+    pub(crate) pc: u32,
+    /// The shape of the select's result (empty for a scalar).
+    pub(crate) shape: Vec<usize>,
+    /// Per element of the result, in its storage order: whether the
+    /// condition was nonzero, so the element took the true operand.
+    pub(crate) taken_true: Vec<bool>,
+}
+
+/// One select of a [`SelectCensus`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SelectUse {
+    /// The select instruction's position in the program, when a call runs it
+    /// once at the top level of its instructions; `None` for a select inside
+    /// a fused group, a lane program, a recurrence sweep or a jump region,
+    /// whose condition is not observed.
+    pub pc: Option<u32>,
+    /// The elements of its result, per call.
+    pub elements: u64,
+    /// Of those, the elements whose condition was nonzero (`None` when not
+    /// observed).
+    pub taken_true: Option<u64>,
+}
+
+/// One branch (operand) of a select in a [`SelectCensus`]: the work whose
+/// every path to the call's outputs passes through that operand.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BranchUse {
+    /// Its select, an index into [`SelectCensus::selects`].
+    pub select: usize,
+    /// Whether it is the operand taken where the condition is nonzero.
+    pub when_true: bool,
+    /// The branch it lies in, an index into [`SelectCensus::branches`]
+    /// (`None` at the top level).
+    pub parent: Option<usize>,
+    /// Element operations of arithmetic computed in this branch and in no
+    /// branch nested in it, per call.
+    pub arithmetic: u64,
+    /// Of those, the calls of `pow`, `exp` and `log`.
+    pub costly: [u64; 3],
+    /// The share of the branch's elements whose value reached the call's
+    /// outputs: their own select and every enclosing one took the operand
+    /// they lie in. Element by element where a select has the shape of the
+    /// select enclosing it, else the product of the shares. `None` when a
+    /// select on the way was not observed.
+    pub live: Option<f64>,
+}
+
+/// The selects of one call of a program and the work their branches did
+/// and threw away, from the values the call's conditions held (see
+/// `CellProgram::select_census`). The static census ([`TapeCensus`]) bounds
+/// the discarded work over all values; this counts it at one call's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SelectCensus {
+    /// Element operations of arithmetic of the call, in all.
+    pub arithmetic: u64,
+    /// Of those, the calls of `pow`, `exp` and `log`.
+    pub costly: [u64; 3],
+    /// Every select, in reverse program order of their discovery.
+    pub selects: Vec<SelectUse>,
+    /// Every branch, an enclosing branch before the branches inside it.
+    pub branches: Vec<BranchUse>,
+    /// The bounds of the work called functions discard inside themselves
+    /// (static, as in [`TapeCensus`]): their selects are not observed.
+    pub inner_discarded: (u64, u64),
+}
+
+impl SelectCensus {
+    /// Element operations computed and thrown away at this call: in each
+    /// branch, its work times the share of its elements not live. Branches
+    /// whose share is unknown are left out (see [`Self::unobserved`]).
+    pub fn discarded(&self) -> f64 {
+        self.branches
+            .iter()
+            .filter_map(|b| b.live.map(|l| b.arithmetic as f64 * (1.0 - l)))
+            .sum()
+    }
+
+    /// Element operations in branches of selects that were not observed.
+    pub fn unobserved(&self) -> u64 {
+        self.branches
+            .iter()
+            .filter(|b| b.live.is_none())
+            .map(|b| b.arithmetic)
+            .sum()
+    }
+}
+
+/// The select census of one call of `prog` whose conditions held `seen`.
+pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCensus {
+    let (census, graph) = count(prog);
+    let regions = graph.regions();
+    let by_pc: std::collections::HashMap<u32, &CondSeen> = seen.iter().map(|c| (c.pc, c)).collect();
+    let mut out = SelectCensus {
+        arithmetic: census.arithmetic,
+        costly: [census.pow, census.exp, census.log],
+        ..SelectCensus::default()
+    };
+    // Selects, numbered as their regions open.
+    let mut select_of_node: std::collections::HashMap<u32, usize> = Default::default();
+    let n_regions = regions.parent.len();
+    // Per region, its live elements (when known element by element) and
+    // live share.
+    let mut mask: Vec<Option<(Vec<usize>, Vec<bool>)>> = vec![None; n_regions];
+    let mut live: Vec<Option<f64>> = vec![Some(1.0); n_regions];
+    let share = |m: &[bool]| {
+        if m.is_empty() {
+            1.0
+        } else {
+            m.iter().filter(|&&b| b).count() as f64 / m.len() as f64
+        }
+    };
+    for r in 1..n_regions {
+        let (node, when_true) = regions.opened_by[r];
+        let nd = &graph.nodes[node as usize];
+        let select = *select_of_node.entry(node).or_insert_with(|| {
+            let cond = nd.select_pc.and_then(|pc| by_pc.get(&pc));
+            out.selects.push(SelectUse {
+                pc: nd.select_pc,
+                elements: nd.arithmetic,
+                taken_true: cond.map(|c| c.taken_true.iter().filter(|&&b| b).count() as u64),
+            });
+            out.selects.len() - 1
+        });
+        let p = regions.parent[r] as usize;
+        let cond = nd.select_pc.and_then(|pc| by_pc.get(&pc));
+        let (m, l) = match (cond, live[p]) {
+            (Some(c), Some(lp)) => {
+                let own: Vec<bool> = c.taken_true.iter().map(|&t| t == when_true).collect();
+                match &mask[p] {
+                    Some((shape, pm)) if *shape == c.shape => {
+                        let both: Vec<bool> = own.iter().zip(pm).map(|(&a, &b)| a && b).collect();
+                        let l = share(&both);
+                        (Some((c.shape.clone(), both)), Some(l))
+                    }
+                    _ if p == 0 => {
+                        let l = share(&own);
+                        (Some((c.shape.clone(), own)), Some(l))
+                    }
+                    _ => (None, Some(share(&own) * lp)),
+                }
+            }
+            _ => (None, None),
+        };
+        mask[r] = m;
+        live[r] = l;
+        out.branches.push(BranchUse {
+            select,
+            when_true,
+            parent: (p != 0).then(|| p - 1),
+            live: l,
+            ..BranchUse::default()
+        });
+    }
+    for (x, nd) in graph.nodes.iter().enumerate() {
+        let r = regions.region[x];
+        if r == DEAD {
+            continue;
+        }
+        out.inner_discarded.0 += nd.inner_min;
+        out.inner_discarded.1 += nd.inner_max;
+        if r == 0 {
+            continue;
+        }
+        let b = &mut out.branches[r as usize - 1];
+        b.arithmetic += nd.arithmetic;
+        for (a, c) in b.costly.iter_mut().zip(nd.costly) {
+            *a += c;
+        }
+    }
+    out
 }
 
 struct Counter<'a> {
@@ -340,6 +585,13 @@ struct Counter<'a> {
     def: Vec<Option<SmallVec<[u32; 1]>>>,
     /// The census of each called function, by its index.
     functions: std::collections::HashMap<u32, TapeCensus>,
+    /// The position of the instruction being counted.
+    pc: usize,
+    /// Whether a call runs that instruction once, at the top level of the
+    /// call's instructions: outside every recurrence sweep and jump region.
+    observable: bool,
+    /// How many recurrence sweeps enclose the instruction being counted.
+    sweep_depth: usize,
 }
 
 impl Counter<'_> {
@@ -436,7 +688,9 @@ impl Counter<'_> {
                         self.define(c, head);
                     }
                     let end = (pc + 1 + sw.body_len as usize).min(range.end);
+                    self.sweep_depth += 1;
                     self.walk(pc + 1..end, times * cells, jump_depth);
+                    self.sweep_depth -= 1;
                     let result = self.operand(&sw.result);
                     self.plain(&[result], 0, Some(sw.out), false);
                     // The body's walk counts its own work behind jumps.
@@ -483,7 +737,12 @@ impl Counter<'_> {
                     pc = end;
                     continue;
                 }
-                _ => self.instr(instr, times),
+                _ => {
+                    self.pc = pc;
+                    self.observable = jump_depth == 0 && self.sweep_depth == 0;
+                    self.instr(instr, times);
+                    self.observable = false;
+                }
             }
             if jump_depth > 0 {
                 // A call's work may already include its own jump regions.
@@ -500,13 +759,15 @@ impl Counter<'_> {
                 let n = self.elems(*out) * times;
                 self.arith(bin_name(*op), n);
                 let (a, b) = (self.operand(a), self.operand(b));
-                self.plain(&[a, b], n, Some(*out), false);
+                let id = self.plain(&[a, b], n, Some(*out), false);
+                self.graph.nodes[id as usize].costly = costly(&bin_name(*op), n);
             }
             Instr::Un { op, a, out } => {
                 let n = self.elems(*out) * times;
                 self.arith(un_name(*op), n);
                 let a = self.operand(a);
-                self.plain(&[a], n, Some(*out), false);
+                let id = self.plain(&[a], n, Some(*out), false);
+                self.graph.nodes[id as usize].costly = costly(&un_name(*op), n);
             }
             Instr::Neg { a, out } => {
                 let n = self.elems(*out) * times;
@@ -518,7 +779,10 @@ impl Counter<'_> {
                 let n = self.elems(*out) * times;
                 self.arith("Select".into(), n);
                 let (c, a, b) = (self.operand(cond), self.operand(a), self.operand(b));
-                self.select(&c, &a, &b, n, *out);
+                let id = self.select(&c, &a, &b, n, *out);
+                if self.observable {
+                    self.graph.nodes[id as usize].select_pc = Some(self.pc as u32);
+                }
             }
             Instr::Reduce {
                 op,
@@ -609,6 +873,7 @@ impl Counter<'_> {
                     arithmetic: body.arithmetic * times,
                     inner_min: body.discarded_min * times,
                     inner_max: body.discarded_max * times,
+                    costly: [body.pow * times, body.exp * times, body.log * times],
                     ..Node::default()
                 });
                 for r in &reads {
@@ -700,6 +965,7 @@ impl Counter<'_> {
                     let (a, b) = (get(self, regs, a), get(self, regs, b));
                     let id = self.graph.node(Node {
                         arithmetic: n,
+                        costly: costly(&bin_name(*op), n),
                         ..Node::default()
                     });
                     self.graph.read(&a, id, Side::Plain);
@@ -711,6 +977,7 @@ impl Counter<'_> {
                     let a = get(self, regs, a);
                     let id = self.graph.node(Node {
                         arithmetic: n,
+                        costly: costly(&un_name(*op), n),
                         ..Node::default()
                     });
                     self.graph.read(&a, id, Side::Plain);
@@ -762,8 +1029,11 @@ impl Counter<'_> {
                     self.arith(bin_name(*op1), n);
                     self.arith(bin_name(*op2), n);
                     let (a, b, c) = (get(self, regs, a), get(self, regs, b), get(self, regs, c));
+                    let c1 = costly(&bin_name(*op1), n);
+                    let c2 = costly(&bin_name(*op2), n);
                     let id = self.graph.node(Node {
                         arithmetic: 2 * n,
+                        costly: [c1[0] + c2[0], c1[1] + c2[1], c1[2] + c2[2]],
                         ..Node::default()
                     });
                     for r in [a, b, c] {

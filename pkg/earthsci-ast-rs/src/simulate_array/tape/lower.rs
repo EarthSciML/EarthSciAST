@@ -1753,6 +1753,7 @@ impl<'m> TapeBuilder<'m> {
             lanes: &[],
             fault_scans: &self.tables.fault_scans,
             calls: &self.tables.calls,
+            guards: &[],
         }
     }
 

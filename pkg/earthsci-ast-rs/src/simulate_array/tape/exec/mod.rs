@@ -75,6 +75,8 @@ pub(super) use par::{force_split, split_ways as fused_split_ways};
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
+mod probe;
+pub(crate) use probe::SelectProbe;
 mod resolve;
 mod rows;
 #[cfg(test)]
@@ -280,6 +282,9 @@ pub(crate) struct TapeExec {
     /// grown the first time a call forks wider.
     #[cfg(not(target_arch = "wasm32"))]
     peers: Vec<Scratch>,
+    /// A measuring tool's select probe (see `probe`), set for one call and
+    /// taken back after it; `None` on every ordinary call.
+    pub(crate) probe: Option<Box<SelectProbe>>,
 }
 
 /// One thread's mutable scratch for straight-line instructions (see
@@ -499,6 +504,7 @@ impl TapeExec {
             plan: None,
             #[cfg(not(target_arch = "wasm32"))]
             peers: Vec::new(),
+            probe: None,
         }
     }
 }
@@ -921,6 +927,11 @@ pub(crate) fn forcing_len(fr: &ForcingRef) -> usize {
 /// the call splits and publishes nothing (see `plan`), else through the
 /// instruction loop.
 fn run_continuous(env: &Env, range: std::ops::Range<usize>, exec: &mut TapeExec, dy: &mut [f64]) {
+    if let Some(mut probe) = exec.probe.take() {
+        probe::run_probed(env, range, exec, dy, &mut probe);
+        exec.probe = Some(probe);
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let ways = call_ways(exec);
