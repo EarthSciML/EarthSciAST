@@ -240,9 +240,33 @@ impl<'p> ProviderRefresh<'p> {
 /// evaluated.
 #[cfg(feature = "solve")]
 pub fn initial_state(prob: &EsmProblem) -> Result<Vec<f64>, SimulateError> {
+    initial_state_with_snapshot(prob, &HashMap::new())
+}
+
+/// Complete a replay snapshot with the Problem's initialized values.
+///
+/// Keys are the flattened state block names (as in [`crate::TileLayout`]), and each
+/// block supplies all its elements in column-major order. The Problem's
+/// initialization plan is used to fill the omitted blocks. Supplied blocks take
+/// precedence over that plan's assignments and are visible when its remaining
+/// equations read the state. The result has the same order as [`initial_state`].
+#[cfg(feature = "solve")]
+pub fn initial_state_with_snapshot(
+    prob: &EsmProblem,
+    snapshot: &HashMap<&str, &[f64]>,
+) -> Result<Vec<f64>, SimulateError> {
     // Re-arm the document's working precision for the duration of this call
     // (`domain.element_type`, esm-spec §11.3); a no-op for a Float64 document.
     let _precision_guard = prob.precision.enter();
+    let compiled = match &*prob.backend {
+        Backend::Static(reason) => {
+            return Err(SimulateError::NotDynamic {
+                details: reason.clone(),
+            });
+        }
+        Backend::Array(compiled) => compiled,
+    };
+    compiled.validate_initial_snapshot(snapshot)?;
     // The discrete-cadence fields the solve's own refresh would write: none
     // when the Problem holds no executor, as in `solve`. An `ic` right-hand
     // side reads each at its value at the start of the run (esm-spec
@@ -253,10 +277,10 @@ pub fn initial_state(prob: &EsmProblem) -> Result<Vec<f64>, SimulateError> {
     let none = std::collections::HashSet::new();
     let t0 = prob.tspan.0;
     #[cfg(not(target_arch = "wasm32"))]
-    let (discrete_forcing, at_t0) = match (&prob.refresh, &*prob.backend) {
-        (Some(exec), Backend::Array(compiled)) if !prob.discrete_forcing.is_empty() => {
+    let (discrete_forcing, at_t0) = match &prob.refresh {
+        Some(exec) if !prob.discrete_forcing.is_empty() => {
             let read: std::collections::HashSet<String> = compiled
-                .ic_forcing_reads()
+                .ic_forcing_reads(snapshot)
                 .into_iter()
                 .filter(|n| prob.discrete_forcing.contains(n))
                 .collect();
@@ -282,13 +306,9 @@ pub fn initial_state(prob: &EsmProblem) -> Result<Vec<f64>, SimulateError> {
         t0,
         at_t0: at_t0.as_ref(),
         exclude: discrete_forcing,
+        snapshot,
     };
-    match &*prob.backend {
-        Backend::Static(reason) => Err(SimulateError::NotDynamic {
-            details: reason.clone(),
-        }),
-        Backend::Array(compiled) => compiled.initial_state(&prob.p, &prob.u0, &start),
-    }
+    compiled.initial_state(&prob.p, &prob.u0, &start)
 }
 
 /// Run the esm-spec §2.2.2 tolerance chain against `prob`'s `solver` block and
