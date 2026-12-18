@@ -782,23 +782,48 @@ impl<'m> TapeBuilder<'m> {
     pub(super) fn finish(
         self,
         exports: Vec<(String, SlotId)>,
-        fuse: Option<super::super::fuse::SuperopCfg>,
+        passes: PassSwitches,
+        cfg: super::super::fuse::SuperopCfg,
         align_layout: bool,
     ) -> Result<TapeProgram, String> {
         let funcs = std::rc::Rc::clone(&self.funcs);
         // A function is laid out like its caller: a caller with a function
         // that has no axis-reversed form stays row-major.
-        let align_layout = align_layout && funcs.borrow().all_reversible();
+        let align_layout =
+            align_layout && passes.on(Pass::StateLayout) && funcs.borrow().all_reversible();
         let funcs_fault = funcs.borrow().can_fault();
         let mut prog = self.assemble(exports);
+        let mut counts = PassCounts::default();
         super::calls::finish_program(
             &mut prog,
             super::calls::Layout::Chosen(align_layout),
-            fuse,
+            passes,
+            cfg,
             &funcs_fault,
+            &mut counts,
         )?;
-        prog.funcs = funcs.borrow_mut().finish(prog.col_major, fuse)?;
+        prog.funcs = funcs
+            .borrow_mut()
+            .finish(prog.col_major, passes, cfg, &mut counts)?;
+        prog.pass_counts = counts;
         Ok(prog)
+    }
+
+    /// Add what value numbering and the count fold did in this builder to the
+    /// build's lowering counts ([`calls::FuncTable::lowering`]), which the
+    /// program's builder and every function builder share.
+    pub(super) fn note_lowering_passes(&mut self) {
+        let mut funcs = self.funcs.borrow_mut();
+        if self.passes.on(Pass::ValueNumbering) {
+            let hits = self.vn_scope_hits + self.vn_hoist_hits;
+            funcs.lowering.note(Pass::ValueNumbering, hits);
+        }
+        if self.passes.on(Pass::CountFold) {
+            funcs.lowering.note(Pass::CountFold, self.count_folds);
+        }
+        self.vn_scope_hits = 0;
+        self.vn_hoist_hits = 0;
+        self.count_folds = 0;
     }
 
     /// The lowered program, its chunk streams flattened into sections, before
@@ -865,6 +890,7 @@ impl<'m> TapeBuilder<'m> {
             funcs: Vec::new(),
             is_function: self.is_function,
             call_batches: Vec::new(),
+            pass_counts: Default::default(),
         }
     }
 

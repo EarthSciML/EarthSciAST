@@ -352,7 +352,7 @@ fn shape_op_bases_under_loop_symbol_subscripts() {
 // ---------------------------------------------------------------------------
 
 /// `ifelse(cmp, 1, 0)`.
-fn indicator(cmp: Value) -> Value {
+pub(super) fn indicator(cmp: Value) -> Value {
     op("ifelse", vec![cmp, json!(1), json!(0)])
 }
 
@@ -361,7 +361,7 @@ fn indicator(cmp: Value) -> Value {
 /// read: `zc` (a const observed, increasing), `zp` (increasing, built from a
 /// parameter, so unknown at build), `w` (a state, in no order), each over
 /// `k`; `u[l]` is the query.
-fn count_doc(n: i64, body: Value) -> Value {
+pub(super) fn count_doc(n: i64, body: Value) -> Value {
     let zc: Vec<f64> = (0..n).map(|k| 3.0 * k as f64 / (n - 1) as f64).collect();
     named_doc(
         "counted_bracket",
@@ -404,11 +404,11 @@ fn count_doc(n: i64, body: Value) -> Value {
     )
 }
 
-fn axis_at(axis: &str) -> Value {
+pub(super) fn axis_at(axis: &str) -> Value {
     ix(axis, vec![json!("k")])
 }
 
-fn query() -> Value {
+pub(super) fn query() -> Value {
     ix("u", vec![json!("l")])
 }
 
@@ -993,12 +993,16 @@ fn count_rewrite_is_a_build_option() {
     let tape = |c: &ArrayCompiled| c.tape(&HashSet::new()).0.expect("taped");
     let on = tape(&compiled);
     assert_eq!(counts(&on).len(), 1);
-    compiled.rewrites.count_fold = false;
+    compiled
+        .passes
+        .set_pass(crate::passes::Pass::CountFold, false);
     let off = tape(&compiled);
     assert!(counts(&off).is_empty(), "the general fold");
     // The general fold: a `Reduce`, or one a fused group absorbed.
     assert!(opcount(&off, "Reduce") > 0 || off.fused.iter().any(|g| g.reduce.is_some()));
-    compiled.rewrites.count_fold = true;
+    compiled
+        .passes
+        .set_pass(crate::passes::Pass::CountFold, true);
     assert!(
         std::sync::Arc::ptr_eq(&on, &tape(&compiled)),
         "served from the cache"

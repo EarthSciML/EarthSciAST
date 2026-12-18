@@ -739,6 +739,85 @@ expose"; `CONFORMANCE_SPEC.md` §5.57 is the gate. Julia and Rust implement all 
 it under `compiler = native` and `interpreter`. Python implements `strip` and
 `stripped` in full and raises `compiler_unavailable` from `compile_kernels`.
 
+#### 2.5.14 Optimization passes
+
+A build transforms a document on its way to a program, and most of those
+transformations exist only to make the program faster. Each such transformation
+is a **named pass**: it has a name, a place in a fixed order, a default (on or
+off), and a statement of what it may change. A caller can switch any pass off
+(or an off-by-default pass on) for one build, and the Problem reports which
+passes ran. `docs/content/rfcs/optimization-passes.md` is the design note.
+
+**Two levels.**
+
+- A **document pass** rewrites the document's expression trees before any
+  compiler sees them, so every compiler consumes the rewritten tree. A document
+  pass MAY change the last bits of a result (it rewrites the expression the
+  document states), and for that reason **the document passes, their order and
+  their defaults are normative**: every binding that builds a Problem applies
+  the same document passes in the same order with the same defaults, so that two
+  runtimes given the same document and the same switches evaluate the same
+  tree. A document pass is applied to the document as written: a template or
+  operator reference stays a reference, and a pass that rewrites a template
+  rewrites its definition once.
+- A **backend pass** changes how ONE backend executes a program and never what
+  it computes: every value it produces keeps its bits. A backend pass belongs
+  to the backends that implement it — a binding's backends are, for example, its
+  tape executor, its native compiler and its XLA emitter — and nothing requires
+  every backend to implement it. A backend pass MAY act at run time (skip work
+  no cell of a batch needs, for example) as long as the bits do not change; the
+  decision it makes at build time is then kept in the program the build hands
+  that backend's executor, never in process state. The backend passes and their
+  defaults are per binding and per backend, and each binding lists them.
+
+| Document pass | Default | May change | What it does |
+|---|---|---|---|
+| `projection_pushdown` | off | nothing | the projection-pushdown desugar of a binning `faq` over loaded records (`CONFORMANCE_SPEC.md` §5.5.7); `pushdown_rewrite` is the same switch |
+
+A future document pass that changes last bits (lowering an integer power to
+repeated multiplication, for example) is added to this table with `last bits`
+in its third column and a default every binding applies.
+
+**No pass introduces data-dependent control flow or data-dependent array
+shapes** into a program a backend runs on an accelerator. A backend pass that
+would (evaluating only the taken branch of a conditional, for example) is not
+implemented for that backend, or is off for it, and the document and every
+derived document keep the select form.
+
+**Switches are a construction argument** (`API_SPEC.md` §5.8, `passes`): a map
+from pass name to on or off, applied to one build and to every program built
+from its Problem. A pass not named runs at its default. An unknown name is
+refused, never ignored, and so is a switch that contradicts another
+construction argument naming the same pass; both refusals happen before
+anything is built. A switch is
+never an environment variable: a build in a process with no environment (a
+browser) takes the same switches. Switches name passes, not backends: a backend
+pass switched off is off for every backend of the build that implements it, and
+a caller wanting it on for one run and off for another builds twice.
+
+**Every Problem reports the passes.** Its compiler report lists, in pass order,
+each document pass and each backend pass of the backends that built it, with
+the pass's level, the backend it ran for (none for a document pass), whether it
+ran, and how often it changed something. Two runs are comparable at the bit
+level when their reports name the same document passes as run.
+
+**Every program built from a Problem is built under its switches and reports
+its own passes.** A program built after the Problem (a range-restricted, lane
+or cell program, an operator's program, a program compiled for another
+backend) takes the Problem's switches, never the defaults, and so does every
+later evaluation of the Problem (an observed read, an initial state seeded
+again). Such a program carries records of the same form as the Problem's
+report: the Problem's document passes, then the backend passes of the backend
+that built that program (the backend of the program the caller runs, not the
+Problem's), as they ran for that program's build. A binding also lets a caller
+check a set of switches without building anything, with the refusal a build
+would raise.
+
+A transformation that is not optional — one whose absence would leave the
+program unable to run, such as laying out storage — is not a pass. A tuning
+threshold (§2.5.10) is not a pass either: it bounds a pass, it does not switch
+it.
+
 ---
 
 ## 3. Validation

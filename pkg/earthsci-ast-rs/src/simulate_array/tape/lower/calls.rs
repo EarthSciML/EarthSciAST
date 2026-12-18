@@ -143,6 +143,9 @@ pub(super) struct FuncTable {
     by_program: FxHashMap<(u128, crate::precision::Precision), (u32, FuncResult)>,
     /// The bits of each constant payload a function holds ([`fingerprint`]).
     payloads: PayloadHashes,
+    /// What the lowering-time passes (value numbering, the count fold) did
+    /// inside the function bodies, added by each function's builder.
+    pub(super) lowering: PassCounts,
 }
 
 /// The whole text of an assembled function program: its instructions, its
@@ -281,13 +284,23 @@ impl FuncTable {
     pub(super) fn finish(
         &mut self,
         col_major: bool,
-        fuse: Option<super::super::fuse::SuperopCfg>,
+        passes: PassSwitches,
+        cfg: super::super::fuse::SuperopCfg,
+        counts: &mut PassCounts,
     ) -> Result<Vec<Arc<TapeProgram>>, String> {
         let mut done: Vec<Arc<TapeProgram>> = Vec::with_capacity(self.progs.len());
         let mut faults: Vec<bool> = Vec::with_capacity(self.progs.len());
+        counts.absorb(&self.lowering);
         for mut prog in std::mem::take(&mut self.progs) {
             prog.funcs = done.clone();
-            finish_program(&mut prog, Layout::Forced(col_major), fuse, &faults)?;
+            finish_program(
+                &mut prog,
+                Layout::Forced(col_major),
+                passes,
+                cfg,
+                &faults,
+                counts,
+            )?;
             faults.push(prog.can_fault_with(&faults));
             done.push(Arc::new(prog));
         }
@@ -302,19 +315,33 @@ pub(super) enum Layout {
     Forced(bool),
 }
 
-/// The passes after lowering: constant dedup, scan rewrites, the layout,
-/// (fusion), call batching, liveness and slab coloring. `funcs_fault` says
-/// per function the program calls whether it can latch a fault.
+/// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
+/// each run only when `passes` has it on: constant dedup, scan reads, the
+/// state layout, rerolling, narrowing, pruning, fusion (with the sinking of
+/// build-time broadcasts it folds), and call batching; then liveness and slab
+/// coloring, which give every slot its storage and are not optional.
+/// `funcs_fault` says per function the program calls whether it can latch a
+/// fault. What each pass did is added to `counts`.
 pub(super) fn finish_program(
     prog: &mut TapeProgram,
     layout: Layout,
-    fuse: Option<super::super::fuse::SuperopCfg>,
+    passes: PassSwitches,
+    cfg: super::super::fuse::SuperopCfg,
     funcs_fault: &[bool],
+    counts: &mut PassCounts,
 ) -> Result<(), String> {
-    super::super::dedup::dedup_const(prog);
-    super::super::scan_shift::rewrite_scan_makearray_reads(prog);
+    if passes.on(Pass::ConstDedup) {
+        counts.note(Pass::ConstDedup, super::super::dedup::dedup_const(prog));
+    }
+    if passes.on(Pass::ScanReads) {
+        let n = super::super::scan_shift::rewrite_scan_makearray_reads(prog);
+        counts.note(Pass::ScanReads, n);
+    }
     match layout {
-        Layout::Chosen(true) => super::super::layout::align_state_layout(prog),
+        Layout::Chosen(true) => {
+            super::super::layout::align_state_layout(prog);
+            counts.note(Pass::StateLayout, usize::from(prog.col_major));
+        }
         Layout::Chosen(false) | Layout::Forced(false) => {}
         Layout::Forced(true) => {
             if !super::super::layout::reverse_forced(prog) {
@@ -326,27 +353,46 @@ pub(super) fn finish_program(
             }
         }
     }
-    if let Some(cfg) = fuse {
-        // A function's state variables are the running call's arguments, at
-        // addresses only the call knows: the lane programs, which address the
-        // state by flat offset, are not made for one.
-        if !prog.is_function {
-            super::super::reroll::reroll_program(prog);
-        }
-        super::super::narrow::narrow_const_broadcasts(prog);
+    // A function's state variables are the running call's arguments, at
+    // addresses only the call knows: the lane programs, which address the
+    // state by flat offset, are not made for one.
+    if passes.on(Pass::Reroll) && !prog.is_function {
+        counts.note(Pass::Reroll, super::super::reroll::reroll_program(prog));
+    }
+    if passes.on(Pass::Narrow) {
+        let n = super::super::narrow::narrow_const_broadcasts(prog);
+        counts.note(Pass::Narrow, n);
+    }
+    let cont = prog.section_range(Cadence::Continuous).len() as u32;
+    if passes.on(Pass::Prune) {
         super::super::prune::split_output_only(prog);
+    } else {
+        prog.n_rhs = cont;
+    }
+    if passes.on(Pass::Fuse) {
         let sunk = super::super::sink::sink_const_broadcasts(prog);
         super::super::fuse::fuse_program(prog, cfg);
         super::super::sink::restore_unfused_broadcasts(prog, &sunk);
-        super::super::prune::split_output_only(prog);
-    } else {
-        prog.n_rhs = prog.section_range(Cadence::Continuous).len() as u32;
+        counts.note(Pass::Fuse, prog.fuse_stats.n_groups);
+        if passes.on(Pass::Prune) {
+            super::super::prune::split_output_only(prog);
+        }
     }
     if prog.is_function {
         // A function's result is its export: every instruction runs.
         prog.n_rhs = prog.section_range(Cadence::Continuous).len() as u32;
     }
-    super::super::batch::batch_calls(prog, funcs_fault);
+    if passes.on(Pass::Prune) {
+        let sec = prog.section_range(Cadence::Continuous).len();
+        counts.note(Pass::Prune, sec - prog.n_rhs as usize);
+    }
+    if passes.on(Pass::CallBatching) {
+        super::super::batch::batch_calls(prog, funcs_fault);
+        let batches = prog.call_batches.iter().filter(|&&n| n > 1).count();
+        counts.note(Pass::CallBatching, batches);
+    } else {
+        prog.call_batches.clear();
+    }
     super::super::slab::color_slab(prog);
     Ok(())
 }
@@ -1100,7 +1146,7 @@ impl<'m> TapeBuilder<'m> {
             }
         }
         f.funcs = Rc::clone(&self.funcs);
-        f.count_fold = self.count_fold;
+        f.passes = self.passes;
         f.is_function = true;
         // Rebuilt under the interner, so a subtree the body repeats is one
         // node and value numbering shares its lowering, as it shares the
@@ -1166,6 +1212,7 @@ impl<'m> TapeBuilder<'m> {
         f.flush_rule_fault()?;
         f.take_tile_violation()?;
         f.end_rule();
+        f.note_lowering_passes();
         let state_count = var_shapes.len();
         let passthrough = match lv {
             LV::Lit(x) => Some(Passthrough::Lit(x)),

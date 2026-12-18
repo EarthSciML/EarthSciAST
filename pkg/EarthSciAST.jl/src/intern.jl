@@ -56,8 +56,11 @@ _intern_disabled() = !_compiler_plan_now().intern
 struct _InternCtx
     table::Dict{UInt, Vector{OpExpr}}
     memo::IdDict{OpExpr, OpExpr}
+    # How many distinct nodes were found equal to an earlier one and replaced
+    # by it (the `interning` pass's firing count, passes.jl).
+    merged::Base.RefValue{Int}
 end
-_InternCtx() = _InternCtx(Dict{UInt, Vector{OpExpr}}(), IdDict{OpExpr, OpExpr}())
+_InternCtx() = _InternCtx(Dict{UInt, Vector{OpExpr}}(), IdDict{OpExpr, OpExpr}(), Ref(0))
 
 # ------------------------------------------------------------------------
 # Fail-closed structural equality / hash for NON-child-slot payloads: the
@@ -314,6 +317,8 @@ function _intern_expr(e::OpExpr, ctx::_InternCtx)::OpExpr
     if canon === nothing
         push!(bucket, r)
         canon = r
+    else
+        ctx.merged[] += 1
     end
     ctx.memo[e] = canon
     r !== e && (ctx.memo[r] = canon)

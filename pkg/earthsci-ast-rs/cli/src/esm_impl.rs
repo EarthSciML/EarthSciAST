@@ -159,7 +159,7 @@ pub fn main() -> std::process::ExitCode {
             model,
             format,
             compiler,
-            no_count_fold,
+            passes,
             backend,
             run_config,
             dt,
@@ -172,7 +172,7 @@ pub fn main() -> std::process::ExitCode {
             model,
             format,
             compiler,
-            no_count_fold,
+            passes,
             backend,
             crate::backend::IntegratorOptions {
                 run_config,

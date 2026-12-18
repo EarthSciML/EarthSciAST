@@ -894,7 +894,7 @@ impl Problem {
         params_str: &str,
         ic_str: &str,
     ) -> Result<Problem, JsValue> {
-        Problem::build_with(json_str, t0, t_end, params_str, ic_str, None)
+        Problem::build_with(json_str, t0, t_end, params_str, ic_str, None, None)
     }
 
     /// [`Problem::build`] naming WHICH compiler builds the right-hand side
@@ -904,6 +904,11 @@ impl Problem {
     /// A separate entry point rather than a sixth argument on `build`, because
     /// `build`'s five arguments are `solve`'s leading five and a host calls
     /// them positionally.
+    ///
+    /// `passes` switches optimization passes for this build
+    /// (esm-libraries-spec §2.5.14), as text: `"fuse=off,count_fold=off"`.
+    /// `undefined` or empty runs every pass at its default; an unknown name is
+    /// refused.
     #[wasm_bindgen(js_name = buildWith)]
     pub fn build_with(
         json_str: &str,
@@ -912,6 +917,7 @@ impl Problem {
         params_str: &str,
         ic_str: &str,
         compiler: Option<String>,
+        passes: Option<String>,
     ) -> Result<Problem, JsValue> {
         use crate::problem::{Compiler, ProblemOptions, Rhs, esm_problem};
 
@@ -919,6 +925,8 @@ impl Problem {
             None | Some("") => None,
             Some(name) => Some(Compiler::parse_named(name).map_err(|m| JsValue::from_str(&m))?),
         };
+        let passes = crate::passes::PassSwitches::parse(passes.as_deref().unwrap_or(""))
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let esm_file = rust_load_string(json_str).map_err(js_err("Parse error"))?;
         let prob = esm_problem(
             &esm_file,
@@ -933,6 +941,7 @@ impl Problem {
                 // error if there is nothing to integrate.
                 rhs: Rhs::Auto,
                 compiler,
+                passes,
                 ..Default::default()
             },
         )
@@ -948,9 +957,10 @@ impl Problem {
         self.inner.compiler().as_str().to_string()
     }
 
-    /// Where every rule landed:
+    /// Where every rule landed, and what each optimization pass did:
     /// `{ compiler, nTaped, nOracle, fusedGroups, rules: [{ rule, kind,
-    /// cadence, tier, reason }, …] }`.
+    /// cadence, tier, reason }, …], passes: [{ name, level, backend, ran,
+    /// fired }, …] }`.
     ///
     /// The host's only window into the build, and the one that answers the
     /// question `tapeReport` answers only half of: a rule that DID lower is
@@ -970,6 +980,13 @@ impl Problem {
                 "cadence": r.cadence,
                 "tier": r.tier,
                 "reason": r.reason,
+            })).collect::<Vec<_>>(),
+            "passes": report.passes().iter().map(|r| serde_json::json!({
+                "name": r.name,
+                "level": r.level.as_str(),
+                "backend": r.backend,
+                "ran": r.ran,
+                "fired": r.fired,
             })).collect::<Vec<_>>(),
         }))
     }

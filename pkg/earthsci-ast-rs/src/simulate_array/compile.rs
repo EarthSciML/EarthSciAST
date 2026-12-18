@@ -1120,9 +1120,10 @@ impl ArrayCompiled {
 
         Ok(ArrayCompiled {
             runtime_mode: crate::simulate_array::RuntimeMode::Native,
-            rewrites: crate::problem::CompilerRewrites::default(),
+            passes: crate::passes::PassSwitches::DEFAULT,
             #[cfg(feature = "xla")]
             xla_rhs: std::cell::OnceCell::new(),
+            xla_passes: std::cell::OnceCell::new(),
             var_shapes,
             state_names: std::cell::OnceCell::new(),
             qualified_state_names: std::cell::OnceCell::new(),

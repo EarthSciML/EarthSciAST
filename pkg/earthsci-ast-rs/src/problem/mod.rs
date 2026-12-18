@@ -43,6 +43,7 @@ use serde_json::Value as JsonValue;
 
 use crate::classification::DeclaredRank;
 use crate::flatten::FlattenedSystem;
+use crate::passes::{PassLevel, PassRecord, PassSwitches};
 use crate::precision::{self, Precision, PrecisionSource};
 #[cfg_attr(not(feature = "solve"), allow(unused_imports))]
 use crate::simulate::Solution;
@@ -224,34 +225,6 @@ pub enum Rhs {
     Always,
     /// Never compile. Build-time products only.
     Never,
-}
-
-/// The pattern rewrites the tape compilers (`native`, `xla`) apply to the
-/// expanded expression tree: each recognises one small algebraic shape and
-/// lowers it to a faster instruction with the same bits as the lowering it
-/// replaces. Every rewrite is on by default. Turning one off changes the
-/// program a compiler builds, never what it computes: it is the seam an A/B
-/// check or benchmark of the rewrite uses.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct CompilerRewrites {
-    /// The counted bracket (issue #588): a rank-0 `faq` summing
-    /// `ifelse(axis[k] REL x, 1, 0)` over one contracted index, `REL` one of
-    /// `<= < >= >`, lowered to one count of the axis window instead of the
-    /// fold.
-    pub count_fold: bool,
-}
-
-impl CompilerRewrites {
-    /// Every rewrite on: the default.
-    pub const ALL: CompilerRewrites = CompilerRewrites { count_fold: true };
-}
-
-impl Default for CompilerRewrites {
-    fn default() -> Self {
-        CompilerRewrites::ALL
-    }
 }
 
 /// Which strategy builds a Problem's right-hand side (API_SPEC §5.8,
@@ -461,6 +434,7 @@ pub struct CompilerReport {
     rules: Vec<CompilerRuleReport>,
     fused_groups: usize,
     fused_instructions: usize,
+    passes: Vec<PassRecord>,
 }
 
 impl CompilerReport {
@@ -472,6 +446,7 @@ impl CompilerReport {
             rules: Vec::new(),
             fused_groups: 0,
             fused_instructions: 0,
+            passes: Vec::new(),
         }
     }
 
@@ -532,6 +507,20 @@ impl CompilerReport {
     /// Instructions absorbed into those groups.
     pub fn fused_instructions(&self) -> usize {
         self.fused_instructions
+    }
+
+    /// The optimization passes of this build (esm-libraries-spec §2.5.14), in
+    /// the order they run: every document pass, then every backend pass of
+    /// the backend that built the right-hand side (`"tape"` under `native`,
+    /// `"xla"` under `xla`; none under `interpreter`, which builds no
+    /// program), each with whether it ran and how often it fired.
+    pub fn passes(&self) -> &[PassRecord] {
+        &self.passes
+    }
+
+    /// The record of the pass `name`, when this build has one.
+    pub fn pass(&self, name: &str) -> Option<&PassRecord> {
+        self.passes.iter().find(|r| r.name == name)
     }
 }
 
@@ -599,12 +588,14 @@ pub struct ProblemOptions {
     /// nothing" and "the caller asked for native" stay distinguishable in a
     /// `ProblemOptions` a test prints; they build identically.
     pub compiler: Option<Compiler>,
-    /// The pattern rewrites the tape compilers apply (every one on by
-    /// default); ignored by [`Compiler::Interpreter`], which builds no tape.
-    /// An A/B seam for checking and timing a rewrite, outside the API
-    /// manifest.
-    #[doc(hidden)]
-    pub rewrites: CompilerRewrites,
+    /// Which optimization passes the build runs (esm-libraries-spec
+    /// §2.5.14): every pass at its default unless a switch names it. The
+    /// document passes apply under every compiler; the tape's backend passes
+    /// under `native` and `xla`, and none under [`Compiler::Interpreter`],
+    /// which builds no tape. [`CompilerReport::passes`] reports what ran.
+    ///
+    /// Not a `cfg`-gated field: a host sets it on `wasm32` as everywhere else.
+    pub passes: PassSwitches,
 
     /// Opt in to the automatic projection-pushdown desugar. Turning this on
     /// also turns the build pipeline on.
@@ -762,7 +753,7 @@ impl std::fmt::Debug for ProblemOptions {
             .field("callbacks", &self.callbacks)
             .field("rhs", &self.rhs)
             .field("compiler", &self.compiler)
-            .field("rewrites", &self.rewrites)
+            .field("passes", &self.passes)
             .field("inspect", &self.inspect)
             .field("retain_data_fields", &self.retain_data_fields)
             .field("observed_cone", &self.observed_cone)
@@ -928,6 +919,11 @@ pub struct EsmProblem {
     /// a strict `native` refuses, so the record and the refusal are read off
     /// the same tape build.
     pub(crate) compiler_report: CompilerReport,
+    /// [`ProblemOptions::passes`]: the optimization-pass switches the
+    /// Problem was built under, which every program built from it
+    /// ([`crate::range_rhs::rhs_program`] and the programs cut from that,
+    /// [`crate::compile_kernels`]) builds under too.
+    pub(crate) passes: PassSwitches,
     /// Callbacks declared on the EsmProblem (§2.5.4).
     pub(crate) callbacks: CallbackSet,
     /// The document's §2.2 `solver` block, captured at construction.
@@ -1493,6 +1489,10 @@ fn build_problem(
 ) -> Result<EsmProblem, SimulateError> {
     #[allow(unused_mut)]
     let mut opts = opts;
+    resolve_document_pass_switches(&mut opts)?;
+    // What the document passes did (esm-libraries-spec §2.5.14).
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut document_passes = crate::passes::PassCounts::default();
 
     // ---- (1) Resolve the input to a raw document and/or a typed one. -------
     let mut owned_json: Option<JsonValue> = None;
@@ -1709,6 +1709,12 @@ fn build_problem(
             let prepared =
                 crate::prepare::run_build_pipeline(raw, sample_time, &mut opts, inferred)?;
             inferred = true;
+            if opts.pushdown_rewrite {
+                document_passes.note(
+                    crate::passes::Pass::ProjectionPushdown,
+                    usize::from(prepared.pushdown_fired),
+                );
+            }
             // The pipeline evaluates the observed graph through the reference
             // evaluator whatever the compiler, and under a strict one it
             // stopped at the first observed it had to walk per cell.
@@ -1933,7 +1939,7 @@ fn build_problem(
         model_name.as_deref(),
         opts.rhs,
         compiler,
-        opts.rewrites,
+        opts.passes,
         opts.runtime_array_parameters,
     )?;
     // `strip` class `initialization` (API_SPEC §5.8): the caller takes the
@@ -2005,7 +2011,7 @@ fn build_problem(
             t0,
             model_name.as_deref(),
             compiler,
-            opts.rewrites,
+            opts.passes,
             opts.observed_cone.as_deref(),
             check_fallback_keys,
         )?;
@@ -2098,6 +2104,9 @@ fn build_problem(
         tspan.0,
     )?;
     compiler_report.rules.splice(0..0, route_rows);
+    compiler_report
+        .passes
+        .splice(0..0, document_passes.document_records());
 
     // ---- (5b') Every state slot has a starting value (esm-spec §11.4). ------
     // After (5b), which resolved the field `ic`s this reads.
@@ -2118,6 +2127,16 @@ fn build_problem(
     // compilation is the expensive step: a Problem pays it once, and every
     // segment and every Jacobian call reuses the one executable.
     install_xla_program(&backend, model_name.as_deref(), compiler)?;
+    // The backend passes of an emitted program are those of the tape the
+    // emitter lowered, which the gate above did not build.
+    if let Backend::Array(c) = &backend
+        && let Some(xla) = c.xla_passes.get()
+    {
+        compiler_report
+            .passes
+            .retain(|r| r.level == PassLevel::Document);
+        compiler_report.passes.extend(xla.iter().copied());
+    }
 
     // ---- (5d) Sample the DISCRETE providers, after every gate above. ------
     #[cfg(not(target_arch = "wasm32"))]
@@ -2148,6 +2167,7 @@ fn build_problem(
         inspect: opts.inspect,
         compiler,
         compiler_report,
+        passes: opts.passes,
         callbacks: std::mem::take(&mut opts.callbacks),
         #[cfg(not(target_arch = "wasm32"))]
         refresh,
@@ -2343,6 +2363,41 @@ fn nesting_within(v: &JsonValue, limit: usize) -> bool {
     }
 }
 
+/// Settle the two spellings of the projection-pushdown switch
+/// (esm-libraries-spec §2.5.14): [`ProblemOptions::pushdown_rewrite`] and the
+/// `projection_pushdown` pass of [`ProblemOptions::passes`] are one switch,
+/// on when either turns it on. Naming the pass off while `pushdown_rewrite`
+/// asks for it is a contradiction and is refused. On `wasm32`, which has no
+/// build pipeline, the pass cannot run and turning it on is refused.
+fn resolve_document_pass_switches(opts: &mut ProblemOptions) -> Result<(), SimulateError> {
+    use crate::passes::Pass;
+    let refuse = |msg: &str| {
+        Err(SimulateError::Compile(
+            crate::compile_error::CompileError::build_err(msg),
+        ))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if opts.pushdown_rewrite && opts.passes.explicitly_off(Pass::ProjectionPushdown) {
+            return refuse(
+                "`pushdown_rewrite` turns the projection_pushdown pass on and `passes` turns it \
+                 off; they are one switch, so say it once",
+            );
+        }
+        opts.pushdown_rewrite |= opts.passes.on(Pass::ProjectionPushdown);
+        let on = opts.pushdown_rewrite;
+        opts.passes.set_pass(Pass::ProjectionPushdown, on);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if opts.passes.on(Pass::ProjectionPushdown) {
+        return refuse(
+            "the projection_pushdown pass runs in the build pipeline, which this binding \
+             does not have on wasm32",
+        );
+    }
+    Ok(())
+}
+
 /// Whether the build pipeline consumes the CONST providers: when the caller
 /// asked for it, not when `const_arrays` alone turned it on.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2524,7 +2579,7 @@ fn static_observed_fields(
     t0: f64,
     model_name: Option<&str>,
     compiler: Compiler,
-    rewrites: CompilerRewrites,
+    passes: PassSwitches,
     cone: Option<&[String]>,
     check_fallback_keys: impl FnOnce() -> Result<(), SimulateError>,
 ) -> Result<
@@ -2620,7 +2675,7 @@ fn static_observed_fields(
     // a state-free document is evaluated, so it is built.
     let mut compiled = ArrayCompiled::from_flattened_with(flat, false, compiler)
         .map_err(SimulateError::Compile)?;
-    compiled.rewrites = rewrites;
+    compiled.passes = passes;
     let compiled = Rc::new(compiled);
     let report = rule_report(
         &compiled,
@@ -2665,7 +2720,7 @@ fn compile_backend(
     model_name: Option<&str>,
     mode: Rhs,
     compiler: Compiler,
-    rewrites: CompilerRewrites,
+    passes: PassSwitches,
     runtime_array_parameters: bool,
 ) -> Result<(Backend, Option<ProgramSource>), SimulateError> {
     if let Some(details) = unavailable_reason(compiler) {
@@ -2701,7 +2756,7 @@ fn compile_backend(
             runtime_array_parameters,
             compiler,
         )?;
-        compiled.rewrites = rewrites;
+        compiled.passes = passes;
         let source = ProgramSource {
             flat: Arc::new(flat.clone()),
             // A caller-supplied flattened system carries no source version.
@@ -2765,7 +2820,7 @@ fn compile_backend(
         runtime_array_parameters,
         compiler,
     )?;
-    compiled.rewrites = rewrites;
+    compiled.passes = passes;
     let source = ProgramSource {
         flat,
         precision: precision::precision_source(file, None)?,

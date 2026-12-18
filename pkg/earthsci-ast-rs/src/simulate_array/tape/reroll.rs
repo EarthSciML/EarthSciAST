@@ -129,14 +129,16 @@ fn batchable(ins: &Instr, prog: &TapeProgram, n_defs: &[u32]) -> bool {
 }
 
 /// Rewrite every run of the program (see the module docs). Leaves a program
-/// with nothing to share or reroll untouched.
-pub(super) fn reroll_program(prog: &mut TapeProgram) {
+/// with nothing to share or reroll untouched. Returns how many runs it
+/// rewrote: those whose repeated values it shared, then those it rerolled.
+pub(super) fn reroll_program(prog: &mut TapeProgram) -> usize {
     let a = Analysis::of(prog);
     let runs = a.runs(prog, 2);
     let edits: Vec<_> = runs
         .into_iter()
         .filter_map(|r| cse_run(prog, &a, r.clone()).map(|body| (r, body)))
         .collect();
+    let fired = edits.len();
     if !edits.is_empty() {
         prog.splice(edits);
     }
@@ -153,9 +155,11 @@ pub(super) fn reroll_program(prog: &mut TapeProgram) {
         .into_iter()
         .filter_map(|r| ctx.plan_run(r.clone()).map(|p| (r, p)))
         .collect();
+    let fired = fired + plans.len();
     if !plans.is_empty() {
         rewrite(prog, plans);
     }
+    fired
 }
 
 /// Where each slot is defined and last read, and which instructions may move.

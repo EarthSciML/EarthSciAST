@@ -252,5 +252,8 @@ function _classify_const_slots(prelude::AbstractVector{_Node}, cache::_CSECache,
             push!(dyn_slots, s)
         end
     end
+    # The prelude values each tier takes off the every-call path.
+    untiered || _pass_fired!("cadence_tiers", length(const_slots))
+    untiered || tdisabled || _pass_fired!("time_cadence_tier", length(time_slots))
     return const_slots, time_slots, dyn_slots
 end

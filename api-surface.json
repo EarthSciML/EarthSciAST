@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1071,
+    "symbols": 1081,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 378,
+      "julia": 383,
       "typescript": 242,
-      "python": 273,
-      "rust": 448,
+      "python": 277,
+      "rust": 456,
       "go": 476
     },
     "by_tier": {
-      "extension": 758,
-      "stable": 313
+      "extension": 764,
+      "stable": 317
     }
   },
   "planned": [
@@ -6065,6 +6065,16 @@
       "notes": "spelling differs from the §2 rule: julia=OperatorIR (expected OperatorIr)"
     },
     {
+      "name": "optimization_passes",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "optimization_passes",
+        "python": "optimization_passes",
+        "rust": "optimization_passes"
+      }
+    },
+    {
       "name": "output_error",
       "kind": "error",
       "tier": "stable",
@@ -6402,6 +6412,75 @@
       "tier": "extension",
       "bindings": {
         "julia": "PASS"
+      }
+    },
+    {
+      "name": "pass_effect",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PassEffect"
+      }
+    },
+    {
+      "name": "pass_info",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "PassInfo",
+        "python": "PassInfo",
+        "rust": "PassInfo"
+      }
+    },
+    {
+      "name": "pass_level",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PassLevel"
+      }
+    },
+    {
+      "name": "pass_record",
+      "kind": "type",
+      "tier": "stable",
+      "bindings": {
+        "julia": "PassRecord",
+        "python": "PassRecord",
+        "rust": "PassRecord"
+      }
+    },
+    {
+      "name": "pass_records",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "pass_records"
+      }
+    },
+    {
+      "name": "pass_switch_error",
+      "kind": "error",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PassSwitchError"
+      }
+    },
+    {
+      "name": "pass_switches",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "pass_switches",
+        "python": "pass_switches"
+      }
+    },
+    {
+      "name": "pass_switches",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PassSwitches"
       }
     },
     {
@@ -8942,6 +9021,14 @@
       "tier": "extension",
       "bindings": {
         "typescript": "UnknownClass"
+      }
+    },
+    {
+      "name": "unknown_pass",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "UnknownPass"
       }
     },
     {

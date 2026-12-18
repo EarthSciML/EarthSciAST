@@ -15,19 +15,20 @@ struct BracketRhs {
 
 impl BracketRhs {
     /// Build `bench/interp_bracket/<doc>` under `native`, with the counted
-    /// bracket recognised or not ([`earthsci_ast::simulate_array::tape::CompilerRewrites`]).
+    /// bracket recognised or not (the `count_fold` pass, [`earthsci_ast::PassSwitches`]).
     fn new(doc: &str, count_rewrite: bool) -> BracketRhs {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../bench/interp_bracket")
             .join(doc);
-        let mut rewrites = earthsci_ast::simulate_array::tape::CompilerRewrites::default();
-        rewrites.count_fold = count_rewrite;
+        let passes = earthsci_ast::PassSwitches::new()
+            .with("count_fold", count_rewrite)
+            .expect("a pass of this binding");
         let prob = earthsci_ast::esm_problem(
             path.as_path(),
             (0.0, 1.0),
             earthsci_ast::ProblemOptions {
                 compiler: Some(earthsci_ast::Compiler::Native),
-                rewrites,
+                passes,
                 rhs: earthsci_ast::Rhs::Always,
                 ..Default::default()
             },

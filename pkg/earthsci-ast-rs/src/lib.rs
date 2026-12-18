@@ -223,6 +223,8 @@ pub(crate) mod pushdown_rewrite;
 // `esm-libraries-spec.md` §2.5.1 folds it into EsmProblem construction, so what is
 // public here is the provider contract and the build-observability seam.
 // Native-only (drives `simulate_array`).
+/// Named, switchable optimization passes (esm-libraries-spec §2.5.14).
+pub(crate) mod passes;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod prepare;
 
@@ -381,6 +383,11 @@ pub use pushdown_rewrite::{
 // the build-time provider contract and the build-observability seam.
 #[cfg(not(target_arch = "wasm32"))]
 pub use prepare::{PreparePhase, PrepareProgress, PrepareProgressFn};
+// Named, switchable optimization passes (esm-libraries-spec §2.5.14).
+pub use passes::{
+    PassEffect, PassInfo, PassLevel, PassRecord, PassSwitchError, PassSwitches, UnknownPass,
+    optimization_passes,
+};
 pub use provider::{AxisSel, BuildProviderFactory, DataProvider, ProviderError};
 // A document's `data_sources` bound to readers (esm-spec §8.9), for every host.
 pub use data_binding::{BoundDocument, bind_data_sources};

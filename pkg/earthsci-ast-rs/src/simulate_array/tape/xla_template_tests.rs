@@ -41,6 +41,28 @@ fn program(compiled: &ArrayCompiled) -> CompiledRhs {
     }
 }
 
+#[test]
+fn scan_reads_switch_preserves_the_authored_xla_column_total() {
+    if !runtime_available() {
+        return;
+    }
+    let mut doc = super::tests::makearray_scan_doc(8, 3, "from_bottom");
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"] = json!(1.0);
+    let mut compiled = compile(doc);
+    // XLA reduces in chunks of six here. [-1, 1e-17] rounds to -1,
+    // while adding 1e-17 to the ordered exclusive scan would retain it.
+    let terms = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 1e-17];
+    let state: Vec<_> = terms.into_iter().flat_map(|x| [x; 3]).collect();
+    let mut results = Vec::new();
+    for on in [false, true] {
+        compiled.passes.set("scan_reads", on).unwrap();
+        let du = program(&compiled).eval(&state, &[], 0.0).unwrap();
+        assert_eq!(&du[du.len() - 3..], &[0.0; 3]);
+        results.push(du.into_iter().map(f64::to_bits).collect::<Vec<_>>());
+    }
+    assert_eq!(results[0], results[1]);
+}
+
 /// The compiled `dy` and the per-cell oracle's at `state`.
 fn both(
     compiled: &ArrayCompiled,

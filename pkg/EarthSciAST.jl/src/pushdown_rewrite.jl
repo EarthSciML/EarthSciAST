@@ -65,6 +65,17 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing)
         @warn _pd_diagnostic_message(d)
     end
     an.plan === nothing && return esm
+    compact = Set("$(an.mname).$name" for name in an.plan.A_names)
+    union!(compact, ("$(an.mname).$(binning.name)" for binning in an.plan.forward))
+    # A sibling equation's scoped read keeps its original grid indices.
+    refs = Set{String}()
+    for (name, model) in an.file.models
+        name == an.mname && continue
+        foreach_expression(model) do expr, _, site
+            site === :test_reference || _referenced_var_names(expr, refs)
+        end
+        isdisjoint(compact, refs) || return esm
+    end
     return _pd_apply(doc, an.mname, an.plan, an.registry)
 end
 
@@ -105,7 +116,7 @@ function _pd_analyze(esm::AbstractDict, model_name)
     reg = _pd_registry(file, mname)
     defs = observed_definitions(m)
     plan, diags = _pd_detect(m, defs, file.index_sets; tt = _pd_template_table(reg, defs))
-    return (plan = plan, diagnostics = diags, mname = mname, registry = reg)
+    return (plan = plan, diagnostics = diags, mname = mname, registry = reg, file = file)
 end
 
 """
@@ -1515,7 +1526,7 @@ Provider-key ⇒ engine gate, derived from `doc`'s rewrite record
 (`metadata.x_esd.pushdown.gated_select`).
 
 A provider is GATED when its key names a PARAMETER that a `data` update binds to
-a source and whose local name is one of the record's `applies_to` model arrays.
+a source and whose rewritten shape uses the record's support set.
 That is a direct match: a source is not a coupling endpoint, so a provider is keyed by the consuming parameter's own flattened name
 (`"<ModelPath>.<param>"`, see `providers_from_document`) and there is no
 `variable_map` indirection to follow. The gate's per-NATIVE-axis `axes` come
@@ -1544,14 +1555,13 @@ function _pushdown_provider_gates(doc::AbstractDict, providers)
     bound = _pushdown_data_bindings(doc)
     isempty(bound) && return gates
 
-    mrank = _pushdown_gated_rank(doc, applies)
+    arrays = _pushdown_gated_arrays(doc, applies, gset)
     for k0 in keys(providers)
         k = String(k0)
         haskey(bound, k) || continue
-        local_name = String(split(k, '.')[end])
-        local_name in applies || continue
-        axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, mrank)
-        gates[k] = Dict{String, Any}("axes" => axes, "applies_to" => Any[local_name])
+        haskey(arrays, k) || continue
+        axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, arrays[k])
+        gates[k] = Dict{String, Any}("axes" => axes, "applies_to" => Any[k])
     end
     return gates
 end
@@ -1589,14 +1599,12 @@ function _pushdown_data_bindings(doc::AbstractDict)
     return out
 end
 
-# Rank of the (rewritten) gated model arrays — the fallback native rank when a
-# source declares no axes template. After `_pd_apply` every applies_to array is
-# `[<derived set>, <rcv>]`, so this is 2 for the ISRM shape; read it from the
-# document rather than hard-coding.
-function _pushdown_gated_rank(doc::AbstractDict, applies::Vector{String})
+# Qualified names and ranks of arrays with the rewritten support axis.
+function _pushdown_gated_arrays(doc::AbstractDict, applies::Vector{String}, gset::String)
+    arrays = Dict{String, Int}()
     models = get(doc, "models", nothing)
-    models isa AbstractDict || return 2
-    for (_, m) in models
+    models isa AbstractDict || return arrays
+    for (mname, m) in models
         m isa AbstractDict || continue
         mv = get(m, "variables", nothing)
         mv isa AbstractDict || continue
@@ -1604,10 +1612,12 @@ function _pushdown_gated_rank(doc::AbstractDict, applies::Vector{String})
             v = get(mv, a, nothing)
             v isa AbstractDict || continue
             shp = get(v, "shape", nothing)
-            shp isa AbstractVector && !isempty(shp) && return length(shp)
+            if shp isa AbstractVector && !isempty(shp) && first(shp) == gset
+                arrays["$mname.$a"] = length(shp)
+            end
         end
     end
-    return 2
+    return arrays
 end
 
 # Per-NATIVE-axis gate `axes` for the data source `loader`: its declared
