@@ -206,15 +206,15 @@ end
     doc = _taa_doc(
         """{"u": {"type": "unknown", "shape": ["c"], "default": 0.0}}""",
         """[{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
-             "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-                     "ranges": {"i": {"from": "c"}},
-                     "expr": {"op": "apply_operator", "name": "first_cell", "args": [],
-                              "bindings": {"a": {"op": "apply_operator", "name": "profile", "args": [],
-                                                  "bindings": {"scale": "i"}}}}}}]""";
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": {"from": "c"}},
+                "expr": {"op": "apply_operator", "name": "first_cell", "args": [],
+                         "bindings": {"a": {"op": "apply_operator", "name": "profile", "args": [],
+                                             "bindings": {"scale": "i"}}}}}}]""";
         templates = """{"first_cell": {"params": ["a"], "body": {"op": "index", "args": ["a", 1]}},
-                         "profile": {"params": ["scale"], "body": {"op": "faq", "args": [],
-                            "output_idx": ["j"], "ranges": {"j": {"from": "c"}},
-                            "expr": {"op": "*", "args": ["scale", "j"]}}}}"""
+        "profile": {"params": ["scale"], "body": {"op": "faq", "args": [],
+           "output_idx": ["j"], "ranges": {"j": {"from": "c"}},
+           "expr": {"op": "*", "args": ["scale", "j"]}}}}"""
     )
     for compiler in (:interpreter, :native)
         prob = EarthSciAST.esm_problem(EarthSciAST.load_string(doc), (0.0, 1.0); compiler)

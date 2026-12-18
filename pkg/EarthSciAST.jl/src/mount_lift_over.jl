@@ -1247,8 +1247,10 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
     refs = cell.refs::_LiftRefs
     decl = refs.registry[name]
     body = _raw_get(decl, "body", nothing)
-    (_lift_op(body) == "faq" && !isempty(_lift_outputs(body)) &&
-        length(_lift_outputs(body)) == length(_lift_output_slots(body))) || return nothing
+    (
+        _lift_op(body) == "faq" && !isempty(_lift_outputs(body)) &&
+            length(_lift_outputs(body)) == length(_lift_output_slots(body))
+    ) || return nothing
     # Column buffers accept named axes or dense positional axes starting at 1.
     # Other coordinate ranges still work through the ordinary element call.
     for o in _lift_outputs(body)
@@ -1369,7 +1371,7 @@ end
 function _lift_drop_unread!(body, params)
     reads = Set{String}()
     function names(e)
-        if e isa AbstractString
+        return if e isa AbstractString
             push!(reads, String(e))
         elseif e isa AbstractVector
             foreach(names, e)
