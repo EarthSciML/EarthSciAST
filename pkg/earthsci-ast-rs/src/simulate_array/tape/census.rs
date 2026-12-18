@@ -498,9 +498,20 @@ pub struct BranchUse {
     pub costly: [u64; 3],
     /// The share of the branch's elements whose value reached the call's
     /// outputs: their own select and every enclosing one took the operand
-    /// they lie in. `None` when a condition was not observed or an
-    /// elementwise dependency from the work to its selects cannot be traced.
+    /// they lie in. It applies to the work whose elements map one to one onto
+    /// the select's (`arithmetic - unmapped`). `None` when a condition was
+    /// not observed or the mapping cannot be traced to the select.
     pub live: Option<f64>,
+    /// Of `arithmetic`, the work whose elements do not map one to one onto
+    /// the select's (it reaches the select through a gather, a reduction, a
+    /// scan or a change of shape): it is counted as thrown away only when no
+    /// element takes the branch.
+    pub unmapped: u64,
+    /// Whether some element took this branch and every enclosing one
+    /// (`None` when a condition on the way was not observed). Where one
+    /// element took the enclosing branch and another this one, this is
+    /// `true` even if no element took both.
+    pub any_live: Option<bool>,
 }
 
 /// The selects of one call of a program and the work their branches did
@@ -522,15 +533,29 @@ pub struct SelectCensus {
     pub inner_discarded: (u64, u64),
 }
 
+impl BranchUse {
+    /// Element operations of this branch computed and thrown away at this
+    /// call, a lower bound: the mapped work times the share of its elements
+    /// not live, and the rest whole when no element takes the branch. `None`
+    /// when a condition on the way was not observed.
+    pub fn thrown(&self) -> Option<f64> {
+        let any = self.any_live?;
+        let mapped = (self.arithmetic - self.unmapped) as f64;
+        let unmapped = self.unmapped as f64;
+        Some(match (any, self.live) {
+            (false, _) => mapped + unmapped,
+            (true, Some(l)) => mapped * (1.0 - l),
+            (true, None) => 0.0,
+        })
+    }
+}
+
 impl SelectCensus {
-    /// Element operations computed and thrown away at this call: in each
-    /// branch, its work times the share of its elements not live. Branches
-    /// whose share is unknown are left out (see [`Self::unobserved`]).
+    /// Element operations computed and thrown away at this call, a lower
+    /// bound: the sum of [`BranchUse::thrown`]. Branches whose conditions
+    /// were not observed are left out (see [`Self::unobserved`]).
     pub fn discarded(&self) -> f64 {
-        self.branches
-            .iter()
-            .filter_map(|b| b.live.map(|l| b.arithmetic as f64 * (1.0 - l)))
-            .sum()
+        self.branches.iter().filter_map(BranchUse::thrown).sum()
     }
 
     /// [`Self::discarded`] in the branches of the selects whose condition
@@ -539,15 +564,15 @@ impl SelectCensus {
         self.branches
             .iter()
             .filter(|b| self.selects[b.select].depends == depends)
-            .filter_map(|b| b.live.map(|l| b.arithmetic as f64 * (1.0 - l)))
+            .filter_map(BranchUse::thrown)
             .sum()
     }
 
-    /// Element operations in branches whose live share is unknown.
+    /// Element operations in branches whose conditions were not observed.
     pub fn unobserved(&self) -> u64 {
         self.branches
             .iter()
-            .filter(|b| b.live.is_none())
+            .filter(|b| b.any_live.is_none())
             .map(|b| b.arithmetic)
             .sum()
     }
@@ -590,6 +615,8 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
     // Per region, its live elements (when known element by element) and
     // live share.
     let mut mask: Vec<Option<(Vec<usize>, Vec<bool>)>> = vec![None; n_regions];
+    // Per region, whether some element takes it and every enclosing one.
+    let mut any: Vec<Option<bool>> = vec![Some(true); n_regions];
     let share = |m: &[bool]| {
         if m.is_empty() {
             1.0
@@ -617,6 +644,10 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         });
         let p = regions.parent[r] as usize;
         let cond = nd.select_pc.and_then(|pc| by_pc.get(&pc));
+        any[r] = match (any[p], cond) {
+            (Some(ap), Some(c)) => Some(ap && c.taken_true.contains(&when_true)),
+            _ => None,
+        };
         let (m, l) = match cond.filter(|_| mapped[node as usize]) {
             Some(c) => {
                 let own: Vec<bool> = c.taken_true.iter().map(|&t| t == when_true).collect();
@@ -641,6 +672,7 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
             when_true,
             parent: (p != 0).then(|| p - 1),
             live: l,
+            any_live: any[r],
             ..BranchUse::default()
         });
     }
@@ -656,8 +688,8 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         }
         let b = &mut out.branches[r as usize - 1];
         b.arithmetic += nd.arithmetic;
-        if nd.arithmetic != 0 && !mapped[x] {
-            b.live = None;
+        if !mapped[x] {
+            b.unmapped += nd.arithmetic;
         }
         for (a, c) in b.costly.iter_mut().zip(nd.costly) {
             *a += c;

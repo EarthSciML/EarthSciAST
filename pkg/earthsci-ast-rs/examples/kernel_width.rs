@@ -982,7 +982,11 @@ fn selects(a: Args) -> Result<(), String> {
                 skipped.push(skip);
                 let thrown: Option<f64> = batch
                     .iter()
-                    .map(|c| c.branches[i].live.map(|l| 1.0 - l))
+                    .map(|c| {
+                        c.branches[i]
+                            .thrown()
+                            .map(|x| x / b.arithmetic.max(1) as f64)
+                    })
                     .sum();
                 let Some(thrown) = thrown else {
                     t.ops_unobserved += (b.arithmetic as usize * batch.len()) as f64;
@@ -1099,8 +1103,11 @@ fn selects(a: Args) -> Result<(), String> {
             .map(|(j, _)| {
                 per_cell
                     .iter()
-                    .filter_map(|c| c.branches[j].live)
-                    .map(|l| branch_ns[j] * (1.0 - l))
+                    .filter_map(|c| {
+                        let b = &c.branches[j];
+                        b.thrown().map(|x| x / b.arithmetic.max(1) as f64)
+                    })
+                    .map(|share| branch_ns[j] * share)
                     .sum::<f64>()
             })
             .sum::<f64>()

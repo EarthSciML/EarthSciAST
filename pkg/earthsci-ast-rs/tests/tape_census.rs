@@ -443,7 +443,10 @@ fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
     let branch = c.branches.iter().find(|b| b.costly[1] > 0).unwrap();
     assert_eq!(branch.costly[1], 3);
     assert_eq!(c.selects[branch.select].taken_true, Some(1));
-    assert_eq!(branch.live, None);
+    // The exponentials reach the select through the sum: one element takes
+    // the branch, so none of them is counted as thrown away.
+    assert_eq!(branch.unmapped, branch.arithmetic);
+    assert_eq!(branch.any_live, Some(true));
     assert_eq!(c.discarded(), 0.0);
 }
 
