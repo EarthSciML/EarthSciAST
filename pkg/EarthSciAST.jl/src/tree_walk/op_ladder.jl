@@ -37,6 +37,12 @@ end
 # `(<)(a, b)`); the check below makes a shadowed name a load-time error.
 _op_fnsym(s::_OpSpec) = nameof(s.scalar_fn::Function)
 
+# The function the evaluators apply for a registry function: `_esm_max`,
+# `_esm_min` and `_esm_abs` (rhs_seams.jl) for `max`, `min` and `abs`, which
+# pick the argument on the primal and keep esm-jacobian-spec §3.2's derivative at
+# a tie under a `Dual`; the function's own name otherwise.
+_ad_fnsym(f::Symbol) = f === :max ? :_esm_max : f === :min ? :_esm_min : f === :abs ? :_esm_abs : f
+
 for _r in _SHAPED_OPS
     _r.spec.scalar_fn === nothing && continue
     getfield(@__MODULE__, _op_fnsym(_r.spec)) === _r.spec.scalar_fn || error(
@@ -50,7 +56,7 @@ end
 function _op_arm_body(s::_OpSpec, x, nargs)
     sh = s.shape
     if sh === :fold || sh === :minmax
-        f = _op_fnsym(s)
+        f = _ad_fnsym(_op_fnsym(s))
         first_arm = sh === :fold ? :($nargs == 1 && return $(x(1))) : nothing
         return quote
             $first_arm
@@ -74,27 +80,27 @@ function _op_arm_body(s::_OpSpec, x, nargs)
     elseif sh === :binary
         return :(return $(_op_fnsym(s))($(x(1)), $(x(2))))
     elseif sh === :compare
-        return :(return $(_op_fnsym(s))($(x(1)), $(x(2))) ? 1.0 : 0.0)
+        return :(return $(_op_fnsym(s))(_value($(x(1))), _value($(x(2)))) ? 1.0 : 0.0)
     elseif sh === :and
         return quote
             for i in 1:$nargs
-                $(x(:i)) == 0 && return 0.0
+                _value($(x(:i))) == 0 && return 0.0
             end
             return 1.0
         end
     elseif sh === :or
         return quote
             for i in 1:$nargs
-                $(x(:i)) != 0 && return 1.0
+                _value($(x(:i))) != 0 && return 1.0
             end
             return 0.0
         end
     elseif sh === :not
-        return :(return $(x(1)) == 0 ? 1.0 : 0.0)
+        return :(return _value($(x(1))) == 0 ? 1.0 : 0.0)
     elseif sh === :select
-        return :(return $(x(1)) != 0 ? $(x(2)) : $(x(3)))
+        return :(return _value($(x(1))) != 0 ? $(x(2)) : $(x(3)))
     elseif sh === :unary
-        return :(return $(_op_fnsym(s))($(x(1))))
+        return :(return $(_ad_fnsym(_op_fnsym(s)))($(x(1))))
     elseif sh === :atan
         return quote
             $nargs == 1 && return atan($(x(1)))

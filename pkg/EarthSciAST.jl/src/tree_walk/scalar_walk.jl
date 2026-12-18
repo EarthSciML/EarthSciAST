@@ -236,12 +236,12 @@ function _eval_contraction_loop(n::_Node, u, p, t, ::Type{T}) where {T}
     elseif op === :max
         @inbounds for k in rng
             ref[] = k
-            s = max(s, _eval_node(body, u, p, t, T))
+            s = _esm_max(s, _eval_node(body, u, p, t, T))
         end
     elseif op === :min
         @inbounds for k in rng
             ref[] = k
-            s = min(s, _eval_node(body, u, p, t, T))
+            s = _esm_min(s, _eval_node(body, u, p, t, T))
         end
     else
         _throw_unknown_reducer(op)
@@ -312,7 +312,7 @@ function _eval_contraction(n::_Node, u, p, t, ::Type{T}) where {T}
     elseif op === :max
         s = n.literal  # -∞
         @inbounds for k in eachindex(children)
-            s = max(s, _eval_node(children[k], u, p, t, T))
+            s = _esm_max(s, _eval_node(children[k], u, p, t, T))
         end
         return s
     elseif op === :or
@@ -324,7 +324,7 @@ function _eval_contraction(n::_Node, u, p, t, ::Type{T}) where {T}
     elseif op === :min
         s = n.literal  # +∞
         @inbounds for k in eachindex(children)
-            s = min(s, _eval_node(children[k], u, p, t, T))
+            s = _esm_min(s, _eval_node(children[k], u, p, t, T))
         end
         return s
     end

@@ -144,6 +144,7 @@ const GROUPS = [
         "stencil_affine_lowering_test.jl",
         "stencil_affine_diff_test.jl",
         "stencil_affine_ad_test.jl",
+        "dual_primal_decisions_test.jl",
         "stencil_affine_pgather_test.jl",
         "stencil_affine_pgather_tbl_test.jl",
         "stencil_affine_contract_test.jl",

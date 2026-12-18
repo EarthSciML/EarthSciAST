@@ -96,13 +96,14 @@ _is_numeric_reducer(oplus::AbstractString) = _is_numeric_reducer(Symbol(oplus))
     _reducer_fnsym(op::Symbol) -> Symbol
 
 The module-scope name of the function a fold with ⊕ `op` applies, for an
-emitter to splice (`:+`, `:*`, `:max`, `:min`, `:_or_combine`). Declines
+emitter to splice (`:+`, `:*`, `:_esm_max`, `:_esm_min`, `:_or_combine`;
+`_ad_fnsym`). Declines
 (`_Decline(:unsupported_op)`) for an unknown ⊕.
 """
 function _reducer_fnsym(op::Symbol)
     r = get(_REDUCER_INDEX, op, nothing)
     r === nothing && _decline(:unsupported_op, "⊕ = $(op)")
-    return nameof(r.fn)
+    return _ad_fnsym(nameof(r.fn))
 end
 
 # One ⊕ step, generated from the table as a compare chain over `op` (no table
@@ -116,7 +117,7 @@ for (fname, rows) in (
     )
     chain = :(_throw_unknown_reducer(op))
     for r in reverse(rows)
-        chain = Expr(:if, :(op === $(QuoteNode(r.sym))), :($(nameof(r.fn))(a, b)), chain)
+        chain = Expr(:if, :(op === $(QuoteNode(r.sym))), :($(_ad_fnsym(nameof(r.fn)))(a, b)), chain)
     end
     @eval @inline $fname(op::Symbol, a, b) = $chain
 end

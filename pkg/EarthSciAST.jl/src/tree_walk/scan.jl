@@ -185,9 +185,9 @@ function _apply_scan_fold!(
     elseif op === :*
         _scan_lanes!(du, S, *, l1, l2)
     elseif op === :max
-        _scan_lanes!(du, S, max, l1, l2)
+        _scan_lanes!(du, S, _esm_max, l1, l2)
     elseif op === :min
-        _scan_lanes!(du, S, min, l1, l2)
+        _scan_lanes!(du, S, _esm_min, l1, l2)
     else
         throw(
             TreeWalkError(

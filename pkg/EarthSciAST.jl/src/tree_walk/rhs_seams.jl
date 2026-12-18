@@ -103,3 +103,22 @@ end
 # `ext/EarthSciASTForwardDiffExt.jl`; a `Dual` cannot exist in a session that has
 # not loaded ForwardDiff, so the identity method is complete without it.
 @inline _value(x) = x
+
+# The evaluators' decisions on run-time values: a comparison, an `ifelse`/`and`/
+# `or`/`not` test, and the argument `max`/`min`/`abs` take. Each one is made on
+# the primal (`_value`), so a `Dual` evaluation takes the branches the `Float64`
+# evaluation takes and its primal is the `Float64` one, bit for bit. ForwardDiff
+# alone does not give that: from 1.0 its `<`, `<=`, `==` and `isless` break a
+# tie of the values on the partials, so at an exact tie (a limiter's
+# `(qr - qi) * (qi - ql) <= 0` on a uniform field, where one factor is 0 and
+# the other is not) a `Dual` took the branch its tangent's sign picked.
+#
+# At a tie `max`/`min` keep the earlier argument's derivative, and `abs` has the
+# derivative of `ifelse(a < 0, -a, a)`: the a.e. derivatives of
+# esm-jacobian-spec §3.2, which the derivative documents EarthSciASTDiff writes
+# are evaluated with, so the tangent of a `Dual` evaluation is the product of
+# those documents with the direction. On anything but a `Dual` these are `max`,
+# `min` and `abs`; `ext/EarthSciASTForwardDiffExt.jl` adds the `Dual` methods.
+@inline _esm_max(x, y) = max(x, y)
+@inline _esm_min(x, y) = min(x, y)
+@inline _esm_abs(x) = abs(x)
