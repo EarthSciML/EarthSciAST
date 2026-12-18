@@ -251,6 +251,7 @@ mod tests {
             eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
             return;
         }
+        let underflow_base = 2f64.powi(-520);
         let mut xs: Vec<f64> = vec![
             0.0,
             -0.0,
@@ -278,6 +279,7 @@ mod tests {
             2f64.powi(-1022) * 1.5,
             2f64.powi(-255),
             2f64.powi(256),
+            underflow_base,
         ];
         let mut seed = 0x9e3779b97f4a7c15u64;
         for k in 0..40000 {
@@ -336,6 +338,14 @@ mod tests {
                 }
                 // XLA:CPU flushes subnormal results to zero.
                 if want != 0.0 && want.abs() < f64::MIN_POSITIVE {
+                    if xi == underflow_base && c == 2.0 {
+                        // The square is exactly 2^-1040 with gradual underflow.
+                        assert_eq!(want.to_bits(), 1 << 34);
+                        assert!(
+                            g.to_bits() == 0 || g == want,
+                            "{xi:e}^2 = {g:e}, expected {want:e} or flushed +0"
+                        );
+                    }
                     continue;
                 }
                 let special = !xi.is_finite() || xi == 0.0 || !want.is_finite() || want == 0.0;

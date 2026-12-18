@@ -266,13 +266,11 @@ def ordinal(bits: int) -> int:
 
 
 def within_steps(reference: int, result: int, steps: int) -> bool:
-    # Equal bits and two NaNs agree, and a NaN against a number never does.
-    # Otherwise count the steps between the two results, with the largest
-    # double one step from infinity.
+    # Equal bits and two NaNs agree. The ULP tolerance applies to finite values.
     if agree(reference, result):
         return True
     x, y = bits_to_float(reference), bits_to_float(result)
-    if math.isnan(x) or math.isnan(y):
+    if not (math.isfinite(x) and math.isfinite(y)):
         return False
     if x == 0.0 and y == 0.0:
         # The sign of a zero result is fixed (esm-spec §4.2, C99 Annex F).
@@ -399,22 +397,22 @@ def compare(
 
     Exact operations agree bit for bit. Where a participant's result of an
     elementary function differs from Lean's, Lean re-evaluates the document
-    with that participant's function results as inputs. Each function result
-    must then lie within its `FUNCTIONS` steps of Lean's value of the function
-    at the participant's operands, and every other value must agree bit for
-    bit. `stats` counts those re-evaluations and the documents an exempt
-    participant was not sent.
+    with that participant's function results as inputs for the same test and
+    sample time. Each function result must then lie within its `FUNCTIONS`
+    steps of Lean's value at the participant's operands, and every other
+    value must agree bit for bit. `stats` counts those re-evaluations and the
+    documents an exempt participant was not sent.
     """
     stats = Counter() if stats is None else stats
     functions = function_variables(fixture)
     assertions = [
-        (test["id"], index, assertion["variable"])
+        (test["id"], index, assertion["variable"], assertion.get("time"))
         for test in fixture["models"][MODEL]["tests"]
         for index, assertion in enumerate(test["assertions"], 1)
     ]
     if not assertions:
         raise ValueError("differential fixture requires at least one inline assertion")
-    requests = [{"test_id": test_id, "assertion_idx": index} for test_id, index, _ in assertions]
+    requests = [{"test_id": test_id, "assertion_idx": index} for test_id, index, _, _ in assertions]
     request = {"document": fixture, "requests": requests}
     responses = {}
     errors = {}
@@ -428,7 +426,10 @@ def compare(
         except AdapterRejection as exc:
             errors[name] = f"error: {exc}"
     lean = () if "lean" in errors else responses["lean"]
-    steps = [functions.get(variable) for _, _, variable in assertions]
+    steps = [functions.get(variable) for _, _, variable, _ in assertions]
+    groups: dict[tuple[str, float | None], list[int]] = {}
+    for i, (test_id, _, _, sample_time) in enumerate(assertions):
+        groups.setdefault((test_id, sample_time), []).append(i)
 
     def matches(name: str, index: int) -> bool:
         reference, value = references.get(name, lean)[index], responses[name][index]
@@ -438,22 +439,27 @@ def compare(
 
     references = {}
     for name, values in responses.items() if lean else ():
-        if all(n is None or agree(b, v) for n, b, v in zip(steps, lean, values, strict=True)):
-            continue
-        inputs = {
-            variable: value
-            for (_, _, variable), value in zip(assertions, values, strict=True)
-            if variable in functions
-        }
-        try:
-            references[name] = ask(
-                participants["lean"],
-                {"document": pinned(fixture, inputs), "requests": requests},
-                timeout,
-            )
-        except AdapterRejection as exc:
-            errors[f"lean with {name} inputs"] = f"error: {exc}"
-        stats[f"{name} re-evaluated"] += 1
+        for indices in groups.values():
+            if all(steps[i] is None or agree(lean[i], values[i]) for i in indices):
+                continue
+            inputs = {assertions[i][2]: values[i] for i in indices if steps[i] is not None}
+            try:
+                replay = ask(
+                    participants["lean"],
+                    {
+                        "document": pinned(fixture, inputs),
+                        "requests": [requests[i] for i in indices],
+                    },
+                    timeout,
+                )
+                if name not in references:
+                    references[name] = list(lean)
+                reference = references[name]
+                for i, value in zip(indices, replay, strict=True):
+                    reference[i] = value
+            except AdapterRejection as exc:
+                errors[f"lean with {name} inputs"] = f"error: {exc}"
+            stats[f"{name} re-evaluated"] += 1
     difference = next(
         (index for index in range(len(lean)) for name in responses if not matches(name, index)),
         None,
@@ -470,7 +476,7 @@ def compare(
             for name, reference in references.items()
             if reference[index] != lean[index]
         }
-        test_id, assertion_idx, _ = assertions[index]
+        test_id, assertion_idx, _, _ = assertions[index]
         raise Mismatch(fixture, {"assertion": f"{test_id}/{assertion_idx}"} | outcomes | errors)
     return tuple(map(bits_to_float, lean))
 

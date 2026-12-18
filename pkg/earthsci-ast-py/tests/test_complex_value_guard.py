@@ -5,8 +5,7 @@
 unnamed `TypeError` or silently discard the imaginary part (0.6786044051723126,
 a plausible wrong number). The ruled value is IEEE 754's, NaN, the value numpy
 gives on an array operand and every other binding gives: `_apply_pow` returns
-it, and the casts project any complex value that still reaches them (the SymPy
-lane's lambdified `x**y`) onto NaN.
+it, and the casts project any complex value that still reaches them onto NaN.
 
 A complex value in an eager `ifelse` branch that is evaluated but not selected
 must not change the taken, real branch.
@@ -108,6 +107,19 @@ def test_untaken_eager_ifelse_branch_stays_evaluable():
 def test_real_powers_are_untouched():
     prep = esm_problem(_doc({"op": "^", "args": [4.0, 0.5]}), (0.0, 1.0), model_name="M")
     assert observed_field(prep, "y") == 2.0
+
+
+@pytest.mark.parametrize("base, want", [(0.0, np.inf), (-0.0, -np.inf)])
+def test_sympy_power_pole(base, want):
+    doc = _doc(
+        {"op": "^", "args": ["x", "exponent"]},
+        extra_vars={
+            "x": {"type": "parameter", "default": base},
+            "exponent": {"type": "parameter", "default": -1.0},
+        },
+    )
+    prob = esm_problem(doc, (0.0, 1.0), model_name="M", compiler="sympy")
+    assert observed_field(prob, "y") == want
 
 
 def test_array_operand_keeps_numpy_nan_semantics():

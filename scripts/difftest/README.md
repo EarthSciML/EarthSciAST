@@ -78,14 +78,16 @@ library's, which were wrong at subnormal arguments, near overflow and in the
 sign of `atan2`.
 The Lean model's `Bin64` instance rounds the real function once, which is an
 idealisation, and the executable evaluator calls glibc. A NaN against a
-number never counts as a step, and neither does a zero of the other sign.
+number never agrees. Infinities and signed zeros must match exactly when
+compared with another infinity or zero, respectively, and infinity never
+agrees with a finite value.
 
 At a pole, on overflow and outside their real domain these functions return
 the IEEE 754 / C99 Annex F values (esm-spec §4.2, ruled under Q-120), so the
 generator draws operands anywhere and every participant's values are
 compared; an error from a participant is a disagreement. The sweep reports
-`re-evaluated` for each document Lean evaluated again with a participant's
-function results.
+`re-evaluated` for each group of assertions at a common test and sample time
+that Lean evaluated again with a participant's function results.
 
 `sign` is drawn with the exact operations: a zero returns itself and NaN
 stays NaN (esm-spec §4.2, Q-121).

@@ -283,7 +283,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt pending Q-123."
+      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt pending Q-123. Rust XLA CPU power with a subnormal operand or correctly rounded subnormal result is exempt."
     },
     {
       "id": "spec.4.2.ieee-special-values",
@@ -292,7 +292,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "At poles, on overflow and outside the real domain, `/`, exp, log, log10, sqrt, sin, cos, tan and `^` give the IEEE 754 / C99 Annex F value and never raise (ruling 2026-12-18, Q-120)."
+      "note": "At poles, on overflow and outside the real domain, `/`, exp, log, log10, sqrt, sin, cos, tan and `^` give the IEEE 754 / C99 Annex F value and never raise (ruling 2026-12-18, Q-120). Julia's ModelingToolkit runner is exempt."
     },
     {
       "id": "spec.4.2.sign-zero-and-nan",

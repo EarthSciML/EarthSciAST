@@ -47,6 +47,7 @@ from .expression import (  # noqa: F401
     _expr_to_sympy,
 )
 from .flatten import FlattenedSystem
+from .numpy_interpreter import _apply_pow
 
 # Module-mapping handed to every :func:`_lambdify` call in this tier (which is
 # every lambdify in it — there are no bare ``sp.lambdify`` call sites left).
@@ -60,6 +61,7 @@ from .flatten import FlattenedSystem
 _LAMBDIFY_MODULES = [
     {
         "_ess_numeric_abs": np.abs,
+        "_ess_pow": _apply_pow,
         "_ess_loggamma": special_functions.loggamma,
         "gamma": special_functions.gamma,
         "erf": special_functions.erf,
@@ -151,6 +153,17 @@ class _EsmNumPyPrinter(NumPyPrinter):
         super().__init__(settings)
         #: CSE replacement symbols known to hold a boolean value.
         self.boolean_symbols: set[sp.Symbol] = set()
+
+    def _print_Pow(self, expr: sp.Pow, rational: bool = False) -> str:
+        # SymPy represents sqrt as a rational half power. Keep NumPy's sqrt
+        # lowering, which preserves the sign of a zero operand.
+        if expr.exp in (sp.S.Half, -sp.S.Half):
+            return super()._print_Pow(expr, rational=rational)
+        exponent = expr.exp
+        # Like NumPyPrinter, avoid a negative integer power of a NumPy integer.
+        if exponent.is_integer and exponent.is_negative:
+            exponent = exponent.evalf()
+        return f"_ess_pow({self._print(expr.base)}, {self._print(exponent)})"
 
     def _value_kind(self, value: Any) -> bool | None:
         """``True`` boolean, ``False`` numeric, ``None`` undetermined."""

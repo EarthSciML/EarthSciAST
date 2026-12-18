@@ -166,7 +166,10 @@ class ElementaryFunctions(unittest.TestCase):
         self.assertTrue(within_steps(ONE, ONE - 1, 1))
         self.assertFalse(within_steps(ONE, ONE + 2, 1))
         self.assertTrue(within_steps(1, 2**63 | 1, 2))
-        self.assertTrue(within_steps(largest, 0x7FF0000000000000, 1))
+        infinity = 0x7FF0000000000000
+        self.assertTrue(within_steps(infinity, infinity, 1))
+        self.assertFalse(within_steps(infinity, largest, 1))
+        self.assertFalse(within_steps(2**63 | largest, 2**63 | infinity, 1))
         self.assertFalse(within_steps(0, 2**63, 1))
         self.assertFalse(within_steps(0, 2**63, 0))
         self.assertFalse(within_steps(0x7FF8000000000000, ONE, 1))
@@ -189,6 +192,34 @@ class ElementaryFunctions(unittest.TestCase):
         with patch("scalar.ask", side_effect=[lean, (ONE + 2, 7), lean]):
             with self.assertRaisesRegex(Mismatch, "assertion=probe/1"):
                 compare(self.fixture, self.participants, 1)
+
+    def test_replay_pins_are_local_to_the_test_and_sample_time(self):
+        fixture = document(node("-", node("exp", "a"), "b"), (1.0, 2.0, 3.0))
+        model = fixture["models"]["Probe"]
+        test = model["tests"][0]
+        at_zero = test["assertions"]
+        at_one = [assertion | {"time": 1} for assertion in at_zero]
+        model["tests"] = [
+            test | {"assertions": [at_zero[0], at_one[0], at_zero[1], at_one[1]]},
+            test | {"id": "other", "parameter_overrides": {"a": 2.0}},
+        ]
+        two = 0x4000000000000000
+        four = 0x4010000000000000
+        lean = (ONE, two, 7, 8, four, 9)
+        python = (ONE + 1, two + 1, 10, 11, four + 1, 12)
+        replies = [lean, python, (ONE, 10), (two, 11), (four, 12)]
+        with patch("scalar.ask", side_effect=replies) as ask:
+            compare(fixture, self.participants, 1)
+        requests = [c.args[1] for c in ask.call_args_list]
+        for replay, indices, value in zip(
+            requests[2:],
+            ([0, 2], [1, 3], [4, 5]),
+            (1.0000000000000002, 2.0000000000000004, 4.000000000000001),
+            strict=True,
+        ):
+            self.assertEqual(replay["requests"], [requests[0]["requests"][i] for i in indices])
+            rhs = replay["document"]["models"]["Probe"]["equations"][1]["rhs"]
+            self.assertEqual(rhs, node("-", value, "b"))
 
     def test_errors_are_disagreements_even_beside_a_nonfinite_result(self):
         infinity = 0x7FF0000000000000

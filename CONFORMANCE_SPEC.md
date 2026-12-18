@@ -1730,6 +1730,12 @@ Q-123 is settled, the Go binding is exempt from the bounds for these four
 functions, and cross-binding comparisons that include Go leave its results for
 them out.
 
+**Exemption: Rust XLA CPU power with subnormals.** The `^` accuracy bound
+does not apply on the Rust XLA CPU backend when an operand or the correctly
+rounded result is subnormal. For example, a runtime base of `2^-520`
+squared may flush the result `2^-1040` to zero. This exemption applies
+only to the XLA CPU backend's evaluation of `^`.
+
 ### 5.6 Closed Semiring Registry (normative)
 
 > This is the normative form of RFC `semiring-faq-unified-ir` §5.1 / §5.2 / §5.6.

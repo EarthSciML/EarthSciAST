@@ -1236,6 +1236,9 @@ that admits exponents spelled as products, reciprocals and square roots
 (for example `x^-2` as `(1/x)*(1/x)`). Between two implementations of `^`, as
 for the other functions, the allowed difference is the sum of their own
 bounds, measured in binary64 steps.
+The Rust XLA CPU backend is exempt from the `^` accuracy bound for subnormal
+operands or correctly rounded subnormal results, since that backend can
+flush subnormals to zero (CONFORMANCE_SPEC.md §5.5.8).
 A cross-binding comparison of these results allows exactly these differences
 (CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
 binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
@@ -1251,6 +1254,10 @@ NaN, `sqrt(−1)` is NaN and `sqrt(−0)` is `−0`, `sin(∞)` is NaN, `exp(100
 every `y` and `x`, NaN included. A binding MAY offer a non-default switch that
 trades these values for speed (the Julia binding's `ieee_math = false`); a
 build with it is not conformant where the values differ.
+The Julia ModelingToolkit runner (`compiler = :mtk`) is exempt from this
+special-value requirement. Its symbolic lowering uses Julia's native
+operators, so it may raise a domain error for an expression such as
+`sqrt(-1)`.
 
 **`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
 `sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,

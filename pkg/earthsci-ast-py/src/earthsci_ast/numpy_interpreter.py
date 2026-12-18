@@ -750,14 +750,11 @@ def _require_real(value: Any, where: str) -> Any:
     """Project an evaluation result onto the reals where it is cast to a real
     (esm-spec §4.3.4: the evaluable core is real-valued).
 
-    The one source of a complex value is ``^`` with a negative base and a
-    fractional exponent reached through Python's own ``**``: the SymPy lane's
-    lambdified ``x**y``, or an eager ``ifelse`` that promotes both branches to a
-    common complex dtype. A zero imaginary part discards nothing and is
-    projected back (the taken branch of such an ``ifelse`` was real). A nonzero
-    one is the real power's IEEE 754 value, NaN (esm-spec §4.2), never the
-    real part, which would be a plausible wrong number. ``where`` is kept for
-    the callers' symmetry with the other casts.
+    A complex result with a zero imaginary part can be projected back without
+    losing information. An eager ``ifelse`` can produce such a result by
+    promoting both branches to a common complex dtype when the taken branch
+    is real. A nonzero imaginary part maps to NaN (esm-spec §4.2).
+    ``where`` is kept for the callers' symmetry with the other casts.
     """
     del where
     if not np.iscomplexobj(value):
