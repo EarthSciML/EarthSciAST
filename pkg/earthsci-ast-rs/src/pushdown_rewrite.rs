@@ -40,11 +40,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::Expr;
-use crate::binders::{Binders, free_names};
 use crate::coupling_imports::{
     CouplingImportOptions, expand_coupling_imports, rewrite_entry_in_place,
 };
-use crate::operator_refs::OperatorRegistry;
+use crate::operator_refs::{OperatorRegistry, for_each_site_read};
 use crate::parse::{LoadOptions, load_document_with_options};
 
 use serde::Deserialize;
@@ -2194,23 +2193,44 @@ fn pd_apply(
     Ok(d)
 }
 
-fn pd_local_grid_read(model: &Value, plan: &Plan, compact: &HashSet<String>) -> bool {
-    let reads = |expr: &Value, factors: Option<(&str, &str)>| {
-        if !pd_reads_name(expr, &|name| compact.contains(name)) {
+fn pd_local_grid_read(
+    model: &Value,
+    plan: &Plan,
+    compact: &HashSet<String>,
+    registry: &OperatorRegistry,
+) -> bool {
+    let reads = |expr: &Value, reduction: Option<(&str, &str, &str)>| {
+        if reduction.is_none()
+            && !pd_reads_name(expr, &|name| {
+                compact.contains(name) || (!registry.is_empty() && name == APPLY_OP)
+            })
+        {
             return false;
         }
         let Ok(mut expr) = Expr::deserialize(expr) else {
             return false;
         };
-        if let Some((a, e)) = factors
+        if let Some((s, a, e)) = reduction
             && let Some(node) = expr.node_mut()
         {
+            if let Some(filter) = &node.filter {
+                // The filter still interprets the contracted index as a grid position.
+                let mut reads_index = false;
+                for_each_site_read(filter, registry, &mut |name| reads_index |= name == s);
+                if reads_index {
+                    return true;
+                }
+            }
             // Only the product and its listed operands follow the new axis.
             node.expr = None;
             node.args
                 .retain(|arg| !matches!(arg, Expr::Variable(name) if name == a || name == e));
         }
-        !compact.is_disjoint(&free_names(&expr, Binders::SCOPE))
+        let mut exposed = false;
+        for_each_site_read(&expr, registry, &mut |name| {
+            exposed |= compact.contains(name)
+        });
+        exposed
     };
     let mut writes: HashSet<_> = plan
         .e_specs
@@ -2220,7 +2240,7 @@ fn pd_local_grid_read(model: &Value, plan: &Plan, compact: &HashSet<String>) -> 
     let mut reductions: HashMap<_, _> = plan
         .conc_specs
         .iter()
-        .map(|(name, _, a, e)| (name.as_str(), (a.as_str(), e.as_str())))
+        .map(|(name, s, a, e)| (name.as_str(), (s.as_str(), a.as_str(), e.as_str())))
         .collect();
     model["equations"].as_array().is_some_and(|equations| {
         equations.iter().any(|eq| {
@@ -2239,7 +2259,31 @@ fn pd_local_grid_read(model: &Value, plan: &Plan, compact: &HashSet<String>) -> 
 }
 
 fn pd_scoped_read(component: &Value, compact: &HashSet<String>) -> bool {
-    let reads = |expr: &Value| pd_reads_name(expr, &|name| compact.contains(name));
+    fn reads_through(expr: &Value, compact: &HashSet<String>, registry: &OperatorRegistry) -> bool {
+        match expr {
+            Value::Object(fields) if !fields.contains_key("op") => {
+                fields.values().any(|v| reads_through(v, compact, registry))
+            }
+            Value::Array(values) => values.iter().any(|v| reads_through(v, compact, registry)),
+            _ => {
+                let mut exposed = false;
+                if let Ok(expr) = Expr::deserialize(expr) {
+                    for_each_site_read(&expr, registry, &mut |name| {
+                        exposed |= compact.contains(name)
+                    });
+                }
+                exposed
+            }
+        }
+    }
+    let templates = pd_templates(component);
+    let registry = templates.as_deref().map(OperatorRegistry::from_json);
+    let reads = |expr: &Value| {
+        pd_reads_name(expr, &|name| compact.contains(name))
+            || registry
+                .as_ref()
+                .is_some_and(|registry| reads_through(expr, compact, registry))
+    };
     [
         "equations",
         "initialization_equations",
@@ -2308,19 +2352,20 @@ pub fn desugar_pushdown<'a>(
     esm: &'a Value,
     model_name: Option<&str>,
 ) -> Result<Cow<'a, Value>, PushdownRewriteError> {
-    desugar_pushdown_with_options(esm, model_name, &LoadOptions::default())
+    desugar_pushdown_with_options(esm, model_name, &LoadOptions::default(), false)
 }
 
 pub(crate) fn desugar_pushdown_with_options<'a>(
     esm: &'a Value,
     model_name: Option<&str>,
     options: &LoadOptions,
+    model_alone: bool,
 ) -> Result<Cow<'a, Value>, PushdownRewriteError> {
     // A document as written may spell its definitions and references with
     // the esm-2.3 names (esm-spec §9.6.12): it is read as a load reads it.
     if let Some(read) = crate::old_spellings::read_silently(esm) {
         return Ok(
-            match desugar_pushdown_with_options(&read, model_name, options)? {
+            match desugar_pushdown_with_options(&read, model_name, options, model_alone)? {
                 Cow::Borrowed(_) => Cow::Borrowed(esm),
                 Cow::Owned(v) => Cow::Owned(v),
             },
@@ -2341,7 +2386,7 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
     if !model.is_object() {
         return Ok(Cow::Borrowed(esm));
     }
-    let Some((plan, diags, templates)) = pd_analyze(model) else {
+    let Some((plan, diags, templates, registry)) = pd_analyze(model) else {
         return Ok(Cow::Borrowed(esm));
     };
     // RESIDUAL DIAGNOSTICS (CONFORMANCE_SPEC §5.5.7): a join-shaped aggregate the
@@ -2360,21 +2405,25 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
         .chain(plan.e_specs.iter().map(|spec| &spec.ename))
         .cloned()
         .collect();
-    if pd_local_grid_read(model, &plan, &local_names) {
+    if pd_local_grid_read(model, &plan, &local_names, &registry) {
         return Ok(Cow::Borrowed(esm));
     }
     let compact = local_names
         .iter()
         .map(|name| format!("{mname}.{name}"))
         .collect();
-    if ["models", "reaction_systems"].iter().any(|key| {
-        esm[key].as_object().is_some_and(|components| {
-            components
-                .values()
-                .any(|component| pd_scoped_read(component, &compact))
-        })
-    }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
-    {
+    let scoped_read = if model_alone {
+        pd_scoped_read(model, &compact)
+    } else {
+        ["models", "reaction_systems"].iter().any(|key| {
+            esm[key].as_object().is_some_and(|components| {
+                components
+                    .values()
+                    .any(|component| pd_scoped_read(component, &compact))
+            })
+        }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
+    };
+    if scoped_read {
         return Ok(Cow::Borrowed(esm));
     }
     pd_apply(esm, &mname, &plan, templates.as_ref()).map(Cow::Owned)
@@ -2409,7 +2458,7 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
     let Some(model) = esm.get("models").and_then(|m| m.get(&mname)) else {
         return Vec::new();
     };
-    pd_analyze(model).map(|(_, d, _)| d).unwrap_or_default()
+    pd_analyze(model).map(|(_, d, _, _)| d).unwrap_or_default()
 }
 
 /// The ONE detection entry point shared by [`desugar_pushdown`] (which then
@@ -2418,14 +2467,26 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
 /// match), the residual diagnostics, and the component template registry the
 /// emission side needs.
 #[allow(clippy::type_complexity)]
-fn pd_analyze(model: &Value) -> Option<(Option<Plan>, Vec<Value>, Option<Map<String, Value>>)> {
+fn pd_analyze(
+    model: &Value,
+) -> Option<(
+    Option<Plan>,
+    Vec<Value>,
+    Option<Map<String, Value>>,
+    OperatorRegistry,
+)> {
     model.get("variables")?.as_object()?;
     let templates = pd_templates(model);
     let registry = templates
         .as_deref()
         .map(|t| OperatorRegistry::from_json(t.iter()));
     let (plan, diags) = pd_detect(model, registry.as_ref());
-    Some((plan, diags, templates.map(Cow::into_owned)))
+    Some((
+        plan,
+        diags,
+        templates.map(Cow::into_owned),
+        registry.unwrap_or_default(),
+    ))
 }
 
 // --------------------------------------------------------------------------- //

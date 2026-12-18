@@ -1145,9 +1145,12 @@ the report of a Problem built with `xla`. A program whose build runs more than o
 Rust lane or cell program runs a lane tape and a gather tape; a Julia program
 whose build runs nested builds) reports a pass as ran when it ran in any of
 them, its firings summed. A Julia lane program over no index set evaluates the
-operator's own program, and reports that program's records. Under the
-interpreter a program has no backend records. Each
-binding's backend passes, and what `fired` counts for each, are listed with
+operator's own program, and reports that program's records. Once Rust's
+`RhsProgram::new_workspace()` chooses automatic column tiling,
+`RhsProgram::passes()` reports the combined lane and gather tape records.
+`RhsProgram::whole_domain_passes()` reports the fallback tape's records.
+Under the interpreter a program has no backend records. Each binding's
+backend passes, and what `fired` counts for each, are listed with
 its `optimization_passes` docstring. Rust takes switches on `wasm32` too; the
 document pass `projection_pushdown` is not built there, so switching it on
 is refused at construction. Tier record: `optimization_passes`, `PassInfo` and

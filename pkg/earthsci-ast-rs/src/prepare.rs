@@ -1517,12 +1517,16 @@ fn desugar_pushdown_for_build<'a>(
             names.sort();
             names
         }
-        _ => return desugar_pushdown_with_options(doc, model_name, options).map_err(|e| err(e.0)),
+        // Provider preparation flattens a selected or sole model in isolation.
+        _ => {
+            return desugar_pushdown_with_options(doc, model_name, options, true)
+                .map_err(|e| err(e.0));
+        }
     };
     let mut fired: Vec<(&str, JsonValue)> = Vec::new();
     for m in models {
         if let std::borrow::Cow::Owned(d) =
-            desugar_pushdown_with_options(doc, Some(m), options).map_err(|e| err(e.0))?
+            desugar_pushdown_with_options(doc, Some(m), options, false).map_err(|e| err(e.0))?
         {
             fired.push((m.as_str(), d));
         }

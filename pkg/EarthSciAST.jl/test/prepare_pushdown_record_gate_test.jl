@@ -414,7 +414,7 @@ end
             Dict(
                 "type" => "coupling_import", "ref" => "./missing-wiring.esm",
                 "bind" => Dict("A" => "Source", "B" => "Sink")
-            )
+            ),
         ]
         prob = EA.esm_problem(
             assembly, (0.0, 1.0); model_name = "ISRM", providers, const_arrays = ca,
@@ -483,25 +483,40 @@ end
         end
     end
 
-    @testset "same-model read preserves full-grid indices" begin
+    @testset "full-grid positions in a $site" for site in ("same-model read", "operator", "filter")
         assembly = deepcopy(doc)
         model = assembly["models"]["ISRM"]
-        model["variables"]["cell4"] = Dict("type" => "unknown")
-        push!(model["equations"], Dict("lhs" => "cell4", "rhs" => jidx("E_PM25", 4)))
+        if site == "filter"
+            eq = only(e for e in model["equations"] if e["lhs"] == "conc_PrimaryPM25")
+            eq["rhs"]["filter"] = jop(">", "s", 4)
+        else
+            model["variables"]["cell4"] = Dict("type" => "unknown")
+            rhs = if site == "operator"
+                operators = get!(model, "operators", Dict{String, Any}())
+                operators["emissions_at"] = Dict("params" => ["cell"], "body" => jidx("E_PM25", "cell"))
+                Dict("op" => "apply_operator", "args" => [], "name" => "emissions_at", "bindings" => Dict("cell" => 4))
+            else
+                jidx("E_PM25", 4)
+            end
+            push!(model["equations"], Dict("lhs" => "cell4", "rhs" => rhs))
+        end
         file_providers = copy(providers)
         for v in LVARS
             file_providers["ISRM.SR_$v"] = ConstProvider(fullSR[v][1, :, :])
         end
-        for enabled in (false, true)
+        results = map((false, true)) do enabled
             prob = EA.esm_problem(
                 assembly, (0.0, 1.0); providers = file_providers, const_arrays = ca,
                 passes = (; projection_pushdown = enabled)
             )
             record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
-            # Compact index 4 would read cell 9, where emissions are nonzero.
-            @test EA.observed_field(prob, "ISRM.cell4") == 0.0
             @test record.ran == enabled && record.fired == 0
+            field = site == "filter" ? "conc_PrimaryPM25" : "cell4"
+            EA.observed_field(prob, "ISRM.$field")
         end
+        # Compact index 4 would read cell 9 or drop it from the filtered sum.
+        @test results[1] == results[2]
+        @test site == "filter" ? all(>(0), results[1]) : results[1] == 0.0
     end
 
     # ---- the SAME run, with the binning bodies factored through a template --

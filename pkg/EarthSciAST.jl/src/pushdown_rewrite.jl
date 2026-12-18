@@ -67,11 +67,18 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
     an.plan === nothing && return esm
     local_names = Set(an.plan.A_names)
     union!(local_names, (b.name for b in an.plan.forward))
-    _pd_local_grid_read(an.file.models[an.mname], an.plan, local_names) && return esm
+    # Make captured reads visible at call sites for eligibility only.
+    reads = try
+        _tpl_augmented_file(an.file)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return esm
+    end
+    _pd_local_grid_read(reads.models[an.mname], an.plan, local_names) && return esm
     # Scoped reads and coupling endpoints still use the original grid.
     compact = Set("$(an.mname).$v" for v in local_names)
     refs = Set{String}()
-    foreach_expression(an.file) do expr, _, site
+    foreach_expression(reads) do expr, _, site
         site === :test_reference || _referenced_var_names(expr, refs)
     end
     isdisjoint(compact, refs) || return esm
@@ -98,17 +105,22 @@ function _pd_local_grid_read(model, plan, compact)
             if haskey(definitions, b.name)
     )
     reductions = Dict(
-        _pointer("/equations", definitions[name], "rhs") => (a, e)
-            for (name, _, a, e) in plan.conc_specs if haskey(definitions, name)
+        _pointer("/equations", definitions[name], "rhs") => (s, a, e)
+            for (name, s, a, e) in plan.conc_specs if haskey(definitions, name)
     )
     exposed = false
     foreach_expression(model; subsystems = false) do expr, path, site
         (exposed || site === :test_reference || path in writes) && return
-        factors = get(reductions, path, nothing)
-        if factors !== nothing
+        reduced = get(reductions, path, nothing)
+        if reduced !== nothing
+            s, a, e = reduced
             # The matched product follows the new axis. Its filter and other
             # expressions still use their authored indices.
-            args = filter(arg -> !(arg isa VarExpr && arg.name in factors), expr.args)
+            if expr.filter !== nothing && s in free_variables(expr.filter)
+                exposed = true
+                return
+            end
+            args = filter(arg -> !(arg isa VarExpr && arg.name in (a, e)), expr.args)
             expr = reconstruct(expr; expr_body = nothing, args)
         end
         exposed = !isdisjoint(compact, free_variables(expr))

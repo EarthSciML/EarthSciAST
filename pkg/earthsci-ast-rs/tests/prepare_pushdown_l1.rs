@@ -754,18 +754,28 @@ fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
         "import",
         "scoped equation",
         "same-model equation",
+        "operator call",
     ] {
         let mut doc = l1_doc();
         doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
             .as_array_mut()
             .unwrap()
             .remove(0);
-        let diagnostic = if mode == "same-model equation" {
-            doc["models"]["ISRM"]["variables"]["cell4"] = json!({"type": "unknown"});
-            doc["models"]["ISRM"]["equations"]
+        let diagnostic = if matches!(mode, "same-model equation" | "operator call") {
+            let model = &mut doc["models"]["ISRM"];
+            let read = if mode == "operator call" {
+                model["operators"]["emissions_at"] = json!({
+                    "params": ["cell"], "body": {"op": "index", "args": ["E_PM25", "cell"]}
+                });
+                json!({"op": "apply_operator", "args": [], "name": "emissions_at", "bindings": {"cell": 4}})
+            } else {
+                json!({"op": "index", "args": ["E_PM25", 4]})
+            };
+            model["variables"]["cell4"] = json!({"type": "unknown"});
+            model["equations"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"lhs": "cell4", "rhs": {"op": "index", "args": ["E_PM25", 4]}}));
+                .push(json!({"lhs": "cell4", "rhs": read}));
             "ISRM.cell4"
         } else {
             let source = if mode == "scoped equation" {
@@ -811,6 +821,48 @@ fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
 }
 
 #[test]
+fn prepare_pushdown_l1_preserves_contracted_indices_in_filters() {
+    let mut doc = l1_doc();
+    doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let eq = doc["models"]["ISRM"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|eq| eq["lhs"] == "conc_PrimaryPM25")
+        .unwrap();
+    eq["rhs"]["filter"] = json!({"op": ">", "args": ["s", 4]});
+    let build = |enabled| {
+        l1_build(
+            &doc,
+            ProblemOptions {
+                pushdown_rewrite: enabled,
+                ..l1_options(earthsci_ast::Compiler::Interpreter)
+            },
+            false,
+        )
+        .0
+        .unwrap()
+    };
+    let baseline = observed_field(&build(false), "ISRM.conc_PrimaryPM25").unwrap();
+    assert!(baseline.iter().all(|&value| value > 0.0));
+    let prob = build(true);
+    assert_eq!(
+        observed_field(&prob, "ISRM.conc_PrimaryPM25").unwrap(),
+        baseline
+    );
+    assert_eq!(
+        prob.compiler_report()
+            .pass("projection_pushdown")
+            .unwrap()
+            .fired,
+        0
+    );
+}
+
+#[test]
 fn prepare_pushdown_l1_preserves_full_grid_indices_in_reaction_rates() {
     let mut doc = l1_doc();
     // The provider build selects its sole model when there is only one.
@@ -853,6 +905,25 @@ fn prepare_pushdown_l1_preserves_full_grid_indices_in_reaction_rates() {
             [0.0, 0.0]
         );
         assert_eq!((record.ran, record.fired), (enabled, 0));
+    }
+    let (selected, logs) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Interpreter), false);
+    let selected = selected.unwrap();
+    assert!(selected.state_variable_names().is_empty());
+    let record = selected
+        .compiler_report()
+        .pass("projection_pushdown")
+        .unwrap();
+    assert_eq!((record.ran, record.fired), (true, 1));
+    for calls in logs {
+        let calls = calls.borrow();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [Fetch::Selection(axes)]
+                    if *axes == [AxisSel::Indices(vec![0, 1, 3, 8]), AxisSel::All]
+            ),
+            "{calls:?}"
+        );
     }
 }
 

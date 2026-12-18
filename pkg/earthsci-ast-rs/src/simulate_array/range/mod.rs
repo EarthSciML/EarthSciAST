@@ -673,7 +673,7 @@ impl std::fmt::Debug for RhsProgram {
             .field("compiler", &self.inner.compiler)
             .field("writes", &self.inner.writes)
             .field("aux", &self.inner.aux)
-            .field("passes", &self.inner.pass_records)
+            .field("passes", &self.passes())
             .finish()
     }
 }
@@ -1216,7 +1216,21 @@ impl RhsProgram {
     /// whether it ran and how often it fired. A program cut from this one
     /// ([`Self::select`], a tile, a lane or cell program) is built under the
     /// same switches and reports its own records.
+    ///
+    /// Once [`Self::new_workspace`] chooses automatic column tiling, these
+    /// are the combined records of the lane and gather tapes. Use
+    /// [`Self::whole_domain_passes`] for the fallback tape's records.
     pub fn passes(&self) -> &[PassRecord] {
+        self.inner
+            .tiles
+            .get()
+            .and_then(Option::as_ref)
+            .map_or_else(|| self.whole_domain_passes(), |tiles| tiles.cells.passes())
+    }
+
+    /// Pass records of the original whole-domain program, which serves as
+    /// the fallback when an automatic tiled evaluation faults.
+    pub fn whole_domain_passes(&self) -> &[PassRecord] {
         &self.inner.pass_records
     }
 

@@ -1616,7 +1616,7 @@ function _lane_instance(
     )
     # The lane-index buffers are live forcing buffers of the build.
     file, model_name, recorded = front
-    opts = _relower_options(recorded)
+    opts = _relower_options(recorded, _problem_plan(op))
     opts.form = form
     pa = Dict{String, Any}(
         String(k) => v for (k, v) in something(opts.param_arrays, Dict{String, Any}())
@@ -1630,10 +1630,8 @@ function _lane_instance(
     built, passes = try
         _capturing_passes() do
             _with_ws_capture(cap) do
-                _with_compiler_plan(_problem_plan(op)) do
-                    _with_range_spec(spec) do
-                        _build_selected(file, model_name, opts)
-                    end
+                _with_range_spec(spec) do
+                    _build_selected(file, model_name, opts)
                 end
             end
         end

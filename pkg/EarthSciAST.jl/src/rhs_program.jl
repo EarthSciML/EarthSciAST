@@ -1068,15 +1068,13 @@ _derived_shared(
 # Problem's plan; also returns the pass records of the re-lowered program.
 function _relower(prog::RhsProgram, spec::_RangeSpec; form = :inplace)
     file, model_name, recorded = prog.front
-    opts = _relower_options(recorded)
+    opts = _relower_options(recorded, _problem_plan(prog))
     opts.form = form
     cap = _WsCapture()
     (f!, _u0, _p, _ts, var_map), passes = _capturing_passes() do
         _with_ws_capture(cap) do
-            _with_compiler_plan(_problem_plan(prog)) do
-                _with_range_spec(spec) do
-                    _build_selected(file, model_name, opts)
-                end
+            _with_range_spec(spec) do
+                _build_selected(file, model_name, opts)
             end
         end
     end

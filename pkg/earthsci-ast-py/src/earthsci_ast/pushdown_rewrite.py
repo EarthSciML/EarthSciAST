@@ -1514,17 +1514,20 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
     if not isinstance(component, dict):
         return False
+    templates = _pd_templates(component)
     return any(
         isinstance(node, str) and node in compact
         for path, expr, *_ in sites(component, "")
         if "/tests[" not in path
-        for node in walk_dict_exprs(expr)
+        for node in walk_dict_exprs(_pd_expand_for_detection(expr, templates))
     ) or any(
         _pd_scoped_read(sub, sites, compact) for sub in (component.get("subsystems") or {}).values()
     )
 
 
-def _pd_local_grid_read(model: dict, mname: str, plan: dict, compact: set[str]) -> bool:
+def _pd_local_grid_read(
+    model: dict, mname: str, plan: dict, compact: set[str], templates: dict | None
+) -> bool:
     from .expr_walk import iter_free_names
     from .structural_checks import _model_expression_sites
 
@@ -1534,22 +1537,26 @@ def _pd_local_grid_read(model: dict, mname: str, plan: dict, compact: set[str]) 
             definitions.setdefault(eq["lhs"], f"models/{mname}/equations[{i}]")
     writes = {f"{definitions[name]}/lhs" for name, *_ in plan["E_specs"] if name in definitions}
     reductions = {
-        f"{definitions[name]}/rhs": (a, e)
-        for name, _, a, e in plan["conc_specs"]
+        f"{definitions[name]}/rhs": (s, a, e)
+        for name, s, a, e in plan["conc_specs"]
         if name in definitions
     }
     for path, expr, *_ in _model_expression_sites(model, mname):
         if "/tests[" in path or path in writes:
             continue
-        if (factors := reductions.get(path)) is not None:
+        if (reduced := reductions.get(path)) is not None:
+            s, a, e = reduced
+            # The retained filter still interprets the contracted index as a grid position.
+            if s in iter_free_names(_pd_expand_for_detection(expr.get("filter"), templates)):
+                return True
             # Only the product and its listed operands follow the new axis.
             args = [
                 arg
                 for arg in expr.get("args") or []
-                if not (isinstance(arg, str) and arg in factors)
+                if not (isinstance(arg, str) and arg in (a, e))
             ]
             expr = {**expr, "expr": None, "args": args}
-        if not compact.isdisjoint(iter_free_names(expr)):
+        if not compact.isdisjoint(iter_free_names(_pd_expand_for_detection(expr, templates))):
             return True
     return False
 
@@ -1599,7 +1606,7 @@ def desugar_pushdown(
 
     local_names = set(plan["A_names"])
     local_names.update(spec[0] for spec in plan["E_specs"])
-    if _pd_local_grid_read(src["models"][mname], mname, plan, local_names):
+    if _pd_local_grid_read(src["models"][mname], mname, plan, local_names, templates):
         return esm
     compact = {f"{mname}.{name}" for name in local_names}
     # A scoped read outside the matched reduction keeps its full-grid indices.

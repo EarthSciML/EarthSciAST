@@ -329,6 +329,21 @@ end
 
 _opp_record(records, name) = only(r for r in records if r.name == name)
 
+@testset "relowering inside another Problem keeps the program's plan" begin
+    doc = _opp_doc()
+    prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+    function seed!(_u0, _map)
+        tile = restrict(
+            prog, Decomposition(axes = ["lev" => (period = nothing,)]);
+            owned = ("lev" => 2:3,), storage = ("lev" => 2:3,)
+        )
+        lane = lanes(prog, :columns, ["lev", "bin"]; chunk = 4)
+        @test _opp_record(pass_records(tile), "count_fold").ran
+        @test _opp_record(pass_records(lane), "count_fold").ran
+    end
+    esm_problem(doc, (0.0, 1.0); passes = "count_fold=off", seed_ic! = seed!)
+end
+
 @testset "programs built from a Problem build under its pass switches" begin
     native = ["projection_pushdown"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
     reference = _opp_outputs(nothing)

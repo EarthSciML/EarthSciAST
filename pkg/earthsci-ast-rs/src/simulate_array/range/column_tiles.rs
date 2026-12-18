@@ -373,6 +373,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tiled_workspace_reports_the_tapes_it_uses() {
+        let mut d = doc(false);
+        let model = &mut d["models"]["M"];
+        model["variables"]["diagnostic"] = json!({"type": "unknown", "units": "1"});
+        model["equations"].as_array_mut().unwrap().push(json!({
+            "lhs": "diagnostic", "rhs": {"op": "+", "args": ["clk", 1.0]}
+        }));
+        let prog = program(&d);
+        let whole = prog.passes().to_vec();
+        let tiles = plan(&prog, 0, 1).expect("column tiling");
+        let tiled = tiles.cells.passes().to_vec();
+        assert_ne!(whole, tiled);
+        prog.inner.tiles.set(Some(tiles)).expect("undecided");
+        assert!(matches!(
+            prog.new_workspace().exec,
+            super::super::WsExec::Tiled(_)
+        ));
+        assert_eq!(prog.passes(), tiled);
+        assert_eq!(prog.whole_domain_passes(), whole);
+    }
+
+    #[test]
     fn a_reverse_window_keeps_its_output_axis_whole() {
         let mut d = doc(false);
         let model = &mut d["models"]["M"];
