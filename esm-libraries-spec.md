@@ -801,6 +801,18 @@ the pass's level, the backend it ran for (none for a document pass), whether it
 ran, and how often it changed something. Two runs are comparable at the bit
 level when their reports name the same document passes as run.
 
+**Every program built from a Problem is built under its switches and reports
+its own passes.** A program built after the Problem (a range-restricted, lane
+or cell program, an operator's program, a program compiled for another
+backend) takes the Problem's switches, never the defaults, and so does every
+later evaluation of the Problem (an observed read, an initial state seeded
+again). Such a program carries records of the same form as the Problem's
+report: the Problem's document passes, then the backend passes of the backend
+that built that program (the backend of the program the caller runs, not the
+Problem's), as they ran for that program's build. A binding also lets a caller
+check a set of switches without building anything, with the refusal a build
+would raise.
+
 A transformation that is not optional — one whose absence would leave the
 program unable to run, such as laying out storage — is not a pass. A tuning
 threshold (§2.5.10) is not a pass either: it bounds a pass, it does not switch

@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1072,
+    "symbols": 1074,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 381,
+      "julia": 383,
       "typescript": 242,
-      "python": 276,
+      "python": 277,
       "rust": 454,
       "go": 471
     },
     "by_tier": {
-      "extension": 756,
-      "stable": 316
+      "extension": 757,
+      "stable": 317
     }
   },
   "planned": [
@@ -6424,11 +6424,28 @@
       }
     },
     {
+      "name": "pass_records",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "pass_records"
+      }
+    },
+    {
       "name": "pass_switch_error",
       "kind": "error",
       "tier": "extension",
       "bindings": {
         "rust": "PassSwitchError"
+      }
+    },
+    {
+      "name": "pass_switches",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "pass_switches",
+        "python": "pass_switches"
       }
     },
     {
