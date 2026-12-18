@@ -49,3 +49,9 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
+
+# Run the binding's WASM suite against the same build as the browser
+# integrator suite. Keep its target in the binding workspace for standalone use.
+[[test]]
+name = "wasm_suite"
+path = "../tests/wasm_suite.rs"

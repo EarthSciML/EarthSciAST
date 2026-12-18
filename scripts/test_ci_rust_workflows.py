@@ -104,14 +104,11 @@ class RustWorkflows(unittest.TestCase):
         suite = self.step(steps, "Run WASM test suite")
         self.assertEqual(suite["if"], "matrix.rust == 'stable'")
         self.assertIn(
-            "cargo test --locked --target wasm32-unknown-unknown --features wasm --test wasm_suite",
-            suite["run"],
-        )
-        self.assertIn(
             "cargo test --locked --target wasm32-unknown-unknown "
-            "--manifest-path wasm/Cargo.toml --target-dir target --test integrator",
+            "--manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator",
             suite["run"],
         )
+        self.assertEqual(suite["run"].count("cargo test"), 1)
         for step in steps:
             self.assertNotRegex(
                 step.get("run", ""), r"(?m)^\s*cargo check[^\n]*--target wasm32-unknown-unknown\b"
