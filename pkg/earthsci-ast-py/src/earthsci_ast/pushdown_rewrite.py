@@ -47,7 +47,7 @@ from .error_handling import (
     OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE,
     PUSHDOWN_COMPUTED_CELL_POSITION,
 )
-from .json_walk import APPLY_OP, ExpressionTemplateError, walk_dict_exprs
+from .json_walk import APPLY_OP, ExpressionTemplateError
 
 __all__ = [
     "desugar_pushdown",
@@ -1396,7 +1396,8 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 
     # --- gate the provider-backed arrays onto the derived axis ---
     for a in plan["A_names"]:
-        mv[a]["shape"] = [setname, plan["rcv_set"]]
+        # A dictionary input may share this declaration with another model.
+        mv[a] = {**mv[a], "shape": [setname, plan["rcv_set"]]}
 
     # --- rewrite E: axis → derived set, rect factors → cell gathers, + GATE ---
     # The rewritten `E` still reduces over the FULL record axis, so without a
@@ -1512,18 +1513,22 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 
 
 def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
+    from .structural_checks import _walk_expression_strings
+
     if not isinstance(component, dict):
         return False
     # An unresolved mount can still introduce reads at full-grid positions.
     if "ref" in component:
         return True
     templates = _pd_templates(component)
+    for path, expr, *_ in sites(component, ""):
+        if "/tests[" in path:
+            continue
+        expanded = _pd_expand_for_detection(expr, templates)
+        refs = [expanded] if isinstance(expanded, str) else _walk_expression_strings(expanded, set())
+        if not compact.isdisjoint(refs):
+            return True
     return any(
-        isinstance(node, str) and node in compact
-        for path, expr, *_ in sites(component, "")
-        if "/tests[" not in path
-        for node in walk_dict_exprs(_pd_expand_for_detection(expr, templates))
-    ) or any(
         _pd_scoped_read(sub, sites, compact) for sub in (component.get("subsystems") or {}).values()
     )
 
@@ -1612,7 +1617,7 @@ def desugar_pushdown(
     if _pd_local_grid_read(src["models"][mname], mname, plan, local_names, templates):
         return esm
     compact = {f"{mname}.{name}" for name in local_names}
-    # A scoped read outside the matched reduction keeps its full-grid indices.
+    # Scoped reads, including sibling equations, keep their full-grid indices.
     if any(
         _pd_scoped_read(component, sites, compact)
         for section, sites in (
@@ -1762,8 +1767,8 @@ def _pushdown_coupling_pairs(doc: dict) -> list[tuple[str, str]]:
 
 
 def _pushdown_gated_arrays(doc: dict, applies: list[str], gset: str) -> dict[str, int]:
-    """Qualified names and ranks of arrays compacted onto the generated set."""
-    arrays = {}
+    """Qualified names and ranks of arrays with the rewritten support axis."""
+    arrays: dict[str, int] = {}
     models = doc.get("models")
     if isinstance(models, dict):
         for mname, m in models.items():
@@ -1874,9 +1879,9 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     ``metadata.x_esd.gated_select.axes`` template when it declares one (with
     the record's GENERATED set name substituted), else from the model array's
     rank with ``gated_by`` at the record's ``gated_axis``. ``applies_to``
-    carries the qualified model parameter names. Empty when ``doc`` carries no record,
-    no coupling routes a provider onto a gated array, or ``providers`` is
-    ``None``."""
+    carries the qualified names of the compacted parameters. Empty when ``doc``
+    carries no record, no provider feeds a gated array, or
+    ``providers`` is ``None``."""
     gates: dict[str, dict] = {}
     if providers is None:
         return gates
@@ -1892,16 +1897,14 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     if not applies or not gset:
         return gates
 
+    # Provider key -> (data source key, qualified compacted parameter).
     arrays = _pushdown_gated_arrays(doc, applies, gset)
-    # provider key -> (data_sources key, qualified model parameter).
     fed: dict[str, tuple[str, str]] = {}
     for source_key, key in _pushdown_data_fed_parameters(doc):
         if key in arrays:
             fed[key] = (source_key, key)
     for frm, to in _pushdown_coupling_pairs(doc):
-        if "." not in frm:
-            continue
-        if to in arrays:
+        if "." in frm and to in arrays:
             fed.setdefault(frm, (frm.split(".", 1)[0], to))
     if not fed:
         return gates

@@ -75,7 +75,7 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
         return esm
     end
     _pd_local_grid_read(reads.models[an.mname], an.plan, local_names) && return esm
-    # Scoped reads and coupling endpoints still use the original grid.
+    # Scoped reads, including sibling equations, still use the original grid.
     compact = Set("$(an.mname).$v" for v in local_names)
     refs = Set{String}()
     foreach_expression(reads) do expr, _, site
@@ -154,8 +154,8 @@ end
 # The ONE detection entry point shared by `desugar_pushdown` (which then emits)
 # and `pushdown_diagnostics` (which only reports). Returns `nothing` when no
 # model is selected; otherwise the plan (`nothing` ⇒ the pattern did not match),
-# the residual diagnostics, the model name, and the component template registry
-# the emission side reads template bodies from (never to expand a reference).
+# the residual diagnostics, the model name, the component template registry for
+# emission, and the typed file for checking reads.
 function _pd_analyze(esm::AbstractDict, model_name)
     file = _coerce_or_load(esm)
     m = _select_model_or_nothing(file, model_name)
@@ -1648,7 +1648,7 @@ function _pushdown_data_bindings(doc::AbstractDict)
     return out
 end
 
-# Qualified names and ranks of arrays compacted onto the generated set.
+# Qualified names and ranks of arrays with the rewritten support axis.
 function _pushdown_gated_arrays(doc::AbstractDict, applies::Vector{String}, gset::String)
     arrays = Dict{String, Int}()
     models = get(doc, "models", nothing)

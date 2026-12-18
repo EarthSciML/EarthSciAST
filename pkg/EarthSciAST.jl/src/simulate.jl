@@ -1098,7 +1098,7 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
 end
 
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
-# the file to prepare and the rewritten document when the pattern matched.
+# the file to prepare and the raw rewritten document when the pattern matched.
 function _pushdown_input(input, model_name, metaparams, base_path)
     pfile = input isa EsmFile ? input :
         input isa AbstractString ? _load_run_path(String(input), metaparams) :
@@ -1662,9 +1662,8 @@ function _esm_problem(
     pd_coupling = Pair{String, String}[]
     # What each document pass did (esm-libraries-spec §2.5.14).
     document_passes = Dict{String, Int}()
-    base_path = req.base_path
     if req.pushdown_rewrite
-        input, rewritten = _pushdown_input(input, req.model_name, metaparams, base_path)
+        input, rewritten = _pushdown_input(input, req.model_name, metaparams, req.base_path)
         document_passes["projection_pushdown"] = Int(rewritten !== nothing)
         if rewritten !== nothing
             for (k, gate) in _pushdown_provider_gates(rewritten, providers)
@@ -1691,7 +1690,7 @@ function _esm_problem(
             if d !== nothing for k in keys(d)
     )
     prep = _prepare_run(
-        input; metaparameters = metaparams, base_path = base_path,
+        input; metaparameters = metaparams, base_path = req.base_path,
         supplied_names = supplied, strip_taken = strip_taken,
         model_name = req.pushdown_rewrite ? nothing : req.model_name
     )

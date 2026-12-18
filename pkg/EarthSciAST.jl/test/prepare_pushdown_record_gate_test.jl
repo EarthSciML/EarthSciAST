@@ -384,6 +384,7 @@ end
     )
     @test prep isa EA.EsmProblem
     @test insp.const_arrays["Consumer.SR_PrimaryPM25"] == other_sr
+    @test EA.observed_field(prep, "ISRM.conc_PrimaryPM25") ≈ oracle_conc("PrimaryPM25")
 
     # ---- the gated mocks were fetched pre-sliced, never wholesale -----------
     for v in LVARS
@@ -425,9 +426,12 @@ end
         @test EA.observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
     end
 
-    @testset "full-grid reads and relative coupling imports ($exported)" for exported in ("scalar", "array", "scoped", "unanchored")
+    @testset "full-grid reads and relative coupling imports ($exported)" for exported in ("scalar", "array", "scoped", "unanchored", "explicit base")
         array_export = exported in ("array", "scoped")
         assembly = deepcopy(doc)
+        if exported == "scoped"
+            delete!(assembly["data_sources"]["MockSR"]["metadata"]["x_esd"], "gated_select")
+        end
         input_name = exported == "scoped" ? "ISRM.E_PM25" : "input"
         assembly["models"]["Consumer"] = Dict{String, Any}(
             "variables" => Dict(
@@ -466,13 +470,15 @@ end
             path = joinpath(dir, "run.esm")
             write(path, JSON3.write(assembly))
             write(joinpath(dir, "wiring.esm"), JSON3.write(wiring))
-            build(input) = EA.esm_problem(
+            build(input; kwargs...) = EA.esm_problem(
                 input, (0.0, 1.0); providers = file_providers, const_arrays = ca,
-                passes = "projection_pushdown=on"
+                passes = "projection_pushdown=on", kwargs...
             )
             prob = if exported == "unanchored"
                 file = EA.load_document(assembly)
                 cd(() -> build(file), dir)
+            elseif exported == "explicit base"
+                build(EA.load_document(assembly); base_path = dir)
             else
                 build(path)
             end
