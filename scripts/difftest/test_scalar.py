@@ -1,12 +1,13 @@
 """Regression cases for differential comparison and the adapter deadline."""
 
+import json
 import sys
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from scalar import ROOT, Mismatch, adapter, ask, compare, run
+from scalar import ROOT, Mismatch, adapter, ask, compare, is_shaped, run
 
 
 class AdapterDeadline(unittest.TestCase):
@@ -69,6 +70,37 @@ class DifferentialFailures(unittest.TestCase):
                 call({"lean": child}, args, shaped=True, count=7),
             ],
         )
+
+    def test_scalar_only_participants_skip_shaped_documents(self):
+        scalar = ROOT / "tests/differential/scalar/negative_zero_min.esm"
+        shaped = ROOT / "tests/differential/shaped/lazy_cell_gather_parameter_index.esm"
+        args = SimpleNamespace(
+            **(vars(self.args) | {"fixture": [scalar, shaped], "shaped_cases": 7})
+        )
+        processes = {"lean": object(), "go": object()}
+        asked = []
+        sweeps = []
+        with (
+            patch("scalar.adapter", side_effect=lambda cmd: nullcontext(processes[cmd[0]])),
+            patch(
+                "scalar.compare", side_effect=lambda _, selected, __: asked.append(list(selected))
+            ),
+            patch(
+                "scalar.run_sweep",
+                side_effect=lambda selected, *_, **kw: sweeps.append(
+                    (list(selected), kw["shaped"])
+                ),
+            ),
+        ):
+            run({"lean": ["lean"], "go": ["go"]}, args, frozenset({"go"}))
+        self.assertEqual(asked, [["lean", "go"], ["lean"]])
+        self.assertEqual(sweeps, [(["lean", "go"], False), (["lean"], True)])
+
+    def test_shaped_documents_are_recognized(self):
+        for path in sorted((ROOT / "tests/differential").glob("*/*.esm")):
+            with self.subTest(path=path.name):
+                document = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(is_shaped(document), path.parent.name == "shaped")
 
     def test_transport_failure_does_not_retry_the_stream(self):
         with patch("scalar.compare", side_effect=RuntimeError("adapter timed out")) as compare:

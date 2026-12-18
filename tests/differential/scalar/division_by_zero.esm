@@ -1,0 +1,53 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ScalarProbe",
+    "description": "IEEE binary64 division by signed zero gives a signed infinity, and zero over zero gives NaN."
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "zero": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Positive zero parameter",
+          "default": 0
+        },
+        "positive": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One over positive zero"
+        },
+        "negative": {
+          "type": "unknown",
+          "units": "1",
+          "description": "One over negative zero"
+        },
+        "indeterminate": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Negative zero over negative zero"
+        }
+      },
+      "equations": [
+        {"lhs": "positive", "rhs": {"op": "/", "args": [1, "zero"]}},
+        {"lhs": "negative", "rhs": {"op": "/", "args": [1, {"op": "-", "args": ["zero"]}]}},
+        {
+          "lhs": "indeterminate",
+          "rhs": {"op": "/", "args": [{"op": "-", "args": ["zero"]}, {"op": "-", "args": ["zero"]}]}
+        }
+      ],
+      "tests": [
+        {
+          "id": "probe",
+          "time_span": {"start": 0, "end": 1},
+          "assertions": [
+            {"variable": "positive", "time": 0, "expected": 0},
+            {"variable": "negative", "time": 0, "expected": 0},
+            {"variable": "indeterminate", "time": 0, "expected": 0}
+          ]
+        }
+      ]
+    }
+  }
+}
