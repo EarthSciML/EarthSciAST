@@ -1,7 +1,7 @@
 {
   "category": "data_source_reader_unresolved",
   "version": "1.0",
-  "description": "Cross-binding conformance for building providers from a document (`providers_from_document`) when a data source names no reader in `metadata.esio_format` and its reader cannot otherwise be determined (esm-spec §8.1.1, §9.6.6 `data_source_reader_unresolved`). A source is built when the caller names it in `loaders` or, when the caller names none, when a parameter reads it. A refusal names the source. A source no parameter reads is passed over by a call that names no loaders. No case reads a file. Go and TypeScript build no providers and only register the code.",
+  "description": "Cross-binding conformance for building providers from a document (`providers_from_document`) when a data source names no reader in `metadata.esio_format` (esm-spec §8.1.1, §9.6.6 `data_source_reader_unresolved`). Without one, the reader is inferred from the extension of the source's `url_template` (`.nc` netcdf, `.tif`/`.tiff` geotiff, `.csv` csv); a source with neither is refused. A source is built when the caller names it in `loaders` or, when the caller names none, when a parameter reads it. A refusal names the source. A source no parameter reads is passed over by a call that names no loaders. No case reads a file. `inference` pins the extension rule against each binding's reader-resolution function. Go and TypeScript build no providers and only register the code.",
   "code": "data_source_reader_unresolved",
   "bindings": [
     "julia",
@@ -54,6 +54,106 @@
       "loaders": null,
       "expect": "no_providers",
       "note": "Nothing reads Wind and the caller named nothing: no providers, and no refusal."
+    },
+    {
+      "id": "reader_inferred_from_extension",
+      "path": "fixtures/reader_inferred_from_extension.esm",
+      "loaders": null,
+      "expect": "providers",
+      "providers": [
+        "Forcing.k"
+      ],
+      "note": "No esio_format, but the `.nc` location gives the netcdf reader: the provider is built, and nothing is read."
+    },
+    {
+      "id": "reader_not_inferred_from_extension",
+      "path": "fixtures/reader_not_inferred_from_extension.esm",
+      "loaders": null,
+      "source": "Wind",
+      "expect": "refuse",
+      "note": "`.csv.gz`: only the last extension counts, and `gz` names no reader."
+    }
+  ],
+  "inference": [
+    {
+      "url_template": "file:///data/x.nc",
+      "reader": "netcdf",
+      "note": "the basic case"
+    },
+    {
+      "url_template": "https://h/era5_{date:%Y}_{date:%m}.NC",
+      "reader": "netcdf",
+      "note": "case is ignored; placeholders before the extension are fine"
+    },
+    {
+      "url_template": "https://h/{var}.{date:%Y}.nc",
+      "reader": "netcdf",
+      "note": "the last `.` decides"
+    },
+    {
+      "url_template": "https://h/dem.tif",
+      "reader": "geotiff"
+    },
+    {
+      "url_template": "https://h/dem.TIFF?token=a.b#part.c",
+      "reader": "geotiff",
+      "note": "the query string and the fragment are dropped first"
+    },
+    {
+      "url_template": "https://h/points.csv",
+      "reader": "csv"
+    },
+    {
+      "url_template": "https://h/points.csv.gz",
+      "reader": null,
+      "note": "only the last extension counts"
+    },
+    {
+      "url_template": "https://h/flx_nc.zip",
+      "reader": null
+    },
+    {
+      "url_template": "https://h/exportImage?bbox={w}&format=tiff",
+      "reader": null,
+      "note": "a query parameter is not read; the path has no extension"
+    },
+    {
+      "url_template": "https://h/data.{ext}",
+      "reader": null,
+      "note": "an extension that is a placeholder is none"
+    },
+    {
+      "url_template": "https://h/data_{date:%Y.%m}",
+      "reader": null,
+      "note": "the text after the last `.` holds a `}`"
+    },
+    {
+      "url_template": "https://example.com/data",
+      "reader": null,
+      "note": "the text after the last `.` holds a `/`"
+    },
+    {
+      "url_template": "https://h/data.",
+      "reader": null,
+      "note": "an empty extension names no reader"
+    },
+    {
+      "metadata": {
+        "esio_format": "zarr"
+      },
+      "url_template": "https://h/x.nc",
+      "reader": "zarr",
+      "note": "an explicit esio_format wins"
+    },
+    {
+      "metadata": {
+        "tags": [
+          "meteorology"
+        ]
+      },
+      "url_template": "https://h/x.csv",
+      "reader": "csv",
+      "note": "metadata without esio_format"
     }
   ]
 }

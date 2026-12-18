@@ -1277,13 +1277,14 @@ function _test_providers(target::EsmFile, time_span, cache_root)
         clock = merge(temporal, Dict("reference_time" => "1970-01-01T00:00:00Z"))
         target = reconstruct(target; domain = reconstruct(domain; temporal = clock))
     end
-    # Only the sources that name a reader are read. The consumers of the rest
-    # are left unbound, as every binding's runner leaves them without EarthSciIO
-    # (CONFORMANCE_SPEC §5.46); naming the readable ones is what keeps
-    # `providers_from_document` from refusing the others (esm-spec §8.1.1).
+    # Only the sources with a reader, declared or inferred from the location,
+    # are read. The consumers of the rest are left unbound, as every binding's
+    # runner leaves them without EarthSciIO (CONFORMANCE_SPEC §5.46); naming
+    # the readable ones is what keeps `providers_from_document` from refusing
+    # the others (esm-spec §8.1.1).
     loaders = [
         name for (name, ds) in target.data_sources
-            if ds.metadata !== nothing && get(ds.metadata, "esio_format", nothing) !== nothing
+            if reader_format(ds.metadata, ds.source.url_template) !== nothing
     ]
     isempty(loaders) && return nothing
     return providers_from_document(target; cache_root, window, loaders)

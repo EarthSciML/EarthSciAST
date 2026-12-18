@@ -19,9 +19,10 @@ if not hasattr(esio, "source_from_esm"):
 
 from earthsci_ast.data_sources.esio_provider import (  # noqa: E402
     esio_provider_factory,
+    reader_format,
     to_esio_loader,
-    _esio_format,
 )
+from earthsci_ast.errors import DataSourceReaderUnresolvedError  # noqa: E402
 from earthsci_ast.esm_types import (  # noqa: E402
     DataSource,
     DataSourceKind,
@@ -76,14 +77,23 @@ _LANDFIRE_URL = (
     "size={image_width},{image_height}&format=tiff&f=image"
 )
 _LANDFIRE_META = {
+    # The image service names its format in a query parameter, which is not
+    # read (esm-spec §8.1.1), so the source declares its reader.
+    "esio_format": "geotiff",
     "url_defaults": {"version": "LF2022", "product": "FBFM13", "size_cap": 4000},
     "native_resolution_deg": {"lon": 0.00027778, "lat": 0.00027778},
 }
 
 
 def test_format_inferred_from_url_suffix():
-    assert _esio_format(_field("https://x/era5_{date:%Y}_{date:%m}.nc").data_source) == "netcdf"
-    assert _esio_format(_field("https://x/points.csv").data_source) == "csv"
+    # The full rule is pinned by tests/conformance/data_source_reader_unresolved.
+    assert reader_format(None, "https://x/era5_{date:%Y}_{date:%m}.nc") == "netcdf"
+    assert reader_format({}, "https://x/points.csv") == "csv"
+
+
+def test_loader_without_an_inferable_reader_is_refused():
+    with pytest.raises(DataSourceReaderUnresolvedError):
+        to_esio_loader(_field(_LANDFIRE_URL, name="LANDFIRE.fuel"))
 
 
 def test_to_esio_loader_maps_url_vars_and_temporal():

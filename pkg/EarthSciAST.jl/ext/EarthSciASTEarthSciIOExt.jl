@@ -1098,24 +1098,31 @@ function _declared_cache(root, loader_name)
     return EarthSciIO.Cache(_DeclaredCacheStore(shared, EarthSciIO.LocalStore(loader_root)))
 end
 
-# A source being built must name its reader. It is refused, never skipped
-# (esm-spec §8.1.1): a skipped source leaves its consumers on their `default`.
-function _require_reader(lname::String, ld::AbstractDict)
+# A source being built must have a reader, declared or inferred from its
+# location (`EarthSciAST.reader_format`). It is refused, never skipped (esm-spec
+# §8.1.1): a skipped source leaves its consumers on their `default`. Returns the
+# entry EarthSciIO reads, which names an inferred reader in `esio_format`.
+function _with_reader(lname::String, ld::AbstractDict)
     md = get(ld, "metadata", nothing)
-    fmt = md isa AbstractDict ? get(md, "esio_format", nothing) : nothing
-    fmt === nothing || return nothing
-    throw(
+    src = get(ld, "source", nothing)
+    url = src isa AbstractDict ? get(src, "url_template", nothing) : nothing
+    fmt = EarthSciAST.reader_format(md, url)
+    fmt === nothing && throw(
         RefreshError(
             "data_source_reader_unresolved: data_sources.$lname declares no " *
-                "metadata.esio_format, so no reader can be built for it. Declare " *
-                "its format, or name the sources to build in `loaders` to leave " *
-                "this one unread (esm-spec §8.1.1)",
+                "metadata.esio_format and its url_template has no extension that " *
+                "names a reader (.nc, .tif, .tiff, .csv), so no reader can be built " *
+                "for it. Declare its format, or name the sources to build in " *
+                "`loaders` to leave this one unread (esm-spec §8.1.1)",
             EarthSciAST.ERROR_CODES.DATA_SOURCE_READER_UNRESOLVED
         )
     )
+    md isa AbstractDict && get(md, "esio_format", nothing) == fmt && return ld
+    inferred = merge(md isa AbstractDict ? md : Dict{String, Any}(), Dict{String, Any}("esio_format" => fmt))
+    return merge(ld, Dict{String, Any}("metadata" => inferred))
 end
 
-# The ingest of source `lname`, whose reader `_require_reader` has checked.
+# The ingest of source `lname`, whose reader `_with_reader` has settled.
 function _source_ingest(
         raw, lname::String, ld::AbstractDict;
         cache_root, url_overrides, substitutions
@@ -1356,7 +1363,7 @@ function providers_from_document(
         # A sweep builds the sources a parameter reads; a named source is
         # built (and checked) whether or not one does.
         want === nothing && isempty(binds) && continue
-        _require_reader(lname, ld)
+        ld = _with_reader(lname, ld)
         isempty(binds) && continue
         src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
         _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window)

@@ -7201,7 +7201,8 @@ Building providers from the document (`providers_from_document`) is not a way
 to leave a parameter unbound. A source the call builds, one the caller named in
 `loaders` or, when it named none, one a parameter reads, is refused with
 `data_source_reader_unresolved` when it names no reader in
-`metadata.esio_format` and the binding cannot otherwise determine one. The
+`metadata.esio_format` and no reader is inferred from the extension of its
+`url_template` (esm-spec §8.1.1's table: `.nc`, `.tif`, `.tiff`, `.csv`). The
 refusal names the source (esm-spec §8.1.1). Skipping it would leave its
 consumers on their `default` by the rule above without the caller having chosen
 it. A caller that does choose it names the sources it reads in `loaders`; an
@@ -7212,10 +7213,16 @@ Gate: `tests/conformance/data_source_reader_unresolved/`, consumed by
 `pkg/EarthSciAST.jl/test/data_source_reader_unresolved_conformance_test.jl`,
 `pkg/earthsci-ast-py/tests/test_data_source_reader_unresolved_conformance.py`
 and `pkg/earthsci-ast-rs/tests/data_source_reader_unresolved_conformance.rs`.
-The fixtures give no format hint. The gate covers sources read by model and
-reaction-system parameters, a source explicitly named in `loaders`, and an
-unread source passed over when no loaders are named. No case reads a file.
-Go and TypeScript build no providers and only register the code.
+The refused fixtures declare no `esio_format` and have a location with no
+extension or one that names no reader (`.csv.gz`). The gate covers sources
+read by model and reaction-system parameters, a source explicitly named in
+`loaders`, an unread source passed over when no loaders are named, and a source
+whose reader is inferred from a `.nc` location, which is built. Its
+`inference` table pins the extension rule itself (case, query string,
+fragment, placeholders, an explicit `esio_format` winning) against each
+binding's one reader-resolution function. No case reads a file. Go and
+TypeScript build no providers, have no reader-resolution function, and only
+register the code.
 
 ### 5.47 `solver.external` Location Resolution (normative)
 
