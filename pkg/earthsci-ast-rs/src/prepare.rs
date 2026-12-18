@@ -85,8 +85,7 @@ use crate::parse::LoadOptions;
 pub use crate::provider::AxisSel;
 use crate::provider::DataProvider;
 use crate::pushdown_rewrite::{
-    GateAxis, ProviderGate, desugar_pushdown_with_options, pushdown_coupling_pairs,
-    pushdown_provider_gates,
+    GateAxis, ProviderGate, desugar_pushdown, pushdown_coupling_pairs, pushdown_provider_gates,
 };
 use crate::simulate::{KeyMatch, KeyResolver, SimulateError, Spelling, is_scalar_parameter};
 use crate::simulate_array::{
@@ -1152,7 +1151,7 @@ pub(crate) fn run_prepare(
     let resolved = resolve_pushdown_imports(doc, opts, &metaparameters)?;
     let doc: &JsonValue = resolved.as_ref().unwrap_or(doc);
     let provider_keys: Vec<String> = providers.iter().map(|(k, _)| k.clone()).collect();
-    let mut rw = apply_pushdown_rewrite(doc, opts, &provider_keys, &metaparameters)?;
+    let mut rw = apply_pushdown_rewrite(doc, opts, &provider_keys)?;
     check_discovered_gate_conflict(&discovered, &rw.pd_gates)?;
     let fired = matches!(rw.rewritten, std::borrow::Cow::Owned(_));
     let finish = |st: BuildState<'_>, doc: JsonValue| PreparedBuild {
@@ -1461,14 +1460,9 @@ fn apply_pushdown_rewrite<'a>(
     doc: &'a JsonValue,
     opts: &BuildContext<'_>,
     provider_keys: &[String],
-    metaparameters: &BTreeMap<String, i64>,
 ) -> Result<RewriteOutcome<'a>, SimulateError> {
     let rewritten = if opts.problem.pushdown_rewrite {
-        let options = LoadOptions {
-            base_path: opts.problem.base_path.clone(),
-            metaparameters: metaparameters.clone(),
-        };
-        desugar_pushdown_for_build(doc, opts.problem.model_name.as_deref(), &options)?
+        desugar_pushdown_for_build(doc, opts.problem.model_name.as_deref())?
     } else {
         std::borrow::Cow::Borrowed(doc)
     };
@@ -1499,7 +1493,7 @@ fn apply_pushdown_rewrite<'a>(
 
 /// The pushdown rewrite of the model(s) this build builds.
 ///
-/// One model, selected or the only one, is rewritten as [`desugar_pushdown_with_options`]
+/// One model, selected or the only one, is rewritten as [`desugar_pushdown`]
 /// rewrites it. A document of several models with none selected is built
 /// whole, so every model is offered to the rewrite: the one model whose
 /// pattern matches is rewritten in the document. The rewrite records ONE
@@ -1509,7 +1503,6 @@ fn apply_pushdown_rewrite<'a>(
 fn desugar_pushdown_for_build<'a>(
     doc: &'a JsonValue,
     model_name: Option<&str>,
-    options: &LoadOptions,
 ) -> Result<std::borrow::Cow<'a, JsonValue>, SimulateError> {
     let models: Vec<&String> = match (model_name, doc.get("models").and_then(|m| m.as_object())) {
         (None, Some(models)) if models.len() > 1 => {
@@ -1517,17 +1510,11 @@ fn desugar_pushdown_for_build<'a>(
             names.sort();
             names
         }
-        // Provider preparation flattens a selected or sole model in isolation.
-        _ => {
-            return desugar_pushdown_with_options(doc, model_name, options, true)
-                .map_err(|e| err(e.0));
-        }
+        _ => return desugar_pushdown(doc, model_name).map_err(|e| err(e.0)),
     };
     let mut fired: Vec<(&str, JsonValue)> = Vec::new();
     for m in models {
-        if let std::borrow::Cow::Owned(d) =
-            desugar_pushdown_with_options(doc, Some(m), options, false).map_err(|e| err(e.0))?
-        {
+        if let std::borrow::Cow::Owned(d) = desugar_pushdown(doc, Some(m)).map_err(|e| err(e.0))? {
             fired.push((m.as_str(), d));
         }
     }

@@ -427,7 +427,7 @@ def test_pushdown_provider_gates_from_record_and_template():
     # `applies_to` names the MODEL ARRAY the fetched slab binds to. From 1.0.0
     # that is the consuming PARAMETER: it IS the loaded field, so there is no
     # coupling edge and no loader-variable name standing in for it.
-    assert g["applies_to"] == ["ISRM.SR_SOA"]
+    assert g["applies_to"] == ["SR_SOA"]
     assert _pushdown_provider_gates(doc, None) == {}
     assert _pushdown_provider_gates(_l1_doc(), providers) == {}  # no record
 

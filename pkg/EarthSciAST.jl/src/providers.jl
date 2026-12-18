@@ -285,10 +285,7 @@ function _fetch_gated_providers(
         sample = pushed ? provider_sample(prov, t0; selection = selection) :
             provider_sample(prov, t0)
         for nm in gate.applies_to
-            # A parameter-keyed provider can return its local field name.
-            field_name = nm == key && sample isa AbstractDict && !haskey(sample, nm) ?
-                last(rsplit(nm, '.'; limit = 2)) : nm
-            field = _sample_field(sample, field_name)
+            field = _sample_field(sample, nm)
             if pushed
                 isempty(drop_tuple) || (field = dropdims(field; dims = drop_tuple))
             else

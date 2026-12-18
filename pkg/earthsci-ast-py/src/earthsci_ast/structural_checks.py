@@ -2535,20 +2535,12 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                 )
 
 
-def _reaction_system_expression_sites(
-    rs: dict[str, Any], rsname: str, *, include_rates: bool = False
-):
-    """A reaction system's constraint equations, events and inline-test references.
-
-    Reference validation checks reaction rates separately to report
-    ``undefined_parameter`` (:func:`_check_reaction_systems`). Other callers can
-    include rates in the same expression walk.
-    """
+def _reaction_system_expression_sites(rs: dict[str, Any], rsname: str):
+    """A reaction system's reference sites outside its reaction rates: its
+    constraint equations, events and inline-test references. Each is the same
+    site as on a model and reports ``undefined_variable`` as the model's does;
+    a reaction ``rate`` keeps ``undefined_parameter`` (:func:`_check_reaction_systems`)."""
     location = f"reaction_systems/{rsname}"
-    if include_rates:
-        for i, reaction in enumerate(rs.get("reactions") or []):
-            if isinstance(reaction, dict) and "rate" in reaction:
-                yield f"{location}/reactions[{i}]/rate", reaction["rate"], True, None, {}
     for i, eq in enumerate(rs.get("constraint_equations", []) or []):
         if not isinstance(eq, dict):
             continue
