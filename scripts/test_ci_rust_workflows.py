@@ -5,6 +5,10 @@ python3 scripts/test_ci_rust_workflows.py
 
 from __future__ import annotations
 
+import hashlib
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -93,6 +97,42 @@ class RustWorkflows(unittest.TestCase):
         self.assertEqual(
             save["with"]["key"], "${{ steps." + restores[0]["id"] + ".outputs.cache-primary-key }}"
         )
+
+    def test_adapter_compiler_cache_refreshes_for_dev_opt0(self):
+        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        formal = job_steps("formal", "lean")
+        inputs = self.step(standard, "Restore Rust compiler cache")["with"]
+        self.assertEqual(inputs, self.step(formal, "Restore Rust compiler cache")["with"])
+        self.assertEqual(inputs["profile"], "dev-opt0")
+
+        action = WORKFLOWS.parent / "actions" / "rust-compiler-cache" / "action.yml"
+        steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+        key_step = next(step for step in steps if step.get("id") == "key")
+        restore = next(step for step in steps if step.get("id") == "cache")
+        self.assertEqual(key_step["env"]["PROFILE"], "${{ inputs.profile }}")
+        self.assertEqual(restore["with"]["restore-keys"], "${{ steps.key.outputs.prefix }}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            stubs = "rustc() { echo fake-rustc; }\ndate() { echo 2026-W51; }\n"
+            subprocess.run(
+                ["bash", "-e", "-c", stubs + key_step["run"]],
+                env=dict(
+                    os.environ,
+                    RUNNER_OS="Linux",
+                    RUNNER_ARCH="X64",
+                    DEPS="lockhash",
+                    SCOPE=inputs["scope"],
+                    PROFILE=inputs["profile"],
+                    GITHUB_OUTPUT=str(output),
+                ),
+                check=True,
+            )
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        rustc_id = hashlib.sha256(b"fake-rustc\n").hexdigest()
+        self.assertEqual(outputs["prefix"], f"ast-sccache-v1-Linux-X64-adapters-{rustc_id}-")
+        self.assertEqual(outputs["key"], outputs["prefix"] + "lockhash-dev-opt0-2026-W51")
 
     def test_rust_scaling_gate_enables_constructor_validation(self):
         steps = job_steps("conformance-testing", "rust-tests")

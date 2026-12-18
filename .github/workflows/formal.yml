@@ -328,6 +328,7 @@ jobs:
       with:
         scope: adapters
         dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+        profile: dev-opt0
 
     - name: Restore Rust adapter dependencies
       uses: actions/cache/restore@v6

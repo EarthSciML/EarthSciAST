@@ -878,6 +878,7 @@ jobs:
         with:
           scope: adapters
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+          profile: dev-opt0
 
       # Formal restores the same Cargo downloads. This job builds the full
       # adapter set, so it populates the shared cache.
