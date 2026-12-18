@@ -175,6 +175,17 @@ _cx_du(prob, u, t) = (
             @test emitted == (on ? 2 : 0)
             @test pass.ran === on && pass.fired == emitted
             @test _cx_du(prob, prob.u0, 0.0) == [6.0]
+            # The out-of-place form always selects: evaluating only the taken
+            # operand of a conditional is a pass of the in-place kernels, so
+            # an `:xla` build has no record of it, and its switch changes
+            # nothing here.
+            @test !any(r -> r.name == "taken_branch", rep.passes)
+            px = esm_problem(
+                doc, (0.0, 1.0); compiler = :xla, passes = "count_fold=$switch,taken_branch=off"
+            )
+            @test !any(r -> r.name == "taken_branch", compiler_report(px).passes)
+            @test get(compiler_report(px).tally, :xla_count_fold, 0) == emitted
+            @test _cx_du(px, px.u0, 0.0) == [6.0]
         end
     end
 

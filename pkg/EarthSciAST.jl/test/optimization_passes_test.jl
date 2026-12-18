@@ -12,6 +12,7 @@
 #   * the report names, per pass, its level, the backend it ran for and how
 #     often it fired; a range-restricted program of the Problem is built under
 #     the Problem's switches.
+# The pass `taken_branch` has a test file of its own (taken_branch_test.jl).
 
 using Test
 using EarthSciAST
@@ -35,7 +36,10 @@ _op_eq(v, n, rhs) = Dict(
 #     `exp(cos(0.1·t)·0.25)` (interning; a time-only value, time_cadence_tier)
 #     and the same constant `exp(0.3)` (cadence_tiers);
 #   * the band `d` has a structure of its own reading the same rate, so the
-#     rate is a value two kernels compute alike (cross_kernel_sharing).
+#     rate is a value two kernels compute alike (cross_kernel_sharing);
+#   * the indicator of `q[i]`, emitted as the conditional it is written as
+#     when `count_fold` is off, evaluates only its taken operand
+#     (taken_branch).
 function _op_doc(; n = 12, nb = 4)
     axis = jconst([(k - 3) / 2 for k in 1:n])
     rate() = jop("exp", jop("*", jop("cos", jop("*", 0.1, "t")), 0.25))
@@ -107,6 +111,9 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
             end
         end
         @test only(p for p in ps if p.name == "projection_pushdown").default_on === false
+        # Evaluating only the taken operand of a conditional is a pass of the
+        # in-place kernels alone: the out-of-place form always selects.
+        @test only(p for p in ps if p.name == "taken_branch").backends == (:native,)
     end
 
     doc, u0 = _op_doc()
@@ -150,6 +157,11 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
         @test _op_record(base, "class_merge").fired > 0
         @test _op_record(base, "interning").fired > 0
         @test _op_record(base, "time_cadence_tier").fired > 0
+        # The indicator is a count, so no conditional is emitted; written as a
+        # fold, it is one.
+        @test _op_record(base, "taken_branch").fired == 0
+        nofold = esm_problem(doc, span; u0 = u0, passes = (; count_fold = false))
+        @test _op_record(nofold, "taken_branch").fired > 0
     end
 
     @testset "$name off" for name in _OP_BACKEND

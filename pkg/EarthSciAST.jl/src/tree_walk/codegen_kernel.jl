@@ -296,6 +296,10 @@ mutable struct _CGFunction
     # (`_cg_shared_reads!`), each local → (order made, its definition, its
     # size counting the locals it reads at theirs).
     remat::Dict{Symbol, Tuple{Int, Any, Int}}
+    # How many operands of a conditional evaluated in full (`taken_branch` off,
+    # `_cg_emit_select_eager`) enclose the node being emitted. Above zero, a
+    # function outside its domain gives NaN instead of raising (`_nan_safe`).
+    eager::Int
 end
 _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst::Int = 0) =
     _CGFunction(
@@ -305,7 +309,7 @@ _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst:
     IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}(), Dict{Symbol, Int}(),
     IdDict{Any, Int}(), Dict{Any, Int}(),
     IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}(),
-    Dict{Symbol, Tuple{Int, Any, Int}}()
+    Dict{Symbol, Tuple{Int, Any, Int}}(), 0
 )
 
 # The emitted size of `ex` as LLVM sees it: a call of an inlined helper counts
@@ -1191,7 +1195,15 @@ function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget)
     # A block array is no parameter: its base is a scalar argument.
     arrparams = Symbol[arrsyms[j] for j in eachindex(tg.arrslots) if tg.passed[j] != 0]
     kc = _CGCallCtx(argsyms, arrsyms)
-    body = _cg_emit_region(ctx, kc, tg.body)
+    # The function serves every call site, inside an operand evaluated in full
+    # or not, so its own operations keep their ordinary meaning; a call in such
+    # an operand is guarded where it is called (`_cg_select_operand_may_raise`).
+    eager, ctx.eager = ctx.eager, 0
+    body = try
+        _cg_emit_region(ctx, kc, tg.body)
+    finally
+        ctx.eager = eager
+    end
     ln = LineNumberNode(0, Symbol("ess-template-call"))
     # Its emitted size with the inlined calls in it counted whole: a body
     # that is large once its calls are inlined is called, not inlined.
@@ -1357,7 +1369,9 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     elseif sh === :negate
         return :(-$(operands[1]))
     elseif sh === :binary
-        return Expr(:call, _op_fnsym(s), operands[1], operands[2])
+        f = _op_fnsym(s)
+        ctx.eager > 0 && f === :^ && return :(_nan_safe_pow($(operands[1]), $(operands[2])))
+        return Expr(:call, f, operands[1], operands[2])
     elseif sh === :compare
         return :($(Expr(:call, _op_fnsym(s), operands[1], operands[2])) ? 1.0 : 0.0)
     elseif sh === :and || sh === :or
@@ -1368,7 +1382,9 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     elseif sh === :select
         return :($(operands[1]) != 0 ? $(operands[2]) : $(operands[3]))
     elseif sh === :unary
-        return Expr(:call, _op_fnsym(s), operands[1])
+        f = _op_fnsym(s)
+        ctx.eager > 0 && f in _NAN_SAFE_UNARY && return :(_nan_safe($f, $(operands[1])))
+        return Expr(:call, f, operands[1])
     elseif sh === :atan
         n == 1 && return :(atan($(operands[1])))
         return :(atan($(operands[1]), $(operands[2])))
@@ -1390,11 +1406,122 @@ function _cg_emit_op(ctx::_CGFunction, kc, nd::_Node)
     s = get(_OP_SYM_INDEX, op, nothing)
     (s === nothing || s.shape === nothing || !(length(ch) in s.arity)) &&
         _decline(:unsupported_op, String(op))
+    if s.shape === :select
+        _compiler_plan_now().taken_branch || return _cg_emit_select_eager(ctx, kc, nd)
+        _pass_fired!("taken_branch")
+    end
     operands = Any[
         _op_arg_conditional(op, j) ? _cg_emit_region(ctx, kc, c) : _cg_emit(ctx, kc, c)
             for (j, c) in enumerate(ch)
     ]
     return _op_expr(ctx, s, operands)
+end
+
+# ---- A conditional with both operands evaluated (`taken_branch` off) ---------
+#
+# The backend pass `taken_branch` (passes.jl) is the lazy conditional above:
+# `cond != 0 ? a : b` evaluates only the operand the condition selects. Off,
+# the conditional is emitted as the out-of-place form's `select` is lowered:
+# both operands are evaluated and `Base.ifelse` picks one. The value is the
+# same, bit for bit, because every operand is pure and the picked operand is
+# the one the lazy form evaluates; what must not change is that the discarded
+# operand can raise nothing the lazy form would not have raised. Two kinds of
+# operation can raise inside an operand:
+#
+# * a function outside its domain (`log` or `sqrt` of a negative number, `sin`
+#   of an infinite one, a negative number to a fractional power), which in
+#   Julia raises `DomainError` where IEEE arithmetic gives NaN. Inside an
+#   operand evaluated in full (`ctx.eager > 0`) these are emitted through
+#   `_nan_safe` / `_nan_safe_pow`, which return NaN there and the function's
+#   own value everywhere else. A NaN in the operand that is picked replaces
+#   the `DomainError` the lazy form raises there;
+# * everything that reads at a subscript computed at run time, calls a
+#   template, loops, or applies `gamma` / `loggamma`
+#   (`_cg_select_operand_may_raise`). Such an operand is evaluated under
+#   `try`; an error it raises is kept, and raised again only when the
+#   condition selects that operand, as the lazy form raises it.
+
+# The unary functions that raise `DomainError` for some finite or infinite
+# `Float64` argument and have a cheap test for it.
+const _NAN_SAFE_UNARY = (:log, :log10, :sqrt, :sin, :cos, :tan, :asin, :acos, :acosh, :atanh)
+
+# The NaN of the type `x` has: a dual number keeps its type, with NaN value and
+# zero partials.
+@inline _nan_of(x) = oftype(x, NaN)
+
+# `f(x)`, or NaN where `f` raises `DomainError` for `x` (the same argument the
+# function itself refuses, so every other value is `f(x)` exactly).
+@inline _nan_safe(::typeof(log), x) = x < 0 ? _nan_of(x) : log(x)
+@inline _nan_safe(::typeof(log10), x) = x < 0 ? _nan_of(x) : log10(x)
+@inline _nan_safe(::typeof(sqrt), x) = x < 0 ? _nan_of(x) : sqrt(x)
+@inline _nan_safe(::typeof(sin), x) = abs(x) == Inf ? _nan_of(x) : sin(x)
+@inline _nan_safe(::typeof(cos), x) = abs(x) == Inf ? _nan_of(x) : cos(x)
+@inline _nan_safe(::typeof(tan), x) = abs(x) == Inf ? _nan_of(x) : tan(x)
+@inline _nan_safe(::typeof(asin), x) = abs(x) > 1 ? _nan_of(x) : asin(x)
+@inline _nan_safe(::typeof(acos), x) = abs(x) > 1 ? _nan_of(x) : acos(x)
+@inline _nan_safe(::typeof(acosh), x) = x < 1 ? _nan_of(x) : acosh(x)
+@inline _nan_safe(::typeof(atanh), x) = abs(x) > 1 ? _nan_of(x) : atanh(x)
+
+# `x ^ y`, or NaN where it raises `DomainError`: a negative base to a finite
+# exponent that is not an integer.
+@inline _nan_safe_pow(x, y) =
+    (x < 0 && isfinite(y) && !isinteger(y)) ? _nan_of(x + y) : x^y
+
+# Whether evaluating `nd` can raise for a reason `_nan_safe` does not cover: any
+# node but a literal, a fixed read (a state slot, a parameter, `t`, a cached
+# value, a loop counter, a call argument, an access descriptor of a kernel), an
+# operator other than `gamma` / `loggamma`, or a fold over such children.
+function _cg_select_operand_may_raise(nd::_Node, seen::IdDict{_Node, Nothing} = IdDict{_Node, Nothing}())
+    haskey(seen, nd) && return false
+    seen[nd] = nothing
+    k = nd.kind
+    (
+        k === _NK_LITERAL || k === _NK_STATE || k === _NK_PARAM || k === _NK_TIME ||
+            k === _NK_CACHED || k === _NK_LOOPVAR || k === _NK_ARG || k === _NK_ACCESS
+    ) && return false
+    if k === _NK_OP
+        (nd.op === :gamma || nd.op === :loggamma) && return true
+    elseif !(k === _NK_CONTRACTION || k === _NK_AREDUCE)
+        return true
+    end
+    return any(c -> _cg_select_operand_may_raise(c, seen), nd.children)
+end
+
+function _cg_emit_select_eager(ctx::_CGFunction, kc, nd::_Node)
+    ch = nd.children
+    cond = _cg_emit(ctx, kc, ch[1])
+    ctx.eager += 1
+    a, b = try
+        (_cg_emit_region(ctx, kc, ch[2]), _cg_emit_region(ctx, kc, ch[3]))
+    finally
+        ctx.eager -= 1
+    end
+    ra, rb = _cg_select_operand_may_raise(ch[2]), _cg_select_operand_may_raise(ch[3])
+    (ra || rb) || return :(Base.ifelse($cond != 0, $a, $b))
+    c = _cg_name(ctx, "sc")
+    stmts = Any[:(local $c = $cond != 0)]
+    vals = Symbol[]
+    errs = Any[]
+    for (x, raises) in ((a, ra), (b, rb))
+        v = _cg_name(ctx, "sv")
+        push!(vals, v)
+        if raises
+            e, err = _cg_name(ctx, "se"), _cg_name(ctx, "err")
+            push!(stmts, :(local $e = nothing))
+            push!(stmts, Expr(:local, Expr(:(=), v, Expr(:try, Expr(:block, x), err, Expr(:block, :($e = $err), NaN)))))
+            push!(errs, e)
+        else
+            push!(stmts, :(local $v = $x))
+            push!(errs, nothing)
+        end
+    end
+    # The error of the operand the condition selects is the conditional's.
+    for (i, sel) in ((1, c), (2, :(!$c)))
+        e = errs[i]
+        e === nothing || push!(stmts, :(($sel && $e !== nothing) && throw($e)))
+    end
+    push!(stmts, :(Base.ifelse($c, $(vals[1]), $(vals[2]))))
+    return Expr(:let, Expr(:block), Expr(:block, stmts...))
 end
 
 # ---- Invariant tier → prologue locals (mirrors `_fill_invariant!`) ----------
