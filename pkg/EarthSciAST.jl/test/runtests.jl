@@ -178,6 +178,7 @@ const GROUPS = [
         "parameter_classes_test.jl",
         "concurrent_build_test.jl",
         "tree_walk_allocation_test.jl",
+        "range_program_allocation_test.jl",
         "tree_walk_param_gather_test.jl",
         "data_refresh_test.jl",
         "data_refresh_e2e_test.jl",

@@ -71,7 +71,11 @@ function _inplace_fill_level(
 end
 
 # A tuple of stages, in dependency order: a stage reads the state and lower
-# stages only.
+# stages only. A long one is a tree of tuples (`_tuple_tree`, as the
+# contraction section stores its contractions, and for the same reason: past
+# inference's splat limit `Base.tail` of a long tuple is not inferred, so each
+# step would allocate a fresh tuple and reach the next stage by dynamic
+# dispatch), walked depth first: the same stages in the same order.
 @inline _fill_obs_levels!(levels::Tuple, ue, p, t, ::Type{T}) where {T} =
     _fill_obs_levels!(levels, ue, ue, p, t, T)
 @inline _fill_obs_levels!(::Tuple{}, due, ue, p, t, ::Type{T}) where {T} = nothing
@@ -79,6 +83,8 @@ end
     _run_stage!(levels[1], due, ue, p, t, T)
     return _fill_obs_levels!(Base.tail(levels), due, ue, p, t, T)
 end
+@inline _run_stage!(levels::Tuple, due, ue, p, t, ::Type{T}) where {T} =
+    _fill_obs_levels!(levels, due, ue, p, t, T)
 
 # ---- The state equations' scalars ------------------------------------------
 # The scalar prelude and scalar equations of the state stage. It computes in
@@ -200,7 +206,8 @@ function _rhs_observed(
         isempty(time_levels) && isempty(lane_levels) && return nothing
     return _RhsObserved(
         _ObsExtVec(n_total - n_states, epoch, isempty(lane_levels) ? nothing : lepoch),
-        n_states, levels, const_levels, forcing_levels, time_levels, lane_levels
+        n_states, _tuple_tree(levels), _tuple_tree(const_levels),
+        _tuple_tree(forcing_levels), _tuple_tree(time_levels), _tuple_tree(lane_levels)
     )
 end
 
