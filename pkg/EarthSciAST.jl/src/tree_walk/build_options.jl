@@ -100,8 +100,9 @@ end
 # build never sees another's additions, and no sink and no caller state. A
 # re-lowering may run on any thread, and writes into none of the recorded
 # build's sinks.
-function _relower_options(o::BuildOptions)
+function _relower_options(o::BuildOptions, plan::CompilerPlan)
     r = copy(o)
+    r.compiler = plan
     o.const_arrays === nothing || (r.const_arrays = copy(o.const_arrays))
     o.param_arrays === nothing || (r.param_arrays = copy(o.param_arrays))
     o.param_reads === nothing || (r.param_reads = copy(o.param_reads))

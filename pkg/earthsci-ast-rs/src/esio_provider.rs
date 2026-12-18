@@ -979,6 +979,41 @@ impl EsioProvider {
 // engine.
 // --------------------------------------------------------------------------- //
 
+/// The EarthSciIO reader for a data source (esm-spec §8.1.1), or `None` when
+/// it declares none and none is inferred.
+///
+/// A non-empty string `metadata.esio_format` wins. Otherwise the reader is
+/// inferred from the extension of `url_template` as written: cut at the first
+/// `?` or `#`, the text after the last `.`, compared ignoring ASCII case. An
+/// extension holding a `/`, `{` or `}` is none, and only `.nc`, `.tif`,
+/// `.tiff` and `.csv` name a reader.
+pub fn reader_format<'a>(
+    metadata: Option<&'a serde_json::Value>,
+    url_template: Option<&str>,
+) -> Option<&'a str> {
+    if let Some(fmt) = metadata
+        .and_then(|m| m.get("esio_format"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|f| !f.is_empty())
+    {
+        return Some(fmt);
+    }
+    let path = url_template?.split(['?', '#']).next()?;
+    let (_, ext) = path.rsplit_once('.')?;
+    if ext.contains(['/', '{', '}']) {
+        return None;
+    }
+    [
+        ("nc", "netcdf"),
+        ("tif", "geotiff"),
+        ("tiff", "geotiff"),
+        ("csv", "csv"),
+    ]
+    .into_iter()
+    .find(|(e, _)| ext.eq_ignore_ascii_case(e))
+    .map(|(_, reader)| reader)
+}
+
 /// Run-time options of [`providers_from_document_with`]. None of them changes
 /// what a document means; they say where its data is for this run.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1490,8 +1525,9 @@ mod prepare_impl {
     ///
     /// `loaders` names the loaders to build; `None` builds every loader a
     /// parameter reads. A loader built either way that declares no
-    /// `metadata.esio_format` is refused with `data_source_reader_unresolved`
-    /// (esm-spec §8.1.1), never skipped. `url_overrides` maps a loader name to
+    /// `metadata.esio_format` takes the reader its `url_template`'s extension
+    /// names ([`reader_format`]); one with neither is refused with
+    /// `data_source_reader_unresolved` (esm-spec §8.1.1), never skipped. `url_overrides` maps a loader name to
     /// a replacement URL (e.g. a local `file://` mirror).
     pub fn providers_from_document(
         doc: &serde_json::Value,
@@ -1781,19 +1817,37 @@ mod prepare_impl {
             }
             // A source built without a reader is refused, never skipped
             // (esm-spec §8.1.1): its consumers would run on their `default`.
-            let has_format = ld
-                .get("metadata")
-                .and_then(|m| m.get("esio_format"))
-                .and_then(|v| v.as_str())
-                .is_some();
-            if !has_format {
+            let metadata = ld.get("metadata");
+            let Some(fmt) = reader_format(
+                metadata,
+                ld.pointer("/source/url_template")
+                    .and_then(serde_json::Value::as_str),
+            ) else {
                 return Err(perr(format!(
-                    "{}: data_sources.{lname} declares no metadata.esio_format, so no \
-                     reader can be built for it. Declare its format, or name the sources \
-                     to build in `loaders` to leave this one unread (esm-spec §8.1.1)",
+                    "{}: data_sources.{lname} declares no metadata.esio_format and its \
+                     url_template has no extension that names a reader (.nc, .tif, .tiff, \
+                     .csv), so no reader can be built for it. Declare its format, or name \
+                     the sources to build in `loaders` to leave this one unread \
+                     (esm-spec §8.1.1)",
                     crate::diagnostic::codes::DATA_SOURCE_READER_UNRESOLVED
                 )));
-            }
+            };
+            // EarthSciIO reads the reader off the entry: hand it an inferred one.
+            let declared =
+                metadata.and_then(|m| m.get("esio_format")) == Some(&serde_json::Value::from(fmt));
+            let ld: std::borrow::Cow<'_, serde_json::Value> = if declared {
+                std::borrow::Cow::Borrowed(ld)
+            } else {
+                let mut owned = ld.clone();
+                let md = owned
+                    .as_object_mut()
+                    .map(|o| o.entry("metadata").or_insert_with(|| serde_json::json!({})));
+                if let Some(md) = md.and_then(serde_json::Value::as_object_mut) {
+                    md.insert("esio_format".into(), fmt.into());
+                }
+                std::borrow::Cow::Owned(owned)
+            };
+            let ld: &serde_json::Value = &ld;
             let Some(consumers) = consumers else {
                 continue;
             };

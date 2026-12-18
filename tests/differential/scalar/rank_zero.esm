@@ -1,0 +1,21 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "ScalarProbe", "description": "An explicitly rank-zero observation uses the assertion time."},
+  "models": {
+    "Probe": {
+      "variables": {
+        "shape": {"type": "parameter", "units": "s", "description": "Scalar time offset", "default": 2, "shape": []},
+        "result": {"type": "unknown", "units": "s", "description": "Scalar result", "shape": []}
+      },
+      "equations": [{"lhs": "result", "rhs": {"op": "+", "args": ["shape", "t"]}}],
+      "tests": [{
+        "id": "probe",
+        "time_span": {"start": 0, "end": 2},
+        "assertions": [
+          {"variable": "result", "time": 1, "expected": 3},
+          {"variable": "result", "time": 2, "expected": 4}
+        ]
+      }]
+    }
+  }
+}

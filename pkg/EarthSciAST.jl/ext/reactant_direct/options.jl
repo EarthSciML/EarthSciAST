@@ -8,7 +8,7 @@
     DirectEmitOptions(; read = :gather, gather_max_pieces = 8,
                       gather_base_max = nothing, gather_index_bits = 32,
                       reduce_min = 32, locate = :auto, locate_ladder_max = 8,
-                      calls = :functions)
+                      calls = :functions, count_fold = true)
     DirectEmitOptions(env::AbstractDict)
 
 The direct emitter's tuning switches. None of them changes what the program
@@ -30,6 +30,7 @@ they exist as measurement levers and negative controls.
 - `locate`, `locate_ladder_max`: the comparison-count lowering under a trace
   (`:auto`, `:reduce`, `:ladder`, `:affine`) and the ladder/affine cut; see
   ext/reactant_knot_count.jl.
+- `count_fold`: whether to recognize and emit comparison counts.
 - `calls`: how a template reference is emitted. `:functions` (the default)
   emits each template instance once as a private `func.func` per argument
   shape and a `func.call` at every use; `:inline` places the body at every use
@@ -51,9 +52,10 @@ Base.@kwdef struct DirectEmitOptions
     locate::Symbol = :auto
     locate_ladder_max::Int = 8
     calls::Symbol = :functions
+    count_fold::Bool = true
     function DirectEmitOptions(
             read, gather_max_pieces, gather_base_max, gather_index_bits,
-            reduce_min, locate, locate_ladder_max, calls
+            reduce_min, locate, locate_ladder_max, calls, count_fold = true
         )
         read in (:gather, :runs, :always) || _de_bad_option(
             "read", read, "`:gather`, `:runs` or `:always`"
@@ -71,7 +73,7 @@ Base.@kwdef struct DirectEmitOptions
         )
         return new(
             read, gather_max_pieces, gather_base_max, gather_index_bits,
-            reduce_min, locate, locate_ladder_max, calls
+            reduce_min, locate, locate_ladder_max, calls, count_fold
         )
     end
 end
@@ -95,7 +97,7 @@ end
 _de_env_sym(env, var::String) =
     (v = get(env, var, ""); isempty(v) ? nothing : Symbol(v))
 
-function DirectEmitOptions(env::AbstractDict)
+function DirectEmitOptions(env::AbstractDict; count_fold::Bool = true)
     d = DirectEmitOptions()
     return DirectEmitOptions(;
         read = something(_de_env_sym(env, "ESM_DIRECT_EMIT_READ"), d.read),
@@ -109,5 +111,6 @@ function DirectEmitOptions(env::AbstractDict)
             d.locate_ladder_max
         ),
         calls = something(_de_env_sym(env, "ESM_DIRECT_EMIT_CALLS"), d.calls),
+        count_fold,
     )
 end

@@ -11,6 +11,7 @@ import {
   expandDocument,
   rejectExpressionTemplatesPreV04,
   EsmMachineryError,
+  validateMakearrayRegions,
   // Deprecated same-class alias — imported to assert backward compatibility below.
   ExpressionTemplateError,
 } from './lower-expression-templates.js'
@@ -1149,6 +1150,37 @@ describe('makearray region bounds validation (esm-spec §4.3.2, Pin 1)', () => {
     }
     expect(caught).toBeInstanceOf(EsmMachineryError)
     expect((caught as EsmMachineryError).code).toBe('makearray_region_inverted')
+  })
+
+  it('a non-empty region starting below 1 is refused; an empty one is not', () => {
+    const node = (...regions: number[][][]) => ({ op: 'makearray', args: [], regions })
+    const code = (tree: unknown): string | undefined => {
+      try {
+        validateMakearrayRegions(tree)
+      } catch (e) {
+        return (e as EsmMachineryError).code
+      }
+      return undefined
+    }
+    expect(code(node([[0, 2]]))).toBe('makearray_region_out_of_range')
+    expect(
+      code(
+        node([
+          [1, 2],
+          [0, 0],
+        ]),
+      ),
+    ).toBe('makearray_region_out_of_range')
+    expect(code(node([[0, -1]]))).toBeUndefined()
+    expect(
+      code(
+        node([
+          [1, 2],
+          [0, -1],
+        ]),
+      ),
+    ).toBeUndefined()
+    expect(code(node([[0, -2]]))).toBe('makearray_region_inverted')
   })
 })
 

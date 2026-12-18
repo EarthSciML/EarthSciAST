@@ -43,6 +43,7 @@ from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
 from .flatten import _frame_symbol_occurs_free
 from .index_ranges import expand_range as _expand_range
+from .index_ranges import is_empty_region, makearray_extents
 
 Shape = tuple[int, ...]
 
@@ -1094,13 +1095,15 @@ def _compile_selected_cell(expr: Expr) -> Callable[[EvalContext], _SelectedCell 
     return bind
 
 
-def _selected_coordinate(indices: list[Any], shape: Shape) -> Shape:
+def _selected_coordinate(indices: list[Any], shape: Shape) -> Shape | None:
+    """The zero-based cell a complete gather of a computed expression selects,
+    or ``None`` outside its extent, where it reads the zero ghost (esm-spec §4.3.3)."""
     coordinate = []
-    for axis, (value, extent) in enumerate(zip(indices, shape)):
+    for value, extent in zip(indices, shape):
         i = int(round(float(value))) - 1
-        if i < -extent or i >= extent:
-            raise IndexError(f"index {i} is out of bounds for axis {axis} with size {extent}")
-        coordinate.append(i % extent)
+        if i < 0 or i >= extent:
+            return None
+        coordinate.append(i)
     return tuple(coordinate)
 
 
@@ -1449,6 +1452,7 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
             return lambda ctx: _gather_index(arr_c(ctx), [])
         select = _compile_selected_cell(base) if _has_cell_conditional(base) else None
         indexed_faq = isinstance(base, ExprNode) and base.op == "faq"
+        zero_ghost = _computed_gather_base(base)
 
         def f_index(ctx):
             idxs = [c(ctx) for c in idx_c]
@@ -1462,9 +1466,14 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
             if select is not None and all(np.ndim(i) == 0 for i in idxs):
                 cell = select(ctx)
                 if cell is not None and len(cell.shape) == len(idxs):
-                    return float(cell.read(_selected_coordinate(idxs, cell.shape)))
+                    coordinate = _selected_coordinate(idxs, cell.shape)
+                    return 0.0 if coordinate is None else float(cell.read(coordinate))
             return _gather_index(
-                arr_c(ctx), idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries
+                arr_c(ctx),
+                idxs,
+                _const_gather_name(base, ctx),
+                ctx.const_array_boundaries,
+                zero_ghost,
             )
 
         return f_index
@@ -1585,6 +1594,13 @@ def _const_gather_name(base: Any, ctx: EvalContext) -> str | None:
     return None
 
 
+def _computed_gather_base(base: Any) -> bool:
+    """Whether ``base`` is a computed array expression (esm-spec §4.3.3): any
+    node but a ``const`` literal. A complete gather of one outside its extent
+    reads the §5.5.5 zero ghost instead of faulting."""
+    return isinstance(base, ExprNode) and base.op != "const"
+
+
 def _const_gather_subscripts(
     arr_val: np.ndarray,
     idxs: list[float | np.ndarray],
@@ -1624,13 +1640,16 @@ def _gather_index(
     idxs: list[float | np.ndarray],
     const_name: str | None = None,
     boundaries: Mapping[str, Sequence[str]] | None = None,
+    zero_ghost: bool = False,
 ) -> float | np.ndarray:
     """The gather at the core of an ``index`` node: ``arr_val`` already evaluated
     to a value and ``idxs`` to its (1-based) subscripts. Factored out of
     :func:`_eval_index` so the compiled ``index`` closure (:func:`_compile_expr`)
     performs the byte-identical gather and the two paths can never drift.
     ``const_name`` names the const array when this is a const-array gather
-    (:func:`_const_gather_name`), whose subscripts are bounds-checked per axis."""
+    (:func:`_const_gather_name`), whose subscripts are bounds-checked per axis.
+    ``zero_ghost`` marks a computed array expression (:func:`_computed_gather_base`):
+    a complete gather of it outside its extent reads 0 (esm-spec §4.3.3)."""
     if not isinstance(arr_val, np.ndarray):
         # Scalar passed through: if no indices, return it; otherwise that's an error.
         if not idxs:
@@ -1660,6 +1679,15 @@ def _gather_index(
             zi = np.rint(i).astype(np.intp)
             zi -= 1
             gathered.append(zi)
+        if zero_ghost:
+            outside = np.zeros(np.broadcast_shapes(*(np.shape(z) for z in gathered)), dtype=bool)
+            for zi, n in zip(gathered, arr_val.shape):
+                outside |= (zi < 0) | (zi >= n)
+            if outside.any():
+                if arr_val.size == 0:
+                    return np.zeros(outside.shape)
+                clipped = tuple(np.clip(zi, 0, n - 1) for zi, n in zip(gathered, arr_val.shape))
+                return np.where(outside, 0.0, arr_val[clipped])
         return arr_val[tuple(gathered)]
     # 1-based -> 0-based.
     zero_idx = tuple(int(round(float(i))) - 1 for i in idxs)
@@ -1667,6 +1695,12 @@ def _gather_index(
         raise NumpyInterpreterError(
             f"index got {len(zero_idx)} indices for array of shape {arr_val.shape}"
         )
+    if (
+        zero_ghost
+        and len(zero_idx) == arr_val.ndim
+        and any(i < 0 or i >= n for i, n in zip(zero_idx, arr_val.shape))
+    ):
+        return 0.0
     # Partial index (fewer subscripts than dims) → the trailing-dims sub-array,
     # e.g. ``index(rg_src_poly[a,v,c], a)`` → the a-th (v,c) vertex ring. A full
     # index yields the scalar element. Mirrors the Julia setup-geometry
@@ -1687,7 +1721,7 @@ def _gather_faq_value(
         singletons = tuple(i for i, slot in enumerate(slots) if slot == 1)
         if singletons:
             value = np.expand_dims(value, axis=singletons)
-    return _gather_index(value, subscripts)
+    return _gather_index(value, subscripts, zero_ghost=True)
 
 
 def _faq_body_preserves_cell_axes(faq: ExprNode, ctx: EvalContext, symbols: set[str]) -> bool:
@@ -1774,7 +1808,7 @@ def _gather_rectangular_faq_map(
     finally:
         ctx.locals, ctx.index_box = previous_locals, previous_box
     prefix = np.ogrid[tuple(slice(1, n + 1) for n in lead)]
-    return _gather_index(mapped, [*prefix, *subscripts])
+    return _gather_index(mapped, [*prefix, *subscripts], zero_ghost=True)
 
 
 def _gather_faq_over_box(
@@ -1857,7 +1891,13 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
         return _gather_faq_value(base, eval_expr(base, ctx), idxs)
     arr_val = eval_expr(base, ctx)
     idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
-    return _gather_index(arr_val, idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries)
+    return _gather_index(
+        arr_val,
+        idxs,
+        _const_gather_name(base, ctx),
+        ctx.const_array_boundaries,
+        _computed_gather_base(base),
+    )
 
 
 def _ordered_product_gathers(
@@ -2147,6 +2187,8 @@ def _materialize_makearray_vectorized(
     for k, (region, val_expr) in enumerate(zip(regions, values)):
         if len(region) != ndim:
             raise NumpyInterpreterError("makearray region ndim mismatch")
+        if is_empty_region(region):
+            continue  # §4.3.2: an empty region's value is never consulted
         bounds = [(int(lo), int(hi)) for lo, hi in region]
         slicer = tuple(slice(lo - 1, hi) for lo, hi in bounds)
         ranges = [range(lo, hi + 1) for lo, hi in bounds]
@@ -5424,7 +5466,8 @@ def _reduce_over_gated(
 
 
 def _makearray_shape(expr: ExprNode) -> Shape:
-    """Get the dense shape from region bounds without reading their values."""
+    """The dense shape from region bounds, without reading their values:
+    ``1 … max stop`` over the non-empty regions (esm-spec §4.3.2)."""
     regions = expr.regions or []
     values = expr.values or []
     if len(regions) != len(values):
@@ -5434,16 +5477,10 @@ def _makearray_shape(expr: ExprNode) -> Shape:
     if not regions:
         raise NumpyInterpreterError("makearray requires at least one region")
 
-    # Infer output shape from the union of region bounding boxes.
     ndim = len(regions[0])
-    shape = [0] * ndim
-    for region in regions:
-        if len(region) != ndim:
-            raise NumpyInterpreterError("makearray regions have inconsistent ndim")
-        for d, (_lo, hi) in enumerate(region):
-            if hi > shape[d]:
-                shape[d] = int(hi)
-    return tuple(shape)
+    if any(len(region) != ndim for region in regions):
+        raise NumpyInterpreterError("makearray regions have inconsistent ndim")
+    return tuple(makearray_extents(regions))
 
 
 def _eval_makearray(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
@@ -5470,6 +5507,8 @@ def _eval_makearray(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
 
     out = np.zeros(shape, dtype=float)
     for region, value_expr in zip(regions, values):
+        if is_empty_region(region):
+            continue  # §4.3.2: an empty region's value is never consulted
         v = _require_real(eval_expr(value_expr, ctx), "makearray region value")
         slicer = tuple(slice(int(lo) - 1, int(hi)) for lo, hi in region)
         if isinstance(v, np.ndarray):

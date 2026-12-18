@@ -138,6 +138,7 @@ pub fn remake(prob: &EsmProblem, changes: &Remake) -> Result<EsmProblem, Simulat
         // numbers.
         compiler: prob.compiler,
         compiler_report: prob.compiler_report.clone(),
+        passes: prob.passes,
         callbacks: changes
             .callbacks
             .clone()
@@ -157,7 +158,6 @@ pub fn remake(prob: &EsmProblem, changes: &Remake) -> Result<EsmProblem, Simulat
         #[cfg(not(target_arch = "wasm32"))]
         provider_keys: prob.provider_keys.clone(),
         program_source: prob.program_source.clone(),
-        passes: prob.passes,
         runtime_array_parameters: prob.runtime_array_parameters,
         stripped: Rc::clone(&prob.stripped),
         strip_source: prob.strip_source.clone(),

@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1081,
+    "symbols": 1085,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 383,
+      "julia": 385,
       "typescript": 242,
-      "python": 278,
+      "python": 279,
       "rust": 458,
-      "go": 476
+      "go": 478
     },
     "by_tier": {
-      "extension": 763,
-      "stable": 318
+      "extension": 766,
+      "stable": 319
     }
   },
   "planned": [
@@ -1463,6 +1463,14 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeMakearrayRegionInverted"
+      }
+    },
+    {
+      "name": "code_makearray_region_out_of_range",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeMakearrayRegionOutOfRange"
       }
     },
     {
@@ -3939,6 +3947,14 @@
       "tier": "extension",
       "bindings": {
         "python": "evaluate_rhs"
+      }
+    },
+    {
+      "name": "evaluate_with_lookup",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "go": "EvaluateWithLookup"
       }
     },
     {
@@ -6495,11 +6511,28 @@
       }
     },
     {
+      "name": "pass_records",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "pass_records"
+      }
+    },
+    {
       "name": "pass_switch_error",
       "kind": "error",
       "tier": "extension",
       "bindings": {
         "rust": "PassSwitchError"
+      }
+    },
+    {
+      "name": "pass_switches",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "pass_switches",
+        "python": "pass_switches"
       }
     },
     {

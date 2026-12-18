@@ -1,0 +1,66 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "ReaderNotInferredFromExtension",
+    "description": "A data source with no `metadata.esio_format` whose `url_template` ends in `.csv.gz`, read by `Forcing.k`. Only the last extension counts, and `gz` names no reader, so `providers_from_document` refuses Wind with `data_source_reader_unresolved` (esm-spec §8.1.1) rather than leave `Forcing.k` on its default of 0.1.",
+    "authors": [
+      "Test Suite"
+    ],
+    "tags": [
+      "conformance",
+      "data_source_reader_unresolved"
+    ]
+  },
+  "data_sources": {
+    "Wind": {
+      "kind": "static",
+      "source": {
+        "url_template": "file:///data/wind_that_is_never_read.csv.gz"
+      }
+    }
+  },
+  "models": {
+    "Forcing": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": [],
+          "update": {
+            "kind": "data",
+            "source": "Wind",
+            "from": {
+              "file_variable": "k_decay"
+            }
+          },
+          "description": "Read from the Wind source, whose `.csv.gz` location names no reader. Building providers for this document refuses Wind rather than leave this parameter on its default."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "k",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

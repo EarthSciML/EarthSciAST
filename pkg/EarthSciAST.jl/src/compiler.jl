@@ -46,6 +46,12 @@ struct CompilerPlan
     # per evaluation, read at each use. Off, every occurrence is emitted where
     # it stands.
     share_subtrees::Bool
+    # The emitted conditional (`ifelse`) evaluates only the operand its
+    # condition selects, element by element (`cond != 0 ? a : b`). Off, it
+    # evaluates both operands and picks one (`_cg_emit_select_eager`,
+    # codegen_kernel.jl), as the out-of-place form's `select` does, with the
+    # same bits.
+    taken_branch::Bool
     # ---- the array cascade ----
     stencil::Bool                 # the affine stencil tier
     array_contraction::Bool
@@ -110,8 +116,13 @@ _compiler_plan(compiler::Symbol) = (_check_compiler(compiler); _plan(compiler))
     _plan(compiler::Symbol) -> CompilerPlan
 
 The tier plan of a vocabulary value already checked by `_check_compiler`: a
-pure expansion, with no availability probe, for an evaluation on behalf of a
-problem that compiler built.
+pure expansion, with no availability probe, at every optimization pass's
+default. An evaluation or a program on behalf of a Problem runs under that
+Problem's plan instead, which carries its pass switches: `_problem_plan`
+(or `_switched_plan` while the Problem is being built). Only a compiler named
+literally (the interpreter that evaluates a test's oracle, the compiler a
+refusal names) takes `_plan` directly; test/optimization_passes_test.jl checks
+that no source file passes it a computed compiler.
 """
 function _plan(compiler::Symbol)
     compiler === :native && return _plan_all(:native, true, true)
@@ -206,6 +217,12 @@ _plan_for(compiler::Symbol) = _apply_pass_switches(_compiler_plan(compiler), _pa
 # The internal build entry (`_build_evaluator_impl`) also takes a plan, so a test
 # can build with one no vocabulary value names (a non-strict `native`, say).
 _plan_for(plan::CompilerPlan) = plan
+
+# The plan of `compiler` under the optimization-pass switches `passes`
+# (passes.jl), with no availability probe: the plan of a Problem that compiler
+# built under those switches.
+_switched_plan(compiler::Symbol, passes::AbstractDict) =
+    _apply_pass_switches(_plan(compiler), passes)
 
 # ---------------------------------------------------------------------------
 # The report: which tier each rule landed on

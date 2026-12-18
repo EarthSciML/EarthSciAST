@@ -782,6 +782,7 @@ function _try_codegen_scatter(
     )
     # Each chunk owns the cells of its free coordinates, and the pass inside a
     # chunk is sequential, so chunks never share a cell.
+    _range_lane_padding!(_range_spec_now(), outs)
     return _ArrayContraction(f, tabpack, _SecTCache(nfree, true, work))
 end
 

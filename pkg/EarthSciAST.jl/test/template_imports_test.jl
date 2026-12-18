@@ -696,7 +696,8 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _normj
                 "operator_import_rebind_unknown_name",
                 "operator_import_rename_collision",
                 "operator_import_rename_invalid",
-                "makearray_region_inverted", "subsystem_index_set_conflict",
+                "makearray_region_inverted", "makearray_region_out_of_range",
+                "subsystem_index_set_conflict",
             ]
             @test code in seen_codes
         end
@@ -800,6 +801,53 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _normj
         # N = 3 has a genuine 1-cell interior [2, 2]: still legal.
         f3 = EarthSciAST.load_path(fixture; metaparameters = Dict("N" => 3))
         @test f3.models["Advection"].equations[1].rhs.regions[1] == [[2, 2], [1, 3]]
+    end
+
+    @testset "makearray region starting below 1 (esm-spec §4.3.2)" begin
+        # A NON-EMPTY region whose start is below 1 names positions the 1-based
+        # assembled array does not have: refused at load, where and when the
+        # inverted check runs. An EMPTY region with such a start is inert.
+        _doc(regions; metaparameters = "") = """
+        {
+          "esm": "1.1.0",
+          "metadata": {"name": "t"},$metaparameters
+          "index_sets": {"lon": {"kind": "interval", "size": 2}},
+          "models": {"M": {
+            "variables": {"c": {"type": "unknown", "units": "1", "shape": ["lon"], "default": 0.5}},
+            "equations": [{"lhs": {"op": "D", "args": ["c"], "wrt": "t"},
+              "rhs": {"op": "makearray", "args": [], "regions": $regions, "values": [0, 1]}}]
+          }}
+        }
+        """
+        mp = """
+        "metaparameters": {"N": {"type": "integer", "default": 1}},"""
+        nm1 = """{"op": "-", "args": ["N", 1]}"""
+        nm2 = """{"op": "-", "args": ["N", 2]}"""
+        cases = [
+            # literal bounds
+            ("[[[1, 2]], [[0, 2]]]", "", "makearray_region_out_of_range"),
+            ("[[[1, 2]], [[0, -1]]]", "", nothing),
+            ("[[[1, 2]], [[0, -2]]]", "", "makearray_region_inverted"),
+            # metaparameter-folded bounds (N = 1)
+            ("[[[1, 2]], [[$nm1, $nm1]]]", mp, "makearray_region_out_of_range"),
+            ("[[[1, 2]], [[$nm1, $nm2]]]", mp, nothing),
+        ]
+        for (regions, meta, want) in cases
+            text = _doc(regions; metaparameters = meta)
+            got = _err_code(() -> EarthSciAST.load_string(text))
+            @test got == want
+        end
+        # Rank 2: the start below 1 on the second axis is still refused; an
+        # empty pair on the other axis makes the whole region empty.
+        @test EarthSciAST._makearray_region_defect([[1, 2], [0, 2]]) == (:out_of_range, 2)
+        @test EarthSciAST._makearray_region_defect([[1, 0], [0, 2]]) === nothing
+        @test EarthSciAST._makearray_region_defect([[0, 2], [3, 1]]) == (:inverted, 2)
+        # An unfolded bound waits for its fold.
+        @test EarthSciAST._makearray_region_defect([[0, "N"]]) === nothing
+        # The fixture's own N = 1 face, and the same file at N = 2.
+        fixture = joinpath(invalid_dir, "makearray_region_out_of_range.esm")
+        @test _err_code(() -> EarthSciAST.load_path(fixture)) == "makearray_region_out_of_range"
+        @test EarthSciAST.load_path(fixture; metaparameters = Dict("N" => 2)) isa EarthSciAST.EsmFile
     end
 
     # ------------------------------------------------------------------

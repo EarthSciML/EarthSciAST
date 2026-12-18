@@ -4,7 +4,8 @@ use super::*;
 // Reference-aware validation discharge (esm-spec §9.6.9, Option B)
 // ---------------------------------------------------------------------------
 
-/// esm-spec §9.6.9: `makearray_region_inverted` is discharged at registration
+/// esm-spec §9.6.9: `makearray_region_inverted` and
+/// `makearray_region_out_of_range` are discharged at registration
 /// on the composed, metaparameter-folded template bodies — region bounds cannot
 /// carry template params (they are metaparameter expressions, §9.7.6), so the
 /// check is instantiation-independent. Every retained template body (match and

@@ -325,6 +325,7 @@ function _ws_children!(x::Union{_WsCache, _AccScratch}, w)
     haskey(w.seen, x.f64) || (w.seen[x.f64] = nothing)
     w.kinds[x.f64] = :scratch
     x isa _WsCache && _ws_walk!(x.epoch, x, w)
+    x isa _ObsExtVec && x.lepoch !== nothing && _ws_walk!(x.lepoch, x, w)
     return nothing
 end
 _ws_children!(x::_ACMask, w) = _ws_walk!(x.f, x, w)
@@ -358,9 +359,7 @@ function _ws_fresh(x::_CSECache, c)
 end
 function _ws_fresh(x::_ObsExtVec, c)
     y = _ObsExtVec(
-        _inst(x.f64, c), nothing, _CSE_INVALID, _CSE_INVALID, _CSE_INVALID,
-        NaN, UInt64(0), _CSE_INVALID, _CSE_INVALID, UInt64(0),
-        _inst(x.epoch, c), nothing, _CSE_INVALID, UInt64(0), _CSE_INVALID, UInt64(0)
+        _inst(x.f64, c), _inst(x.epoch, c), x.lepoch === nothing ? nothing : _inst(x.lepoch, c)
     )
     push!(c.caches, y)
     return c.memo[x] = y
@@ -427,6 +426,8 @@ function _ws_invalidate!(x::_WsCache)
     if x isa _ObsExtVec
         x.fp64 = _CSE_INVALID
         x.fpalt = _CSE_INVALID
+        x.lp64 = _CSE_INVALID
+        x.lpalt = _CSE_INVALID
     end
     return nothing
 end
@@ -447,13 +448,18 @@ const _WsLeaf = Union{
 
 struct _WsFactory
     template::Any
-    # Object → `:state`, `:scratch`, `(:slot, k)` or `(:lane, k)`.
+    # Object → `:state`, `:scratch`, `(:slot, k)`, `(:lane, k)` or `(:geo, k)`.
     kinds::IdDict{Any, Any}
     spine::IdDict{Any, Nothing}
     slot_len::Vector{Int}
     slot_read::Vector{Bool}     # whether the template reads slot k at all
     lane_len::Vector{Int}
     n::Int                      # the internal slot count of `u` / `du`
+    # A lane program's run-time geometry tables that a call sets to its active
+    # lanes (range/lanes.jl): each workspace holds its own copy.
+    geo::Vector{Vector{Int}}
+    # A lane program's lane epoch (range/lanes.jl), or `nothing`.
+    lepoch::Union{Nothing, _ForcingEpoch}
 end
 
 # What a program shares with every workspace of it (and what identifies the
@@ -558,7 +564,9 @@ end
 function _ws_factory(
         template, n::Int, cap::_WsCapture, slots::Vector{ForcingSlot},
         slot_bufs::Vector{<:AbstractArray},
-        lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[]
+        lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[],
+        geo_bufs::Vector{Vector{Int}} = Vector{Int}[],
+        lepoch::Union{Nothing, _ForcingEpoch} = nothing
     )
     aliases = IdDict{Any, Any}()
     guard = Tuple{UInt, UInt, String}[]
@@ -581,6 +589,9 @@ function _ws_factory(
     for (k, b) in enumerate(lane_bufs)
         alias!(b, :lane, k, "lane buffer $k")
     end
+    for (k, g) in enumerate(geo_bufs)
+        aliases[g] = (:geo, k)
+    end
     w = _WsWalk(
         IdDict{Any, Any}(), aliases, cap.scratch, guard, IdDict{Any, Vector{Any}}(),
         IdDict{Any, Nothing}()
@@ -602,7 +613,7 @@ function _ws_factory(
     end
     return _WsFactory(
         template, w.kinds, spine, Int[length(b) for b in slot_bufs], read,
-        Int[length(b) for b in lane_bufs], n
+        Int[length(b) for b in lane_bufs], n, geo_bufs, lepoch
     )
 end
 
@@ -614,6 +625,7 @@ struct _InstCtx
     memo::IdDict{Any, Any}
     fbufs::Vector{Vector{Float64}}
     lbufs::Vector{Vector{Float64}}
+    gbufs::Vector{Vector{Int}}
     epochs::Vector{_ForcingEpoch}
     caches::Vector{Any}
 end
@@ -633,6 +645,7 @@ end
 
 function _inst_kind(@nospecialize(x), @nospecialize(k), c::_InstCtx)
     if k isa Tuple
+        k[1] === :geo && return c.memo[x] = c.gbufs[k[2]]
         b = k[1] === :slot ? c.fbufs[k[2]] : c.lbufs[k[2]]
         return c.memo[x] = _inst_buffer(x, b)
     elseif k === :scratch
@@ -701,6 +714,14 @@ mutable struct RhsWorkspace{F}
     # The memoizing caches, whose stamps a failed call invalidates.
     const caches::Vector{Any}
     primed::UInt64
+    # A lane program's geometry tables (`_WsFactory.geo`), and the number of
+    # lanes they are set to: 0 until a call has evaluated every lane
+    # (`_lane_geometry!`, range/lanes.jl).
+    const gbufs::Vector{Vector{Int}}
+    glanes::Int
+    # A lane program's lane epoch, bumped when the cells its lanes hold change
+    # (`_lane_cells_moved!`, range/lanes.jl); `nothing` when no value reads it.
+    const lepoch::Union{Nothing, _ForcingEpoch}
 end
 
 # A workspace of the program sharing `shared`.
@@ -708,11 +729,13 @@ function _instantiate(shared::_RhsShared)
     fac = shared.factory
     fbufs = Vector{Float64}[r ? zeros(n) : Float64[] for (n, r) in zip(fac.slot_len, fac.slot_read)]
     lbufs = Vector{Float64}[zeros(n) for n in fac.lane_len]
-    c = _InstCtx(fac, IdDict{Any, Any}(), fbufs, lbufs, _ForcingEpoch[], Any[])
+    gbufs = Vector{Int}[copy(g) for g in fac.geo]
+    c = _InstCtx(fac, IdDict{Any, Any}(), fbufs, lbufs, gbufs, _ForcingEpoch[], Any[])
     f = _inst(fac.template, c)
+    le = fac.lepoch === nothing ? nothing : get(c.memo, fac.lepoch, nothing)
     return RhsWorkspace(
         shared, f, zeros(fac.n), zeros(fac.n), fbufs, copy(fac.slot_read),
-        lbufs, c.epochs, c.caches, UInt64(0)
+        lbufs, c.epochs, c.caches, UInt64(0), gbufs, 0, le
     )
 end
 
@@ -741,6 +764,8 @@ function _ws_invalidate!(ws::RhsWorkspace)
     foreach(_ws_invalidate!, ws.caches)
     _bump_workspace_epochs!(ws)
     ws.primed = UInt64(0)
+    # A lane program's next call evaluates every lane again.
+    ws.glanes = 0
     return nothing
 end
 
@@ -909,7 +934,12 @@ struct RhsProgram{F}
     maps::_CopyMaps
     shared::_RhsShared
     memo::_ProgramMemo              # what its re-lowerings reuse from its build
+    # What each optimization pass did for this program (API_SPEC §5.8): the
+    # Problem's document passes, then the backend passes of its build.
+    passes::Vector{PassRecord}
 end
+
+_problem_plan(prog::RhsProgram) = _problem_plan(prog.seed::_ProgramSeed)
 
 """
     TileProgram
@@ -925,6 +955,7 @@ struct TileProgram{F}
     layout::TileLayout
     maps::_CopyMaps
     shared::_RhsShared
+    passes::Vector{PassRecord}       # as `RhsProgram`'s, for the tile's build
 end
 
 # ============================================================================
@@ -982,25 +1013,27 @@ function _program_build(
     memo = _ProgramMemo()
     pa = Dict{String, Any}(String(k) => v for (k, v) in seed.param_arrays)
     cap = _WsCapture()
-    f!, u0, p, _ts, var_map = _with_ws_capture(cap) do
-        _with_range_spec(_CaptureSpec(front, memo)) do
-            _with_pass_switches(seed.passes) do
-                _build_run(
-                    file; compiler = seed.compiler, form = :inplace,
-                    model_name = seed.model_name, parameter_overrides = seed.overrides,
-                    const_arrays = seed.const_arrays, param_arrays = pa,
-                    gated_providers = seed.gated_providers, sample_time = seed.sample_time,
-                    runtime_array_parameters = seed.runtime_array_parameters,
-                    live_fed_parameters = true,
-                    ic_t0 = seed.ic_t0,
-                    ic_sample = seed.ic_sample,
-                    products = products, param_classes = param_classes,
-                    caller_u0 = caller_u0
-                )
+    (f!, u0, p, _ts, var_map), passes = _capturing_passes() do
+        _with_ws_capture(cap) do
+            _with_range_spec(_CaptureSpec(front, memo)) do
+                _with_pass_switches(seed.passes) do
+                    _build_run(
+                        file; compiler = seed.compiler, form = :inplace,
+                        model_name = seed.model_name, parameter_overrides = seed.overrides,
+                        const_arrays = seed.const_arrays, param_arrays = pa,
+                        gated_providers = seed.gated_providers, sample_time = seed.sample_time,
+                        runtime_array_parameters = seed.runtime_array_parameters,
+                        live_fed_parameters = true,
+                        ic_t0 = seed.ic_t0,
+                        ic_sample = seed.ic_sample,
+                        products = products, param_classes = param_classes,
+                        caller_u0 = caller_u0
+                    )
+                end
             end
         end
     end
-    return f!, var_map, front[], u0, p, pa, cap, memo
+    return f!, var_map, front[], u0, p, pa, cap, memo, vcat(seed.document_passes, passes)
 end
 
 # The parameter and forcing-slot signatures of a program built from `seed`
@@ -1046,30 +1079,33 @@ end
 # of its own template.
 _derived_shared(
     parent::_RhsShared, f!, n::Int, cap::_WsCapture, pa,
-    lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[]
+    lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[],
+    geo_bufs::Vector{Vector{Int}} = Vector{Int}[],
+    lepoch::Union{Nothing, _ForcingEpoch} = nothing
 ) =
     _RhsShared(
     parent.params, parent.slots, parent.default,
     _ws_factory(
         f!, n, cap, parent.slots, _slot_buffers(parent.slots, pa),
-        lane_bufs
+        lane_bufs, geo_bufs, lepoch
     )
 )
 
-# Re-lower a program's recorded front-door product under `spec`.
+# Re-lower a program's recorded front-door product under `spec`, under the
+# Problem's plan; also returns the pass records of the re-lowered program.
 function _relower(prog::RhsProgram, spec::_RangeSpec; form = :inplace)
     file, model_name, recorded = prog.front
-    opts = _relower_options(recorded)
+    opts = _relower_options(recorded, _problem_plan(prog))
     opts.form = form
     cap = _WsCapture()
-    f!, _u0, _p, _ts, var_map = _with_ws_capture(cap) do
-        _with_compiler_plan(_plan(prog.compiler)) do
+    (f!, _u0, _p, _ts, var_map), passes = _capturing_passes() do
+        _with_ws_capture(cap) do
             _with_range_spec(spec) do
                 _build_selected(file, model_name, opts)
             end
         end
     end
-    return f!, var_map, cap, opts.param_arrays
+    return f!, var_map, cap, opts.param_arrays, vcat(_document_records(prog.passes), passes)
 end
 
 # Each array state's index sets, from the flattened declaration (or `dim<d>`
@@ -1222,7 +1258,7 @@ function _whole_program_built(
     all_init = _initialization_system(seed.prep.flat)
     init = flat === seed.prep.flat ? all_init : _select_init(all_init, live)
     file = _run_file(seed.prep; flat = _scalar_slots_to_arrays(flat), init = init)
-    f!, internal, front, u0, p, pa, cap, memo = _program_build(
+    f!, internal, front, u0, p, pa, cap, memo, passes = _program_build(
         seed, file; products = products, param_classes = param_classes, caller_u0 = caller_u0
     )
     present = Set{String}(
@@ -1248,7 +1284,7 @@ function _whole_program_built(
         parent === nothing ?
             _program_shared(seed, p, pa, f!, length(internal), cap) :
             _derived_shared(parent, f!, length(internal), cap, pa),
-        memo
+        memo, passes
     )
     return prog, u0, p
 end
@@ -1336,7 +1372,7 @@ function _current_program(b::_ProblemBuild, live::AbstractDict)
             prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.flat,
             prog.front, prog.f!, prog.internal, prog.shapes, prog.layout, prog.maps,
             _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory),
-            prog.memo
+            prog.memo, prog.passes
         )
         b.program[] = cur
         return cur
@@ -1378,6 +1414,26 @@ The `u`/`aux` layout of a whole-domain program or a tile (API_SPEC §5.8,
 """
 tile_layout(x::RhsProgram) = x.layout
 tile_layout(x::TileProgram) = x.layout
+
+"""
+    pass_records(x) -> Vector{PassRecord}
+
+What each optimization pass did (esm-libraries-spec §2.5.14, API_SPEC §5.8):
+for a Problem, `compiler_report(prob).passes`; for a program built from one
+([`rhs_program`](@ref), [`select`](@ref), [`restrict`](@ref),
+[`lanes`](@ref), [`cell_program`](@ref)), the Problem's document passes, then
+the backend passes of the build that made that program. Every program is built
+under its Problem's `passes` switches, so a pass switched off there did not run
+for any of them.
+
+```julia
+prob = esm_problem("model.esm", (0.0, 1.0); passes = "count_fold=off")
+lp = lanes(rhs_program(prob), :cells, ["x", "y"])
+only(r for r in pass_records(lp) if r.name == "count_fold").ran   # false
+```
+"""
+pass_records(prob::EsmProblem) = compiler_report(prob).passes
+pass_records(x::Union{RhsProgram, TileProgram}) = x.passes
 
 """
     parameters(prog) -> Vector{ParamSlot}

@@ -45,6 +45,13 @@ _range_fill_equations(::_AnySpec, name, def, dims, box) =
 # fill levels) and whether a gather's buffer is one of them
 # (`_range_is_lane_buffer`, for the scalar prelude).
 _range_lane_inputs(::_AnySpec) = ()
+# Of those, the ones a call refills only when the cells its lanes hold change
+# (a lane's indices and the inputs gathered at its cell, not its time), and the
+# epoch a call bumps when they do: the values that read them but neither `t`
+# nor the state are the lane cadence tier (rhs_assembly.jl). `()` and `nothing`
+# outside a lane build.
+_range_lane_cell_inputs(::_AnySpec) = ()
+_range_lane_epoch(::_AnySpec) = nothing
 _range_is_lane_buffer(::_AnySpec, buf) = false
 
 # The document and build options (`BuildOptions`) the front door
@@ -59,6 +66,44 @@ _range_front_door_done(::_AnySpec, file, model_name, opts) = nothing
 # fold of a uniform table, row fusion and fission, a boundary slab's literal
 # extent); every other build, the whole-domain program's included, keeps them.
 _range_shared_code(::_AnySpec) = false
+
+# ---- The active lanes of a lane program's call (range/lanes.jl) ----
+#
+# A lane program is built for `C` lanes and a call evaluates its first `m`.
+# The emitted loops read their bounds from run-time geometry (`_cg_geo!`), so a
+# loop over the lanes runs the active ones only when a call sets the entries
+# that say how many there are (`_lane_geometry!`); the program and its emitted
+# code are the same at every `m`. Only the sections that run on every call
+# follow the active lanes: a memoized section (a const, forcing or time level)
+# keeps every lane it computed for a later call that has more.
+
+# Run `f()` with the sections it emits evaluated on every call, over the slot
+# layout `layout` (the right-hand side's, with its materialized observeds).
+_range_lanes_per_call(f, ::_AnySpec, layout) = f()
+
+# Run `f()` with the sections it emits memoized (filled again only when what
+# they read moves), so they keep every lane.
+_range_lanes_memoized(f, ::_AnySpec) = f()
+
+# The axis of box `cs` that runs over the lanes, which a call cuts to its
+# active lanes, or 0 for none (no lane build, a memoized section, or a box
+# whose cells are not each one lane's element along one axis).
+_range_lane_axis(::_AnySpec, cs) = 0
+
+# For cells listed by out slot (`outs`, in the order a loop runs them): `q` when
+# the first `q·m` of them are exactly the cells of lanes `1..m`, for every `m`,
+# else 0.
+_range_lane_prefix(::_AnySpec, outs::AbstractVector{Int}) = 0
+
+# The lane count `C` a lane build is for (0 for any other build).
+_range_lane_count(::_AnySpec) = 0
+
+# Record the geometry table `geo` of an emitted section with the entries that
+# follow the active lanes (`(position, kind, value)`, `_lane_geometry!`).
+_range_lane_geometry!(::_AnySpec, geo::Vector{Int}, entries) = nothing
+
+# A section with fixed bounds can still evaluate these output slots.
+_range_lane_padding!(::_AnySpec, slots) = nothing
 
 # The view the affine tier lowers one `faq` equation through so that a tile's
 # kernels come out with the whole-domain structure every sharing tile emits

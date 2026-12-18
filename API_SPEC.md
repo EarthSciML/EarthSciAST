@@ -1116,24 +1116,54 @@ Python: `ValueError`; Rust: `UnknownPass` / `PassSwitchError` when the
 switches are made, so an unknown name never reaches `ProblemOptions`), and
 `pushdown_rewrite = true` together with `projection_pushdown` named off is
 refused as a contradiction (the two are one switch). The switches apply to the build and to every program built from
-the Problem (`rhs_program`, `restrict`, `lanes`).
+the Problem, however long after it: `rhs_program` and every program cut from
+that (`select`, `restrict`/`tile`, `lanes`, `cell_program`, Rust's
+`compile_kernels` and `rhs_program_compiled`), and every later evaluation of
+the Problem (an `observed_field` read, an initial state seeded again at a new
+start). Each binding that accepts switches also checks them without building:
+Julia `pass_switches(passes)` and Python `pass_switches(passes)` return the
+validated `name => on` map, or raise the refusal `esm_problem` raises for the
+same switches; Rust's `PassSwitches::parse` and `PassSwitches::with` are that
+check.
 
 | | Julia | Python | Rust |
 |---|---|---|---|
 | argument | `passes = Dict("count_fold" => false)` (also a named tuple, a vector of pairs, or the text `"count_fold=off"`) | `passes={"projection_pushdown": True}` (also the text form) | `ProblemOptions.passes: PassSwitches` (`PassSwitches::new().with("fuse", false)?`, or `PassSwitches::parse("fuse=off")`); the `esm` command line takes `--passes fuse=off` |
 | registry | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `&[PassInfo]` |
+| check | `pass_switches(passes)` → `Dict{String, Bool}` | `pass_switches(passes)` → `dict[str, bool]` | `PassSwitches::parse(text)`, `PassSwitches::with(name, on)` → `Result` |
 | report | `compiler_report(prob).passes` → `PassRecord`s | `prob.compiler_report.passes` → `PassRecord`s | `prob.compiler_report().passes()` → `&[PassRecord]` |
+| report of a program built from the Problem | `pass_records(x)` → `PassRecord`s, `x` an `RhsProgram`, `TileProgram`, `LaneProgram` or `CellProgram` (or the Problem) | none (Python builds no program: its program calls answer `compiler_unavailable`, "Range-restricted right-hand sides: selection, tiles and lanes" below) | `passes()` → `&[PassRecord]` on `RhsProgram`, `TileProgram`, `LaneProgram`, `CellProgram` and `Kernel`; shown by their `Debug` |
 | backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
 
 A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
 backends a backend pass exists for), `default_on`, `may_change` (`nothing` or
 `last_bits`) and `summary`. A `PassRecord` carries `name`, `level`, `backend`
-(the backend it ran for; none for a document pass), `ran` and `fired`. Each
-binding's backend passes, and what `fired` counts for each, are listed with
+(the backend it ran for; none for a document pass), `ran` and `fired`.
+
+A program built from a Problem carries its own records, in the same form and
+order as the Problem's report: the Problem's document-pass records, then one
+record per backend pass of the backend that built THAT program, saying whether
+the pass ran for its build and how often it fired there. The backend is the one
+that built the program the caller runs: a Rust program built with `xla`
+(`rhs_program_compiled(prob, Compiler::Xla)` from a `native` Problem) reports
+the XLA lowering's passes (`backend = "xla"`), never the tape's, and so does
+the report of a Problem built with `xla`. A program whose build runs more than one tape (a
+Rust lane or cell program runs a lane tape and a gather tape; a Julia program
+whose build runs nested builds) reports a pass as ran when it ran in any of
+them, its firings summed. A Julia lane program over no index set evaluates the
+operator's own program, and reports that program's records. Once Rust's
+`RhsProgram::new_workspace()` chooses automatic column tiling,
+`RhsProgram::passes()` reports the combined lane and gather tape records.
+`RhsProgram::whole_domain_passes()` reports the fallback tape's records.
+Under the interpreter a program has no backend records. Each binding's
+backend passes, and what `fired` counts for each, are listed with
 its `optimization_passes` docstring. Rust takes switches on `wasm32` too; the
 document pass `projection_pushdown` is not built there, so switching it on
 is refused at construction. Tier record: `optimization_passes`, `PassInfo` and
-`PassRecord` are exported by Julia, Python and Rust (three of the five).
+`PassRecord` are exported by Julia, Python and Rust (three of the five);
+`pass_switches` by Julia and Python (Rust's check is the `PassSwitches` type);
+`pass_records` by Julia alone (Rust's is the `passes` method of each program
+type).
 
 The document pass `power_lowering` (esm-libraries-spec §2.5.14, "Power
 lowering") has two functions of its own, in the same three bindings:
@@ -1449,7 +1479,10 @@ precision on the calling thread for the duration of the evaluation.
 6. **No allocation.** After warm-up, a call allocates nothing, including a
    call that re-runs the constant or segment section because `p` or the forcing
    set changed (Rust: the counting-allocator test; Julia ≥ 1.12: `@allocated`
-   is zero).
+   is zero). Julia's lane and cell gathers have an exception for non-affine subscripts
+   whose lookup table would exceed 1,048,576 entries. Both direct evaluation and
+   `gather_lane_inputs!` evaluate those subscripts at gather time and can allocate.
+   Evaluating with pre-gathered inputs does not repeat that work.
 7. **Errors.** A fail-closed fault (esm-spec §4.3.3 and the faults of
    `CONFORMANCE_SPEC.md` §5.5.5 and §5.23) is returned as `RhsError::Fault {
    code, message }` in Rust, with the code the fault carries today (for example
@@ -1966,7 +1999,7 @@ keep their global 1-based values.
   pre-gathered evaluation reads them in place of the gathers. Its results are
   bitwise those of the plain call.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
-  and at most `L` entries; a padding lane takes `ts[1]`): Rust
+  and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
   with `ts::AbstractVector` in place of `t` (plain and pre-gathered). Then
   `du_L[v, l] == G_k(…, t = ts[l])[v, cells[:, l]]` bitwise, whatever the other
@@ -1981,7 +2014,8 @@ keep their global 1-based values.
   the one-time call is unchanged, and a call whose lanes `1..n` have different
   times is an error naming those observeds (Rust `RhsError::MixedTimes`,
   Julia `ArgumentError`).
-- **Cost.** A call does work proportional to its lanes, never to the domain.
+- **Cost.** Lane work is proportional to the active lanes, or to the padded
+  chunk widths when a Julia section has fixed bounds.
   Each observed of a state or of `t` that has a lane form is computed per
   lane, in a call at one time too; only one with no lane form (and the
   observeds of `t` it reads) is evaluated over the domain, once per call.
@@ -1992,9 +2026,11 @@ keep their global 1-based values.
   equal to the whole-domain value at the lane's cell. The two are equivalent.
   So the first call on a workspace, or the first after a new parameter vector
   or forcing set, may do domain-sized work for these observeds; every other
-  call does not.
+  call does not recompute those domain-wide observeds.
 - **Capacity.** Julia loops over lanes with a run-time count, so one build
-  serves every `L` (`L = size(cells, 2)`). Rust slot boxes are static, so a lane
+  serves every `L` (`L = size(cells, 2)`). If a section must evaluate the
+  entire internal chunk, the remaining slots copy the chunk's first active lane,
+  including its time. Rust slot boxes are static, so a lane
   program is built per capacity (re-lowering only, no document rebuild) and `L`
   is the capacity. A call passes `n ≤ L`; lanes `n+1..L` are computed and
   unspecified.
@@ -2778,6 +2814,7 @@ reading that as a gap.
 | `parse_error` | error | `ParseError` | `ParseError` | – | – | – |
 | `parse_unit_conversion` | function | `parse_unit_conversion` | – | `parse_unit_conversion` | – | – |
 | `partition` | type | – | – | `Partition` | `Partition` | – |
+| `pass_switches` | function | `pass_switches` | – | `pass_switches` | – | – |
 | `plan_dimension_coordinates` | function | `plan_dimension_coordinates` | – | – | `plan_dimension_coordinates` | – |
 | `plot` | type | – | – | – | `Plot` | `Plot` |
 | `plot_axis` | type | – | – | – | `PlotAxis` | `PlotAxis` |
@@ -2853,6 +2890,7 @@ allowed to differ.
 | Rust inline-analysis runner | Rust | `run_inline_analyses`, `InlineAnalysisOptions` and the result types (`AnalysisReport`, `AnalysisResult`, `AnalysisError`, `AnalysisRun`, `RunStatus`, `SweepAxes`, `SweepAxis`, `PlotResult`, `PlotData`, `PlotSeriesData`, `HeatmapAxis`, `HeatmapValue`, `FieldSlice`, `FieldSnapshot`): running the inline analyses (esm-spec §6.7) through an `ExternalSolve`. The results' JSON is the spec's output contract; the entry point's name is shared with Julia, and the Rust types and options are this crate's. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
+| Go scalar variable lookup | Go | `EvaluateWithLookup` lets callers resolve variable bindings on demand during scalar evaluation. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |
 
 Go carries the largest extension surface, most of it the diagnostic-code

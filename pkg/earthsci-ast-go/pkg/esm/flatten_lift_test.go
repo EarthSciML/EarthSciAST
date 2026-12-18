@@ -151,3 +151,22 @@ func TestPointwiseLiftRefusesAnOperandOfAWholeArrayOp(t *testing.T) {
 		t.Fatalf("message %q", msg)
 	}
 }
+
+// TestMakearrayExtentsSkipEmptyRegions pins esm-spec §4.3.2: the extent is
+// `1 … max stop` over the non-empty regions only, so a first region starting
+// at 2 still gives 3, and an empty region's large bound does not count.
+func TestMakearrayExtentsSkipEmptyRegions(t *testing.T) {
+	cases := []struct {
+		regions [][][]any
+		want    []int
+	}{
+		{[][][]any{{{2.0, 3.0}}}, []int{3}},
+		{[][][]any{{{1.0, 3.0}}, {{101.0, 100.0}}}, []int{3}},
+		{[][][]any{{{2.0, 1.0}, {1.0, 4.0}}}, []int{0, 0}},
+	}
+	for _, c := range cases {
+		if got := makearrayExtents(ExprNode{Op: "makearray", Regions: c.regions}); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("regions %v: extents %v, want %v", c.regions, got, c.want)
+		}
+	}
+}

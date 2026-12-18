@@ -1192,7 +1192,7 @@ impl ArrayCompiled {
         FIELD_IC_RESOLUTIONS.with(|c| c.set(c.get() + 1));
         // `interpreter` runs these on the per-cell oracle like every other
         // evaluation it performs; the other compilers evaluate whole arrays.
-        let mode = BuildEval::of_compiler(self.is_interpreter());
+        let mode = BuildEval::of_compiler(self.is_interpreter(), self.passes);
         // esm-spec §6.6.5 build-time scope: materialize the STATE-FREE
         // observeds an `ic` RHS reads (a `const` gather, a parameter-only
         // expression) over the provider forcing buffer. A provider-served field
@@ -1441,7 +1441,7 @@ impl ArrayCompiled {
         if self.init_faqs.is_empty() {
             return Ok(assigned);
         }
-        let mode = BuildEval::of_compiler(self.is_interpreter());
+        let mode = BuildEval::of_compiler(self.is_interpreter(), self.passes);
         let none: HashSet<usize> = HashSet::new();
         let all_keep = keep;
         for k in self.init_seed_order(plan, start.snapshot) {

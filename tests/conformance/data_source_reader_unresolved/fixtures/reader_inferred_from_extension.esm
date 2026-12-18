@@ -1,0 +1,66 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "ReaderInferredFromExtension",
+    "description": "A data source with no `metadata.esio_format` whose `url_template` ends in `.nc`, read by `Forcing.k`. `providers_from_document` infers the `netcdf` reader from the extension (esm-spec §8.1.1) and builds the provider for `Forcing.k` without reading the file.",
+    "authors": [
+      "Test Suite"
+    ],
+    "tags": [
+      "conformance",
+      "data_source_reader_unresolved"
+    ]
+  },
+  "data_sources": {
+    "Wind": {
+      "kind": "static",
+      "source": {
+        "url_template": "file:///data/wind_that_is_never_read.nc"
+      }
+    }
+  },
+  "models": {
+    "Forcing": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": [],
+          "update": {
+            "kind": "data",
+            "source": "Wind",
+            "from": {
+              "file_variable": "k_decay"
+            }
+          },
+          "description": "Read from the Wind source, whose reader is inferred from its `.nc` location."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "k",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

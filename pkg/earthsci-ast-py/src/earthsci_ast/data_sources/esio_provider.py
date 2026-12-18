@@ -12,11 +12,9 @@ addressed cache (+ CDS, etc.)::
     prob = esm_problem(flat, tspan, provider_factory=esio_provider_factory)
     sol = solve(prob)
 
-It is intentionally NOT the default factory: EarthSciIO is an optional dependency
-and currently registers readers only for ``netcdf`` / ``csv`` (a loader whose
-format it lacks — e.g. the LANDFIRE / USGS 3DEP GeoTIFFs — raises
-``BackendNotRegistered`` at construction). Wiring it unconditionally would couple
-ESS to EarthSciIO and regress those formats, so it stays caller-selected.
+It is intentionally NOT the default factory: EarthSciIO is an optional
+dependency, and wiring it unconditionally would couple ESS to it, so it stays
+caller-selected. A source's reader is :func:`reader_format`'s (esm-spec §8.1.1).
 """
 
 from __future__ import annotations
@@ -24,6 +22,7 @@ from __future__ import annotations
 import datetime as _dt
 import sys
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +36,7 @@ Window = tuple[_dt.datetime, _dt.datetime]
 
 
 if TYPE_CHECKING:  # structural contract only — no runtime import of earthsciio/ESS.
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
     from typing import Protocol
 
     class SourceLike(Protocol):
@@ -78,30 +77,32 @@ if TYPE_CHECKING:  # structural contract only — no runtime import of earthscii
         data_source: LoaderLike
 
 
-def _esio_format(dl: LoaderLike) -> str:
-    """Infer the EarthSciIO format-registry key for an ESS DataSource."""
-    meta = getattr(dl, "metadata", None) or {}
-    if meta.get("esio_format"):
-        return str(meta["esio_format"])
-    url = getattr(getattr(dl, "source", None), "url_template", "") or ""
-    path = url.split("?", 1)[0].lower()
-    if path.endswith((".nc", ".nc4", ".netcdf", ".cdf")):
-        return "netcdf"
-    if path.endswith((".csv", ".txt")):
-        return "csv"
-    if "format=tiff" in url.lower() or path.endswith((".tif", ".tiff")):
-        return "geotiff"
-    ff = str(meta.get("file_format", "")).lower()
-    if "netcdf" in ff:
-        return "netcdf"
-    if "tiff" in ff or "geotiff" in ff:
-        return "geotiff"
-    if "csv" in ff:
-        return "csv"
-    raise ValueError(
-        f"cannot infer an EarthSciIO format for loader {getattr(dl, 'name', '?')!r}; "
-        f"set metadata.esio_format (e.g. 'netcdf')"
-    )
+#: The readers inferred from a ``url_template``'s extension (esm-spec §8.1.1).
+_READER_BY_EXTENSION = {"nc": "netcdf", "tif": "geotiff", "tiff": "geotiff", "csv": "csv"}
+
+
+def reader_format(metadata: Any, url_template: Any) -> str | None:
+    """The EarthSciIO reader for a data source (esm-spec §8.1.1), or ``None``.
+
+    A non-empty ``metadata.esio_format`` wins. Otherwise the reader is inferred
+    from the extension of the resolved ``url_template``: cut at the first ``?`` or
+    ``#``, the text after the last ``.``, compared ignoring ASCII case. An
+    extension holding a ``/``, ``{`` or ``}`` is none, and only ``.nc``,
+    ``.tif``, ``.tiff`` and ``.csv`` name a reader. The one resolution used by
+    :func:`providers_from_document` and :func:`to_esio_loader`.
+    """
+    fmt = metadata.get("esio_format") if isinstance(metadata, Mapping) else None
+    if isinstance(fmt, str) and fmt:
+        return fmt
+    if not isinstance(url_template, str):
+        return None
+    path = url_template
+    for stop in "?#":
+        path = path.split(stop, 1)[0]
+    _, dot, ext = path.rpartition(".")
+    if not dot or any(c in ext for c in "/{}"):
+        return None
+    return _READER_BY_EXTENSION.get(ext.lower())
 
 
 def _temporal_field(temporal: Any, name: str) -> Any:
@@ -113,10 +114,7 @@ def _temporal_field(temporal: Any, name: str) -> Any:
     degraded to CONST rather than raising — the failure mode this whole function
     exists to avoid.
     """
-    from collections.abc import Mapping as _Mapping  # runtime: the module-level
-    # `Mapping` import is TYPE_CHECKING-only and would NameError here.
-
-    if isinstance(temporal, _Mapping):
+    if isinstance(temporal, Mapping):
         return temporal.get(name)
     return getattr(temporal, name, None)
 
@@ -201,16 +199,17 @@ def _window_bounds(window: Window | None) -> tuple[Any, Any]:
     return getattr(window, "start", None), getattr(window, "end", None)
 
 
-def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = None) -> Any:
+def _to_esio_cds_loader(
+    field: FieldLike, target: Any, window: Window | None, cds: dict, fmt: str
+) -> Any:
     """Project a ``metadata.cds`` loader onto a CDS-backed ``earthsciio.DataSource``.
 
     Builds a per-anchor ``cds://<dataset>?<request>`` URL resolver via the esio
     ``era5`` request builder: the ``area`` comes from the simulation domain
     (``target``), the variable list maps the loader's NetCDF short names to CDS
     long names, and the pressure levels come from ``metadata.cds.pressure_levels``
-    (else the full ERA5 set). The downloaded asset is NetCDF, so ``format`` is
-    ``netcdf`` and the registered ``cds`` transport performs the submit/poll/
-    download against ``~/.cdsapirc`` credentials.
+    (else the full ERA5 set). The registered ``cds`` transport performs the
+    submit/poll/download against ``~/.cdsapirc`` credentials.
     """
     import calendar
 
@@ -218,7 +217,6 @@ def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = N
     from earthsciio import era5 as esio_era5
 
     dl = field.data_source
-    cds = _cds_metadata(dl)
     dataset = cds["dataset"]
     if dataset != esio_era5.ERA5_DATASET:
         raise NotImplementedError(
@@ -280,7 +278,7 @@ def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = N
 
     return esio.DataSource(
         name=getattr(dl, "name", field.name),
-        format=str(cds.get("format", "netcdf")),
+        format=fmt,
         url=url,
         variables=file_vars,
         temporal=_to_esio_temporal(getattr(dl, "temporal", None)),
@@ -296,20 +294,27 @@ def to_esio_loader(field: FieldLike, target: Any = None, window: Window | None =
     ``area`` for a ``metadata.cds`` loader (ERA5). ``window`` is the simulation's
     absolute ``(start, end)`` time window; a CDS loader uses it to request only
     the calendar months/days actually simulated. A ``metadata.cds`` loader takes
-    the CDS branch (:func:`_to_esio_cds_loader`); everything else expands its
+    the CDS branch (:func:`_to_esio_cds_loader`), using ``metadata.esio_format``
+    before its CDS reader setting or NetCDF default. Other loaders expand
     ``source.url_template`` directly.
     """
-    if _cds_metadata(field.data_source) is not None:
-        return _to_esio_cds_loader(field, target, window)
+    dl = field.data_source
+    src = dl.source
+    template = src.url_template
+    name = getattr(dl, "name", field.name)
+    cds = _cds_metadata(dl)
+    # The CDS branch reads a generated request URL instead of the template.
+    fmt = reader_format(getattr(dl, "metadata", None), template if cds is None else None)
+    if cds is not None:
+        if fmt is None:
+            fmt = str(cds.get("format", "netcdf"))
+        return _to_esio_cds_loader(field, target, window, cds, fmt)
 
     import earthsciio as esio
 
     from .provider import _static_url_substitutions
     from .url_template import expand_with_mirrors
 
-    dl = field.data_source
-    src = dl.source
-    template = src.url_template
     mirrors = list(getattr(src, "mirrors", []) or [])
     # constant url fills (version/product) + the domain-derived WGS84 bbox/image
     # size for the server-side-subsetting GeoTIFF loaders (now readable: gap G3).
@@ -319,9 +324,11 @@ def to_esio_loader(field: FieldLike, target: Any = None, window: Window | None =
         return expand_with_mirrors(template, mirrors, date=anchor, variables=consts)[0]
 
     variables = [v for v in [getattr(field, "var", None)] if v]
+    if fmt is None:
+        raise DataSourceReaderUnresolvedError(name)
     return esio.DataSource(
-        name=getattr(dl, "name", field.name),
-        format=_esio_format(dl),
+        name=name,
+        format=fmt,
         url=url,
         variables=variables,
         temporal=_to_esio_temporal(getattr(dl, "temporal", None)),
@@ -1157,7 +1164,9 @@ def providers_from_document(
 
     ``doc`` is a raw document dict or a path to one. ``loaders`` restricts to the
     named sources; without it, the sources some parameter reads are built. A
-    source built either way that declares no ``metadata.esio_format`` raises
+    source built either way that declares no ``metadata.esio_format`` takes the
+    reader its ``url_template``'s extension names (:func:`reader_format`); one
+    with neither raises
     :class:`~earthsci_ast.errors.DataSourceReaderUnresolvedError`
     (``data_source_reader_unresolved``, esm-spec §8.1.1). ``url_overrides``
     maps a source name to a replacement URL template (e.g. a local ``file://``
@@ -1246,8 +1255,13 @@ def providers_from_document(
         if want is None and not consumers:
             continue
         md = ld.get("metadata")
-        if not (isinstance(md, dict) and md.get("esio_format")):
+        src = ld.get("source")
+        fmt = reader_format(md, src.get("url_template") if isinstance(src, dict) else None)
+        if fmt is None:
             raise DataSourceReaderUnresolvedError(lname)
+        if not (isinstance(md, dict) and md.get("esio_format") == fmt):
+            # EarthSciIO reads the reader off the entry: hand it the inferred one.
+            ld = {**ld, "metadata": {**(md if isinstance(md, dict) else {}), "esio_format": fmt}}
         url_override = None
         if lname in overrides:
             url_override = overrides[lname]

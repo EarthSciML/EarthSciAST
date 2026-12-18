@@ -165,10 +165,16 @@ describe('mount-edge lift_over', () => {
           [1, 2],
           [2, 3],
         ],
+        [
+          [1, 2],
+          [1, 2],
+          [2, 1],
+        ],
       ],
       values: [
         { op: 'faq', expr: { op: 'faq', expr: index('a', '_p0', '_p1', 'kk') } },
         { op: 'faq', output_idx: ['_p0', '_p1', 'kn'] },
+        0,
       ],
     })
     expect(JSON.stringify(rhs('g'))).toContain('"op":"ifelse"')

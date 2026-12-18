@@ -333,7 +333,7 @@ end
     @test vi.extents[FAQ] == length(HAND_MEMBERS)
 
     # ============================================================
-    # BUILD the problem WITH the rewrite ON (pushdown_rewrite=true), the
+    # BUILD the coupled problem WITH the rewrite ON, the
     # source-receptor arrays from a gated provider.
     # ============================================================
     gate = Dict{String, Any}(
@@ -342,11 +342,24 @@ end
     )
     mock = MockSRAuto(fullSR, gate, Any[])
     insp = EA.BuildInspection()
-    prob = EA.esm_problem(
-        doc, (0.0, 0.0);
-        const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca), inspect = insp,
-        pushdown_rewrite = true, providers = Dict{String, Any}("ISRM_SR" => mock)
+    coupled = deepcopy(doc)
+    coupled["models"]["Consumer"] = Dict{String, Any}(
+        "variables" => Dict("input" => Dict("type" => "parameter")), "equations" => Any[]
     )
+    push!(
+        get!(coupled, "coupling", Any[]),
+        Dict(
+            "type" => "variable_map", "from" => "ISRM.rr_K", "to" => "Consumer.input",
+            "transform" => "identity"
+        )
+    )
+    prob = EA.esm_problem(
+        coupled, (0.0, 0.0);
+        const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca), inspect = insp,
+        passes = "projection_pushdown=on", providers = Dict{String, Any}("ISRM_SR" => mock)
+    )
+    record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+    @test record.ran && record.fired == 1
 
     # ============================================================
     # ASSERTION 3 — gated provider got the pushed-down selection == members,

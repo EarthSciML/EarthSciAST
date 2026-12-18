@@ -84,8 +84,10 @@ Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `prune`, `fuse`, `call_batching`. This is the order the
-build already used; making them passes did not reorder anything.
+`reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
+the order the build already used; making them passes did not reorder anything.
+`taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
+finishes it.
 
 ### 2.4 Switches
 
@@ -98,11 +100,17 @@ named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
 nothing.
 
-Switches reach every program built from the Problem: in Rust they are stored
-on the compiled model and every tape built from it (including tile and lane
-programs) reads them; in Julia they are part of the build context and
-fixed into the plan each build records, so a range-restricted program built
-later re-lowers under them.
+Switches reach every program built from the Problem, however long after it:
+in Rust they are stored on the Problem and on every program (`RhsProgram`
+keeps them, and a selection, a tile, a lane or cell program, a kernel set and
+an `xla` program from `rhs_program_compiled` are compiled with them); in Julia
+the Problem keeps them, and every later build or evaluation of it (a program,
+a re-lowered tile or lane program, an operator's program, an observed read, an
+initial state seeded again) runs under `_problem_plan`, the compiler's plan with
+the Problem's switches applied. A Julia test fails when a source file takes the
+default plan of a computed compiler, so a new site cannot miss the switches.
+Julia and Python check a set of switches without building (`pass_switches`);
+Rust's `PassSwitches::parse` is the same check.
 
 Because the switch is an argument, a caller that builds documents for a plan
 (EarthSciIntegrator) can pass the same switches to every document it builds,
@@ -121,6 +129,14 @@ the backend passes of the `xla` backend (the program the emitter consumed);
 every other compiler reports the `tape` backend's. In Julia the backend is
 `native`.
 
+A program built from a Problem carries its own records in the same form: the
+Problem's document passes, then the backend passes of the backend that built
+that program, as they ran for its build (Rust `passes()` on each program type,
+Julia `pass_records`). An `xla` program cut from a `native` Problem reports the
+XLA lowering's records, not the tape's. A program whose build runs several
+tapes or builds (a lane program's lane and gather tapes) reports a pass as ran
+when it ran in any of them, with the firings summed.
+
 ## 3. Which existing transformations became passes
 
 ### Rust (`tape` and `xla`)
@@ -130,13 +146,14 @@ every other compiler reports the `tape` backend's. In Julia the backend is
 | `value_numbering` | tape, xla | always on |
 | `count_fold` | tape, xla | `CompilerRewrites::count_fold`, `--no-count-fold` |
 | `const_dedup` | tape, xla | always on |
-| `scan_reads` | tape, xla | always on |
+| `scan_reads` | tape | always on |
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
-| `call_batching` | tape, xla | always on |
+| `call_batching` | tape | always on |
+| `taken_branch` | tape | new (§4.2), off by default |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -172,7 +189,8 @@ on that the compiler's plan has off, so `:interpreter` stays the reference.
 - **Rust row deduplication** (`ESS_ROW_DEDUP`) is an evaluation choice of the
   build pipeline; it stays as it is.
 - **Standalone tapes** that construction builds for its own evaluations run at
-  the default passes; they are not part of a Problem's program.
+  the default passes; they are not part of a Problem's program. Each is run
+  once for a value and dropped; none is handed to a caller.
 
 ## 4. Planned passes
 
@@ -217,6 +235,37 @@ design covers it as follows:
 4. **The report names the backend.** Its record says `backend = tape` (or
    `native`), so a report from a run that used it cannot be confused with a
    report from an `xla` run.
+
+**In Rust (`tape`).** The pass acts inside fused groups. As `fuse` finishes
+a group, the pass finds the micro-operations every use of which leads
+through one operand of one select of the group (the operand's exclusive
+cone; cones nest as selects do), places them in one contiguous span just
+before the select, and records the span, with the select's condition and
+operand, in the group's `skips`. The executor runs the group a chunk of
+elements at a time and steps over a span when no element of the chunk takes
+that operand. A chunk in which every element takes one operand therefore
+skips the other whole; a chunk with both computes both, as without the pass.
+A span is made only for an operand with enough work per element (a fixed
+threshold; `pow`, `exp` and `log` count for more), since the test reads the
+chunk's condition once. Groups with a scan or an absorbed reduction are left
+as they are; with `fuse` off the pass does nothing. An executor that does not
+read `skips` (the recurrence-frame and lane executors) computes every span,
+with the same bits. The XLA build neither fuses nor runs the pass.
+
+Guarding branches as instruction ranges before fusion was built and measured
+first. Every guarded range ended a fused group, and the extra groups,
+dispatches and slab round trips cost more than the skipped operands saved:
+the kernel benchmark was 5 to 50 percent slower per call with the pass on,
+and more so the lower the threshold. Compacting the elements of a mixed
+chunk was not chosen either: in the column's documents many selects are
+mixed inside one cell (over sections and species), and compaction would
+have to gather every input of the cone.
+
+The pass is off by default for `tape`. On the chemistry column it gains
+nothing: the cells of a chunk rarely agree on a select's side, so few spans
+are skipped, and the condition checks and the changed operation order cost
+9 to 19 percent on two of the column's documents. It stays registered so
+that it can be switched on and measured.
 
 ## 5. Tests
 

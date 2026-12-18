@@ -89,9 +89,12 @@ end
 
 function _E._xla_compile_rhs(
         f::_E._OopRHS, var_map, u0::AbstractVector,
-        p, device::AbstractString
+        p, device::AbstractString; count_fold::Bool
     )
-    d = direct_rhs(f; var_map = var_map, client = _E._xla_client(device))
+    d = direct_rhs(
+        f; var_map = var_map, client = _E._xla_client(device),
+        options = DirectEmitOptions(ENV; count_fold)
+    )
     u_dev = direct_state(d, Array{Float64, 1}(u0))
     p_dev = direct_params(d, _xla_params(p))
     t_dev = direct_time(d, 0.0)

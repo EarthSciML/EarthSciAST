@@ -68,6 +68,8 @@ include("types.jl")
 # from them at load (`reconstruct`); parse.jl and serialize.jl generate the wire
 # directions from the same tables.
 include("record_tables.jl")
+# The extent of an assembled `makearray` and its empty regions (esm-spec §4.3.2).
+include("makearray_regions.jl")
 # The record shape of a data-fed parameter (esm-spec §8.5.1).
 include("record_shapes.jl")
 # Resolving a qualified `System.sub.var` reference against a typed document.
@@ -375,7 +377,7 @@ export
     compiler, compiler_report, CompilerReport, CompilerRuleRecord,
     tier_histogram, COMPILER_VOCABULARY,
     # Named, switchable optimization passes (esm-libraries-spec §2.5.14).
-    optimization_passes, PassInfo, PassRecord, lower_powers, lowers_exponent,
+    optimization_passes, PassInfo, PassRecord, pass_records, pass_switches, lower_powers, lowers_exponent,
     # Inline tests (esm-spec §6.6)
     AssertionStatus, AssertionResult, PASS, FAIL, ERROR, SKIP,
     esm_root, esm_path,

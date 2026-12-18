@@ -318,7 +318,8 @@ pub(super) enum Layout {
 /// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
 /// state layout, rerolling, narrowing, pruning, fusion (with the sinking of
-/// build-time broadcasts it folds), and call batching; then liveness and slab
+/// build-time broadcasts it folds, and the spans of `taken_branch` inside
+/// each group), and call batching; then liveness and slab
 /// coloring, which give every slot its storage and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
 /// fault. What each pass did is added to `counts`.
@@ -371,20 +372,24 @@ pub(super) fn finish_program(
     }
     if passes.on(Pass::Fuse) {
         let sunk = super::super::sink::sink_const_broadcasts(prog);
-        super::super::fuse::fuse_program(prog, cfg);
+        let taken_branch = passes.on(Pass::TakenBranch);
+        super::super::fuse::fuse_program(prog, cfg, taken_branch);
         super::super::sink::restore_unfused_broadcasts(prog, &sunk);
         counts.note(Pass::Fuse, prog.fuse_stats.n_groups);
+        if taken_branch {
+            counts.note(Pass::TakenBranch, prog.fuse_stats.n_branch_skips);
+        }
         if passes.on(Pass::Prune) {
             super::super::prune::split_output_only(prog);
         }
     }
-    if passes.on(Pass::Prune) {
-        let sec = prog.section_range(Cadence::Continuous).len();
-        counts.note(Pass::Prune, sec - prog.n_rhs as usize);
-    }
     if prog.is_function {
         // A function's result is its export: every instruction runs.
         prog.n_rhs = prog.section_range(Cadence::Continuous).len() as u32;
+    }
+    if passes.on(Pass::Prune) {
+        let sec = prog.section_range(Cadence::Continuous).len();
+        counts.note(Pass::Prune, sec - prog.n_rhs as usize);
     }
     if passes.on(Pass::CallBatching) {
         super::super::batch::batch_calls(prog, funcs_fault);

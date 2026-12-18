@@ -85,6 +85,13 @@ const _PASSES = (
         :count_fold
     ),
     PassInfo(
+        "taken_branch", :backend, _IN_PLACE, true, :nothing,
+        "an emitted conditional (`ifelse`) evaluates only the operand its condition " *
+            "selects, per element. Off, it evaluates both operands and picks one, " *
+            "propagating an error only from the selected operand",
+        :taken_branch
+    ),
+    PassInfo(
         "cadence_tiers", :backend, _IN_PLACE, true, :nothing,
         "prelude values that depend on no state are computed once per solve (constant) " *
             "or once per time (time-dependent) rather than on every call",
@@ -126,8 +133,9 @@ What one pass did in one build: `name`, `level` (`:document` or `:backend`),
 `backend` (the backend a backend pass ran for, `:native` or `:xla`; `nothing`
 for a document pass), `ran` (whether it ran; a pass that ran may have found
 nothing to do) and `fired` (how often it changed something, in the pass's own
-unit: models rewritten, powers rewritten, sub-trees merged, folds emitted, prelude values tiered or
-shared, kernels merged away).
+unit: models rewritten, powers rewritten, sub-trees merged, folds emitted,
+conditionals emitted to evaluate only their taken operand, prelude values
+tiered or shared, kernels merged away).
 """
 struct PassRecord
     name::String
@@ -136,6 +144,25 @@ struct PassRecord
     ran::Bool
     fired::Int
 end
+
+"""
+    pass_switches(passes) -> Dict{String, Bool}
+
+Check a set of optimization-pass switches without building anything, and
+return them as `esm_problem(…; passes)` takes them: a validated `name => on`
+map. `passes` is a dictionary or named tuple of booleans, a vector of pairs, the
+text form `"fuse=off,narrow=on"` (`on`/`off`, `true`/`false`, `1`/`0`), or
+`nothing` (no switch). An unknown name, or a switch that is not on or off, is a
+`SimulateError` with code `invalid_argument`, the refusal `esm_problem` raises
+for the same switches.
+
+```julia
+pass_switches("count_fold=off")            # Dict("count_fold" => false)
+pass_switches((; interning = false))       # Dict("interning" => false)
+pass_switches("no_such_pass=off")          # throws SimulateError (invalid_argument)
+```
+"""
+pass_switches(passes) = _pass_switches(passes)
 
 # `passes` as a build takes it: a validated `name => on` map. Accepts a
 # dictionary or named tuple of booleans, a vector of pairs, or the text form
@@ -204,6 +231,42 @@ _with_pass_switches(f, switches::AbstractDict) =
 
 _pass_switches_now()::Dict{String, Bool} = get(task_local_storage(), _PASS_SWITCHES_KEY, _NO_SWITCHES)
 
+# Run `f` and return `(f(), records)`: `records` are the backend-pass records of
+# the builds `f` ran (`_build_evaluator_impl` notes each), merged into one list
+# in pass order. A pass ran when it ran in any of them, and its firings add up.
+# A program built after its Problem (a lane, cell or tile program) reports these.
+const _PASS_CAPTURE_KEY = :earthsci_pass_capture
+
+function _capturing_passes(f)
+    sink = Vector{PassRecord}[]
+    r = task_local_storage(f, _PASS_CAPTURE_KEY, sink)
+    return r, _merge_pass_records(sink)
+end
+
+function _note_build_passes(rec)
+    sink = get(task_local_storage(), _PASS_CAPTURE_KEY, nothing)
+    sink === nothing || push!(sink, _backend_pass_records(rec))
+    return nothing
+end
+
+function _merge_pass_records(lists)
+    out = PassRecord[]
+    for list in lists, r in list
+        i = findfirst(x -> x.name == r.name && x.backend === r.backend, out)
+        if i === nothing
+            push!(out, r)
+        else
+            o = out[i]
+            out[i] = PassRecord(o.name, o.level, o.backend, o.ran || r.ran, o.fired + r.fired)
+        end
+    end
+    order = Dict(p.name => k for (k, p) in enumerate(_PASSES))
+    return sort!(out; by = r -> order[r.name])
+end
+
+# The document-pass records among `records`.
+_document_records(records) = PassRecord[r for r in records if r.level === :document]
+
 # Note that the backend pass `name` ran in the open build and changed something
 # `n` times (`n = 0`: ran, found nothing).
 function _pass_fired!(name::AbstractString, n::Integer = 1)
@@ -215,9 +278,11 @@ end
 
 # The backend-pass records of a finished build: every backend pass of the
 # backend `rec.plan` names, with whether it ran and how often it fired.
-# `count_fold` and `interning` are consulted by every build whose plan has them
-# on, so their plan field says whether they ran; the others note themselves
-# where they act.
+# `count_fold`, `interning` and `taken_branch` are consulted by every build
+# whose plan has them on, so their plan field says whether they ran; the others
+# note themselves where they act.
+const _PASSES_CONSULTED_ALWAYS = ("count_fold", "interning", "taken_branch")
+
 function _backend_pass_records(rec)
     backend = rec.plan.name
     backend in (:native, :xla) || return PassRecord[]
@@ -225,7 +290,7 @@ function _backend_pass_records(rec)
     for p in _PASSES
         p.level === :backend && backend in p.backends || continue
         on = getfield(rec.plan, p.plan_field)
-        ran = on && (p.name in ("count_fold", "interning") || haskey(rec.passes, p.name))
+        ran = on && (p.name in _PASSES_CONSULTED_ALWAYS || haskey(rec.passes, p.name))
         push!(out, PassRecord(p.name, :backend, backend, ran, get(rec.passes, p.name, 0)))
     end
     return out

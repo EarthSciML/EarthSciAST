@@ -286,6 +286,12 @@ impl Kernel {
         &self.inner.name
     }
 
+    /// What each optimization pass did for the kernel's program
+    /// ([`RhsProgram::passes`]).
+    pub fn passes(&self) -> &[crate::passes::PassRecord] {
+        self.inner.prog.passes()
+    }
+
     /// One block per output, in spec order; a map kernel's is the `u` layout.
     pub fn layout(&self) -> &[KernelBlock] {
         &self.inner.layout
@@ -511,6 +517,7 @@ pub fn compile_kernels(
         prob.runtime_array_parameters,
         super::problem_precision_source(prob),
         prob.passes,
+        prob.compiler_report().passes(),
     )?;
     let u_layout = layout_of(&rhs.layout().u);
     let z_layout = layout_of(&rhs.layout().aux);
@@ -875,12 +882,7 @@ fn value_or_map_kernel(
             "op": "D", "args": [s.name], "wrt": "t"
         }))
         .expect("a derivative node deserializes");
-        let expr = if rhs
-            .inner
-            .model
-            .passes
-            .on(crate::passes::Pass::PowerLowering)
-        {
+        let expr = if rhs.inner.passes.on(crate::passes::Pass::PowerLowering) {
             crate::power_lowering::lower_expr(&s.expr, &mut 0)
         } else {
             s.expr.clone()
@@ -895,7 +897,8 @@ fn value_or_map_kernel(
         ForcingSource::Parent(&rhs.inner),
         rhs.inner.runtime_array_parameters,
         rhs.inner.document_precision_source,
-        rhs.inner.model.passes,
+        rhs.inner.passes,
+        &rhs.inner.pass_records,
     )?;
 
     // ---- the copy plans ---------------------------------------------------

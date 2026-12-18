@@ -215,7 +215,8 @@ serialize.jl). One entry per type:
       (null-or-absent throws `req_err`), `:opt` (absent/null → `nothing`),
       `:opt_empty` (absent/null → `default`), `:default` (absent/null →
       `default`, present → converted), `:force` (fetch null-as-absent and
-      convert unconditionally, so the converter's own error surfaces).
+      convert unconditionally, so the converter's own error surfaces),
+      `:internal` (use `default` without reading a wire key).
     - `emit`: serialize-side omission policy — `:always`, `:nonnothing`,
       `:nonempty`, `:nondefault` (against `default`), `:custom`
       (`emit_fn(x)`, `nothing` skips the key), `:never`.
@@ -495,6 +496,7 @@ const RECORD_FIELD_TABLES = (
             (f = :from_faq, wire = "from_faq", kind = :string, mode = :opt, emit = :nonnothing),
             (f = :member_factor, wire = "member_factor", kind = :string, mode = :opt, emit = :nonnothing),
             (f = :records, wire = "records", kind = :bool, mode = :opt, emit = :nonnothing),
+            (f = :_bare_factors, wire = nothing, mode = :internal, default = :((false, false)), emit = :never),
         ),
     ),
     (

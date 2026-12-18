@@ -39,6 +39,70 @@ function _normalize_terms(terms)
     return out
 end
 
+# The names a definition of `e` depends on: the variables it reads, the names
+# its `join` clauses hold as strings (`_join_read_names!`), and the index sets
+# its ranges draw from (`_index_set_dependencies`).
+function _selection_reads!(names::Set{String}, sets::Set{String}, e, tt)
+    _join_read_names!(_referenced_var_names(e, names), e)
+    return _selection_ranges!(sets, e, tt)
+end
+
+function _selection_ranges!(sets::Set{String}, e::ASTExpr, tt)
+    function visit(x, _ = nothing)
+        (x isa OpExpr && x.ranges !== nothing) || return
+        for r in values(x.ranges)
+            r isa IndexSetRef && push!(sets, r.from)
+        end
+        return
+    end
+    if tt === nothing
+        foreach_subexpr_once(visit, e)
+    else
+        _tpl_foreach_node(visit, tt, e)
+    end
+    return nothing
+end
+
+# What a range over each index set of `flat` depends on, which the set names
+# rather than any expression: a ragged set's `offsets` and `values`, and the
+# definition in `defs` holding a derived set's `from_faq` producer node. Keep
+# the full scope's bare bindings where a tie would let pruning change them.
+function _index_set_dependencies(flat::FlattenedSystem, defs)
+    holds_id(e, id) = begin
+        found = false
+        foreach_subexpr_once(e) do x
+            x isa OpExpr && (x::OpExpr).id == id && (found = true)
+        end
+        found
+    end
+    out = Dict{String, Vector{String}}()
+    index_sets = flat.index_sets
+    factor_scope = if any(s -> s.kind == "ragged", values(flat.index_sets))
+        variables = merge(flat.state_variables, flat.parameters, flat.observed_variables)
+        _ragged_factor_scope(flat.index_sets, variables)
+    else
+        _EMPTY_FACTOR_SCOPE
+    end
+    for (name, s) in flat.index_sets
+        deps = String[]
+        if s.kind == "ragged"
+            factors = (s.offsets, s.values)
+            bare = map(n -> n !== nothing && get(factor_scope, n, nothing) == n, factors)
+            if bare != s._bare_factors
+                index_sets === flat.index_sets && (index_sets = copy(index_sets))
+                index_sets[name] = reconstruct(s; _bare_factors = bare)
+            end
+            for n in factors
+                n === nothing || push!(deps, get(factor_scope, n, n))
+            end
+        elseif s.kind == "derived" && s.from_faq !== nothing
+            append!(deps, (d for (d, rhss) in defs if any(r -> holds_id(r, s.from_faq), rhss)))
+        end
+        isempty(deps) || (out[name] = deps)
+    end
+    return out, index_sets
+end
+
 # The selected flattened system (rules 1–3 of "Selection") and the state names
 # its kept rules read, directly or through observeds.
 #
@@ -108,33 +172,49 @@ function _select_flat(
     # (esm-spec §9.6.4 rule 2): each reference carries, as implicit bindings,
     # the names its body reads from its caller (`_tpl_augment`).
     xeqs = _tpl_augmented_equations(eqs, flat.template_registry)
+    # Range parameters are structural. Only the specialized body names the
+    # index set the call will use.
+    tt = !isempty(flat.template_registry) &&
+        any(s -> s.kind in ("ragged", "derived"), values(flat.index_sets)) ?
+        _TplTable(flat.template_registry) : nothing
     defs = Dict{String, Vector{ASTExpr}}()
     roots = Set{String}()
+    ranges = Set{String}()
     for eq in xeqs
         if _d_target(eq.lhs) !== nothing
-            _referenced_var_names(eq.rhs, roots)
+            _selection_reads!(roots, ranges, eq.rhs, tt)
+            _selection_ranges!(ranges, eq.lhs, tt)
         elseif eq.lhs isa VarExpr
             push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
         else
-            _referenced_var_names(eq.lhs, roots)
-            _referenced_var_names(eq.rhs, roots)
+            _selection_reads!(roots, ranges, eq.lhs, tt)
+            _selection_reads!(roots, ranges, eq.rhs, tt)
         end
     end
+    set_deps, index_sets = _index_set_dependencies(flat, defs)
     reached = Set{String}()
-    function reach!(todo)
-        while !isempty(todo)
+    reached_sets = Set{String}()
+    function reach!(todo, todo_sets)
+        while !isempty(todo) || !isempty(todo_sets)
+            while !isempty(todo_sets)
+                s = pop!(todo_sets)
+                s in reached_sets && continue
+                push!(reached_sets, s)
+                union!(todo, get(set_deps, s, ()))
+                iset = get(flat.index_sets, s, nothing)
+                (iset !== nothing && iset.of !== nothing) && union!(todo_sets, iset.of)
+            end
+            isempty(todo) && break
             n = pop!(todo)
             n in reached && continue
             push!(reached, n)
-            for d in get(defs, n, ASTExpr[])
-                for r in _referenced_var_names(d)
-                    r in reached || push!(todo, r)
-                end
+            for d in get(defs, n, ())
+                _selection_reads!(todo, todo_sets, d, tt)
             end
         end
         return reached
     end
-    reach!(collect(roots))
+    reach!(roots, ranges)
     R = Set{String}(n for n in reached if haskey(states, n))
     live_states = union(W, R)
     # A kept state's initial condition — its explicit `ic` (`flat.field_ics`)
@@ -169,11 +249,12 @@ function _select_flat(
             obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)
         )
         ic_reads = Set{String}()
+        ic_ranges = Set{String}()
         for eq in ic_eqs
-            _referenced_var_names(eq.lhs, ic_reads)
-            _referenced_var_names(eq.rhs, ic_reads)
+            _selection_reads!(ic_reads, ic_ranges, eq.lhs, tt)
+            _selection_reads!(ic_reads, ic_ranges, eq.rhs, tt)
         end
-        reach!(collect(setdiff(ic_reads, reached)))
+        reach!(ic_reads, ic_ranges)
     end
     live = union(reached, live_states)
     # ---- drop what no kept rule reaches ----
@@ -195,6 +276,7 @@ function _select_flat(
                 if k in live_states
         ),
         observed_variables = filt(flat.observed_variables),
+        index_sets = index_sets,
         algebraic_variables = OrderedDict{String, ModelVariable}(
             k => v for (k, v) in flat.algebraic_variables if k in live_states
         ),

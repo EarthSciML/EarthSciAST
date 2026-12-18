@@ -248,12 +248,13 @@ mutable struct RecordTable
     provider::EarthSciIO.Provider
     columns::Vector{ColumnSpec}
     require_finite::Vector{String}      # FILE variable names (esm-spec §8.9)
+    extent_only::Bool
     anchor::Union{Nothing, Float64}     # the anchor `cache` was decoded at
-    cache::Union{Nothing, Dict{String, Vector{Float64}}}
+    cache::Union{Nothing, Dict{String, Vector{Float64}}, Int}
 end
 
-RecordTable(loader, provider, columns, require_finite) =
-    RecordTable(loader, provider, columns, require_finite, nothing, nothing)
+RecordTable(loader, provider, columns, require_finite; extent_only = false) =
+    RecordTable(loader, provider, columns, require_finite, extent_only, nothing, nothing)
 
 # The record anchor (Unix seconds) the source is in at instant `u`: the last
 # refresh anchor at or before it, `nothing` for a const source. An instant
@@ -291,6 +292,7 @@ function _table_columns(t::RecordTable, u::Float64)
     # Raw columns (unfiltered), plus the per-record keep mask that the `codes`
     # drops and the finite requirement build up together.
     raw = Dict{String, Vector{Float64}}()
+    by_file = Dict{String, Vector{Float64}}()
     keep = Bool[]
     nrec = -1
     for spec in t.columns
@@ -324,7 +326,14 @@ function _table_columns(t::RecordTable, u::Float64)
                 )
             )
         end
-        raw[spec.name] = if spec.codes === nothing
+        # Pinned bindings still have to align, but only the decoders used by
+        # the shared mask contribute to an extent-only read.
+        if t.extent_only
+            drops_rows = spec.codes !== nothing && spec.codes.unmapped === :drop
+            used_by_finite = spec.file_variable in t.require_finite && !haskey(by_file, spec.file_variable)
+            (drops_rows || used_by_finite) || continue
+        end
+        col = if spec.codes === nothing
             _widen_column(spec.name, f.data)
         elseif eltype(f.data) <: AbstractString
             col = Vector{Float64}(undef, n)
@@ -348,6 +357,8 @@ function _table_columns(t::RecordTable, u::Float64)
                 )
             )
         end
+        t.extent_only || (raw[spec.name] = col)
+        get!(by_file, spec.file_variable, col)
     end
     nrec < 0 && (nrec = 0)
 
@@ -356,12 +367,6 @@ function _table_columns(t::RecordTable, u::Float64)
     # vocabulary. Resolve it there — through a bound parameter's already-decoded
     # column when one reads it, and straight from the reader otherwise, since a
     # source may filter on a column no parameter goes on to read.
-    by_file = Dict{String, Vector{Float64}}()
-    for spec in t.columns
-        get!(by_file, spec.file_variable) do
-            raw[spec.name]
-        end
-    end
     for name in t.require_finite
         col = if haskey(by_file, name)
             by_file[name]
@@ -390,7 +395,7 @@ function _table_columns(t::RecordTable, u::Float64)
     end
 
     kept = count(keep)
-    out = Dict{String, Vector{Float64}}(name => col[keep] for (name, col) in raw)
+    out = t.extent_only ? kept : Dict{String, Vector{Float64}}(name => col[keep] for (name, col) in raw)
     kept == nrec ||
         @info "loader '$(t.loader)': $nrec records read, $kept kept by its declared record filter"
     t.anchor = anchor
@@ -400,6 +405,9 @@ end
 
 function _table_column(t::RecordTable, name::AbstractString, u::Float64)
     cols = _table_columns(t, u)
+    # A one-based range lets each pinned binding apply its own declared
+    # selection to the kept rows without allocating or using column values.
+    cols isa Int && return Base.OneTo(cols)
     haskey(cols, name) || throw(
         RefreshError(
             "loader '$(t.loader)' has no column '$name' (declared: $(sort!(collect(keys(cols)))))",
@@ -1098,24 +1106,37 @@ function _declared_cache(root, loader_name)
     return EarthSciIO.Cache(_DeclaredCacheStore(shared, EarthSciIO.LocalStore(loader_root)))
 end
 
-# A source being built must name its reader. It is refused, never skipped
-# (esm-spec §8.1.1): a skipped source leaves its consumers on their `default`.
-function _require_reader(lname::String, ld::AbstractDict)
+# A source being built must have a reader, declared or inferred from its
+# location (`EarthSciAST.reader_format`). It is refused, never skipped (esm-spec
+# §8.1.1): a skipped source leaves its consumers on their `default`. Returns the
+# entry EarthSciIO reads, which names an inferred reader in `esio_format`.
+function _with_reader(lname::String, ld::AbstractDict)
     md = get(ld, "metadata", nothing)
-    fmt = md isa AbstractDict ? get(md, "esio_format", nothing) : nothing
-    fmt === nothing || return nothing
-    throw(
+    src = get(ld, "source", nothing)
+    url = src isa AbstractDict ? get(src, "url_template", nothing) : nothing
+    fmt = EarthSciAST.reader_format(md, url)
+    fmt === nothing && throw(
         RefreshError(
             "data_source_reader_unresolved: data_sources.$lname declares no " *
-                "metadata.esio_format, so no reader can be built for it. Declare " *
-                "its format, or name the sources to build in `loaders` to leave " *
-                "this one unread (esm-spec §8.1.1)",
+                "metadata.esio_format and its url_template has no extension that " *
+                "names a reader (.nc, .tif, .tiff, .csv), so no reader can be built " *
+                "for it. Declare its format, or name the sources to build in " *
+                "`loaders` to leave this one unread (esm-spec §8.1.1)",
             EarthSciAST.ERROR_CODES.DATA_SOURCE_READER_UNRESOLVED
         )
     )
+    md isa AbstractDict && get(md, "esio_format", nothing) == fmt && return ld
+    inferred = merge(md isa AbstractDict ? md : Dict{String, Any}(), Dict{String, Any}("esio_format" => fmt))
+    return merge(ld, Dict{String, Any}("metadata" => inferred))
 end
 
-# The ingest of source `lname`, whose reader `_require_reader` has checked.
+function _declared_extent(ld::AbstractDict)
+    ext = get(ld, "extent", nothing)
+    mp = ext isa AbstractDict ? get(ext, "metaparameter", nothing) : nothing
+    return mp isa AbstractString ? String(mp) : nothing
+end
+
+# The ingest of source `lname`, whose reader `_with_reader` has settled.
 function _source_ingest(
         raw, lname::String, ld::AbstractDict;
         cache_root, url_overrides, substitutions
@@ -1135,9 +1156,6 @@ function _source_ingest(
         )
         url_override = String(url_override)
     end
-    ext = get(ld, "extent", nothing)
-    extent_mp = ext isa AbstractDict && get(ext, "metaparameter", nothing) isa AbstractString ?
-        String(ext["metaparameter"]) : nothing
     rf = get(ld, "record_filter", nothing)
     require_finite = String[]
     if rf isa AbstractDict && get(rf, "require_finite", nothing) isa AbstractVector
@@ -1152,7 +1170,7 @@ function _source_ingest(
             String(k) => string(v) for (k, v) in get(substitutions, lname, Dict{String, String}())
         ),
         _parse_declared_select(raw, "data_sources.$lname", ld),
-        extent_mp, require_finite, time_varying,
+        _declared_extent(ld), require_finite, time_varying,
         (tv isa AbstractString && !isempty(tv)) ? String(tv) : "time"
     )
 end
@@ -1270,7 +1288,7 @@ end
 # One `DeclaredProvider` per consuming parameter of the source, into `out`.
 function _source_providers!(
         out::Dict{String, Any}, raw, src::_SourceIngest, binds, asked_rps,
-        origin::Float64, run_window
+        origin::Float64, run_window, skip_consumer; extent_only = false
     )
     columns = ColumnSpec[
         ColumnSpec(
@@ -1284,23 +1302,38 @@ function _source_providers!(
     # A record filter or a code map makes the source a TABLE: one decode, one
     # keep mask, columns that stay aligned.
     is_table = !isempty(src.require_finite) || any(c.codes !== nothing for c in columns)
-    rps_of = _records_per_sample_of(raw, src, binds, is_table, asked_rps)
+    active_binds = skip_consumer === nothing ? binds : filter(b -> !skip_consumer(b.key), binds)
+    rps_of = _records_per_sample_of(raw, src, active_binds, is_table, asked_rps)
 
     table = nothing
     if is_table
-        # A `require_finite` column no parameter reads is still needed to
-        # compute the mask, so it is fetched alongside the bound ones.
-        file_vars = sort!(unique(vcat(String[c.file_variable for c in columns], src.require_finite)))
+        table_columns = columns
+        if skip_consumer !== nothing
+            table_columns = filter(
+                c -> haskey(rps_of, c.name) || (c.codes !== nothing && c.codes.unmapped === :drop),
+                columns
+            )
+            # Keep a pinned decoder when the finite filter would otherwise
+            # see raw text. A decoder already in the table takes precedence.
+            for name in src.require_finite
+                any(c -> c.file_variable == name, table_columns) && continue
+                decoder = findfirst(c -> c.file_variable == name && c.codes !== nothing, columns)
+                decoder === nothing || push!(table_columns, columns[decoder])
+            end
+        end
+        file_vars = sort!(unique(vcat(String[c.file_variable for c in table_columns], src.require_finite)))
         table = RecordTable(
-            src.name, _esio_provider(src, file_vars, run_window), columns, src.require_finite
+            src.name, _esio_provider(src, file_vars, run_window), table_columns, src.require_finite;
+            extent_only
         )
     end
 
     for (b, spec) in zip(binds, columns)
         key = b.key
+        rps = get(rps_of, key, 0)
+        rps == 0 && continue
         sel = _parse_declared_select(raw, "$(key).update.from", b.from)
         sel === nothing && (sel = src.select)
-        rps = rps_of[key]
         inner = _esio_provider(src, [spec.file_variable], run_window; records = rps)
         # A declared select names the source's native per-record axes (§8.9.2),
         # never the bracket: a two-record sample carries an extra LEADING record
@@ -1320,7 +1353,7 @@ function _source_providers!(
         out[key] = DeclaredProvider(
             key, b.local_name, inner, table, spec.name,
             sel, push_down, src.extent_mp,
-            spec.unit_conversion, origin, src.time_varying, src.time_dim, rps
+            extent_only ? nothing : spec.unit_conversion, origin, src.time_varying, src.time_dim, rps
         )
     end
     return out
@@ -1333,7 +1366,10 @@ function providers_from_document(
         url_overrides::AbstractDict = Dict{String, String}(),
         substitutions::AbstractDict = Dict{String, Any}(),
         window = nothing,
-        records_per_sample::AbstractDict = Dict{String, Int}()
+        records_per_sample::AbstractDict = Dict{String, Int}(),
+        _skip_consumer = nothing,
+        _pin_supplies_extent = nothing,
+        _extent_providers = nothing
     )
     raw = _doc_raw(doc)
     dss = get(raw, "data_sources", nothing)
@@ -1348,6 +1384,10 @@ function providers_from_document(
     consumers = _consumers_by_source(raw)
 
     out = Dict{String, Any}()
+    # A nothing entry marks an extent supplied by a pin, so a later source
+    # sharing that metaparameter cannot queue an extent read for it.
+    pending_extents = _extent_providers === nothing ? nothing :
+        Dict{String, Union{Nothing, Tuple{String, AbstractDict}}}()
     for lname in sort!(String[String(k) for k in keys(dss)])
         want !== nothing && !(lname in want) && continue
         ld = dss[lname]
@@ -1356,10 +1396,40 @@ function providers_from_document(
         # A sweep builds the sources a parameter reads; a named source is
         # built (and checked) whether or not one does.
         want === nothing && isempty(binds) && continue
-        _require_reader(lname, ld)
+        ld = _with_reader(lname, ld)
         isempty(binds) && continue
+        if _skip_consumer !== nothing && all(b -> _skip_consumer(b.key), binds)
+            pending_extents === nothing && continue
+            mp = _declared_extent(ld)
+            mp === nothing && continue
+            if _pin_supplies_extent !== nothing && any(
+                    b -> _pin_supplies_extent(b.key, get(b.decl, "shape", nothing), mp), binds
+                )
+                pending_extents[mp] = nothing
+            else
+                get!(pending_extents, mp, (lname, ld))
+            end
+            continue
+        end
         src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
-        _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window)
+        _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window, _skip_consumer)
+    end
+    if pending_extents !== nothing && !isempty(pending_extents)
+        # Active providers already discover their extents. Only read an
+        # all-pinned source when its extent still needs a sample.
+        for p in values(out)
+            delete!(pending_extents, p.extent_mp)
+        end
+        for pending in values(pending_extents)
+            pending === nothing && continue
+            lname, ld = pending
+            binds = consumers[lname]
+            src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
+            _source_providers!(
+                _extent_providers, raw, src, binds, records_per_sample, origin, run_window, nothing;
+                extent_only = true
+            )
+        end
     end
     return out
 end

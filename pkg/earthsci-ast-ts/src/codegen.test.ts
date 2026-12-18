@@ -148,10 +148,12 @@ describe('compileExpression / evaluateExpression — TS scalar runner', () => {
   })
 
   describe('error handling', () => {
-    it('throws for division by zero', () => {
-      expect(() => evaluateExpression({ op: '/', args: [1, 0] }, bindings)).toThrow(
-        'Division by zero',
+    it('divides by zero in IEEE binary64', () => {
+      expect(evaluateExpression({ op: '/', args: [1, 0] }, bindings)).toBe(Infinity)
+      expect(evaluateExpression({ op: '/', args: [1, { op: '-', args: [0] }] }, bindings)).toBe(
+        -Infinity,
       )
+      expect(evaluateExpression({ op: '/', args: [0, 0] }, bindings)).toBeNaN()
     })
 
     it('throws for invalid log argument', () => {

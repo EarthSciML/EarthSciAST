@@ -1,0 +1,200 @@
+# A steady-state call of a cell program, a lane program and the whole-domain
+# program allocates nothing, at every width up to the chunk and past it.
+#
+# The document is a small relaxation-style operator of the kind a planner
+# derives for a section-by-section solve: cells are `[lev, bin]`; a residual
+# state relaxes toward a value two templates (operators) compute;
+# a Jacobian-style state over an extra axis carries the derivative of that
+# residual (a makearray over its full extent, as a derived Jacobian document
+# spells it); an array parameter over the levels and a table over other sets
+# are read at each cell; and a chain of observeds, each reading the one before,
+# makes more fill levels than inference follows through a flat tuple of them
+# (rhs_assembly.jl, `_fill_obs_levels!`).
+#
+# Allocation is measured inside a function, after warm-up calls, as the
+# smallest of several samples (`rhs_alloc_bytes`'s discipline), with the
+# serial path pinned (tree_walk_allocation_test.jl explains why).
+
+using Test
+include("testutils.jl")
+using EarthSciAST
+
+const _RPA_NLEV = 5
+const _RPA_NBIN = 3
+const _RPA_CHAIN = 48
+
+_rpa_ix(v, subs...) = Dict("op" => "index", "args" => Any[v, subs...])
+_rpa_faq(out, ranges, expr) = Dict(
+    "op" => "faq", "args" => Any[], "output_idx" => Any[out...], "ranges" => ranges,
+    "expr" => expr
+)
+_rpa_deq(var, out, ranges, rhs) = Dict(
+    "lhs" => _rpa_faq(out, ranges, Dict("op" => "D", "args" => Any[_rpa_ix(var, out...)], "wrt" => "t")),
+    "rhs" => _rpa_faq(out, ranges, rhs)
+)
+_rpa_op(op, args...) = Dict("op" => op, "args" => Any[args...])
+
+function _rpa_doc()
+    kbi = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"), "i" => Dict("from" => "ion"))
+    kbij = Dict(
+        "k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"),
+        "i" => Dict("from" => "ion"), "j" => Dict("from" => "ion")
+    )
+    kb = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"))
+    # The operator: the equilibrium value of ion `i` at cell `(k, b)`, a sum
+    # over the other ions through a table.
+    target_body = _rpa_op(
+        "+", _rpa_ix("dz", "k"),
+        Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("j" => Dict("from" => "ion")), "reduce" => "+",
+            "expr" => _rpa_op("*", _rpa_ix("tab", "i", "j"), _rpa_ix("x", "k", "b", "j"))
+        )
+    )
+    target = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "target",
+        "bindings" => Dict("x" => "x", "k" => "k", "b" => "b", "i" => "i", "tab" => "tab", "dz" => "dz")
+    )
+    # A second template, of a scalar: a smooth relaxation rate.
+    rate(a) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "rate",
+        "bindings" => Dict{String, Any}("a" => a)
+    )
+    var(shape; kw...) = Dict{String, Any}("type" => "unknown", "units" => "1", "shape" => shape, (String(k) => v for (k, v) in kw)...)
+    # The chain: `o1` reads the state, `oj` reads `o(j-1)`, and `w` relaxes
+    # toward the last.
+    chain_vars = Dict{String, Any}("o$j" => var(["lev", "bin"]) for j in 1:_RPA_CHAIN)
+    chain_eqs = Any[
+        Dict(
+            "lhs" => "o$j", "rhs" => _rpa_faq(
+                ["k", "b"], kb,
+                _rpa_op("+", _rpa_op("*", 0.5, _rpa_ix(j == 1 ? "w" : "o$(j - 1)", "k", "b")), 0.25)
+            )
+        ) for j in 1:_RPA_CHAIN
+    ]
+    return Dict{String, Any}(
+        "esm" => "2.0.0",
+        "metadata" => Dict("name" => "range_program_allocation", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => _RPA_NLEV),
+            "bin" => Dict("kind" => "interval", "size" => _RPA_NBIN),
+            "ion" => Dict("kind" => "interval", "size" => 3)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "target" => Dict("params" => Any["x", "k", "b", "i", "tab", "dz"], "body" => target_body),
+                    "rate" => Dict(
+                        "params" => Any["a"],
+                        "body" => _rpa_op("/", "a", _rpa_op("+", 1.0, _rpa_op("*", "a", "a")))
+                    )
+                ),
+                "variables" => Dict(
+                    "x" => var(["lev", "bin", "ion"]; default = 1.0),
+                    "J" => var(["lev", "bin", "ion", "ion"]; default = 0.0),
+                    "w" => var(["lev", "bin"]; default = 0.7),
+                    chain_vars...,
+                    "resid" => var(["lev", "bin", "ion"]),
+                    "wet" => var(["lev", "bin"]),
+                    "dz" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["lev"],
+                        "default" => [1.0, 1.5, 2.25, 3.0, 4.5]
+                    ),
+                    "tab" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["ion", "ion"],
+                        "default" => [[0.1, 0.2, 0.0], [0.05, 0.3, 0.1], [0.0, 0.2, 0.4]]
+                    )
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "resid", "rhs" => _rpa_faq(["k", "b", "i"], kbi, _rpa_op("-", target, _rpa_ix("x", "k", "b", "i")))),
+                    Dict("lhs" => "wet", "rhs" => _rpa_op("ifelse", _rpa_op(">", "w", 0.5), 1.0, 0.0)),
+                    # The residual, relaxed through the template.
+                    _rpa_deq(
+                        "x", ["k", "b", "i"], kbi,
+                        _rpa_op("*", _rpa_ix("wet", "k", "b"), rate(_rpa_ix("resid", "k", "b", "i")))
+                    ),
+                    # Its Jacobian: d(resid[i])/d(x[j]) = tab[i, j] - (i == j).
+                    _rpa_deq(
+                        "J", ["k", "b", "i", "j"], kbij,
+                        _rpa_op(
+                            "-", _rpa_op("-", _rpa_ix("tab", "i", "j"), _rpa_op("ifelse", _rpa_op("==", "i", "j"), 1.0, 0.0)),
+                            _rpa_ix("J", "k", "b", "i", "j")
+                        )
+                    ),
+                    _rpa_deq(
+                        "w", ["k", "b"], kb,
+                        _rpa_op(
+                            "-", _rpa_op("+", _rpa_ix("wet", "k", "b"), _rpa_ix("o$(_RPA_CHAIN)", "k", "b")),
+                            _rpa_ix("w", "k", "b")
+                        )
+                    ),
+                    chain_eqs...,
+                ]
+            )
+        )
+    )
+end
+
+# Steady-state bytes of `f()`: the smallest of `samples` calls after `warmup`.
+function _rpa_bytes(f; warmup::Int = 3, samples::Int = 5)
+    for _ in 1:warmup
+        f()
+    end
+    best = typemax(Int)
+    for _ in 1:samples
+        best = min(best, @allocated f())
+    end
+    return best
+end
+
+function _rpa_whole_bytes(prog, p, u, aux, fs)
+    du = similar(u)
+    ws = rhs_workspace(prog)
+    return _rpa_bytes(() -> rhs!(du, prog, ws, u, aux, p, 0.0, fs))
+end
+
+function _rpa_cell_bytes(prog, p, u, aux, fs, chunk, cells)
+    cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+    du = similar(u)
+    ws = rhs_workspace(cp)
+    return _rpa_bytes(() -> rhs!(du, cp, ws, u, aux, p, 0.0, fs, cells))
+end
+
+function _rpa_lane_bytes(prog, p, chunk, cells)
+    lp = lanes(prog, :columns, ["lev", "bin"]; chunk = chunk)
+    LL = lane_layout(lp)
+    n = size(cells, 2)
+    lu = [0.5 + 0.01 * k for k in 1:(LL.n_u * n)]
+    laux = zeros(LL.n_aux * n)
+    ldu = similar(lu)
+    ws = rhs_workspace(lp)
+    fs = default_forcing_set(lp)
+    plain = _rpa_bytes(() -> rhs!(ldu, lp, ws, lu, laux, p, 0.0, fs, cells, n))
+    li = lane_inputs(lp, n)
+    gather_lane_inputs!(li, lp, p, 0.0, fs, cells, n)
+    gathered = _rpa_bytes(() -> rhs!(ldu, lp, ws, lu, laux, p, 0.0, li, cells, n))
+    return plain, gathered
+end
+
+withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
+    @testset "range programs: a steady-state call allocates nothing" begin
+        prob = esm_problem(_rpa_doc(), (0.0, 1.0))
+        prog = rhs_program(prob)
+        p = prob.p
+        L = tile_layout(prog)
+        u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(L.n_u - 1)]
+        aux = zeros(L.n_aux)
+        fs = default_forcing_set(prog)
+        @test _rpa_whole_bytes(prog, p, u, aux, fs) == 0
+        all_cells = vec(collect(Iterators.product(1:_RPA_NLEV, 1:_RPA_NBIN)))
+        for chunk in (2, 4), width in (1, 3, 4, 9)
+            cells = Int32[c[d] for d in 1:2, c in all_cells[1:width]]
+            @testset "chunk $chunk, width $width" begin
+                @test _rpa_cell_bytes(prog, p, u, aux, fs, chunk, cells) == 0
+                plain, gathered = _rpa_lane_bytes(prog, p, chunk, cells)
+                @test plain == 0
+                @test gathered == 0
+            end
+        end
+    end
+end

@@ -53,6 +53,7 @@ from typing import Any
 
 from .error_handling import (
     MAKEARRAY_REGION_INVERTED,
+    MAKEARRAY_REGION_OUT_OF_RANGE,
     OPERATOR_ARITY_MISMATCH,
     OPERATOR_BINDINGS_MISMATCH,
     OPERATOR_CONSTRAINT_UNKNOWN_INDEX_SET,
@@ -1662,7 +1663,8 @@ _EXPR_TEMPLATES_SKIP = frozenset({"operators"})
 def _validate_makearray_regions(x: Any, path: str = "") -> None:
     """Post-expansion validator (esm-spec §4.3.2 / §9.6.4): every ``makearray``
     region bound pair ``[start, stop]`` on the expanded, metaparameter-folded
-    tree must satisfy ``stop >= start - 1``. ``stop == start - 1`` is the
+    tree must satisfy ``stop >= start - 1``, and a non-empty region must start
+    at 1 or later on every axis (``makearray_region_out_of_range``). ``stop == start - 1`` is the
     canonical EMPTY bound — the region covers no elements (the spelling an
     interior region like ``[2, N-1]`` folds to at the minimum admissible extent
     ``N = 2``). ``stop < start - 1`` is INVERTED and rejected with
@@ -1681,6 +1683,9 @@ def _validate_makearray_regions(x: Any, path: str = "") -> None:
         for ri, region in enumerate(regions):
             if not _is_array(region):
                 continue
+            # Every pair folded to integers: the region is known non-empty or
+            # empty. A still-open bound is checked once it folds.
+            folded: list[tuple[int, int]] = []
             for di, bounds in enumerate(region):
                 if not (_is_array(bounds) and len(bounds) == 2):
                     continue
@@ -1704,6 +1709,18 @@ def _validate_makearray_regions(x: Any, path: str = "") -> None:
                         "[2, N-1] instantiated at N below the scheme's "
                         "minimum extent (§9.6.8).",
                     )
+                folded.append((lo, hi))
+            if len(folded) != len(region) or any(hi < lo for lo, hi in folded):
+                continue
+            for di, (lo, hi) in enumerate(folded):
+                if lo < 1:
+                    raise ExpressionTemplateError(
+                        MAKEARRAY_REGION_OUT_OF_RANGE,
+                        f"{p}: makearray regions[{ri}] dimension {di} "
+                        f"bound pair [{lo}, {hi}] starts below 1. Region "
+                        "positions are absolute and 1-based, so a non-empty "
+                        "region must start at 1 or later (esm-spec §4.3.2).",
+                    )
 
     # dedup: runs on the expanded (possibly shared-DAG) form; a defect node
     # shared under many parents raises once, at its first pre-order path —
@@ -1717,7 +1734,8 @@ def _validate_makearray_regions(x: Any, path: str = "") -> None:
 
 
 def _validate_makearray_regions_in_registries(registries: Any) -> None:
-    """esm-spec §9.6.9: ``makearray_region_inverted`` is discharged at
+    """esm-spec §9.6.9: ``makearray_region_inverted`` (and
+    ``makearray_region_out_of_range``) is discharged at
     registration on the composed, metaparameter-folded template bodies — region
     bounds cannot carry template params (they are metaparameter expressions,
     §9.7.6), so the check is instantiation-independent. Every retained template

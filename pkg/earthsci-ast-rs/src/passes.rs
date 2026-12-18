@@ -107,12 +107,13 @@ pub(crate) enum Pass {
     Narrow,
     Prune,
     Fuse,
+    TakenBranch,
     CallBatching,
 }
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 12] = [
+    pub(crate) const ALL: [Pass; 13] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::ValueNumbering,
@@ -124,6 +125,7 @@ impl Pass {
         Pass::Narrow,
         Pass::Prune,
         Pass::Fuse,
+        Pass::TakenBranch,
         Pass::CallBatching,
     ];
 
@@ -149,7 +151,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 12] = [
+pub const PASSES: [PassInfo; 13] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -198,7 +200,8 @@ pub const PASSES: [PassInfo; 12] = [
     PassInfo {
         name: "scan_reads",
         level: PassLevel::Backend,
-        backends: BOTH,
+        // XLA can reassociate the reduction that supplies the last row.
+        backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "reads of a scan `makearray` that the scan itself answers become reads of \
@@ -249,9 +252,25 @@ pub const PASSES: [PassInfo; 12] = [
                   build-time broadcasts moved next to their readers",
     },
     PassInfo {
+        name: "taken_branch",
+        level: PassLevel::Backend,
+        // A run-time decision of a central processor's executor: an
+        // accelerator program keeps every select (EarthSciIntegrator#293).
+        // Off by default: on the chemistry column the cells of a chunk
+        // rarely agree on a select's side, so the condition checks cost
+        // more than the spans they skip; it is kept to be switched on and
+        // measured.
+        backends: TAPE,
+        default_on: false,
+        may_change: PassEffect::Nothing,
+        summary: "inside a fused group, the operations only one operand of a select reads \
+                  run as one span, which a chunk of elements skips when none of its \
+                  elements takes that operand (needs `fuse`)",
+    },
+    PassInfo {
         name: "call_batching",
         level: PassLevel::Backend,
-        backends: BOTH,
+        backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "independent calls of one operator definition run as one batched execution",
@@ -508,6 +527,24 @@ impl PassCounts {
     /// order.
     pub(crate) fn backend_records(&self, backend: &'static str) -> Vec<PassRecord> {
         self.records(PassLevel::Backend, Some(backend))
+    }
+
+    /// The records of a program built from a Problem: the Problem's document
+    /// records (`document`, its records of every level are given; only the
+    /// document ones are kept), then the backend records of these counts for
+    /// `backend`.
+    pub(crate) fn program_records(
+        &self,
+        document: &[PassRecord],
+        backend: &'static str,
+    ) -> Vec<PassRecord> {
+        let mut out: Vec<PassRecord> = document
+            .iter()
+            .filter(|r| r.level == PassLevel::Document)
+            .copied()
+            .collect();
+        out.extend(self.backend_records(backend));
+        out
     }
 
     fn records(&self, level: PassLevel, backend: Option<&'static str>) -> Vec<PassRecord> {

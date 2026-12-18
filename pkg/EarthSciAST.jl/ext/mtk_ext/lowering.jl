@@ -202,18 +202,22 @@ function _build_makearray(
         throw(SimulateError("makearray regions and values length mismatch", ERROR_CODES.UNSUPPORTED_CONSTRUCT))
 
     nd = length(expr.regions[1])
-    sz = fill(0, nd)
     for region in expr.regions
         length(region) == nd || throw(SimulateError("makearray regions must all share ndims", ERROR_CODES.UNSUPPORTED_CONSTRUCT))
-        for (axis, pair) in enumerate(region)
+        EarthSciAST._makearray_region_empty(region) && continue
+        for pair in region
             pair[1] >= 1 || throw(SimulateError("makearray regions must be 1-based", ERROR_CODES.UNSUPPORTED_CONSTRUCT))
-            sz[axis] = max(sz[axis], pair[2])
         end
     end
+    # `1 … max stop` over the non-empty regions (esm-spec §4.3.2).
+    sz = EarthSciAST._makearray_extents(expr.regions)
+    sz === nothing && throw(SimulateError("makearray region bounds must be integers", ERROR_CODES.UNSUPPORTED_CONSTRUCT))
 
     result = Array{Symbolics.Num}(undef, sz...)
     fill!(result, Symbolics.Num(0))
     for (region, val_expr) in zip(expr.regions, expr.values)
+        # An empty region contributes nothing and its value is never evaluated.
+        EarthSciAST._makearray_region_empty(region) && continue
         v = _esm_to_symbolic(val_expr, L)
         region_axes = Tuple(pair[1]:pair[2] for pair in region)
         if v isa Symbolics.Arr || v isa AbstractArray

@@ -679,10 +679,8 @@ impl XlaFragment {
                  the tape itself is disabled for such documents",
             ));
         }
-        // The tape for the `xla` backend: the passes that exist only for the
-        // tape executor (fusion, rerolling, narrowing, pruning) do not run,
-        // because the emitter is defined over the unfused instruction set;
-        // see the module docs and `crate::passes`. Aligned: the program's
+        // Build with the passes registered for `xla` in `crate::passes`.
+        // The emitter works over the unfused instruction set. Aligned: the program's
         // boxes are axis-reversed whenever the `state_layout` pass applies,
         // so the state and `du` blocks need no transpose (module docs).
         let (prog, report) = compiled.build_tape_backend(

@@ -15,8 +15,30 @@
 //! cargo run --release --example kernel_width -- <document.esm> <state.json> \
 //!     [--widths 1,8,59,512] [--entries whole,cells,lanes] [--sets lev] \
 //!     [--lane-kind columns|cells] [--min-time 1.0] [--json out.json] \
-//!     [--no-runtime-array-parameters]
+//!     [--no-runtime-array-parameters] [--passes taken_branch=on]
+//! cargo run --release --example kernel_width -- <document.esm> <state.json> \
+//!     --selects [--widths 1,8,59] [--sets lev] [--json out.json]
 //! ```
+//!
+//! `--selects` measures, in place of the timing, what the document's selects
+//! compute and throw away at the state's values: it evaluates every cell of
+//! the cell sets alone through a cell program built with the passes `fuse`,
+//! `reroll` and `taken_branch` off, records what each select's condition held
+//! ([`earthsci_ast::CellProgram::select_census`]), and adds the cells up in
+//! batches of each width (consecutive cells, as the column lists them) and
+//! over the whole domain. A lane's values depend only on its own cell, so a
+//! batch's conditions are its cells'. For each width it reports the element
+//! operations a batch computes, those it throws away, and how those split
+//! between branches whose own condition rejects every element or whose
+//! enclosing branch can be skipped, and discarded work that would still run.
+//! This estimates whole-batch guards from the probe's branch regions. Actual
+//! fusion and chunking can change which work is skipped. The report also
+//! weights these counts by the cost of each kind of arithmetic in compiled
+//! loops (`--calibrate`'s) and times a call of the requested build.
+//! The work thrown away is also split by what each select's condition
+//! depends on (constant, parameter or state: `SelectUse::depends`), and each
+//! observed select lists its rule, its class and the time its branches throw
+//! away per cell.
 //!
 //! The state file is JSON: `t`, and by name the program-layout state blocks
 //! (`u`, each column-major over its shape), the read-only blocks (`aux`), the
@@ -30,10 +52,10 @@
 //! twice.
 
 use earthsci_ast::simulate_array::ArrayCompiled;
-use earthsci_ast::simulate_array::tape::TapeCensus;
+use earthsci_ast::simulate_array::tape::{BranchUse, TapeCensus};
 use earthsci_ast::{
-    CompileError, Compiler, EsmProblem, ForcingSet, LaneKind, ProblemInput, ProblemOptions,
-    RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
+    CompileError, Compiler, EsmProblem, ForcingSet, LaneKind, PassSwitches, ProblemInput,
+    ProblemOptions, RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
 };
 #[cfg(feature = "solve")]
 use earthsci_ast::{Remake, initial_state_with_snapshot, remake};
@@ -53,12 +75,15 @@ struct Args {
     min_time: f64,
     json: Option<PathBuf>,
     runtime_array_parameters: bool,
+    selects: bool,
+    passes: PassSwitches,
 }
 
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: kernel_width <document.esm> <state.json> [--widths 1,8,59,512] \
                  [--entries whole,cells,lanes] [--sets lev] [--lane-kind columns|cells] \
-                 [--min-time 1.0] [--json out.json] [--no-runtime-array-parameters]";
+                 [--min-time 1.0] [--json out.json] [--no-runtime-array-parameters] \
+                 [--selects] [--passes taken_branch=on]";
     let mut pos = Vec::new();
     let mut a = Args {
         doc: PathBuf::new(),
@@ -70,6 +95,8 @@ fn parse_args() -> Result<Args, String> {
         min_time: 1.0,
         json: None,
         runtime_array_parameters: true,
+        selects: false,
+        passes: PassSwitches::DEFAULT,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -91,6 +118,10 @@ fn parse_args() -> Result<Args, String> {
             "--min-time" => a.min_time = value()?.parse().map_err(|e| format!("{e}"))?,
             "--json" => a.json = Some(value()?.into()),
             "--no-runtime-array-parameters" => a.runtime_array_parameters = false,
+            "--selects" => a.selects = true,
+            "--passes" => {
+                a.passes = PassSwitches::parse(&value()?).map_err(|e| e.to_string())?;
+            }
             "-h" | "--help" => return Err(usage.into()),
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}; {usage}")),
             _ => pos.push(arg),
@@ -103,12 +134,14 @@ fn parse_args() -> Result<Args, String> {
 }
 
 /// The document's program, as a runtime builds it: `native`, its shaped
-/// parameters as runtime slots. A state the document gives no starting
-/// value is started from zero, since the benchmark sets the state itself.
+/// parameters as runtime slots, under the pass switches `passes`. A state the
+/// document gives no starting value is started from zero, since the
+/// benchmark sets the state itself.
 fn build(
     path: &Path,
     runtime_array_parameters: bool,
     state: &Value,
+    passes: PassSwitches,
 ) -> Result<(EsmProblem, RhsProgram), String> {
     let mut u0: HashMap<String, f64> = HashMap::new();
     let mut p = HashMap::new();
@@ -119,6 +152,7 @@ fn build(
             runtime_array_parameters,
             u0: u0.clone(),
             p: p.clone(),
+            passes,
             ..Default::default()
         };
         match esm_problem(ProblemInput::Path(path), (0.0, 1.0), opts) {
@@ -552,7 +586,11 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
-    benchmark(parse_args()?)
+    let a = parse_args()?;
+    if a.selects {
+        return selects(a);
+    }
+    benchmark(a)
 }
 
 fn benchmark(a: Args) -> Result<(), String> {
@@ -561,7 +599,7 @@ fn benchmark(a: Args) -> Result<(), String> {
     )
     .map_err(|e| format!("{}: {e}", a.state.display()))?;
     let t0 = Instant::now();
-    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state)?;
+    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state, a.passes)?;
     let build_s = t0.elapsed().as_secs_f64();
     let inp = inputs(&prob, &prog, &state)?;
     let given = a.sets.or_else(|| {
@@ -735,6 +773,7 @@ fn benchmark(a: Args) -> Result<(), String> {
         let out = json!({
             "language": "rust",
             "document": a.doc.display().to_string(),
+            "passes": a.passes.to_string(),
             "state": a.state.display().to_string(),
             "build_seconds": build_s,
             "n_states": prog.n_states(),
@@ -742,6 +781,406 @@ fn benchmark(a: Args) -> Result<(), String> {
             "domain_cells": domain,
             "missing": inp.missing,
             "rows": rows,
+        });
+        std::fs::write(path, serde_json::to_string_pretty(&out).unwrap())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The cost in nanoseconds per element of a branch's arithmetic, from the
+/// calibration `ns`: `pow`, `exp` and `log` at their own cost, every other
+/// operation at the mean of the cheap ones.
+fn cost_ns(ns: &BTreeMap<String, f64>, arithmetic: u64, costly: [u64; 3]) -> f64 {
+    let cheap = ["Add", "Mul", "Div", "Lt", "Select"]
+        .iter()
+        .map(|k| ns[*k])
+        .sum::<f64>()
+        / 5.0;
+    let other = arithmetic.saturating_sub(costly.iter().sum()) as f64;
+    other * cheap
+        + costly[0] as f64 * ns["Pow"]
+        + costly[1] as f64 * ns["Exp"]
+        + costly[2] as f64 * ns["Ln"]
+}
+
+/// The costs of the entire branch and of only its elementwise-mapped work.
+fn branch_cost_ns(ns: &BTreeMap<String, f64>, b: &BranchUse) -> (f64, f64) {
+    let mapped_costly = std::array::from_fn(|i| b.costly[i] - b.unmapped_costly[i]);
+    (
+        cost_ns(ns, b.arithmetic, b.costly),
+        cost_ns(ns, b.arithmetic - b.unmapped, mapped_costly),
+    )
+}
+
+fn thrown_ns(b: &BranchUse, (full, mapped): (f64, f64)) -> Option<f64> {
+    Some(match (b.any_live?, b.live) {
+        (false, _) => full,
+        (true, Some(live)) => mapped * (1.0 - live),
+        (true, None) => 0.0,
+    })
+}
+
+/// What the selects of a batch of cells compute and throw away, added up
+/// over the batches of one width.
+#[derive(Default, Debug, Clone, Copy)]
+struct Thrown {
+    batches: usize,
+    cells: usize,
+    /// Element operations computed, in all.
+    ops: f64,
+    /// Discarded in branches a whole-batch guard could skip.
+    ops_skip: f64,
+    /// Discarded in branches that would still run.
+    ops_mixed: f64,
+    /// In branches whose live share is unknown.
+    ops_unobserved: f64,
+    /// The same, in nanoseconds of arithmetic in compiled loops.
+    ns: f64,
+    ns_skip: f64,
+    ns_mixed: f64,
+    /// Discarded, by what the select's condition depends on (constant,
+    /// parameter, state): element operations and nanoseconds.
+    ops_by_class: [f64; 3],
+    ns_by_class: [f64; 3],
+}
+
+/// Per class of a select's condition (constant, parameter, state).
+fn class_json(v: [f64; 3]) -> Value {
+    json!({"constant": v[0], "parameter": v[1], "state": v[2]})
+}
+
+/// The measuring tool of `--selects` (see the module documentation).
+fn selects(a: Args) -> Result<(), String> {
+    use earthsci_ast::simulate_array::tape::SelectCensus;
+    let state: Value = serde_json::from_str(
+        &std::fs::read_to_string(&a.state).map_err(|e| format!("{}: {e}", a.state.display()))?,
+    )
+    .map_err(|e| format!("{}: {e}", a.state.display()))?;
+    let ns = calibrate();
+    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state, a.passes)?;
+    let off =
+        PassSwitches::parse("fuse=off,reroll=off,taken_branch=off").map_err(|e| e.to_string())?;
+    let (probe_prob, probe_prog) = build(&a.doc, a.runtime_array_parameters, &state, off)?;
+    let inp = inputs(&prob, &prog, &state)?;
+    let pinp = inputs(&probe_prob, &probe_prog, &state)?;
+    let given = a.sets.or_else(|| {
+        state["cell_sets"].as_array().map(|v| {
+            v.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+    });
+    let sets = cell_sets(&prog, given, true)?;
+    let (_, n) = cells_of(&prog, &sets, 1)?;
+    let (all, _) = cells_of(&prog, &sets, n)?;
+    let d = sets.len();
+    let probe = probe_prog
+        .cell_program(&sets, 1)
+        .map_err(|e| format!("cell program: {e}"))?;
+    let plain = prog
+        .cell_program(&sets, 1)
+        .map_err(|e| format!("cell program: {e}"))?;
+    let probe_census = probe.tape_census();
+    let plain_census = plain.tape_census();
+    // Every cell alone, its conditions recorded; and the default build's
+    // values, which a probe must not change.
+    let mut ws = probe.new_workspace();
+    let mut pws = plain.new_workspace();
+    let mut du = vec![0.0; probe_prog.n_states()];
+    let mut du_plain = vec![0.0; prog.n_states()];
+    let mut per_cell: Vec<SelectCensus> = Vec::with_capacity(n);
+    for c in 0..n {
+        let cell = &all[c * d..(c + 1) * d];
+        per_cell.push(
+            probe
+                .select_census(
+                    &pinp.u,
+                    &pinp.aux,
+                    &pinp.p,
+                    pinp.t,
+                    &pinp.forcing,
+                    cell,
+                    &mut du,
+                    &mut ws,
+                )
+                .map_err(|e| format!("select census: {e}"))?,
+        );
+        plain
+            .eval_cells_into(
+                &inp.u,
+                &inp.aux,
+                &inp.p,
+                inp.t,
+                &inp.forcing,
+                cell,
+                &mut du_plain,
+                &mut pws,
+            )
+            .map_err(|e| format!("eval_cells_into: {e}"))?;
+    }
+    let same_bits = du.len() == du_plain.len()
+        && du
+            .iter()
+            .zip(&du_plain)
+            .all(|(x, y)| x.to_bits() == y.to_bits());
+    let first = &per_cell[0];
+    if per_cell
+        .iter()
+        .any(|c| c.branches.len() != first.branches.len())
+    {
+        return Err("the cells' censuses differ in their branches".into());
+    }
+    let cell_ns = cost_ns(&ns, first.arithmetic, first.costly);
+    let branch_ns: Vec<_> = first
+        .branches
+        .iter()
+        .map(|b| branch_cost_ns(&ns, b))
+        .collect();
+    let observed = first.selects.iter().filter(|s| s.pc.is_some()).count();
+    eprintln!(
+        "{}: {n} cells of {sets:?}; per cell {} element operations ({:.1} us of arithmetic in \
+         compiled loops), {} selects with branches ({observed} observed), {} branches; \
+         static census per cell: default build {} operations, probe build {}; \
+         values of the probe build and the default build the same bits: {same_bits}",
+        a.doc.display(),
+        first.arithmetic,
+        cell_ns / 1e3,
+        first.selects.len(),
+        first.branches.len(),
+        plain_census.arithmetic,
+        probe_census.arithmetic,
+    );
+    // The forcing entries the probe reads (array parameters among them): a
+    // select whose condition reads one is of the parameter class.
+    let slots: Vec<&str> = probe_prog
+        .forcing_slots()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    eprintln!("  forcing entries read: {} {slots:?}", slots.len());
+    let mut widths: Vec<usize> = a.widths.iter().copied().filter(|&w| w < n).collect();
+    widths.push(n);
+    let mut rows = Vec::new();
+    // Shares of the element operations, and of their cost in compiled
+    // loops; the timed call of the default build beside them.
+    println!(
+        "{:>6} {:>8} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>11}",
+        "width",
+        "batches",
+        "ops/cell",
+        "thrown %",
+        "skip %",
+        "mixed %",
+        "unobs %",
+        "ns thr %",
+        "ns skip %",
+        "ns mix %",
+        "us/call"
+    );
+    for &w in &widths {
+        let mut t = Thrown::default();
+        for start in (0..n).step_by(w) {
+            let batch = &per_cell[start..(start + w).min(n)];
+            t.batches += 1;
+            t.cells += batch.len();
+            t.ops += (first.arithmetic as usize * batch.len()) as f64;
+            t.ns += cell_ns * batch.len() as f64;
+            let mut skipped = Vec::with_capacity(first.branches.len());
+            for (i, b) in first.branches.iter().enumerate() {
+                // A nested guard sees every element of an executing batch,
+                // including elements that discard an enclosing operand.
+                let skip = b.parent.is_some_and(|p| skipped[p])
+                    || batch.iter().all(|c| {
+                        let select = &c.selects[b.select];
+                        let rejected = if b.when_true { 0 } else { select.elements };
+                        select.taken_true == Some(rejected)
+                    });
+                skipped.push(skip);
+                let thrown = batch.iter().try_fold((0.0, 0.0), |(ops, ns), c| {
+                    let branch = &c.branches[i];
+                    Some((
+                        ops + branch.thrown()?,
+                        ns + thrown_ns(branch, branch_ns[i])?,
+                    ))
+                });
+                let Some((ops, ns)) = thrown else {
+                    t.ops_unobserved += (b.arithmetic as usize * batch.len()) as f64;
+                    continue;
+                };
+                let class = first.selects[b.select].depends as usize;
+                t.ops_by_class[class] += ops;
+                t.ns_by_class[class] += ns;
+                if skip {
+                    t.ops_skip += ops;
+                    t.ns_skip += ns;
+                } else {
+                    t.ops_mixed += ops;
+                    t.ns_mixed += ns;
+                }
+            }
+        }
+        // The timed call of the default build at this width, on the first
+        // `w` cells.
+        let cp = prog
+            .cell_program(&sets, w)
+            .map_err(|e| format!("cell program: {e}"))?;
+        let mut cws = cp.new_workspace();
+        let cells = &all[..w * d];
+        let timed = time(a.min_time, || {
+            cp.eval_cells_into(
+                &inp.u,
+                &inp.aux,
+                &inp.p,
+                inp.t,
+                &inp.forcing,
+                cells,
+                &mut du_plain,
+                &mut cws,
+            )
+            .map_err(|e| format!("eval_cells_into: {e}"))
+        })?;
+        let row = json!({
+            "width": w,
+            "batches": t.batches,
+            "cells": t.cells,
+            "ops": t.ops,
+            "ops_thrown": t.ops_skip + t.ops_mixed,
+            "ops_skip": t.ops_skip,
+            "ops_mixed": t.ops_mixed,
+            "ops_unobserved": t.ops_unobserved,
+            "ns": t.ns,
+            "ns_thrown": t.ns_skip + t.ns_mixed,
+            "ns_skip": t.ns_skip,
+            "ns_mixed": t.ns_mixed,
+            "ops_thrown_by_condition": class_json(t.ops_by_class),
+            "ns_thrown_by_condition": class_json(t.ns_by_class),
+            "seconds_per_call": timed.0,
+            "seconds_per_call_min": timed.1,
+        });
+        rows.push(row);
+    }
+    for row in &rows {
+        let g = |k: &str| row[k].as_f64().unwrap();
+        let pct = |x: f64, of: f64| 100.0 * x / of.max(1e-300);
+        println!(
+            "{:>6} {:>8} {:>12.0} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>11.1}",
+            g("width"),
+            g("batches"),
+            g("ops") / g("cells"),
+            pct(g("ops_thrown"), g("ops")),
+            pct(g("ops_skip"), g("ops")),
+            pct(g("ops_mixed"), g("ops")),
+            pct(g("ops_unobserved"), g("ops")),
+            pct(g("ns_thrown"), g("ns")),
+            pct(g("ns_skip"), g("ns")),
+            pct(g("ns_mixed"), g("ns")),
+            g("seconds_per_call") * 1e6,
+        );
+    }
+    // Per select: over the whole domain, the elements that took each
+    // operand, and whether every element took the same one.
+    let mut select_rows = Vec::new();
+    let (mut uniform, mut mixed) = (0, 0);
+    for (i, s) in first.selects.iter().enumerate() {
+        let Some(pc) = s.pc else { continue };
+        let taken: u64 = per_cell
+            .iter()
+            .map(|c| c.selects[i].taken_true.unwrap_or(0))
+            .sum();
+        let elements = s.elements * n as u64;
+        let cells_true = per_cell
+            .iter()
+            .filter(|c| c.selects[i].taken_true.unwrap_or(0) > 0)
+            .count();
+        let cells_false = per_cell
+            .iter()
+            .filter(|c| c.selects[i].taken_true.unwrap_or(0) < c.selects[i].elements)
+            .count();
+        if taken == 0 || taken == elements {
+            uniform += 1;
+        } else {
+            mixed += 1;
+        }
+        let arith: u64 = first
+            .branches
+            .iter()
+            .filter(|b| b.select == i)
+            .map(|b| b.arithmetic)
+            .sum();
+        // Thrown away over the domain in the branches of this select (and
+        // not in branches of selects nested in them), per cell.
+        let thrown_ns: f64 = first
+            .branches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.select == i)
+            .map(|(j, _)| {
+                per_cell
+                    .iter()
+                    .filter_map(|c| thrown_ns(&c.branches[j], branch_ns[j]))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / n as f64;
+        select_rows.push(json!({
+            "pc": pc,
+            "elements_per_cell": s.elements,
+            "taken_true": taken,
+            "elements": elements,
+            "cells_with_true": cells_true,
+            "cells_with_false": cells_false,
+            "branch_operations_per_cell": arith,
+            "thrown_ns_per_cell": thrown_ns,
+            "condition": s.depends.as_str(),
+            "rule": s.rule,
+        }));
+    }
+    eprintln!(
+        "  observed selects over the domain: {uniform} take one operand in every element, \
+         {mixed} take both"
+    );
+    if let Some(row) = rows.first() {
+        let ns = &row["ns_thrown_by_condition"];
+        let all = row["ns"].as_f64().unwrap_or(0.0).max(1e-300);
+        eprintln!(
+            "  thrown away, share of arithmetic time, by the condition's dependence: \
+             constant {:.1}%, parameter {:.1}%, state {:.1}%",
+            100.0 * ns["constant"].as_f64().unwrap_or(0.0) / all,
+            100.0 * ns["parameter"].as_f64().unwrap_or(0.0) / all,
+            100.0 * ns["state"].as_f64().unwrap_or(0.0) / all,
+        );
+    }
+    let mut by_class = [0usize; 3];
+    for sel in &first.selects {
+        by_class[sel.depends as usize] += 1;
+    }
+    if let Some(path) = &a.json {
+        let out = json!({
+            "language": "rust",
+            "document": a.doc.display().to_string(),
+            "state": a.state.display().to_string(),
+            "cell_sets": sets,
+            "domain_cells": n,
+            "calibration_ns": ns,
+            "operations_per_cell": first.arithmetic,
+            "arithmetic_ns_per_cell": cell_ns,
+            "static_census_default": census_json(&plain_census, 1),
+            "static_census_probe": census_json(&probe_census, 1),
+            "same_bits_as_default": same_bits,
+            "selects": first.selects.len(),
+            "selects_observed": observed,
+            "selects_uniform": uniform,
+            "selects_mixed": mixed,
+            "selects_by_condition": json!({
+                "constant": by_class[0],
+                "parameter": by_class[1],
+                "state": by_class[2],
+            }),
+            "branches": first.branches.len(),
+            "inner_discarded": [first.inner_discarded.0, first.inner_discarded.1],
+            "rows": rows,
+            "select_rows": select_rows,
         });
         std::fs::write(path, serde_json::to_string_pretty(&out).unwrap())
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -787,12 +1226,101 @@ mod tests {
                 min_time: 0.0,
                 json: Some(out.clone()),
                 runtime_array_parameters: true,
+                selects: false,
+                passes: PassSwitches::DEFAULT,
             })
             .unwrap();
             let result: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
             assert_eq!(result["rows"][0]["entry"], entry);
             assert_eq!(result["rows"][0]["width"], width);
         }
+    }
+
+    #[test]
+    fn nested_guards_check_the_whole_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        d["esm"] = json!("2.0.0");
+        d["index_sets"] = json!({"cell": {"kind": "interval", "size": 2}});
+        let model = &mut d["models"]["Decay"];
+        model["variables"] = json!({
+            "N": {"type": "unknown", "units": "1", "shape": ["cell"], "default": 1.0}
+        });
+        let n = json!({"op": "index", "args": ["N", "i"]});
+        let faq = |expr| {
+            json!({
+                "op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": {"from": "cell"}}, "expr": expr
+            })
+        };
+        model["equations"] = json!([{
+            "lhs": faq(json!({"op": "D", "args": [n], "wrt": "t"})),
+            "rhs": faq(json!({"op": "ifelse", "args": [
+                {"op": ">", "args": [n, 1.0]},
+                {"op": "ifelse", "args": [
+                    {"op": "<", "args": [n, 1.0]},
+                    {"op": "exp", "args": [n]},
+                    {"op": "sqrt", "args": [n]}
+                ]},
+                0.0
+            ]}))
+        }]);
+        let out = dir.path().join("out.json");
+        selects(Args {
+            doc: write(&dir, "nested.esm", &d),
+            state: write(&dir, "state.json", &json!({"u": {"Decay.N": [2.0, 0.5]}})),
+            widths: vec![1, 2],
+            entries: vec![],
+            sets: Some(vec!["cell".into()]),
+            lane_kind: "cells".into(),
+            min_time: 0.0,
+            json: Some(out.clone()),
+            runtime_array_parameters: true,
+            selects: true,
+            passes: PassSwitches::DEFAULT,
+        })
+        .unwrap();
+        let result: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        // At width one, the second cell skips the entire outer operand.
+        assert_eq!(result["rows"][0]["ops_skip"], 5.0);
+        // At width two, both guards run. The exp has no live output, and
+        // neither does the inner select at the second cell.
+        assert_eq!(result["rows"][1]["ops_thrown"], 5.0);
+        assert_eq!(result["rows"][1]["ops_skip"], 0.0);
+    }
+
+    #[test]
+    fn partial_masks_charge_only_mapped_operations() {
+        let ns = [
+            ("Add", 1.0),
+            ("Mul", 1.0),
+            ("Div", 1.0),
+            ("Lt", 1.0),
+            ("Select", 1.0),
+            ("Pow", 10.0),
+            ("Exp", 20.0),
+            ("Ln", 30.0),
+        ]
+        .into_iter()
+        .map(|(op, cost)| (op.to_string(), cost))
+        .collect();
+        // Four exponentials and four reduction steps feed one scalar
+        // sum, which is added to each of four levels.
+        let mut branch = BranchUse {
+            arithmetic: 12,
+            costly: [0, 4, 0],
+            unmapped: 8,
+            unmapped_costly: [0, 4, 0],
+            live: Some(0.25),
+            any_live: Some(true),
+            ..BranchUse::default()
+        };
+        assert_eq!(branch.thrown(), Some(3.0));
+        let costs = branch_cost_ns(&ns, &branch);
+        assert_eq!(thrown_ns(&branch, costs), Some(3.0));
+        branch.live = Some(0.0);
+        branch.any_live = Some(false);
+        assert_eq!(thrown_ns(&branch, costs), Some(88.0));
     }
 
     #[test]
@@ -805,7 +1333,7 @@ mod tests {
             .remove("default");
         let doc = write(&dir, "decay.esm", &d);
         let state = json!({"parameters": {"Decay.lambda": 0.2, "Other.parameter": 9.0}});
-        let (prob, prog) = build(&doc, true, &state).unwrap();
+        let (prob, prog) = build(&doc, true, &state, PassSwitches::DEFAULT).unwrap();
         assert_eq!(inputs(&prob, &prog, &state).unwrap().p, [0.2]);
     }
 
@@ -825,7 +1353,7 @@ mod tests {
             json!({"lhs": {"op": "D", "args": ["unseeded"], "wrt": "t"}, "rhs": 0.0}),
         ]);
         let doc = write(&dir, "decay.esm", &d);
-        let (prob, prog) = build(&doc, true, &json!({})).unwrap();
+        let (prob, prog) = build(&doc, true, &json!({}), PassSwitches::DEFAULT).unwrap();
         assert_eq!(inputs(&prob, &prog, &json!({})).unwrap().u, [42.0, 0.0]);
         let state = json!({"u": {"Decay.N": [7.0]}});
         assert_eq!(inputs(&prob, &prog, &state).unwrap().u, [7.0, 0.0]);
@@ -857,7 +1385,7 @@ mod tests {
         let doc = write(&dir, "partial.esm", &d);
         let mut state =
             json!({"parameters": {"Decay.p": 3.0}, "u": {"Decay.N": [7.0], "Decay.z": [9.0]}});
-        let (prob, prog) = build(&doc, true, &state).unwrap();
+        let (prob, prog) = build(&doc, true, &state, PassSwitches::DEFAULT).unwrap();
         let inp = inputs(&prob, &prog, &state).unwrap();
         for (name, want) in [
             ("Decay.N", 7.0),

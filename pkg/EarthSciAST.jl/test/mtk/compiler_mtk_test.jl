@@ -307,6 +307,16 @@ end
         @test _MTKC._compiler_plan(:mtk).setup_map_compile_once
     end
 
+    @testset "a decay reports the disabled document pass" begin
+        doc = _mtkc_fixture("valid", "solver_block.esm")
+        insp = _MTKC.BuildInspection()
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :mtk, inspect = insp)
+        @test compiler_report(insp) === compiler_report(prob)
+        pass = only(compiler_report(prob).passes)
+        @test (pass.name, pass.level, pass.backend, pass.ran, pass.fired) ==
+            ("projection_pushdown", :document, nothing, false, 0)
+    end
+
     # ── The three constructs §5.39 has every other evaluator refuse ─────────
     #
     # Each fixture's inline test states the value the document DESCRIBES, and

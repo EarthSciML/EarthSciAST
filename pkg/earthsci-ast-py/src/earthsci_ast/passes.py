@@ -84,11 +84,17 @@ def _switch_error(msg: str) -> ValueError:
 
 
 def pass_switches(passes: Any) -> dict[str, bool]:
-    """``passes`` as a build takes it: a validated ``{name: on}`` map.
+    """Check optimization-pass switches without building anything.
 
-    Accepts ``None``, a mapping of booleans, or the text form
-    ``"name=off,other=on"`` (``on``/``off``, ``true``/``false``, ``1``/``0``).
-    An unknown name is refused, never ignored.
+    Returns ``passes`` as ``esm_problem(..., passes=...)`` takes it: a
+    validated ``{name: on}`` map. Accepts ``None``, a mapping of booleans, or
+    the text form ``"name=off,other=on"`` (``on``/``off``, ``true``/``false``,
+    ``1``/``0``). An unknown name, or a switch that is not on or off, raises
+    the ``ValueError`` ``esm_problem`` raises for the same switches; it is
+    refused, never ignored.
+
+    >>> pass_switches("projection_pushdown=on")
+    {'projection_pushdown': True}
     """
     if passes is None:
         return {}

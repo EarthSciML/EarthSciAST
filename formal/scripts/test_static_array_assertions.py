@@ -134,7 +134,7 @@ class StaticArrayAssertions(unittest.TestCase):
             }
             for name, operand, subscript in (
                 ("valid", base, 1),
-                ("invalid", base, 2),
+                ("outside", base, 2),
                 ("lazy", stable, 1),
             )
         ]
@@ -153,9 +153,10 @@ class StaticArrayAssertions(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-        valid, invalid, lazy = json.loads(proc.stdout)["results"]
+        valid, outside, lazy = json.loads(proc.stdout)["results"]
         self.assertEqual(valid["value"], 17)
-        self.assertEqual(invalid["skipped"], "E_TREEWALK_CONSTARRAY_OOB")
+        # A computed array read past its extent is the zero ghost (§4.3.3, Q-122).
+        self.assertEqual(outside["value"], 0)
         self.assertEqual(lazy["value"], 17)
 
     def test_join_rejects_rounded_declared_integer_keys(self):
@@ -529,6 +530,168 @@ class StaticArrayAssertions(unittest.TestCase):
             path.write_text(json.dumps(doc))
             self.check_passes(
                 directory / "manifest.json", {"id": "faq", "path": path.name, "model": "M"}
+            )
+
+    def test_array_default_without_shape(self):
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {
+                        "k": {"type": "parameter", "default": [1, 2]},
+                        "y": {"type": "unknown"},
+                    },
+                    "equations": [{"lhs": "y", "rhs": 2}],
+                    "tests": [
+                        {"id": "t", "assertions": [{"variable": "y", "time": 0, "expected": 2}]}
+                    ],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            path = directory / "unshaped.esm"
+            path.write_text(json.dumps(doc))
+            result = ADAPTER.run_fixture(
+                directory / "manifest.json", {"id": "unshaped", "path": path.name, "model": "M"}
+            )
+        self.assertEqual(result.get("code"), "array_default_without_shape", result)
+
+    def test_distinct_false_is_absent(self):
+        def faq(**fields):
+            return {
+                "op": "faq",
+                "output_idx": ["i"],
+                "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "*", "args": [2, "i"]},
+                "args": [],
+                **fields,
+            }
+
+        def scalar(**fields):
+            return {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {"i": [1, 3]},
+                "semiring": "bool_and_or",
+                "expr": {"op": ">", "args": ["i", 2]},
+                **fields,
+            }
+
+        doc = {
+            "index_sets": {"x": {"kind": "interval", "size": 3}},
+            "models": {
+                "M": {
+                    "variables": {
+                        "absent": {"type": "unknown", "shape": ["x"]},
+                        "false": {"type": "unknown", "shape": ["x"]},
+                        "scalar_absent": {"type": "unknown"},
+                        "scalar_false": {"type": "unknown"},
+                    },
+                    "equations": [
+                        {"lhs": "absent", "rhs": faq()},
+                        {"lhs": "false", "rhs": faq(distinct=False)},
+                        {"lhs": "scalar_absent", "rhs": scalar()},
+                        {"lhs": "scalar_false", "rhs": scalar(distinct=False)},
+                    ],
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "distinct.esm"
+            path.write_text(json.dumps(doc))
+            proc = subprocess.run(
+                [ADAPTER.BINARY, "templates", path], text=True, capture_output=True, check=True
+            )
+        results = json.loads(proc.stdout)["results"]
+        values = {
+            name: [r["bits"] for r in results if r["name"] == name] for name in ("absent", "false")
+        }
+        self.assertEqual(len(values["absent"]), 3, results)
+        self.assertEqual(values["absent"], values["false"])
+        scalars = {r["name"]: r for r in results if r["name"].startswith("scalar")}
+        self.assertEqual(scalars["scalar_absent"].get("value"), 1, results)
+        self.assertEqual(scalars["scalar_false"].get("value"), 1, results)
+
+    def test_nested_distinct_false_is_absent(self):
+        query = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"i": [1, 3]},
+            "semiring": "bool_and_or",
+            "expr": {"op": ">", "args": ["i", 2]},
+            "distinct": False,
+        }
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {"y": {"type": "unknown"}},
+                    "equations": [{"lhs": "y", "rhs": {"op": "+", "args": [1, query]}}],
+                    "tests": [
+                        {
+                            "id": "t",
+                            "assertions": [{"variable": "y", "time": 0, "expected": 2}],
+                        }
+                    ],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "nested.esm").write_text(json.dumps(doc))
+            self.check_passes(
+                directory / "manifest.json", {"id": "nested", "path": "nested.esm", "model": "M"}
+            )
+
+    def test_template_mode_array_default_without_shape(self):
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {
+                        "k": {"type": "parameter", "default": [1, 2]},
+                        "y": {"type": "unknown"},
+                    },
+                    "equations": [{"lhs": "y", "rhs": 2}],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "unshaped.esm"
+            path.write_text(json.dumps(doc))
+            proc = subprocess.run(
+                [ADAPTER.BINARY, "templates", path], text=True, capture_output=True
+            )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("array_default_without_shape", proc.stderr + proc.stdout)
+
+    def test_empty_literal_fits_zero_first_axis(self):
+        doc = {
+            "index_sets": {
+                "none": {"kind": "interval", "size": 0},
+                "cols": {"kind": "interval", "size": 2},
+            },
+            "models": {
+                "M": {
+                    "variables": {
+                        "p": {"type": "parameter", "shape": ["none", "cols"], "default": []},
+                        "y": {"type": "unknown"},
+                    },
+                    "equations": [{"lhs": "y", "rhs": {"op": "+", "args": [2, 0]}}],
+                    "tests": [
+                        {
+                            "id": "t",
+                            "assertions": [{"variable": "y", "time": 0, "expected": 2}],
+                        }
+                    ],
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "empty.esm").write_text(json.dumps(doc))
+            self.check_passes(
+                directory / "manifest.json", {"id": "empty", "path": "empty.esm", "model": "M"}
             )
 
 
