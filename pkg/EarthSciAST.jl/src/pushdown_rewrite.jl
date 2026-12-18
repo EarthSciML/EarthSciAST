@@ -21,7 +21,7 @@
 # ========================================================================
 
 """
-    desugar_pushdown(esm::AbstractDict; model_name=nothing) -> AbstractDict
+    desugar_pushdown(esm::AbstractDict; model_name=nothing, base_path=pwd()) -> AbstractDict
 
 Recognise the projection-pushdown pattern in `esm`'s named model and, when it
 matches, return a NEW document with the four constructs desugared in
@@ -42,7 +42,7 @@ BINS records into cells with a containment / overlap predicate
 (`E[c] = Σ_r [contains(cell_c, pt_r)] · …`) — so `E`'s support is the distinct
 cells that contain ≥1 record, derivable at const time.
 """
-function desugar_pushdown(esm::AbstractDict; model_name = nothing)
+function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = pwd())
     # IDEMPOTENCY GUARD: a document that already carries the rewrite's
     # provenance record (`metadata.x_esd.pushdown`) has been desugared — the
     # generated constructs (compact E over the derived set, cell-gather rect
@@ -65,7 +65,67 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing)
         @warn _pd_diagnostic_message(d)
     end
     an.plan === nothing && return esm
+    local_names = Set(an.plan.A_names)
+    union!(local_names, (b.name for b in an.plan.forward))
+    # Make captured reads visible at call sites for eligibility only.
+    reads = try
+        _tpl_augmented_file(an.file)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return esm
+    end
+    _pd_local_grid_read(reads.models[an.mname], an.plan, local_names) && return esm
+    # Scoped reads and coupling endpoints still use the original grid.
+    compact = Set("$(an.mname).$v" for v in local_names)
+    refs = Set{String}()
+    foreach_expression(reads) do expr, _, site
+        site === :test_reference || _referenced_var_names(expr, refs)
+    end
+    isdisjoint(compact, refs) || return esm
+    if !isempty(an.file.coupling)
+        for entry in expand_coupling_imports(an.file; base_path)
+            # Compose can match variables by name without an explicit endpoint.
+            entry isa CouplingOperatorCompose && an.mname in entry.systems && return esm
+            empty!(refs)
+            visit(ref) = (push!(refs, ref); ref)
+            _rewrite_entry!(_to_ordered(serialize_coupling_entry(entry)), visit, visit)
+            isdisjoint(compact, refs) || return esm
+        end
+    end
     return _pd_apply(doc, an.mname, an.plan, an.registry)
+end
+
+function _pd_local_grid_read(model, plan, compact)
+    definitions = Dict{String, Int}()
+    for (i, eq) in enumerate(model.equations)
+        eq.lhs isa VarExpr && get!(definitions, eq.lhs.name, i)
+    end
+    writes = Set(
+        _pointer("/equations", definitions[b.name], "lhs") for b in plan.forward
+            if haskey(definitions, b.name)
+    )
+    reductions = Dict(
+        _pointer("/equations", definitions[name], "rhs") => (s, a, e)
+            for (name, s, a, e) in plan.conc_specs if haskey(definitions, name)
+    )
+    exposed = false
+    foreach_expression(model; subsystems = false) do expr, path, site
+        (exposed || site === :test_reference || path in writes) && return
+        reduced = get(reductions, path, nothing)
+        if reduced !== nothing
+            s, a, e = reduced
+            # The matched product follows the new axis. Its filter and other
+            # expressions still use their authored indices.
+            if expr.filter !== nothing && s in free_variables(expr.filter)
+                exposed = true
+                return
+            end
+            args = filter(arg -> !(arg isa VarExpr && arg.name in (a, e)), expr.args)
+            expr = reconstruct(expr; expr_body = nothing, args)
+        end
+        exposed = !isdisjoint(compact, free_variables(expr))
+    end
+    return exposed
 end
 
 """
@@ -105,7 +165,7 @@ function _pd_analyze(esm::AbstractDict, model_name)
     reg = _pd_registry(file, mname)
     defs = observed_definitions(m)
     plan, diags = _pd_detect(m, defs, file.index_sets; tt = _pd_template_table(reg, defs))
-    return (plan = plan, diagnostics = diags, mname = mname, registry = reg)
+    return (plan = plan, diagnostics = diags, mname = mname, registry = reg, file = file)
 end
 
 """
@@ -723,8 +783,8 @@ struct _PdPlan
     C::String
     rcv_set::String
     R::String
-    # (consumer, its reduction symbol over `C`)
-    conc_specs::Vector{Tuple{String, String}}
+    # (consumer, its reduction symbol over `C`, provider factor, binned factor)
+    conc_specs::Vector{NTuple{4, String}}
     # The provider-backed arrays to gate.
     A_names::Vector{String}
     forward::Vector{_PdBinning}
@@ -775,7 +835,7 @@ end
 function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDict; tt = nothing)
     vars = model.variables
     diags = Dict{String, Any}[]
-    conc_specs = Tuple{String, String}[]        # (conc name, reduction symbol)
+    conc_specs = NTuple{4, String}[]             # (conc name, reduction symbol, A, E)
     A_names = String[]                          # provider-backed arrays to gate
     forward = _PdBinning[]
     # EVERY array any binning body reads on the cell axis, name => declared
@@ -826,7 +886,7 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
         else
             (c_set == C && r_set == rcv_set) || continue          # narrow: one cell set
         end
-        push!(conc_specs, (cname, s_sym))
+        push!(conc_specs, (cname, s_sym, Aname, Ename))
         Aname in A_names || push!(A_names, Aname)
         if !any(b -> b.name == Ename, forward)
             push!(forward, _PdBinning(Ename, bind.c_sym, bind.src_env, bind.tgt_env))
@@ -1356,7 +1416,7 @@ function _pd_apply(esm, mname::AbstractString, plan::_PdPlan, reg = nothing)
     end
     _pd_rewrite_forward!(mv, eqs, defs, plan, names, rectmap, reg)
     _pd_gate_mirrors!(eqs, defs, plan)
-    for (cname, ssym) in plan.conc_specs
+    for (cname, ssym, _, _) in plan.conc_specs
         _pd_defining_rhs(eqs, defs, cname)["ranges"][ssym]["from"] = names.support_set
     end
     # `defs` holds positions in `eqs`, so the producer goes in last.
@@ -1515,7 +1575,7 @@ Provider-key ⇒ engine gate, derived from `doc`'s rewrite record
 (`metadata.x_esd.pushdown.gated_select`).
 
 A provider is GATED when its key names a PARAMETER that a `data` update binds to
-a source and whose local name is one of the record's `applies_to` model arrays.
+a source and whose rewritten shape uses the record's support set.
 That is a direct match: a source is not a coupling endpoint, so a provider is keyed by the consuming parameter's own flattened name
 (`"<ModelPath>.<param>"`, see `providers_from_document`) and there is no
 `variable_map` indirection to follow. The gate's per-NATIVE-axis `axes` come
@@ -1544,14 +1604,13 @@ function _pushdown_provider_gates(doc::AbstractDict, providers)
     bound = _pushdown_data_bindings(doc)
     isempty(bound) && return gates
 
-    mrank = _pushdown_gated_rank(doc, applies)
+    arrays = _pushdown_gated_arrays(doc, applies, gset)
     for k0 in keys(providers)
         k = String(k0)
         haskey(bound, k) || continue
-        local_name = String(split(k, '.')[end])
-        local_name in applies || continue
-        axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, mrank)
-        gates[k] = Dict{String, Any}("axes" => axes, "applies_to" => Any[local_name])
+        haskey(arrays, k) || continue
+        axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, arrays[k])
+        gates[k] = Dict{String, Any}("axes" => axes, "applies_to" => Any[k])
     end
     return gates
 end
@@ -1589,14 +1648,12 @@ function _pushdown_data_bindings(doc::AbstractDict)
     return out
 end
 
-# Rank of the (rewritten) gated model arrays — the fallback native rank when a
-# source declares no axes template. After `_pd_apply` every applies_to array is
-# `[<derived set>, <rcv>]`, so this is 2 for the ISRM shape; read it from the
-# document rather than hard-coding.
-function _pushdown_gated_rank(doc::AbstractDict, applies::Vector{String})
+# Qualified names and ranks of arrays compacted onto the generated set.
+function _pushdown_gated_arrays(doc::AbstractDict, applies::Vector{String}, gset::String)
+    arrays = Dict{String, Int}()
     models = get(doc, "models", nothing)
-    models isa AbstractDict || return 2
-    for (_, m) in models
+    models isa AbstractDict || return arrays
+    for (mname, m) in models
         m isa AbstractDict || continue
         mv = get(m, "variables", nothing)
         mv isa AbstractDict || continue
@@ -1604,10 +1661,12 @@ function _pushdown_gated_rank(doc::AbstractDict, applies::Vector{String})
             v = get(mv, a, nothing)
             v isa AbstractDict || continue
             shp = get(v, "shape", nothing)
-            shp isa AbstractVector && !isempty(shp) && return length(shp)
+            if shp isa AbstractVector && !isempty(shp) && first(shp) == gset
+                arrays["$mname.$a"] = length(shp)
+            end
         end
     end
-    return 2
+    return arrays
 end
 
 # Per-NATIVE-axis gate `axes` for the data source `loader`: its declared

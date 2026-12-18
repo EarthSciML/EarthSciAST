@@ -136,7 +136,7 @@ fn rewrite_expr(expr: &mut Value, f: &dyn Fn(&str) -> String) {
 /// Apply `struct_fn` to every structural system/scoped reference of a coupling
 /// entry and `expr_fn` to every scoped reference inside its Expression fields
 /// (esm-spec §10.10.2). Mutates `entry` in place (callers pass a clone).
-fn rewrite_entry_in_place(
+pub(crate) fn rewrite_entry_in_place(
     entry: &mut Value,
     struct_fn: &dyn Fn(&str) -> String,
     expr_fn: &dyn Fn(&str) -> String,

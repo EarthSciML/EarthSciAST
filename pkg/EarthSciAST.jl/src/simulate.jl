@@ -1075,15 +1075,15 @@ _doc_equation_count(file::EsmFile) =
 
 # A whole-document build can rewrite one matching model because the document
 # records a single pushdown gate. Keep the selection rule in sync with Rust.
-function _desugar_pushdown_for_build(raw, model_name)
+function _desugar_pushdown_for_build(raw, model_name, base_path)
     # A document that is not an object goes on to the loader's own diagnostic.
     models = raw isa AbstractDict ? get(raw, "models", nothing) : nothing
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
-        return desugar_pushdown(raw; model_name)
+        return desugar_pushdown(raw; model_name, base_path)
     end
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name)
+        rewritten = desugar_pushdown(raw; model_name = name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1098,8 +1098,7 @@ function _desugar_pushdown_for_build(raw, model_name)
 end
 
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
-# the rewritten document when the pattern matched, else the loaded file, and
-# whether it matched.
+# the file to prepare and the rewritten document when the pattern matched.
 function _pushdown_input(input, model_name, metaparams, base_path)
     pfile = input isa EsmFile ? input :
         input isa AbstractString ? _load_run_path(String(input), metaparams) :
@@ -1114,9 +1113,18 @@ function _pushdown_input(input, model_name, metaparams, base_path)
                 ERROR_CODES.INVALID_ARGUMENT
             )
         )
+    if model_name !== nothing && model_name != _RUN_MODEL
+        pfile = _select_problem_component(pfile, String(model_name))
+    end
     raw = serialize_esm_file(pfile)
-    rewritten = _desugar_pushdown_for_build(raw, model_name)
-    return rewritten !== raw ? (rewritten, true) : (pfile, false)
+    coupling_base = something(pfile.coupling_import_base, base_path)
+    rewritten = _desugar_pushdown_for_build(raw, model_name, coupling_base)
+    rewritten === raw && return pfile, nothing
+    file = load_document(rewritten; base_path = coupling_base, metaparameters = metaparams)
+    file = reconstruct(
+        file; document_base = pfile.document_base, coupling_import_base = pfile.coupling_import_base
+    )
+    return file, rewritten
 end
 
 # --------------------------------------------------------------------------- #
@@ -1654,11 +1662,12 @@ function _esm_problem(
     pd_coupling = Pair{String, String}[]
     # What each document pass did (esm-libraries-spec §2.5.14).
     document_passes = Dict{String, Int}()
+    base_path = req.base_path
     if req.pushdown_rewrite
-        input, matched = _pushdown_input(input, req.model_name, metaparams, req.base_path)
-        document_passes["projection_pushdown"] = Int(matched)
-        if matched
-            for (k, gate) in _pushdown_provider_gates(input, providers)
+        input, rewritten = _pushdown_input(input, req.model_name, metaparams, base_path)
+        document_passes["projection_pushdown"] = Int(rewritten !== nothing)
+        if rewritten !== nothing
+            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1674,7 +1683,7 @@ function _esm_problem(
                 )
                 traits[k] = _with_gate(traits[k], _GateSpec(gate, k))
             end
-            pd_coupling = _pushdown_coupling_pairs(input)
+            pd_coupling = _pushdown_coupling_pairs(rewritten)
         end
     end
     supplied = Set{String}(
@@ -1682,8 +1691,9 @@ function _esm_problem(
             if d !== nothing for k in keys(d)
     )
     prep = _prepare_run(
-        input; metaparameters = metaparams, base_path = req.base_path,
-        supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
+        input; metaparameters = metaparams, base_path = base_path,
+        supplied_names = supplied, strip_taken = strip_taken,
+        model_name = req.pushdown_rewrite ? nothing : req.model_name
     )
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into

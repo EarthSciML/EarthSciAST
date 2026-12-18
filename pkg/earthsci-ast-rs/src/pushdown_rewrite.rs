@@ -34,12 +34,19 @@
 //! by value, key order free — see the corpus README).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::operator_refs::OperatorRegistry;
+use crate::Expr;
+use crate::coupling_imports::{
+    CouplingImportOptions, expand_coupling_imports, rewrite_entry_in_place,
+};
+use crate::operator_refs::{OperatorRegistry, for_each_site_read};
+use crate::parse::{LoadOptions, load_document_with_options};
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::faq::{ReduceKind, Semiring};
@@ -300,8 +307,9 @@ fn pd_filter_ref(
 ) -> Value {
     let used: Vec<String> = params
         .iter()
-        .filter(|p| pd_reads_param(&f, p))
-        .map(|p| String::from(*p))
+        .copied()
+        .filter(|&p| pd_reads_name(&f, &|name| name == p))
+        .map(String::from)
         .collect();
     if used.is_empty() {
         return f;
@@ -319,17 +327,16 @@ fn pd_filter_ref(
     json!({"op": APPLY_OP, "name": dname, "args": [], "bindings": bindings})
 }
 
-/// Does the raw body `n` read parameter `p`: a string leaf `p` anywhere but a
-/// reference's `name`?
-fn pd_reads_param(n: &Value, p: &str) -> bool {
+/// Does the raw body read a matching string leaf outside a reference's `name`?
+fn pd_reads_name(n: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     match n {
-        Value::String(s) => s == p,
+        Value::String(s) => matches(s),
         Value::Object(m) => {
             let apply = m.get("op").and_then(Value::as_str) == Some(APPLY_OP);
             m.iter()
-                .any(|(k, v)| !(apply && k == "name") && pd_reads_param(v, p))
+                .any(|(k, v)| !(apply && k == "name") && pd_reads_name(v, matches))
         }
-        Value::Array(xs) => xs.iter().any(|x| pd_reads_param(x, p)),
+        Value::Array(xs) => xs.iter().any(|x| pd_reads_name(x, matches)),
         _ => false,
     }
 }
@@ -1142,8 +1149,8 @@ struct Plan {
     c_set: String,
     rcv_set: String,
     r_set: String,
-    /// `(conc name, contracted symbol)` per matched reduction.
-    conc_specs: Vec<(String, String)>,
+    /// `(conc name, contracted symbol, provider factor, binned factor)` per matched reduction.
+    conc_specs: Vec<(String, String, String, String)>,
     /// Provider-backed array factors to gate, SORTED (deterministic
     /// `applies_to` — the one collection-order-dependent list that leaks into
     /// the emitted document; mirrors the Julia `sort!(A_names)`).
@@ -1312,7 +1319,7 @@ fn pd_detect(model: &Value, tt: PdTt<'_>) -> (Option<Plan>, Vec<Value>) {
         return (None, Vec::new());
     };
     let mut diags: Vec<Value> = Vec::new();
-    let mut conc_specs: Vec<(String, String)> = Vec::new();
+    let mut conc_specs = Vec::new();
     let mut a_names: Vec<String> = Vec::new();
     let mut e_specs: Vec<ForwardBinSpec> = Vec::new();
     let mut cell_factors: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1348,7 +1355,12 @@ fn pd_detect(model: &Value, tt: PdTt<'_>) -> (Option<Plan>, Vec<Value>) {
             }
             Some(_) => {}
         }
-        conc_specs.push((cname.clone(), m.s_sym.clone()));
+        conc_specs.push((
+            cname.clone(),
+            m.s_sym.clone(),
+            m.aname.clone(),
+            m.ename.clone(),
+        ));
         if !a_names.contains(&m.aname) {
             a_names.push(m.aname);
         }
@@ -2058,7 +2070,7 @@ impl<'p> PdEmit<'p> {
 
     /// Restrict the conc reductions to the derived axis.
     fn restrict_conc(&self, model: &mut Value) {
-        for (cname, ssym) in &self.plan.conc_specs {
+        for (cname, ssym, _, _) in &self.plan.conc_specs {
             if let Some(from) = pd_def_mut(model, cname)
                 .and_then(|e| e.get_mut("ranges"))
                 .and_then(|r| r.get_mut(ssym))
@@ -2181,6 +2193,147 @@ fn pd_apply(
     Ok(d)
 }
 
+fn pd_local_grid_read(
+    model: &Value,
+    plan: &Plan,
+    compact: &HashSet<String>,
+    registry: &OperatorRegistry,
+) -> bool {
+    let reads = |expr: &Value, reduction: Option<(&str, &str, &str)>| {
+        if reduction.is_none()
+            && !pd_reads_name(expr, &|name| {
+                compact.contains(name) || (!registry.is_empty() && name == APPLY_OP)
+            })
+        {
+            return false;
+        }
+        let Ok(mut expr) = Expr::deserialize(expr) else {
+            return false;
+        };
+        if let Some((s, a, e)) = reduction
+            && let Some(node) = expr.node_mut()
+        {
+            if let Some(filter) = &node.filter {
+                // The filter still interprets the contracted index as a grid position.
+                let mut reads_index = false;
+                for_each_site_read(filter, registry, &mut |name| reads_index |= name == s);
+                if reads_index {
+                    return true;
+                }
+            }
+            // Only the product and its listed operands follow the new axis.
+            node.expr = None;
+            node.args
+                .retain(|arg| !matches!(arg, Expr::Variable(name) if name == a || name == e));
+        }
+        let mut exposed = false;
+        for_each_site_read(&expr, registry, &mut |name| {
+            exposed |= compact.contains(name)
+        });
+        exposed
+    };
+    let mut writes: HashSet<_> = plan
+        .e_specs
+        .iter()
+        .map(|spec| spec.ename.as_str())
+        .collect();
+    let mut reductions: HashMap<_, _> = plan
+        .conc_specs
+        .iter()
+        .map(|(name, s, a, e)| (name.as_str(), (s.as_str(), a.as_str(), e.as_str())))
+        .collect();
+    model["equations"].as_array().is_some_and(|equations| {
+        equations.iter().any(|eq| {
+            let lhs = eq["lhs"].as_str();
+            let writes_compacted = lhs.is_some_and(|name| writes.remove(name));
+            let factors = lhs.and_then(|name| reductions.remove(name));
+            (!writes_compacted && reads(&eq["lhs"], None)) || reads(&eq["rhs"], factors)
+        })
+    }) || model["initialization_equations"]
+        .as_array()
+        .is_some_and(|equations| {
+            equations
+                .iter()
+                .any(|eq| reads(&eq["lhs"], None) || reads(&eq["rhs"], None))
+        })
+}
+
+fn pd_scoped_read(component: &Value, compact: &HashSet<String>) -> bool {
+    fn reads_through(expr: &Value, compact: &HashSet<String>, registry: &OperatorRegistry) -> bool {
+        match expr {
+            Value::Object(fields) if !fields.contains_key("op") => {
+                fields.values().any(|v| reads_through(v, compact, registry))
+            }
+            Value::Array(values) => values.iter().any(|v| reads_through(v, compact, registry)),
+            _ => {
+                let mut exposed = false;
+                if let Ok(expr) = Expr::deserialize(expr) {
+                    for_each_site_read(&expr, registry, &mut |name| {
+                        exposed |= compact.contains(name)
+                    });
+                }
+                exposed
+            }
+        }
+    }
+    let templates = pd_templates(component);
+    let registry = templates.as_deref().map(OperatorRegistry::from_json);
+    let reads = |expr: &Value| {
+        pd_reads_name(expr, &|name| compact.contains(name))
+            || registry
+                .as_ref()
+                .is_some_and(|registry| reads_through(expr, compact, registry))
+    };
+    [
+        "equations",
+        "initialization_equations",
+        "constraint_equations",
+    ]
+    .iter()
+    .any(|key| reads(&component[key]))
+        || component["reactions"]
+            .as_array()
+            .is_some_and(|reactions| reactions.iter().any(|reaction| reads(&reaction["rate"])))
+        || component["subsystems"]
+            .as_object()
+            .is_some_and(|subs| subs.values().any(|sub| pd_scoped_read(sub, compact)))
+}
+
+fn pd_coupling_exposes(
+    esm: &Value,
+    mname: &str,
+    compact: &HashSet<String>,
+    options: &LoadOptions,
+) -> Option<bool> {
+    let Some(coupling) = esm["coupling"].as_array() else {
+        return Some(false);
+    };
+    let expanded;
+    let coupling = if coupling
+        .iter()
+        .any(|entry| entry["type"] == "coupling_import")
+    {
+        // Leave load and expansion diagnostics to the ordinary build.
+        let file = load_document_with_options(esm, options).ok()?;
+        let edges = expand_coupling_imports(&file, &CouplingImportOptions::default()).ok()?;
+        expanded = serde_json::to_value(edges).ok()?;
+        expanded.as_array()?
+    } else {
+        coupling
+    };
+    Some(coupling.iter().any(|entry| {
+        // Compose can match variables by name without an explicit endpoint.
+        let compose = entry["type"] == "operator_compose";
+        let exposed = Cell::new(false);
+        let visit = |name: &str| {
+            exposed.set(exposed.get() || compact.contains(name) || (compose && name == mname));
+            name.to_string()
+        };
+        rewrite_entry_in_place(&mut entry.clone(), &visit, &visit);
+        exposed.get()
+    }))
+}
+
 /// Recognise the projection-pushdown pattern in `esm`'s named model and, when
 /// it matches, return a NEW document (`Cow::Owned`) with the four constructs
 /// desugared in (a `kind:"derived"` index set, a `distinct:true` overlap-gated
@@ -2199,13 +2352,24 @@ pub fn desugar_pushdown<'a>(
     esm: &'a Value,
     model_name: Option<&str>,
 ) -> Result<Cow<'a, Value>, PushdownRewriteError> {
+    desugar_pushdown_with_options(esm, model_name, &LoadOptions::default(), false)
+}
+
+pub(crate) fn desugar_pushdown_with_options<'a>(
+    esm: &'a Value,
+    model_name: Option<&str>,
+    options: &LoadOptions,
+    model_alone: bool,
+) -> Result<Cow<'a, Value>, PushdownRewriteError> {
     // A document as written may spell its definitions and references with
     // the esm-2.3 names (esm-spec §9.6.12): it is read as a load reads it.
     if let Some(read) = crate::old_spellings::read_silently(esm) {
-        return Ok(match desugar_pushdown(&read, model_name)? {
-            Cow::Borrowed(_) => Cow::Borrowed(esm),
-            Cow::Owned(v) => Cow::Owned(v),
-        });
+        return Ok(
+            match desugar_pushdown_with_options(&read, model_name, options, model_alone)? {
+                Cow::Borrowed(_) => Cow::Borrowed(esm),
+                Cow::Owned(v) => Cow::Owned(v),
+            },
+        );
     }
     if !esm.is_object() || pushdown_record(esm).is_some() {
         return Ok(Cow::Borrowed(esm));
@@ -2222,7 +2386,7 @@ pub fn desugar_pushdown<'a>(
     if !model.is_object() {
         return Ok(Cow::Borrowed(esm));
     }
-    let Some((plan, diags, templates)) = pd_analyze(model) else {
+    let Some((plan, diags, templates, registry)) = pd_analyze(model) else {
         return Ok(Cow::Borrowed(esm));
     };
     // RESIDUAL DIAGNOSTICS (CONFORMANCE_SPEC §5.5.7): a join-shaped aggregate the
@@ -2235,6 +2399,33 @@ pub fn desugar_pushdown<'a>(
     let Some(plan) = plan else {
         return Ok(Cow::Borrowed(esm));
     };
+    let local_names = plan
+        .a_names
+        .iter()
+        .chain(plan.e_specs.iter().map(|spec| &spec.ename))
+        .cloned()
+        .collect();
+    if pd_local_grid_read(model, &plan, &local_names, &registry) {
+        return Ok(Cow::Borrowed(esm));
+    }
+    let compact = local_names
+        .iter()
+        .map(|name| format!("{mname}.{name}"))
+        .collect();
+    let scoped_read = if model_alone {
+        pd_scoped_read(model, &compact)
+    } else {
+        ["models", "reaction_systems"].iter().any(|key| {
+            esm[key].as_object().is_some_and(|components| {
+                components
+                    .values()
+                    .any(|component| pd_scoped_read(component, &compact))
+            })
+        }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
+    };
+    if scoped_read {
+        return Ok(Cow::Borrowed(esm));
+    }
     pd_apply(esm, &mname, &plan, templates.as_ref()).map(Cow::Owned)
 }
 
@@ -2267,7 +2458,7 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
     let Some(model) = esm.get("models").and_then(|m| m.get(&mname)) else {
         return Vec::new();
     };
-    pd_analyze(model).map(|(_, d, _)| d).unwrap_or_default()
+    pd_analyze(model).map(|(_, d, _, _)| d).unwrap_or_default()
 }
 
 /// The ONE detection entry point shared by [`desugar_pushdown`] (which then
@@ -2276,14 +2467,26 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
 /// match), the residual diagnostics, and the component template registry the
 /// emission side needs.
 #[allow(clippy::type_complexity)]
-fn pd_analyze(model: &Value) -> Option<(Option<Plan>, Vec<Value>, Option<Map<String, Value>>)> {
+fn pd_analyze(
+    model: &Value,
+) -> Option<(
+    Option<Plan>,
+    Vec<Value>,
+    Option<Map<String, Value>>,
+    OperatorRegistry,
+)> {
     model.get("variables")?.as_object()?;
     let templates = pd_templates(model);
     let registry = templates
         .as_deref()
         .map(|t| OperatorRegistry::from_json(t.iter()));
     let (plan, diags) = pd_detect(model, registry.as_ref());
-    Some((plan, diags, templates.map(Cow::into_owned)))
+    Some((
+        plan,
+        diags,
+        templates.map(Cow::into_owned),
+        registry.unwrap_or_default(),
+    ))
 }
 
 // --------------------------------------------------------------------------- //
