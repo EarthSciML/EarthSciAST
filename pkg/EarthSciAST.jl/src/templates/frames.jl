@@ -200,6 +200,10 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
     typed = _tpl_augment(tt, typed)
     typed = _tpl_elem_reads(tt, typed)
     if lift_arrays
+        # (Not for a skeleton, whose typed tree stays parallel to the raw
+        # body; each part's own body is closed with it.)
+        typed = _tpl_faq_elem_reads(tt, typed, IdDict{OpExpr, ASTExpr}())
+        typed = _tpl_split_top_reduction(typed)
         typed = _tpl_body_lift(tt, typed, IdDict{OpExpr, ASTExpr}())
         typed = _tpl_lift_root_ref(tt, typed)
     end
@@ -211,11 +215,102 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
     return _TplClosed(typed, free)
 end
 
+# A body's element reads of array `faq`s, `index(faq(o…; R, e), s…)`, read by
+# substitution, as cell_read.jl reads an array producer at the cell: the
+# element is the `faq`'s reduction over its other ranges (with its filter and
+# semiring) with each output index `o` at the coordinate the one-based
+# position `s` names (the range's start plus `s - 1`). A body is compiled as
+# one call, and an array `faq` inside it has no storage of its own; its element
+# is a scalar reduction, which a call compiles (`_tpl_call_walk!`).
+function _tpl_faq_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+    e isa OpExpr || return e
+    r = get(memo, e, nothing)
+    r === nothing || return r
+    r = map_children(c -> _tpl_faq_elem_reads(tt, c, memo), e)
+    if r.op == "index" && _tpl_structless(r) && length(r.args) >= 2
+        el = _tpl_faq_elem(tt, r.args[1], ASTExpr[r.args[2:end]...])
+        el === nothing || (r = el)
+    end
+    memo[e] = r
+    return r
+end
+
+# An array body that also reduces, `faq(o…; R_o ∪ R_c, e)` with contracted
+# ranges `R_c`, as the array over `o…` of its elements, each the scalar
+# reduction over `R_c` (`faq(o…; R_o, faq(; R_c, e))`): the same values, in
+# the form a call compiles as an element call.
+function _tpl_split_top_reduction(b::ASTExpr)
+    (b isa OpExpr && _is_faq_op(b.op) && b.output_idx !== nothing && !isempty(b.output_idx)) || return b
+    all(x -> x isa AbstractString, b.output_idx) || return b
+    (
+        b.expr_body !== nothing && b.ranges !== nothing && b.join === nothing && b.join_gates === nothing &&
+            b.key === nothing && b.values === nothing && b.lower === nothing && b.upper === nothing &&
+            all(a -> a isa VarExpr, b.args)
+    ) || return b
+    outs = String[String(x) for x in b.output_idx]
+    all(o -> haskey(b.ranges, o), outs) || return b
+    rest = Dict{String, Any}(String(k) => v for (k, v) in b.ranges if !(String(k) in outs))
+    isempty(rest) && return b
+    for v in values(rest)
+        v isa IndexSetRef && !isempty(v.of) && return b
+        v isa AbstractVector && any(x -> x isa ASTExpr && any(in(outs), free_variables(x)), v) && return b
+    end
+    inner = reconstruct(b; output_idx = Any[], ranges = rest)
+    outer = OpExpr(
+        "faq", ASTExpr[b.args...]; output_idx = Any[outs...],
+        ranges = Dict{String, Any}(o => b.ranges[o] for o in outs), expr_body = inner
+    )
+    return outer
+end
+
+# The element of the array `faq` `f` at the one-based positions `subs`, or
+# `nothing` when `f` is not one whose element substitution reads.
+function _tpl_faq_elem(tt::_TplTable, f, subs::Vector{ASTExpr})
+    (f isa OpExpr && _is_faq_op(f.op) && f.output_idx !== nothing && length(f.output_idx) == length(subs)) ||
+        return nothing
+    all(x -> x isa AbstractString, f.output_idx) || return nothing
+    (
+        f.expr_body !== nothing && f.ranges !== nothing && f.join === nothing && f.join_gates === nothing &&
+            f.key === nothing && f.values === nothing && f.lower === nothing && f.upper === nothing
+    ) || return nothing
+    outs = String[String(x) for x in f.output_idx]
+    sets = get(tt.root_memos, :index_sets, nothing)
+    m = Dict{String, ASTExpr}()
+    for (o, sub) in zip(outs, subs)
+        rv = get(f.ranges, o, nothing)
+        if rv isa IndexSetRef
+            # An interval's coordinates are its one-based positions.
+            isempty(rv.of) || return nothing
+            decl = sets === nothing ? nothing : get(sets, rv.from, nothing)
+            (decl isa IndexSet && decl.kind == "interval") || return nothing
+        else
+            rv isa AbstractVector && length(rv) in (2, 3) || return nothing
+            all(b -> b isa Integer || b isa IntExpr || (b isa NumExpr && isinteger(b.value)), rv[1:(end - 1)]) ||
+                return nothing
+        end
+        m[o] = _faq_coordinate(f.ranges, o, sub; normalize_stride = true)
+    end
+    rest = Dict{String, Any}(String(k) => v for (k, v) in f.ranges if !(String(k) in outs))
+    for v in values(rest)
+        # A range that depends on an output index is not read here.
+        v isa IndexSetRef && !isempty(v.of) && return nothing
+        v isa AbstractVector && any(b -> b isa ASTExpr && any(in(outs), free_variables(b)), v) && return nothing
+    end
+    subst(e) = _tpl_subst_scoped(e, m, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
+    if isempty(rest)
+        body = subst(f.expr_body)
+        f.filter === nothing && return body
+        oplus, zero = _aggregate_oplus_identity(f.semiring, f.reduce)
+        term = OpExpr("ifelse", ASTExpr[subst(f.filter), body, NumExpr(zero)])
+        return _combine_with_reducer(oplus, zero, ASTExpr[term])
+    end
+    return subst(reconstruct(f; output_idx = Any[], ranges = rest))
+end
+
 # A body's element reads of array-valued references, `index(ref, s...)`, as
 # element calls (call.jl `_elem_call`): the reference with each output index
-# bound to its subscript. The build entry does this for the model's own tree
-# (`_tpl_whole_views`); a body gets it once, when it is prepared, so a body
-# reading an element of another template's array is a body with a call in it.
+# bound to the coordinate for its subscript. The build entry handles the
+# model's tree (`_tpl_whole_views`) and body preparation handles nested calls.
 function _tpl_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}())
     e isa OpExpr || return e
     r = get(memo, e, nothing)
@@ -225,7 +320,7 @@ function _tpl_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr
             _tpl_is_call(r.args[1]) && !_tpl_is_elem(r.args[1]::OpExpr)
         info = _tpl_call_info(tt, (r.args[1]::OpExpr).name)
         if info !== nothing && length(info.outs) == length(r.args) - 1
-            r = _elem_call(tt, r.args[1]::OpExpr, r.args[2:end])
+            r = _elem_call(tt, r.args[1]::OpExpr, r.args[2:end]; positions = true)
         end
     end
     memo[e] = r
@@ -601,31 +696,33 @@ end
 # field, template bindings included (the binder rule of `_sub_preserving`).
 function _tpl_subst_scoped(
         e::ASTExpr, m::Dict{String, ASTExpr}, memo::IdDict{OpExpr, ASTExpr};
-        protect_reductions::Bool = false
+        protect_reductions::Bool = false, free_params = nothing
     )
     e isa VarExpr && return get(m, e.name, e)
     e isa OpExpr || return e
     r = get(memo, e, nothing)
     r === nothing || return r
-    if _binds_any(e, m)
-        inner = _shadowed_bindings(e, m)
-        r = isempty(inner) ? e : _tpl_subst_scoped(e, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
-    elseif protect_reductions && _tpl_scalar_reduction(e) &&
-            any(x -> any(in(keys(e.ranges)), free_variables(x)), values(m))
-        # An array element's reduction must not capture a reader's subscript.
+    inner = _binds_any(e, m) ? _shadowed_bindings(e, m) : m
+    rename_for_closure = free_params !== nothing && _tpl_scalar_reduction(e) && any(in(free_params.names), keys(e.ranges))
+    rename_for_subscript = protect_reductions && _is_faq_op(e.op) && e.ranges !== nothing &&
+        (e.output_idx === nothing || isempty(e.output_idx)) &&
+        any(x -> any(in(keys(e.ranges)), free_variables(x)), values(inner))
+    if isempty(inner) && free_params === nothing
+        r = e
+    elseif rename_for_closure || rename_for_subscript
         # Give all indices the same fresh prefix to keep their iteration order.
-        prefix = string('\0', gensym(:faq), '\0')
-        inner = copy(m)
-        ranges = Dict{String, Any}()
-        for (k, b) in e.ranges
-            name = prefix * k
-            ranges[name] = b
-            inner[k] = VarExpr(name)
+        prefix = free_params === nothing ? string('\0', gensym(:faq), '\0') : free_params.prefix
+        renamed = copy(inner)
+        for k in keys(e.ranges)
+            renamed[k] = VarExpr(prefix * k)
         end
-        body = _tpl_subst_scoped(e.expr_body, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
-        r = reconstruct(e; ranges, expr_body = body)
+        scoped_memo = IdDict{OpExpr, ASTExpr}()
+        r = map_children(c -> _tpl_subst_scoped(c, renamed, scoped_memo; protect_reductions, free_params), e)
+        ranges = Dict{String, Any}(prefix * k => v for (k, v) in r.ranges)
+        r = reconstruct(r; ranges)
     else
-        r = map_children(c -> _tpl_subst_scoped(c, m, memo; protect_reductions), e)
+        scoped_memo = inner === m ? memo : IdDict{OpExpr, ASTExpr}()
+        r = map_children(c -> _tpl_subst_scoped(c, inner, scoped_memo; protect_reductions, free_params), e)
     end
     memo[e] = r
     return r
@@ -1207,6 +1304,18 @@ function _tpl_explicit_free(block)
         end
         bound = _tpl_bind_explicit(typed, added)
         free = sort!(collect(setdiff(union(_tpl_free_leaves(bound), _tpl_free_join_names(bound)), td.params)))
+        if !isempty(free)
+            # The added parameters are later substituted in raw syntax. Give
+            # reductions that shadow one of these names distinct loop names first.
+            used = _used_names!(Set{String}(td.params), bound)
+            prefix = "_faq_"
+            while any(n -> startswith(n, prefix), used)
+                prefix = "_" * prefix
+            end
+            bound = _tpl_subst_scoped(
+                bound, Dict{String, ASTExpr}(), IdDict{OpExpr, ASTExpr}(); free_params = (names = Set(free), prefix = prefix)
+            )
+        end
         if bound === typed && isempty(free)
             newdecl[name] = decl
             return
@@ -1346,8 +1455,8 @@ function _tpl_call_info_uncached(tt::_TplTable, name::String)
     info = _TplCallInfo()
     body = def.closed.body
     # An ARRAY-VALUED body, `faq` over its output indices only (no reduction):
-    # its element at subscripts `s…` is the expression with each output index
-    # read as `s`. It is called through `index(ref, s…)` (call.jl `_elem_call`).
+    # its element is the expression with each output index bound to the
+    # coordinate supplied by the caller (call.jl `_elem_call`).
     if body isa OpExpr && _is_faq_op(body.op) && body.output_idx !== nothing && !isempty(body.output_idx)
         oi = body.output_idx
         all(x -> x isa AbstractString, oi) || return nothing
@@ -1685,6 +1794,12 @@ function _tpl_inlinable(v::ASTExpr, tt::Union{Nothing, _TplTable} = nothing)
     if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _constant_array_operand(tt, v.args[1]) !== nothing
         return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
     end
+    # An element read of an array expression (a lane a call reads of one):
+    # its element at the read's subscripts, evaluated in the instance.
+    if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _tpl_array_expr(v.args[1], tt) &&
+            length((v.args[1]::OpExpr).output_idx) == length(v.args) - 1
+        return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
+    end
     # A scalar reduction (`faq` with no output index) over literal ranges or
     # whole index sets, of such an expression: its own indices stay names in
     # the instance (call.jl `_inl_mark`), where it is evaluated as a body's
@@ -1718,7 +1833,8 @@ function _tpl_scalar_reduction(v::OpExpr, tt::Union{Nothing, _TplTable})
 end
 
 # A template call inside a compiled-in binding (above): a scalar call the build
-# compiles, each array argument a name or inline const array, each fixed one a
+# compiles, each array argument a name, an inline const array or an array
+# expression read lazily (`_tpl_array_expr`), each fixed one a
 # literal, each value one compiled in as well (call.jl `_inl_mark`).
 function _tpl_inlinable_call(v::OpExpr, tt::_TplTable)
     info = _tpl_call_info(tt, v.name)
@@ -1729,7 +1845,9 @@ function _tpl_inlinable_call(v::OpExpr, tt::_TplTable)
     for (k, x) in v.bindings
         s = _tpl_binding_sentinel(k)
         if s in info.arrays
-            _tpl_array_binding(tt, x) || return false
+            # An array expression is read lazily in the inner call's instance
+            # (call.jl `_inl_mark`).
+            _tpl_array_binding(tt, x) || _tpl_array_expr(x, tt) || return false
         elseif s in info.fixed
             continue
         elseif startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) || s in info.scalars

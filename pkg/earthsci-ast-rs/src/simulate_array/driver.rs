@@ -519,9 +519,8 @@ pub(crate) struct FieldIcMemo {
     slots: HashMap<usize, f64>,
 }
 
-/// Where an `ic` right-hand side reads the start of the run (esm-spec
-/// §11.4.2): the start `t0` itself, which `t` is bound to, and the data-fed
-/// fields' values there.
+/// Inputs at the start of the run: the value of `t` and the data-fed fields
+/// (esm-spec §11.4.2), plus any complete state blocks supplied for replay.
 #[cfg(feature = "solve")]
 pub(crate) struct IcStart<'a> {
     /// The start of the run, `tspan.0`.
@@ -532,6 +531,8 @@ pub(crate) struct IcStart<'a> {
     /// Buffer fields not to read: a discrete-cadence field whose value at
     /// `t0` is not known here (the buffer may hold any record of it).
     pub(crate) exclude: &'a HashSet<String>,
+    /// Complete state blocks already available when replaying a snapshot.
+    pub(crate) snapshot: &'a HashMap<&'a str, &'a [f64]>,
 }
 
 #[cfg(feature = "solve")]
@@ -1213,7 +1214,7 @@ impl ArrayCompiled {
         // `start.at_t0` first, then from the buffer unless excluded.
         let mut borrowed: HashMap<String, ArrayD<f64>> = {
             let buffer = self.forcing.borrow();
-            self.ic_read_names()
+            self.ic_read_names(start.snapshot)
                 .into_iter()
                 .filter_map(|name| {
                     let value = start.field(&name, &buffer)?.clone();
@@ -1243,6 +1244,7 @@ impl ArrayCompiled {
             let roots: HashSet<String> = self
                 .field_ics
                 .iter()
+                .filter(|(target, _)| !start.snapshot.contains_key(target.as_str()))
                 .flat_map(|(_, rhs)| super::compile::initializer_reads(rhs, &self.operators))
                 .collect();
             let mut live: HashSet<&str> = HashSet::new();
@@ -1325,6 +1327,9 @@ impl ArrayCompiled {
         let forcing: &HashMap<String, ArrayD<f64>> = scope.as_ref().unwrap_or(&borrowed);
         let params: &HashMap<String, f64> = scope_params.as_ref().unwrap_or(params);
         for (target, rhs) in &self.field_ics {
+            if start.snapshot.contains_key(target.as_str()) {
+                continue;
+            }
             let vs = self.var_shapes.get(target).ok_or_else(|| {
                 SimulateError::InvalidFieldInitialCondition {
                     name: target.clone(),
@@ -1423,7 +1428,7 @@ impl ArrayCompiled {
     /// tape, refusing it when the tape declines (`records` then carries the
     /// refusal).
     #[cfg(feature = "solve")]
-    pub(crate) fn seed_initialization_equations(
+    fn seed_initialization_equations(
         &self,
         ic_vec: &mut [f64],
         params: &HashMap<String, f64>,
@@ -1439,7 +1444,7 @@ impl ArrayCompiled {
         let mode = BuildEval::of_compiler(self.is_interpreter());
         let none: HashSet<usize> = HashSet::new();
         let all_keep = keep;
-        for k in self.init_seed_order(plan) {
+        for k in self.init_seed_order(plan, start.snapshot) {
             let (target, rhs) = &self.init_faqs[k];
             // A supplied value stands over an explicit initial condition; a
             // step's target is never supplied (a supplied target makes the
@@ -1701,15 +1706,16 @@ impl ArrayCompiled {
         let mut records = Vec::new();
         // No discrete-cadence field is in the buffer before the first refresh:
         // each stands in at its declared default.
+        let snapshot = HashMap::new();
         let discrete_read: Vec<String> = self
-            .ic_forcing_reads(None)
+            .ic_forcing_reads(None, &snapshot)
             .into_iter()
             .filter(|n| discrete_forcing.contains(n))
             .collect();
         // Only whole-field values are memoized. The initialization steps
         // are evaluated again at startup.
         let reads_discrete = !discrete_read.is_empty() && {
-            let names = self.ic_read_names();
+            let names = self.ic_read_names(&snapshot);
             discrete_read.iter().any(|n| names.contains(n))
         };
         let stand_ins: HashMap<String, ArrayD<f64>> = discrete_read
@@ -1723,6 +1729,7 @@ impl ArrayCompiled {
             t0,
             at_t0: Some(&stand_ins),
             exclude: discrete_forcing,
+            snapshot: &snapshot,
         };
         let result = self.resolve_field_ics(&resolved, Some(&mut records), &start);
         let stopped = records.iter().any(|r| r.route.is_err());
@@ -1757,11 +1764,13 @@ impl ArrayCompiled {
         records
     }
 
-    /// Every name an evaluation of the field `ic` right-hand sides may read
+    /// Every name the field `ic`s still needed for this snapshot may read
     /// from the forcing ([`Self::initializer_reads`]).
-    fn ic_read_names(&self) -> HashSet<String> {
+    #[cfg(feature = "solve")]
+    fn ic_read_names(&self, snapshot: &HashMap<&str, &[f64]>) -> HashSet<String> {
         self.field_ics
             .iter()
+            .filter(|(target, _)| !snapshot.contains_key(target.as_str()))
             .flat_map(|(_, rhs)| self.initializer_reads(rhs))
             .collect()
     }
@@ -1769,6 +1778,7 @@ impl ArrayCompiled {
     /// Every name evaluating the initializer `rhs` reads
     /// ([`super::compile::initializer_reads`]), and through each state-free
     /// observed of the build-time scope it reaches, what that one reads.
+    #[cfg(feature = "solve")]
     fn initializer_reads(&self, rhs: &Expr) -> HashSet<String> {
         let mut out = HashSet::new();
         let mut stack: Vec<String> = super::compile::initializer_reads(rhs, &self.operators)
@@ -1790,14 +1800,15 @@ impl ArrayCompiled {
     /// read ([`Self::init_seed_order`]; every initialization step without
     /// one): the provider-fed fields whose value at the start of the run it
     /// needs (esm-spec §11.4.2). An equation of an implicit part the caller
-    /// took is not evaluated, so what it reads is not asked for.
+    /// took or an initializer targeting a supplied snapshot block is skipped.
     #[cfg(feature = "solve")]
     pub(crate) fn ic_forcing_reads(
         &self,
         plan: Option<&crate::initialization::InitPlan>,
+        snapshot: &HashMap<&str, &[f64]>,
     ) -> HashSet<String> {
-        let mut names = self.ic_read_names();
-        for k in self.init_seed_order(plan) {
+        let mut names = self.ic_read_names(snapshot);
+        for k in self.init_seed_order(plan, snapshot) {
             names.extend(self.initializer_reads(&self.init_faqs[k].1));
         }
         names.retain(|n| self.serves_forcing(n));
@@ -1812,7 +1823,7 @@ impl ArrayCompiled {
     #[cfg(feature = "solve")]
     fn ic_forcing_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut names: Vec<String> = self.ic_read_names().into_iter().collect();
+        let mut names: Vec<String> = self.ic_read_names(&HashMap::new()).into_iter().collect();
         names.sort();
         let buffer = self.forcing.borrow();
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2243,6 +2254,30 @@ impl ArrayCompiled {
         self.build_initial_state_with(initial_conditions, param_vec, start, true)
     }
 
+    #[cfg(feature = "solve")]
+    pub(crate) fn validate_initial_snapshot(
+        &self,
+        snapshot: &HashMap<&str, &[f64]>,
+    ) -> Result<(), SimulateError> {
+        for (&name, values) in snapshot {
+            let shape = self
+                .var_shapes
+                .get(name)
+                .ok_or_else(|| SimulateError::InvalidInitialCondition { name: name.into() })?;
+            let len = shape.shape.iter().product::<usize>().max(1);
+            if values.len() != len {
+                return Err(SimulateError::InvalidFieldInitialCondition {
+                    name: name.into(),
+                    details: format!(
+                        "snapshot block has {} elements, expected {len}",
+                        values.len()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The initial state vector `u0` a solve under `params` and
     /// `initial_conditions` starts from, in flat state-vector order (the
     /// order of [`Self::qualified_state_names`]): the same
@@ -2289,9 +2324,8 @@ impl ArrayCompiled {
             &self.merged_renames,
         )
         .map_err(crate::simulate::ic_key_error)?;
-        // The initialization system under these supplied values (esm-spec
-        // §11.4.3): its balance, checked before anything is evaluated, and
-        // the order of its steps.
+        // Plan the document's initialization with its original u0. Replay
+        // values replace the writes of any steps targeting those blocks.
         let plan = self.check_initialization(&initial_conditions)?;
         self.refuse_ic_state_reads()?;
         // What construction resolved, when it resolved it under these
@@ -2344,6 +2378,14 @@ impl ArrayCompiled {
                 u[slot] = false;
             }
         }
+        for (&name, &values) in start.snapshot {
+            let offset = self.var_shapes[name].flat_offset;
+            let slots = offset..offset + values.len();
+            ic_vec[slots.clone()].copy_from_slice(values);
+            if let Some(u) = unset.as_mut() {
+                u[slots].fill(false);
+            }
+        }
         self.round_initial_state(&mut ic_vec);
         // After the overrides, so a body reading a state reads the caller's
         // value, and around them, so the caller's value stands.
@@ -2364,6 +2406,9 @@ impl ArrayCompiled {
         // value over a supplied one.
         if self.alg_stripped {
             for w in &self.held_at_ic {
+                if start.snapshot.contains_key(w.as_str()) {
+                    continue;
+                }
                 let Some(vs) = self.var_shapes.get(w) else {
                     continue;
                 };
@@ -2377,9 +2422,13 @@ impl ArrayCompiled {
         }
         let mut keep_guess = overridden.clone();
         keep_guess.extend(field_ic_map.keys().copied());
-        for slot in
-            self.seed_stripped_starting_points(&mut ic_vec, &resolved_params, &keep_guess, &plan)
-        {
+        for slot in self.seed_stripped_starting_points(
+            &mut ic_vec,
+            &resolved_params,
+            &keep_guess,
+            &plan,
+            start,
+        ) {
             if let Some(u) = unset.as_mut() {
                 u[slot] = false;
             }
@@ -2495,24 +2544,31 @@ impl ArrayCompiled {
     /// The positions in [`Self::init_faqs`] a build evaluates, in order: the
     /// explicit initial conditions over some cells, then the steps `plan`
     /// orders (every step, in equation order, without one: construction
-    /// records the routes before the supplied values are known).
+    /// records the routes before the supplied values are known). Steps for
+    /// blocks already supplied by the snapshot are skipped.
     #[cfg(feature = "solve")]
-    fn init_seed_order(&self, plan: Option<&crate::initialization::InitPlan>) -> Vec<usize> {
-        let explicit = 0..self.n_explicit_faqs;
-        let Some(plan) = plan else {
-            return (0..self.init_faqs.len()).collect();
+    fn init_seed_order(
+        &self,
+        plan: Option<&crate::initialization::InitPlan>,
+        snapshot: &HashMap<&str, &[f64]>,
+    ) -> Vec<usize> {
+        let mut order: Vec<usize> = if let Some(plan) = plan {
+            let step_of: HashMap<usize, usize> = self
+                .init_system
+                .solved_equations()
+                .into_iter()
+                .enumerate()
+                .map(|(j, k)| (k, self.n_explicit_faqs + j))
+                .collect();
+            (0..self.n_explicit_faqs)
+                .chain(plan.order.iter().filter_map(|k| step_of.get(k).copied()))
+                .filter(|&p| p < self.init_faqs.len())
+                .collect()
+        } else {
+            (0..self.init_faqs.len()).collect()
         };
-        let step_of: HashMap<usize, usize> = self
-            .init_system
-            .solved_equations()
-            .into_iter()
-            .enumerate()
-            .map(|(j, k)| (k, self.n_explicit_faqs + j))
-            .collect();
-        explicit
-            .chain(plan.order.iter().filter_map(|k| step_of.get(k).copied()))
-            .filter(|&p| p < self.init_faqs.len())
-            .collect()
+        order.retain(|&k| !snapshot.contains_key(self.init_faqs[k].0.as_str()));
+        order
     }
 
     /// The starting point of every cell of a stripped implicit part (`strip`
@@ -2528,9 +2584,13 @@ impl ArrayCompiled {
         params: &HashMap<String, f64>,
         keep: &HashSet<usize>,
         plan: &crate::initialization::InitPlan,
+        start: &IcStart<'_>,
     ) -> Vec<usize> {
         let mut out = Vec::new();
         for (w, cells) in self.guess_seeded_unknowns(plan) {
+            if start.snapshot.contains_key(w.as_str()) {
+                continue;
+            }
             let Some(vs) = self.var_shapes.get(&w) else {
                 continue;
             };

@@ -191,6 +191,7 @@ impl ArrayCompiled {
                 t0,
                 at_t0: None,
                 exclude: &no_exclusions,
+                snapshot: &HashMap::new(),
             },
         )?;
 

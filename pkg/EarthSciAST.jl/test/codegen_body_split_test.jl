@@ -502,6 +502,76 @@ end
     @test ESM._cg_slot_read(v, tb, -1, 3) === 10.0
 end
 
+# Geometry locals (`_cg_geo!`) read their tab without a bounds check, even
+# where the statement sits outside every `@inbounds`, as a scalar program's
+# hoisted geometry does. A check per local is a branch per local, and LLVM's
+# loop-invariant code motion walks the resulting chain of blocks recursively:
+# tens of thousands of them overflowed an 8 MiB stack while compiling.
+@testset "geometry locals compile without bounds checks" begin
+    probe = raw"""
+    using Test, EarthSciAST
+    using InteractiveUtils: code_llvm
+    const ESM = EarthSciAST
+
+    n = 200
+    ctx = ESM._CGFunction(typemax(Int))
+    syms = [ESM._cg_geo!(ctx, 1000 + k) for k in 1:n]
+    acc = Any[:(local _cgs = 0)]
+    append!(acc, Any[:(_cgs += $s) for s in syms])
+    loop = :(
+        for _cgi in eachindex(du)
+            du[_cgi] = _cgs + u[_cgi]
+        end
+    )
+    f, fns = ESM._cg_finish(ctx, (:du, :u, :p, :t, :tabs), ctx.nest.sink..., acc..., loop)
+    tabs = ESM._cg_tabpack(ctx, fns)
+    du = zeros(3)
+    u = [1.0, 2.0, 3.0]
+    f(du, u, Float64[], 0.0, tabs)
+    @test du == sum(1000 .+ (1:n)) .+ u
+    T = Tuple{typeof(f), typeof(du), typeof(u), Vector{Float64}, Float64, typeof(tabs)}
+    ir = sprint(
+        io -> code_llvm(io, ESM.RuntimeGeneratedFunctions.generated_callfunc, T; debuginfo = :none)
+    )
+    # Unannotated reads each emit a bounds error call (ijl_bounds_error_* on LTS).
+    @test count(r"throw_boundserror|ijl_bounds_error", ir) < 10
+    """
+    # Pkg.test on Julia LTS forces bounds checks, including inside @inbounds.
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --check-bounds=auto -e $probe`
+    @test success(pipeline(cmd; stdout, stderr))
+end
+
+@testset "row fission canonicalizes geometry locals" begin
+    ni, nj = 6, 12
+    i, j = _v("i"), _v("j")
+    at(i, j) = _idx("u", i, j)
+    face = _op("-", at(_op("+", i, _i(1)), j), at(i, j))
+    interior = _op("-", at(i, j), at(_op("-", i, _i(1)), j))
+    # The two segments use distinct geometry locals for the same row offsets.
+    # Eight shared state reads make the common expression eligible for fission.
+    cross = _op(
+        "+",
+        (at(i, _op("-", j, _i(d))) for d in 1:4)...,
+        (at(i, _op("+", j, _i(d))) for d in 1:4)...
+    )
+    stencil = _op(
+        "makearray"; regions = [[[1, 1], [1, nj]], [[2, ni], [1, nj]]],
+        values = ASTExpr[_op("+", face, cross), _op("+", interior, cross)]
+    )
+    faq(body) = _op(
+        "faq"; output_idx = Any["i", "j"], expr_body = body,
+        ranges = Dict("i" => [1, ni], "j" => [1, nj])
+    )
+    vars = Dict("u" => ESM.ModelVariable(ESM.UnknownVariable; shape = ["i", "j"]))
+    model = ESM.Model(vars, [ESM.Equation(faq(_Didx("u", i, j)), faq(_op("index", stencil, i, j)))])
+    ics = Dict("M.u" => 1.0)
+    f!, u0, p, _, _, rep = ESM.Internal.build(model; initial_conditions = ics, compiler = :native)
+    @test get(rep.counts, :cg_row_fission, 0) >= 1
+    ref!, _, q, _, _, _ = ESM.Internal.build(model; initial_conditions = ics, compiler = :interpreter)
+    u = [sin(k) for k in eachindex(u0)]
+    @test bitsame(rhs_du(f!, u, p, 0.0), rhs_du(ref!, u, q, 0.0))
+end
+
 # A cell whose common subexpressions together pass the cap (each alone fits)
 # runs them in groups, each a helper returning what the rest of the cell reads
 # (`_cg_chunk_recipes!`); the cell's value is bit-identical.
