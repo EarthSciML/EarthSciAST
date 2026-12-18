@@ -16,6 +16,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from earthsci_ast import solve
 from earthsci_ast.problem import esm_problem, observed_field
 
 CUBE_ROOT = 0.333333333
@@ -110,16 +111,24 @@ def test_real_powers_are_untouched():
 
 
 @pytest.mark.parametrize("base, want", [(0.0, np.inf), (-0.0, -np.inf)])
-def test_sympy_power_pole(base, want):
+@pytest.mark.parametrize(
+    "exponent, product",
+    [("exponent", False), (-1, False), (-1, True)],
+    ids=["parameter-exponent", "literal-exponent", "product"],
+)
+def test_sympy_power_pole(base, want, exponent, product):
+    power = {"op": "^", "args": ["x", exponent]}
     doc = _doc(
-        {"op": "^", "args": ["x", "exponent"]},
+        {"op": "*", "args": [2.0, power]} if product else power,
         extra_vars={
             "x": {"type": "parameter", "default": base},
             "exponent": {"type": "parameter", "default": -1.0},
         },
     )
     prob = esm_problem(doc, (0.0, 1.0), model_name="M", compiler="sympy")
-    assert observed_field(prob, "y") == want
+    sol = solve(prob, saveat=[0.0, 1.0])
+    assert sol.retcode.name == "Success", sol.message
+    np.testing.assert_array_equal(sol["M.y"], [want, want])
 
 
 def test_array_operand_keeps_numpy_nan_semantics():
@@ -204,8 +213,6 @@ def test_untaken_eager_ifelse_branch_may_leave_the_reals_through_solve():
     Asserts the VALUE, not merely the absence of an exception: projecting a
     zero-imaginary complex back onto the reals has to give the taken branch.
     """
-    from earthsci_ast import solve
-
     # `x` defaults to -2.5, so the condition is TRUE and 6.0 is the taken
     # branch -- exactly the stable-branch selection in the real model.
     doc = _doc(

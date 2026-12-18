@@ -60,8 +60,9 @@
 //! its value at `|x|`; `sqrt` alone would differ at `-0` (`sqrt(-0) = -0`)
 //! and `-inf` (NaN). So the powers are taken of `|x|` (or `|1/x|`) and a
 //! negative finite `x` is mapped to NaN by a select, read from `x` itself
-//! (`1/x` of a huge negative `x` is a flushed `-0`). The result agrees with
-//! `pow` on every special operand.
+//! (`1/x` of a huge negative `x` is a flushed `-0`). On XLA:CPU a negative
+//! subnormal base can compare as `-0`, so its fractional power can yield the
+//! corresponding zero-base result (esm-spec §4.2).
 
 use xla::XlaOp;
 
@@ -239,6 +240,34 @@ mod tests {
         }
         let (x, y) = (a.to_bits() as i64, b.to_bits() as i64);
         (x - y).unsigned_abs()
+    }
+
+    #[test]
+    fn fractional_power_of_negative_subnormal() {
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return;
+        }
+        let client = crate::xla_runtime::client().expect("client");
+        let b = XlaBuilder::new("pow_negative_subnormal");
+        let x = b.parameter(0, f64::TY, &[1], "x").expect("x");
+        let comp = emit(&x, plan(0.5).unwrap())
+            .and_then(|r| r.build())
+            .expect("build");
+        let exe = client.compile(&comp).expect("compile");
+        let base = f64::from_bits(0x8008_0000_0000_0000); // -2^-1023
+        let r = exe
+            .execute::<xla::Literal>(&[xla::Literal::vec1(&[base])])
+            .expect("execute");
+        let got: Vec<f64> = r[0][0]
+            .to_literal_sync()
+            .and_then(|l| l.to_vec())
+            .expect("output");
+        assert!(
+            got[0].is_nan() || got[0].to_bits() == 0,
+            "{base:e}^0.5 = {:e}, expected NaN or flushed-base +0",
+            got[0]
+        );
     }
 
     /// Every plan against libm's `pow`: within a few ulp on random normal

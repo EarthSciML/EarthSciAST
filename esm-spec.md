@@ -1258,6 +1258,8 @@ The Julia ModelingToolkit runner (`compiler = :mtk`) is exempt from this
 special-value requirement. Its symbolic lowering uses Julia's native
 operators, so it may raise a domain error for an expression such as
 `sqrt(-1)`.
+The Rust XLA CPU backend may also treat subnormal `^` operands as signed zeros
+when applying these special-value rules (CONFORMANCE_SPEC.md §5.5.8).
 
 **`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
 `sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,

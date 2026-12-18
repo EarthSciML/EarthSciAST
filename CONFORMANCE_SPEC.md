@@ -1733,8 +1733,10 @@ them out.
 **Exemption: Rust XLA CPU power with subnormals.** The `^` accuracy bound
 does not apply on the Rust XLA CPU backend when an operand or the correctly
 rounded result is subnormal. For example, a runtime base of `2^-520`
-squared may flush the result `2^-1040` to zero. This exemption applies
-only to the XLA CPU backend's evaluation of `^`.
+squared may flush the result `2^-1040` to zero. For the IEEE special-value rules
+in esm-spec §4.2, this backend may treat subnormal operands of `^` as signed
+zeros. For example, `(-2^-1023)^0.5` may yield `+0` when the base is flushed
+to `-0`, or NaN when the negative base is preserved.
 
 ### 5.6 Closed Semiring Registry (normative)
 
