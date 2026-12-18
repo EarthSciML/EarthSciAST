@@ -804,7 +804,8 @@ def _apply_minmax(vals: list[Any], uf: Callable) -> Any:
     acc = vals[0]
     for val in vals[1:]:
         result = uf(acc, val)
-        if isinstance(result, np.floating) and result == 0.0 and acc == val == 0.0:
+        tie = (np.asarray(acc) == 0.0) & (np.asarray(val) == 0.0)
+        if np.any(tie):
             left_negative = np.signbit(acc)
             right_negative = np.signbit(val)
             negative = (
@@ -812,9 +813,38 @@ def _apply_minmax(vals: list[Any], uf: Callable) -> Any:
                 if uf is np.minimum
                 else left_negative & right_negative
             )
-            result = type(result)(-0.0 if negative else 0.0)
+            zero = np.where(negative, -0.0, 0.0)
+            if np.ndim(result) == 0:
+                result = type(result)(zero)
+            else:
+                result = np.where(tie, zero, result)
         acc = result
     return acc
+
+
+def _signed_zero_extremum(
+    op: str,
+    extreme: np.ndarray,
+    terms: np.ndarray,
+    admitted: np.ndarray | None = None,
+    *,
+    running: bool = False,
+) -> np.ndarray:
+    """Give each zero ``max`` / ``min`` of ``terms`` its IEEE 754-2019 sign.
+
+    ``extreme`` reduces ``terms`` (or, with ``running``, accumulates them) along
+    the last axis. IEEE 754-2019 ``minimum`` and ``maximum`` (esm-spec §4.2)
+    order ``-0.0`` below ``+0.0``, so a zero ``min`` is ``-0.0`` when any
+    admitted zero term is negative and a zero ``max`` is ``+0.0`` when any is
+    positive.
+    """
+    zeros = terms == 0.0
+    if admitted is not None:
+        zeros &= admitted
+    wanted = zeros & (np.signbit(terms) if op == "min" else ~np.signbit(terms))
+    seen = np.logical_or.accumulate(wanted, axis=-1) if running else wanted.any(axis=-1)
+    negative = seen if op == "min" else ~seen
+    return np.where(extreme == 0.0, np.where(negative, -0.0, 0.0), extreme)
 
 
 def _apply_ifelse(cond: Any, a: Any, b: Any) -> np.ndarray:
@@ -2205,8 +2235,7 @@ def _fold_faq_box(
         # The reduction gives the extreme value (or NaN). Select the first
         # original term equal to it to keep the sign of an earlier zero.
         extreme = _REDUCE_UFUNCS[reducer].reduce(rows, axis=1)
-        first = np.argmax(rows == extreme[:, None], axis=1)
-        result = np.where(np.isnan(extreme), extreme, rows[np.arange(n_out), first])
+        result = _signed_zero_extremum(reducer, extreme, rows)
     return _reduce_step_box(reducer, acc, result.reshape(out_shape))
 
 
@@ -3315,6 +3344,7 @@ def _masked_row_fold(
     )
     at = np.argmax(admit2d & (term2d == extreme[:, None]), axis=1)
     res = np.where(has_nan, np.nan, term2d[rows, at])
+    res = _signed_zero_extremum(reducer, res, term2d, admit2d)
     out[live] = res[live]
     return out
 
@@ -3788,6 +3818,11 @@ def _cartesian(lists: list[list[int]]) -> list[tuple[int, ...]]:
     return result
 
 
+def _zero_beats(low: Any, high: Any) -> Any:
+    """``low`` is ``-0.0`` and ``high`` is ``+0.0``: equal, but ordered."""
+    return (low == 0.0) & (high == 0.0) & np.signbit(low) & ~np.signbit(high)
+
+
 def _reduce_step(op: str, acc: float | None, val: float) -> float:
     if op == "or":
         # bool_and_or ⊕ (logical OR over 0.0/1.0-valued terms, RFC §5.1).
@@ -3801,12 +3836,12 @@ def _reduce_step(op: str, acc: float | None, val: float) -> float:
     if op == "*":
         return acc * val
     # max / min: a NaN term, wherever it is, makes the reduction NaN (esm-spec
-    # §4.2); otherwise the accumulator is replaced only by a term that strictly
-    # beats it, so a tie keeps the earlier term.
+    # §4.2); otherwise the accumulator is replaced by a term that beats it in
+    # the IEEE 754-2019 order, where -0.0 is below +0.0.
     if op == "max":
-        return val if (val > acc or val != val) else acc
+        return val if (val > acc or val != val or _zero_beats(acc, val)) else acc
     if op == "min":
-        return val if (val < acc or val != val) else acc
+        return val if (val < acc or val != val or _zero_beats(val, acc)) else acc
     raise NumpyInterpreterError(f"Unsupported reduce: {op}")
 
 
@@ -3828,9 +3863,9 @@ def _reduce_step_box(op: str, acc: np.ndarray | None, val: np.ndarray) -> np.nda
     if op == "*":
         return acc * val
     if op == "max":
-        return np.where((val > acc) | np.isnan(val), val, acc)
+        return np.where((val > acc) | np.isnan(val) | _zero_beats(acc, val), val, acc)
     if op == "min":
-        return np.where((val < acc) | np.isnan(val), val, acc)
+        return np.where((val < acc) | np.isnan(val) | _zero_beats(val, acc), val, acc)
     raise NumpyInterpreterError(f"Unsupported reduce: {op}")
 
 
@@ -5007,8 +5042,8 @@ def _folds_descending(
 def _running_extremum(reducer: str, seq: np.ndarray) -> np.ndarray:
     """Running ``max`` / ``min`` along the last axis, bit for bit the per-cell
     :func:`_reduce_step` chain seeded from the first term: the accumulator is
-    replaced only by a term that strictly beats it, so a tie keeps the earlier
-    term (the sign of a zero is the first zero's), and from the first NaN on
+    replaced only by a term that strictly beats it, a zero result takes its
+    IEEE 754-2019 sign (:func:`_signed_zero_extremum`), and from the first NaN on
     every cell is NaN (esm-spec §4.2). ``np.maximum.accumulate`` keeps the later
     of two equal zeros, so it is not used for the values.
 
@@ -5021,6 +5056,7 @@ def _running_extremum(reducer: str, seq: np.ndarray) -> np.ndarray:
     replaced[..., 1:] = beats(running[..., 1:], running[..., :-1])
     pos = np.where(replaced, np.arange(seq.shape[-1]), 0)
     acc = np.take_along_axis(seq, np.maximum.accumulate(pos, axis=-1), axis=-1)
+    acc = _signed_zero_extremum(reducer, acc, seq, running=True)
     seen_nan = np.logical_or.accumulate(np.isnan(seq), axis=-1)
     return np.where(seen_nan, np.nan, acc)
 
