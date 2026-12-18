@@ -1575,7 +1575,8 @@ function _argarr_extents(tt::_TplTable, v::OpExpr)
         (regs === nothing || isempty(regs)) && return nothing
         for r in regs
             _makearray_region_empty(r) && continue
-            all(b -> length(b) == 2 && _region_int_bound(b[1]) !== nothing && b[1] >= 1, r) || return nothing
+            all(b -> length(b) == 2 && _region_int_bound(b[1]) !== nothing, r) || return nothing
+            _makearray_region_defect(r) === nothing || return nothing
         end
         return _makearray_extents(regs)
     end

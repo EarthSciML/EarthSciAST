@@ -2517,6 +2517,14 @@
     "resolver_error_code": "makearray_region_inverted",
     "notes": "Resolver-level invalid (esm-spec \u00a74.3.2 'Empty and inverted bounds' / \u00a79.6.4). The document is SCHEMA-VALID \u2014 metaparameter expressions are legal in makearray region bound positions \u2014 so schema-only bindings (TypeScript, Go) accept it (is_valid: true); their invalid-fixture loops read `resolver_only` and assert schema acceptance. Resolving bindings reject it at load with the stable diagnostic in `resolver_error_code` (Julia: ExpressionTemplateError). Lives under tests/invalid/template_imports/. The \u00a79.6.8-style interior region [2, N-1] is instantiated at N = 1 (the metaparameter default), folding to [2, 0] \u2014 INVERTED (stop < start - 1). The canonical EMPTY bound [start, start-1] (e.g. [2, 1] at N = 2, see tests/valid/makearray_empty_region_min_extent.esm) is legal and contributes no elements; anything further inverted is a load-time error on the expanded, metaparameter-folded form."
   },
+  "makearray_region_out_of_range.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "makearray_region_out_of_range",
+    "notes": "Resolver-level invalid (esm-spec \u00a74.3.2 'Empty and inverted bounds' / \u00a79.6.4). The document is SCHEMA-VALID \u2014 metaparameter expressions are legal in makearray region bound positions \u2014 so schema-only bindings (TypeScript, Go) accept it (is_valid: true); their invalid-fixture loops read `resolver_only` and assert schema acceptance. Resolving bindings reject it at load with the stable diagnostic in `resolver_error_code`. Lives under tests/invalid/template_imports/. The face region [N-1, N-1] folds to [0, 0] at N = 1: a NON-EMPTY region whose start is below 1, so it names a position the 1-based assembled array does not have. Checked where and when makearray_region_inverted is, on the expanded, metaparameter-folded form. An empty region with a start below 1 is not refused."
+  },
   "subsystem_index_set_conflict.esm": {
     "schema_errors": [],
     "structural_errors": [],

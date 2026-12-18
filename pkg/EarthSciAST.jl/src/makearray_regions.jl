@@ -36,6 +36,41 @@ Whether a `makearray` region is empty: an empty bound pair on any axis.
 _makearray_region_empty(region) = any(_region_pair_empty, region)
 
 """
+    _makearray_region_defect(region) -> Union{Nothing, Tuple{Symbol, Int}}
+
+The load-time defect of a `makearray` region (esm-spec §4.3.2), checked on the
+expanded, metaparameter-folded form, as `(kind, axis)` with `axis` 1-based:
+
+  * `(:inverted, d)` when the pair on axis `d` has `stop < start - 1`;
+  * otherwise `(:out_of_range, d)` when the region is non-empty and its start
+    on axis `d` is below 1 (positions are absolute and 1-based).
+
+`nothing` when the region is sound, or when the answer waits on a bound that
+has not folded to an integer yet: an inverted pair needs both of its bounds,
+and a start below 1 counts only once every pair is an integer pair, since an
+unfolded pair might still turn out empty. An empty region with a start below 1
+(`[0, -1]`) is not a defect.
+"""
+function _makearray_region_defect(region)
+    folded = true
+    for (d, pair) in enumerate(region)
+        if !(pair isa AbstractVector && length(pair) == 2)
+            folded = false
+            continue
+        end
+        lo, hi = _region_int_bound(pair[1]), _region_int_bound(pair[2])
+        if lo === nothing || hi === nothing
+            folded = false
+        elseif hi < lo - 1
+            return (:inverted, d)
+        end
+    end
+    (folded && !_makearray_region_empty(region)) || return nothing
+    d = findfirst(pair -> _region_int_bound(pair[1]) < 1, region)
+    return d === nothing ? nothing : (:out_of_range, d)
+end
+
+"""
     _makearray_extents(regions) -> Union{Vector{Int}, Nothing}
     _makearray_extents(ma::OpExpr) -> Union{Vector{Int}, Nothing}
 

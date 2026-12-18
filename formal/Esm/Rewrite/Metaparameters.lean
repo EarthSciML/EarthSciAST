@@ -223,6 +223,22 @@ private def foldBounds (value : Json) : Except Error Json := do
     if hi < lo - 1 then throw ⟨"makearray_region_inverted", s!"[{lo}, {hi}]"⟩
   return folded
 
+private def foldedPair : Json → Option (Int × Int)
+  | .arr [.num (.int lo), .num (.int hi)] => some (lo, hi)
+  | _ => none
+
+/-- Fold a region's bound pairs. Once every pair has folded, a non-empty
+region that starts below 1 on some axis is `makearray_region_out_of_range`
+(§4.3.2); a still-open bound is checked when it folds. -/
+private def foldRegion (value : Json) : Except Error Json := do
+  let folded ← mapItems foldBounds value
+  if let .arr pairs := folded then
+    if let some bounds := pairs.mapM foldedPair then
+      let empty := bounds.any fun (lo, hi) => hi < lo
+      if let some (lo, hi) := bounds.find? (fun (lo, _) => lo < 1) then
+        unless empty do throw ⟨"makearray_region_out_of_range", s!"[{lo}, {hi}]"⟩
+  return folded
+
 private def foldSize (strict : Bool) : Json → Except Error Json
   | .obj entries => .obj <$> entries.mapM (fun (key, value) => do
     if key == "size" then return (key, ← foldSite value strict)
@@ -250,7 +266,7 @@ private partial def foldDocument (strict strictAxes : Bool) : Json → Except Er
             | _ => foldDocument strict strictAxes range
             return (name, range)))
       if key == "regions" && op == "makearray" then
-        return (key, ← mapItems (mapItems foldBounds) value)
+        return (key, ← mapItems foldRegion value)
       if nameKeyed key then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, item) => do

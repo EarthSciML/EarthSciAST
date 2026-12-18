@@ -110,6 +110,8 @@ INVALID_LOAD = (
     "import_not_library.esm",
     "import_unknown_only.esm",
     "index_set_conflict.esm",
+    "makearray_region_inverted.esm",
+    "makearray_region_out_of_range.esm",
     "metaparameter_inexact_division.esm",
     "metaparameter_unbound.esm",
     "rebind_unknown_free_name.esm",

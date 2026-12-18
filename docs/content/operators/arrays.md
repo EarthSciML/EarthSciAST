@@ -105,6 +105,9 @@ extent (`[2, N-1]` at `N = 2` folds to `[2, 1]`, leaving the faces to cover the
 axis). A pair with `stop < start - 1` is **inverted** and is rejected at load
 with `makearray_region_inverted`, because it almost always means an interior
 stencil was instantiated below its scheme's minimum extent.
+Positions are absolute and 1-based, so a non-empty region whose `start` is
+below 1 on any axis is rejected at load with `makearray_region_out_of_range`;
+an empty one is not.
 
 ## `reshape`
 

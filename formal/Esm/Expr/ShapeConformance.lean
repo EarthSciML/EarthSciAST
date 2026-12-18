@@ -295,6 +295,15 @@ theorem evalCell_makearray_inverted (env : Env α) (regions : List (List (Int ×
       .error (.typeError "makearray_region_inverted") := by
   simp [evalCell, inverted, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
+/-- A non-empty region starting below position 1 is rejected before any
+region value is read, whatever the values and the environment. -/
+theorem eval_makearray_out_of_range (env : Env α) (regions : List (List (Int × Int)))
+    (args : List Ast) (notInverted : regions.any ArrayData.invertedRegion = false)
+    (outside : regions.any ArrayData.outOfRangeRegion = true) :
+    eval (.array (.makearray regions) args) env =
+      .error (.typeError "makearray_region_out_of_range") := by
+  simp [eval, notInverted, outside, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
 /-- Region values matter only for non-empty regions. -/
 theorem evalRegions_ignores_empty (env : Env α) (regions : List (List (Int × Int)))
     (args args' : List Ast) (sameLength : args.length = args'.length)

@@ -455,6 +455,15 @@
       "note": "After metaparameter folding, a makearray bound pair with stop < start − 1 is rejected with makearray_region_inverted; stop = start − 1 is an empty region."
     },
     {
+      "id": "spec.4.3.2.makearray-region-out-of-range",
+      "section": "4.3.2",
+      "quote": "a **non-empty** region whose `start` is below 1 on any axis names positions the assembled array does not have, and MUST be rejected with `makearray_region_out_of_range`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "After metaparameter folding, a non-empty makearray region with start < 1 on some axis is rejected with makearray_region_out_of_range, at the same place and stage as makearray_region_inverted; an inverted pair keeps its own code and an empty region is not checked."
+    },
+    {
       "id": "spec.4.3.2.makearray-extent",
       "section": "4.3.2",
       "quote": "on each axis it MUST run from position 1 to the largest `stop` on that axis among the **non-empty** regions",

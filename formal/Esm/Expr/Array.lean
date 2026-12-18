@@ -125,6 +125,11 @@ def emptyRegion (region : List (Int × Int)) : Bool :=
 def invertedRegion (region : List (Int × Int)) : Bool :=
   region.any fun (lo, hi) => hi < lo - 1
 
+/-- A non-empty region that starts below position 1 on some axis
+(`makearray_region_out_of_range`, §4.3.2): positions are 1-based. -/
+def outOfRangeRegion (region : List (Int × Int)) : Bool :=
+  !emptyRegion region && region.any fun (lo, _) => lo < 1
+
 def extent (bound : Int × Int) : Nat :=
   (bound.2 - bound.1 + 1).toNat
 
