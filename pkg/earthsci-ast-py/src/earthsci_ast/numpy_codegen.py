@@ -18,7 +18,7 @@ tree in the identical order:
   (:func:`_gather_hoisted`);
 * each remaining (state-dependent) node becomes one generated line calling the
   very same ``_apply_*`` kernel / :func:`_gather_index` the closure tier calls
-  (plain ``+``/``-``/``*``/``**`` chains are inlined — those helpers ARE the
+  (plain ``+``/``-``/``*`` chains are inlined — those helpers ARE the
   left-associated operator chains), so the numerics are bit-for-bit identical;
 * a bare symbol resolves through :func:`_resolve_symbol` once per evaluation
   instead of once per occurrence. That is safe because ``ctx`` cannot change
@@ -61,6 +61,7 @@ from .numpy_interpreter import (
     _apply_ifelse,
     _apply_minmax,
     _apply_not,
+    _apply_pow,
     _const_gather_subscripts,
     _compile_expr,
     _const_gather_name,
@@ -111,6 +112,7 @@ _BASE_NS: dict[str, Any] = {
     "_gather_hoisted": _gather_hoisted,
     "_const_gather_name": _const_gather_name,
     "_apply_div": _apply_div,
+    "_apply_pow": _apply_pow,
     "_apply_atan2": _apply_atan2,
     "_apply_cmp": _apply_cmp,
     "_apply_bool_reduce": _apply_bool_reduce,
@@ -374,7 +376,7 @@ class _Emitter:
             a = self.emit(args[0])
             b = self.emit(args[1])
             var = self.fresh("t")
-            self.line(f"{var} = {self.ref(a)} ** {self.ref(b)}")
+            self.line(f"{var} = _apply_pow({self.ref(a)}, {self.ref(b)})")
             self.release(a, b)
             return ("dyn", var)
 

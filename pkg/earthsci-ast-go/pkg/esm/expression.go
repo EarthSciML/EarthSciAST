@@ -262,11 +262,12 @@ func simplifyExponentiation(node ExprNode) Expression {
 // (tryConstantFolding), so the two can never again disagree on which ops exist,
 // their arity, or how they reduce. maxArgs < 0 means unbounded (n-ary).
 //
-// apply returns an error on a domain violation (division by zero, log/sqrt of
-// an out-of-domain value). The evaluator surfaces that error; folding treats
-// ANY apply error (or an arity mismatch) as "cannot fold" and leaves the node
-// untouched, so a constant subexpression folds only when it would evaluate
-// without error.
+// A pole, an overflow or an operand outside a function's domain gives the IEEE
+// 754 / C99 Annex F value (`1/0` is +Inf, `log(0)` is -Inf, `log(-1)` and
+// `sqrt(-1)` are NaN; esm-spec §4.2), never an error. apply returns an error
+// only for an operator-specific refusal; folding treats ANY apply error, an
+// arity mismatch or a non-finite result as "cannot fold" and leaves the node
+// untouched, since a document literal cannot spell NaN or an infinity.
 type arithOp struct {
 	minArgs, maxArgs int
 	apply            func(args []float64) (float64, error)
@@ -296,12 +297,7 @@ func unaryMath(fn func(float64) float64) arithOp {
 func powApply(a []float64) (float64, error) { return math.Pow(a[0], a[1]), nil }
 
 // logApply is the natural logarithm, shared by the `log` and `ln` spellings.
-func logApply(a []float64) (float64, error) {
-	if a[0] <= 0 {
-		return 0, fmt.Errorf("log of non-positive number: %g", a[0])
-	}
-	return math.Log(a[0]), nil
-}
+func logApply(a []float64) (float64, error) { return math.Log(a[0]), nil }
 
 // arithOpTable is the single source of truth for the scalar-evaluable /
 // foldable operator set (esm-spec §4.2) AND for the arity of every SCALAR
@@ -349,29 +345,14 @@ var arithOpTable = map[string]arithOp{
 		}
 		return d, nil
 	}},
-	"/": {2, 2, func(a []float64) (float64, error) {
-		if a[1] == 0 {
-			return 0, fmt.Errorf("division by zero")
-		}
-		return a[0] / a[1], nil
-	}},
-	"^":   {2, 2, powApply},
-	"pow": {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
-	"**":  {2, 2, powApply}, // evaluator leniency for ^; not a format operator
-	"exp": unaryMath(math.Exp),
-	"log": {1, 1, logApply},
-	"log10": {1, 1, func(a []float64) (float64, error) {
-		if a[0] <= 0 {
-			return 0, fmt.Errorf("log10 of non-positive number: %g", a[0])
-		}
-		return math.Log10(a[0]), nil
-	}},
-	"sqrt": {1, 1, func(a []float64) (float64, error) {
-		if a[0] < 0 {
-			return 0, fmt.Errorf("sqrt of negative number: %g", a[0])
-		}
-		return math.Sqrt(a[0]), nil
-	}},
+	"/":     {2, 2, func(a []float64) (float64, error) { return a[0] / a[1], nil }},
+	"^":     {2, 2, powApply},
+	"pow":   {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
+	"**":    {2, 2, powApply}, // evaluator leniency for ^; not a format operator
+	"exp":   unaryMath(math.Exp),
+	"log":   {1, 1, logApply},
+	"log10": unaryMath(math.Log10),
+	"sqrt":  unaryMath(math.Sqrt),
 	"abs":   unaryMath(math.Abs),
 	"sin":   unaryMath(math.Sin),
 	"cos":   unaryMath(math.Cos),
@@ -565,8 +546,8 @@ var closedNonScalarOps = map[string]struct{}{
 // tryConstantFolding evaluates a node whose op is in arithOpTable and whose
 // arguments are all numeric literals, returning (foldedValue, true). It returns
 // (node, false) when the op is not foldable, the arity is wrong, an argument is
-// non-numeric, or evaluation would error (e.g. log of a non-positive constant —
-// left unfolded rather than folded to NaN). Numeric coercion is STRICT: a bare
+// non-numeric, or the result is not finite (e.g. log of a non-positive constant —
+// left unfolded rather than folded to NaN, which no literal spells). Numeric coercion is STRICT: a bare
 // string is a variable, never a literal, so a variable named "0" never folds.
 func tryConstantFolding(node ExprNode) (Expression, bool) {
 	op, ok := arithOpTable[node.Op]
@@ -582,7 +563,7 @@ func tryConstantFolding(node ExprNode) (Expression, bool) {
 		nums[i] = f
 	}
 	result, err := op.apply(nums)
-	if err != nil {
+	if err != nil || math.IsNaN(result) || math.IsInf(result, 0) {
 		return node, false
 	}
 	return result, true

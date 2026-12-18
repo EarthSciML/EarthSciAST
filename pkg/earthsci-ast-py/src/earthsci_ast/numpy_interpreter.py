@@ -198,21 +198,6 @@ class NumpyInterpreterError(EarthSciAstError):
     """Raised when an expression cannot be evaluated by the NumPy interpreter."""
 
 
-class ComplexValueError(EarthSciAstError):
-    """An expression left the reals where the evaluable core requires a real
-    value (esm-spec §4.3.4) — see :func:`_require_real`.
-
-    Deliberately NOT a :class:`NumpyInterpreterError`. Half the interpreter is
-    built out of fast paths that ``except NumpyInterpreterError`` in order to
-    DECLINE to a slower path, and the tolerant build-time observed hoist catches
-    the same class in order to SKIP an observed whose inputs are not yet bound.
-    Neither reaction is right for a value that left the reals: there is no
-    slower path that would produce a real answer, and the observed is not
-    unresolved — it is wrong. Raising outside that hierarchy makes the
-    diagnostic propagate to the caller intact.
-    """
-
-
 class DocumentFaultError(NumpyInterpreterError):
     """A fault in the document itself, never an observed that is merely not
     evaluable yet, so a tolerant build pass must not skip it."""
@@ -736,48 +721,48 @@ def _apply_div(a: Any, b: Any) -> Any:
 
 
 def _apply_pow(a: Any, b: Any) -> Any:
-    return a**b
+    """``a ^ b`` with the IEEE 754 / C99 Annex F value wherever Python's ``**``
+    would not give one (esm-spec §4.2): ``0 ** -1`` raises
+    ``ZeroDivisionError``, an overflowing power raises ``OverflowError``, and a
+    negative base with a fractional exponent gives a ``complex``. Each of those
+    takes NumPy's ``float64`` power, which is C's ``pow``. NumPy's array power
+    with the scalar exponent ``0.5`` is ``sqrt``, which differs from ``pow`` at
+    ``-0`` (``-0`` for ``+0``) and ``-inf`` (NaN for ``+inf``), so those two are
+    put right. The common case pays one ``try`` and two type tests."""
+    try:
+        r = a**b
+    except (ZeroDivisionError, OverflowError):
+        return _c_pow(a, b)
+    if type(r) is complex:
+        return _c_pow(a, b)
+    if type(r) is np.ndarray and np.ndim(b) == 0 and b == 0.5:
+        return np.where(np.isneginf(a), np.inf, r + 0.0)
+    return r
+
+
+def _c_pow(a: Any, b: Any) -> float:
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return float(np.power(np.float64(a), np.float64(b)))
 
 
 def _require_real(value: Any, where: str) -> Any:
-    """Reject a COMPLEX evaluation result at the point where it would otherwise
-    be cast to a real (esm-spec §4.3.4 — the evaluable core is real-valued).
+    """Project an evaluation result onto the reals where it is cast to a real
+    (esm-spec §4.3.4: the evaluable core is real-valued).
 
-    ``^`` with a NEGATIVE base and a FRACTIONAL exponent leaves the reals. On a
-    numpy array operand numpy already answers ``nan``, matching the Rust
-    binding; but on a PYTHON scalar operand Python's own ``**`` answers a
-    ``complex``, and casting that to a float either raises an unnamed
-    ``TypeError`` or — on a numpy scalar, under ``astype``/``np.asarray`` —
-    silently DISCARDS the imaginary part behind a ``ComplexWarning`` nothing
-    escalates, yielding a plausible wrong number. Measured on
-    ``x^0.333333333`` with ``x = -2.5``: Julia raises ``DomainError``, Rust
-    gives ``NaN``, and the discarded-imaginary cast gives 0.6786044051723126 —
-    the worst of the three outcomes, because it looks like an answer.
-
-    Checked HERE, at the cast, rather than inside :func:`_apply_pow`, so an
-    ``ifelse`` branch that is evaluated but not SELECTED (the interpreter's
-    ``ifelse`` is eager) cannot fail a model whose taken branch is perfectly
-    real — the complex value has to actually escape as a result.
+    The one source of a complex value is ``^`` with a negative base and a
+    fractional exponent reached through Python's own ``**``: the SymPy lane's
+    lambdified ``x**y``, or an eager ``ifelse`` that promotes both branches to a
+    common complex dtype. A zero imaginary part discards nothing and is
+    projected back (the taken branch of such an ``ifelse`` was real). A nonzero
+    one is the real power's IEEE 754 value, NaN (esm-spec §4.2), never the
+    real part, which would be a plausible wrong number. ``where`` is kept for
+    the callers' symmetry with the other casts.
     """
-    # A complex DTYPE with an all-zero imaginary part discards NOTHING, and is
-    # routinely how an EAGER `ifelse` returns: both branches are evaluated and
-    # promoted to a common dtype, so an untaken complex branch leaves the taken
-    # real one spelled `1+0j`. Only a NONZERO imaginary part is the bug; a zero
-    # one is projected back onto the reals, which is what keeps a model whose
-    # TAKEN branch is perfectly real from failing on a branch it never selects.
+    del where
     if not np.iscomplexobj(value):
         return value
-    if not bool(np.any(np.imag(value) != 0)):
-        real = np.real(value)
-        return real if isinstance(value, np.ndarray) else float(real)
-    raise ComplexValueError(
-        f"{where}: expression evaluated to a COMPLEX value ({value!r}); the "
-        f"evaluable core is real-valued (esm-spec §4.3.4). This is what '^' "
-        f"with a negative base and a fractional exponent produces on a scalar "
-        f"operand — casting it to a real would silently discard the imaginary "
-        f"part and return a plausible wrong number"
-    )
-    return value
+    real = np.where(np.imag(value) != 0, np.nan, np.real(value))
+    return real if isinstance(value, np.ndarray) else float(real)
 
 
 def _apply_atan2(a: Any, b: Any) -> Any:

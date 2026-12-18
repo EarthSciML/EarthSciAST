@@ -1,18 +1,15 @@
-"""`^` must not leave the reals silently — esm-spec §4.3.4.
+"""`^` must not leave the reals — esm-spec §4.2, §4.3.4.
 
-`x^0.333333333` with `x = -2.5` is complex. On a numpy ARRAY operand numpy
-already answers `nan`, which is what the Rust binding returns; but on a PYTHON
-scalar operand Python's own `**` answers a `complex`, and every place the
-interpreter casts an evaluated body to a real would either raise an unnamed
-`TypeError` or — through `astype` / `np.asarray` on a numpy complex — silently
-DISCARD the imaginary part behind a `ComplexWarning` nothing escalates, handing
-back 0.6786044051723126: a plausible wrong number, the worst of the three
-possible outcomes. Julia raises `DomainError`; Python now raises the named
-:class:`ComplexValueError` at the cast, on every path that reaches one.
+`x^0.333333333` with `x = -2.5` has no real value. Python's own `**` answers a
+`complex` on a scalar operand, and casting that to a real would raise an
+unnamed `TypeError` or silently discard the imaginary part (0.6786044051723126,
+a plausible wrong number). The ruled value is IEEE 754's, NaN, the value numpy
+gives on an array operand and every other binding gives: `_apply_pow` returns
+it, and the casts project any complex value that still reaches them (the SymPy
+lane's lambdified `x**y`) onto NaN.
 
-Checked at the CAST, not inside the `^` kernel, because the interpreter's
-`ifelse` is EAGER: a branch that is evaluated but not selected must not fail a
-model whose taken branch is perfectly real.
+A complex value in an eager `ifelse` branch that is evaluated but not selected
+must not change the taken, real branch.
 """
 
 from __future__ import annotations
@@ -20,7 +17,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from earthsci_ast.numpy_interpreter import ComplexValueError, NumpyInterpreterError
 from earthsci_ast.problem import esm_problem, observed_field
 
 CUBE_ROOT = 0.333333333
@@ -93,32 +89,14 @@ def _pow_x():
         ),
     ],
 )
-def test_complex_result_is_a_named_error_not_a_plausible_number(label, shape, expression):
-    with pytest.raises(ComplexValueError) as exc:
-        esm_problem(_doc(expression, shape), (0.0, 1.0), model_name="M")
-    msg = str(exc.value)
-    assert "COMPLEX" in msg
-    # The value the silent cast would have truncated is NAMED in the diagnostic,
-    # imaginary part and all — never handed back as the answer.
-    assert "0.678604" in msg and "1.175377" in msg
-
-
-def test_complex_value_error_is_not_swallowed_by_the_decline_or_skip_handlers():
-    """`ComplexValueError` is deliberately NOT a `NumpyInterpreterError`.
-
-    Half the interpreter catches that class to DECLINE to a slower path, and
-    the tolerant build-time hoist catches it to SKIP an observed whose inputs
-    are not yet bound. Neither reaction is right for a value that left the
-    reals: no slower path yields a real answer, and the observed is not
-    unresolved — it is wrong."""
-    assert not issubclass(ComplexValueError, NumpyInterpreterError)
+def test_negative_base_with_fractional_exponent_is_nan(label, shape, expression):
+    prep = esm_problem(_doc(expression, shape), (0.0, 1.0), model_name="M")
+    assert np.all(np.isnan(observed_field(prep, "y")))
 
 
 def test_untaken_eager_ifelse_branch_stays_evaluable():
-    """The guard is at the CAST, so a complex value in a branch that is
-    evaluated but NOT selected costs nothing — the taken branch is real, and a
-    complex dtype whose imaginary part is identically zero is projected back
-    onto the reals rather than rejected."""
+    """A non-real power in a branch that is evaluated but NOT selected leaves
+    the taken, real branch as it is."""
     prep = esm_problem(
         _doc({"op": "ifelse", "args": [{"op": "false", "args": []}, _pow_x(), 1.0]}),
         (0.0, 1.0),
@@ -133,8 +111,8 @@ def test_real_powers_are_untouched():
 
 
 def test_array_operand_keeps_numpy_nan_semantics():
-    """On an ARRAY operand numpy's real `power` already answers `nan` — the
-    Rust binding's behaviour — and nothing here changes that."""
+    """On an ARRAY operand numpy's real `power` answers `nan`, as the scalar
+    path now does."""
     doc = _doc(
         {
             "op": "faq",
