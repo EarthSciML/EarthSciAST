@@ -483,6 +483,27 @@ end
         end
     end
 
+    @testset "same-model read preserves full-grid indices" begin
+        assembly = deepcopy(doc)
+        model = assembly["models"]["ISRM"]
+        model["variables"]["cell4"] = Dict("type" => "unknown")
+        push!(model["equations"], Dict("lhs" => "cell4", "rhs" => jidx("E_PM25", 4)))
+        file_providers = copy(providers)
+        for v in LVARS
+            file_providers["ISRM.SR_$v"] = ConstProvider(fullSR[v][1, :, :])
+        end
+        for enabled in (false, true)
+            prob = EA.esm_problem(
+                assembly, (0.0, 1.0); providers = file_providers, const_arrays = ca,
+                passes = (; projection_pushdown = enabled)
+            )
+            record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+            # Compact index 4 would read cell 9, where emissions are nonzero.
+            @test EA.observed_field(prob, "ISRM.cell4") == 0.0
+            @test record.ran == enabled && record.fired == 0
+        end
+    end
+
     # ---- the SAME run, with the binning bodies factored through a template --
     # esm-spec §9.6.4 Option B preserves `apply_expression_template` references
     # through `load`, so `esm_problem` runs the desugar on a document whose binning

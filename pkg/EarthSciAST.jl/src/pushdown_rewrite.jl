@@ -65,9 +65,11 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
         @warn _pd_diagnostic_message(d)
     end
     an.plan === nothing && return esm
+    local_names = Set(an.plan.A_names)
+    union!(local_names, (b.name for b in an.plan.forward))
+    _pd_local_grid_read(an.file.models[an.mname], an.plan, local_names) && return esm
     # Scoped reads and coupling endpoints still use the original grid.
-    compact = Set("$(an.mname).$v" for v in an.plan.A_names)
-    union!(compact, ("$(an.mname).$(b.name)" for b in an.plan.forward))
+    compact = Set("$(an.mname).$v" for v in local_names)
     refs = Set{String}()
     foreach_expression(an.file) do expr, _, site
         site === :test_reference || _referenced_var_names(expr, refs)
@@ -84,6 +86,34 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
         end
     end
     return _pd_apply(doc, an.mname, an.plan, an.registry)
+end
+
+function _pd_local_grid_read(model, plan, compact)
+    definitions = Dict{String, Int}()
+    for (i, eq) in enumerate(model.equations)
+        eq.lhs isa VarExpr && get!(definitions, eq.lhs.name, i)
+    end
+    writes = Set(
+        _pointer("/equations", definitions[b.name], "lhs") for b in plan.forward
+            if haskey(definitions, b.name)
+    )
+    reductions = Dict(
+        _pointer("/equations", definitions[name], "rhs") => (a, e)
+            for (name, _, a, e) in plan.conc_specs if haskey(definitions, name)
+    )
+    exposed = false
+    foreach_expression(model; subsystems = false) do expr, path, site
+        (exposed || site === :test_reference || path in writes) && return
+        factors = get(reductions, path, nothing)
+        if factors !== nothing
+            # The matched product follows the new axis. Its filter and other
+            # expressions still use their authored indices.
+            args = filter(arg -> !(arg isa VarExpr && arg.name in factors), expr.args)
+            expr = reconstruct(expr; expr_body = nothing, args)
+        end
+        exposed = !isdisjoint(compact, free_variables(expr))
+    end
+    return exposed
 end
 
 """
@@ -741,8 +771,8 @@ struct _PdPlan
     C::String
     rcv_set::String
     R::String
-    # (consumer, its reduction symbol over `C`)
-    conc_specs::Vector{Tuple{String, String}}
+    # (consumer, its reduction symbol over `C`, provider factor, binned factor)
+    conc_specs::Vector{NTuple{4, String}}
     # The provider-backed arrays to gate.
     A_names::Vector{String}
     forward::Vector{_PdBinning}
@@ -793,7 +823,7 @@ end
 function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDict; tt = nothing)
     vars = model.variables
     diags = Dict{String, Any}[]
-    conc_specs = Tuple{String, String}[]        # (conc name, reduction symbol)
+    conc_specs = NTuple{4, String}[]             # (conc name, reduction symbol, A, E)
     A_names = String[]                          # provider-backed arrays to gate
     forward = _PdBinning[]
     # EVERY array any binning body reads on the cell axis, name => declared
@@ -844,7 +874,7 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
         else
             (c_set == C && r_set == rcv_set) || continue          # narrow: one cell set
         end
-        push!(conc_specs, (cname, s_sym))
+        push!(conc_specs, (cname, s_sym, Aname, Ename))
         Aname in A_names || push!(A_names, Aname)
         if !any(b -> b.name == Ename, forward)
             push!(forward, _PdBinning(Ename, bind.c_sym, bind.src_env, bind.tgt_env))
@@ -1374,7 +1404,7 @@ function _pd_apply(esm, mname::AbstractString, plan::_PdPlan, reg = nothing)
     end
     _pd_rewrite_forward!(mv, eqs, defs, plan, names, rectmap, reg)
     _pd_gate_mirrors!(eqs, defs, plan)
-    for (cname, ssym) in plan.conc_specs
+    for (cname, ssym, _, _) in plan.conc_specs
         _pd_defining_rhs(eqs, defs, cname)["ranges"][ssym]["from"] = names.support_set
     end
     # `defs` holds positions in `eqs`, so the producer goes in last.

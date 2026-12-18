@@ -39,12 +39,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use crate::Expr;
+use crate::binders::{Binders, free_names};
 use crate::coupling_imports::{
     CouplingImportOptions, expand_coupling_imports, rewrite_entry_in_place,
 };
 use crate::operator_refs::OperatorRegistry;
 use crate::parse::{LoadOptions, load_document_with_options};
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::faq::{ReduceKind, Semiring};
@@ -1147,8 +1150,8 @@ struct Plan {
     c_set: String,
     rcv_set: String,
     r_set: String,
-    /// `(conc name, contracted symbol)` per matched reduction.
-    conc_specs: Vec<(String, String)>,
+    /// `(conc name, contracted symbol, provider factor, binned factor)` per matched reduction.
+    conc_specs: Vec<(String, String, String, String)>,
     /// Provider-backed array factors to gate, SORTED (deterministic
     /// `applies_to` — the one collection-order-dependent list that leaks into
     /// the emitted document; mirrors the Julia `sort!(A_names)`).
@@ -1317,7 +1320,7 @@ fn pd_detect(model: &Value, tt: PdTt<'_>) -> (Option<Plan>, Vec<Value>) {
         return (None, Vec::new());
     };
     let mut diags: Vec<Value> = Vec::new();
-    let mut conc_specs: Vec<(String, String)> = Vec::new();
+    let mut conc_specs = Vec::new();
     let mut a_names: Vec<String> = Vec::new();
     let mut e_specs: Vec<ForwardBinSpec> = Vec::new();
     let mut cell_factors: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1353,7 +1356,12 @@ fn pd_detect(model: &Value, tt: PdTt<'_>) -> (Option<Plan>, Vec<Value>) {
             }
             Some(_) => {}
         }
-        conc_specs.push((cname.clone(), m.s_sym.clone()));
+        conc_specs.push((
+            cname.clone(),
+            m.s_sym.clone(),
+            m.aname.clone(),
+            m.ename.clone(),
+        ));
         if !a_names.contains(&m.aname) {
             a_names.push(m.aname);
         }
@@ -2063,7 +2071,7 @@ impl<'p> PdEmit<'p> {
 
     /// Restrict the conc reductions to the derived axis.
     fn restrict_conc(&self, model: &mut Value) {
-        for (cname, ssym) in &self.plan.conc_specs {
+        for (cname, ssym, _, _) in &self.plan.conc_specs {
             if let Some(from) = pd_def_mut(model, cname)
                 .and_then(|e| e.get_mut("ranges"))
                 .and_then(|r| r.get_mut(ssym))
@@ -2186,18 +2194,65 @@ fn pd_apply(
     Ok(d)
 }
 
-fn pd_scoped_equation_read(component: &Value, compact: &HashSet<String>) -> bool {
+fn pd_local_grid_read(model: &Value, plan: &Plan, compact: &HashSet<String>) -> bool {
+    let reads = |expr: &Value, factors: Option<(&str, &str)>| {
+        if !pd_reads_name(expr, &|name| compact.contains(name)) {
+            return false;
+        }
+        let Ok(mut expr) = Expr::deserialize(expr) else {
+            return false;
+        };
+        if let Some((a, e)) = factors
+            && let Some(node) = expr.node_mut()
+        {
+            // Only the product and its listed operands follow the new axis.
+            node.expr = None;
+            node.args
+                .retain(|arg| !matches!(arg, Expr::Variable(name) if name == a || name == e));
+        }
+        !compact.is_disjoint(&free_names(&expr, Binders::SCOPE))
+    };
+    let mut writes: HashSet<_> = plan
+        .e_specs
+        .iter()
+        .map(|spec| spec.ename.as_str())
+        .collect();
+    let mut reductions: HashMap<_, _> = plan
+        .conc_specs
+        .iter()
+        .map(|(name, _, a, e)| (name.as_str(), (a.as_str(), e.as_str())))
+        .collect();
+    model["equations"].as_array().is_some_and(|equations| {
+        equations.iter().any(|eq| {
+            let lhs = eq["lhs"].as_str();
+            let writes_compacted = lhs.is_some_and(|name| writes.remove(name));
+            let factors = lhs.and_then(|name| reductions.remove(name));
+            (!writes_compacted && reads(&eq["lhs"], None)) || reads(&eq["rhs"], factors)
+        })
+    }) || model["initialization_equations"]
+        .as_array()
+        .is_some_and(|equations| {
+            equations
+                .iter()
+                .any(|eq| reads(&eq["lhs"], None) || reads(&eq["rhs"], None))
+        })
+}
+
+fn pd_scoped_read(component: &Value, compact: &HashSet<String>) -> bool {
+    let reads = |expr: &Value| pd_reads_name(expr, &|name| compact.contains(name));
     [
         "equations",
         "initialization_equations",
         "constraint_equations",
     ]
     .iter()
-    .any(|key| pd_reads_name(&component[key], &|name| compact.contains(name)))
-        || component["subsystems"].as_object().is_some_and(|subs| {
-            subs.values()
-                .any(|sub| pd_scoped_equation_read(sub, compact))
-        })
+    .any(|key| reads(&component[key]))
+        || component["reactions"]
+            .as_array()
+            .is_some_and(|reactions| reactions.iter().any(|reaction| reads(&reaction["rate"])))
+        || component["subsystems"]
+            .as_object()
+            .is_some_and(|subs| subs.values().any(|sub| pd_scoped_read(sub, compact)))
 }
 
 fn pd_coupling_exposes(
@@ -2299,18 +2354,24 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
     let Some(plan) = plan else {
         return Ok(Cow::Borrowed(esm));
     };
-    let compact = plan
+    let local_names = plan
         .a_names
         .iter()
-        .map(String::as_str)
-        .chain(plan.e_specs.iter().map(|spec| spec.ename.as_str()))
+        .chain(plan.e_specs.iter().map(|spec| &spec.ename))
+        .cloned()
+        .collect();
+    if pd_local_grid_read(model, &plan, &local_names) {
+        return Ok(Cow::Borrowed(esm));
+    }
+    let compact = local_names
+        .iter()
         .map(|name| format!("{mname}.{name}"))
         .collect();
     if ["models", "reaction_systems"].iter().any(|key| {
         esm[key].as_object().is_some_and(|components| {
             components
                 .values()
-                .any(|component| pd_scoped_equation_read(component, &compact))
+                .any(|component| pd_scoped_read(component, &compact))
         })
     }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
     {

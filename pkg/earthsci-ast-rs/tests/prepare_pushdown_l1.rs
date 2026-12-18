@@ -718,7 +718,6 @@ fn l1_build(
     .into_iter()
     .map(|(k, v)| (k.to_string(), arr1(v)))
     .collect();
-    options.pushdown_rewrite = true;
     options.const_arrays = ca;
     options.providers = providers.into_iter().collect();
     options.build_pipeline = true;
@@ -730,6 +729,7 @@ fn l1_options(compiler: earthsci_ast::Compiler) -> ProblemOptions {
     ProblemOptions {
         compiler: Some(compiler),
         model_name: Some("ISRM".to_string()),
+        pushdown_rewrite: true,
         ..Default::default()
     }
 }
@@ -749,22 +749,37 @@ fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
         "coupling": [{"type": "variable_map", "from": "Source.E_PM25", "to": "Sink.input", "transform": "identity"}]
     }).to_string()).unwrap();
 
-    for mode in ["coupling", "import", "scoped equation"] {
+    for mode in [
+        "coupling",
+        "import",
+        "scoped equation",
+        "same-model equation",
+    ] {
         let mut doc = l1_doc();
         doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
             .as_array_mut()
             .unwrap()
             .remove(0);
-        let source = if mode == "scoped equation" {
-            "ISRM.E_PM25"
+        let diagnostic = if mode == "same-model equation" {
+            doc["models"]["ISRM"]["variables"]["cell4"] = json!({"type": "unknown"});
+            doc["models"]["ISRM"]["equations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"lhs": "cell4", "rhs": {"op": "index", "args": ["E_PM25", 4]}}));
+            "ISRM.cell4"
         } else {
-            "input"
+            let source = if mode == "scoped equation" {
+                "ISRM.E_PM25"
+            } else {
+                "input"
+            };
+            doc["models"]["Consumer"] = json!({
+                "variables": {"seen": {"type": "unknown"}},
+                "equations": [{"lhs": "seen", "rhs": {"op": "index", "args": [source, 4]}}]
+            });
+            "Consumer.seen"
         };
-        doc["models"]["Consumer"] = json!({
-            "variables": {"seen": {"type": "unknown"}},
-            "equations": [{"lhs": "seen", "rhs": {"op": "index", "args": [source, 4]}}]
-        });
-        if mode != "scoped equation" {
+        if matches!(mode, "coupling" | "import") {
             doc["models"]["Consumer"]["variables"]["input"] =
                 json!({"type": "parameter", "shape": ["src_cells"]});
             doc["coupling"] = if mode == "import" {
@@ -778,6 +793,7 @@ fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
             ProblemOptions {
                 compiler: Some(earthsci_ast::Compiler::Interpreter),
                 base_path: Some(dir.path().to_owned()),
+                pushdown_rewrite: true,
                 ..Default::default()
             },
             false,
@@ -786,11 +802,57 @@ fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
         let record = prob.compiler_report().pass("projection_pushdown").unwrap();
         // Compact index 4 would read cell 9, where emissions are nonzero.
         assert_eq!(
-            observed_field(&prob, "Consumer.seen").unwrap()[IxDyn(&[])],
+            observed_field(&prob, diagnostic).unwrap()[IxDyn(&[])],
             0.0,
             "{mode}"
         );
         assert!(record.ran && record.fired == 0, "{mode}: {record:?}");
+    }
+}
+
+#[test]
+fn prepare_pushdown_l1_preserves_full_grid_indices_in_reaction_rates() {
+    let mut doc = l1_doc();
+    // The provider build selects its sole model when there is only one.
+    doc["models"]["Bystander"] = json!({"variables": {}, "equations": []});
+    doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    doc["reaction_systems"]["Chem"] = json!({
+        "species": {
+            "A": {"units": "mol", "default": 1.0},
+            "B": {"units": "mol", "default": 0.0}
+        },
+        "parameters": {},
+        "reactions": [{
+            "id": "conversion",
+            "substrates": [{"species": "A", "stoichiometry": 1}],
+            "products": [{"species": "B", "stoichiometry": 1}],
+            "rate": {"op": "index", "args": ["ISRM.E_PM25", 4]}
+        }]
+    });
+    for enabled in [false, true] {
+        let (prob, _) = l1_build(
+            &doc,
+            ProblemOptions {
+                compiler: Some(earthsci_ast::Compiler::Interpreter),
+                passes: format!("projection_pushdown={}", if enabled { "on" } else { "off" })
+                    .parse()
+                    .unwrap(),
+                ..Default::default()
+            },
+            false,
+        );
+        let prob = prob.unwrap();
+        let record = prob.compiler_report().pass("projection_pushdown").unwrap();
+        assert_eq!(prob.state_variable_names(), ["Chem.A", "Chem.B"]);
+        // Compact index 4 would drive conversion with cell 9's emissions.
+        assert_eq!(
+            prob.debug_solve_rhs().unwrap().eval(&[1.0, 0.0], 0.0),
+            [0.0, 0.0]
+        );
+        assert_eq!((record.ran, record.fired), (enabled, 0));
     }
 }
 

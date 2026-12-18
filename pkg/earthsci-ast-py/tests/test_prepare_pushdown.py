@@ -223,6 +223,8 @@ def oracle():
         ({"passes": {"projection_pushdown": True}}, "array"),
         ({"passes": {"projection_pushdown": True}}, "imported-array"),
         ({"passes": {"projection_pushdown": True}}, "scoped-array"),
+        ({"passes": {"projection_pushdown": True}}, "same-model"),
+        ({"passes": {"projection_pushdown": True}}, "reaction-rate"),
     ],
     ids=[
         "pushdown_rewrite",
@@ -231,13 +233,38 @@ def oracle():
         "coupled-array",
         "imported-array",
         "scoped-array",
+        "same-model",
+        "reaction-rate",
     ],
 )
 def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_path):
     doc = json.loads(_FIXTURE.read_text())
     array_export = coupled in ("array", "imported-array", "scoped-array")
     _vars = doc["models"]["ISRM"]["variables"]
-    if coupled:
+    if coupled == "same-model":
+        _vars["cell4"] = {"type": "unknown"}
+        doc["models"]["ISRM"]["equations"].append(
+            {"lhs": "cell4", "rhs": {"op": "index", "args": ["E_PM25", 4]}}
+        )
+    elif coupled == "reaction-rate":
+        doc["reaction_systems"] = {
+            "Chem": {
+                "species": {
+                    "A": {"units": "mol", "default": 1.0},
+                    "B": {"units": "mol", "default": 0.0},
+                },
+                "parameters": {},
+                "reactions": [
+                    {
+                        "id": "conversion",
+                        "substrates": [{"species": "A", "stoichiometry": 1}],
+                        "products": [{"species": "B", "stoichiometry": 1}],
+                        "rate": {"op": "index", "args": ["ISRM.E_PM25", 4]},
+                    }
+                ],
+            }
+        }
+    elif coupled:
         variables = {"input": {"type": "parameter"}}
         equations = []
         if array_export:
@@ -287,7 +314,7 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
         full = oracle["full_sr"]["PrimaryPM25"] + 100.0
         other = MockGated(full, layer_on_wholesale=True)
         providers["Consumer.SR_PrimaryPM25"] = other
-    elif array_export:
+    elif array_export or coupled in ("same-model", "reaction-rate"):
         for v in LVARS:
             providers[f"ISRM.SR_{v}"] = MockGated(oracle["full_sr"][v], layer_on_wholesale=True)
 
@@ -341,6 +368,26 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
 
     # ---- the report says the document pass ran and fired -------------------
     (record,) = [r for r in prep.compiler_report.passes if r.name == "projection_pushdown"]
+    if coupled == "same-model":
+        assert observed_field(prep, "ISRM.cell4") == 0
+        assert record.ran and record.fired == 0
+        return
+    if coupled == "reaction-rate":
+        baseline = esm_problem(
+            input_,
+            (0.0, 1.0),
+            providers=providers,
+            const_arrays=ca,
+            compiler="interpreter",
+            passes={"projection_pushdown": False},
+        )
+        # Compact index 4 would drive conversion with cell 9's emissions.
+        for prob in (prep, baseline):
+            build = prob.build
+            assert build.state_names == ["Chem.A", "Chem.B"]
+            np.testing.assert_array_equal(build.rhs_function(0.0, build.y0), [0.0, 0.0])
+        assert record.ran and record.fired == 0
+        return
     if array_export:
         # Compact index 4 would refer to full-grid cell 9, where emissions are nonzero.
         assert observed_field(prep, "Consumer.seen") == 0
