@@ -4570,7 +4570,10 @@ pub(crate) fn eval_buildtime_field_in_scope(
         index_sets,
         params,
         scope,
-        super::eval::BuildEval::Fast { strict: false },
+        super::eval::BuildEval::Fast {
+            strict: false,
+            passes: crate::passes::PassSwitches::DEFAULT,
+        },
         ops,
     )
     .map(super::eval::Routed::into_value)

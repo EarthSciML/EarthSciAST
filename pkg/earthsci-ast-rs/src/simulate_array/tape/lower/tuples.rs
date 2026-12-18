@@ -989,6 +989,7 @@ impl TapeBuilder<'_> {
             Cadence::Const,
             self.ops,
             |mut b| {
+                b.passes = self.passes;
                 b.defer_consts = true;
                 for FoldInput { name, shape, vals } in inputs {
                     // A scalar is bound as the literal the enclosing build

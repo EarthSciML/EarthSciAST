@@ -2789,7 +2789,10 @@ impl StandaloneScope<'_> {
             STANDALONE_EXPRESSION,
             expr,
             None,
-            BuildEval::Fast { strict: false },
+            BuildEval::Fast {
+                strict: false,
+                passes: crate::passes::PassSwitches::DEFAULT,
+            },
         )
         .map(Routed::into_value)
     }
@@ -2821,7 +2824,7 @@ impl StandaloneScope<'_> {
             };
             Ok(Routed::Value(v, route))
         };
-        let BuildEval::Fast { strict } = mode else {
+        let BuildEval::Fast { strict, passes } = mode else {
             return walked(self);
         };
         let mut walks = CellWalks::stopping();
@@ -2840,7 +2843,7 @@ impl StandaloneScope<'_> {
             });
         }
         use super::tape::StandaloneError;
-        match eval_observed_taped(name, expr, self, fill_shape, false)
+        match eval_observed_taped(name, expr, self, fill_shape, false, passes)
             .expect("a non-recurrence always reaches the tape")
         {
             Ok(a) => Ok(Routed::Value(value_of_taped(a), BuildRoute::Tape)),
@@ -2949,17 +2952,23 @@ pub(crate) enum BuildEval {
     /// Whole arrays: the reference evaluator where it walks no cell, the tape
     /// where it would. `strict` refuses what the tape declines rather than
     /// walking it per cell.
-    Fast { strict: bool },
+    Fast {
+        strict: bool,
+        passes: crate::passes::PassSwitches,
+    },
 }
 
 impl BuildEval {
     /// The route a compiler takes: per cell under the `interpreter`, and
     /// strict everywhere else.
-    pub(crate) fn of_compiler(interpreter: bool) -> BuildEval {
+    pub(crate) fn of_compiler(interpreter: bool, passes: crate::passes::PassSwitches) -> BuildEval {
         if interpreter {
             BuildEval::PerCell
         } else {
-            BuildEval::Fast { strict: true }
+            BuildEval::Fast {
+                strict: true,
+                passes,
+            }
         }
     }
 }
@@ -3027,6 +3036,7 @@ pub(crate) fn eval_observed_taped(
     scope: &StandaloneScope,
     fill_shape: Option<&[usize]>,
     recurrence_only: bool,
+    passes: crate::passes::PassSwitches,
 ) -> Option<Result<ArrayD<f64>, super::tape::StandaloneError>> {
     use super::tape::StandaloneError;
     let rule = match scope.lower_observed_recurrence(name, expr, fill_shape) {
@@ -3067,6 +3077,7 @@ pub(crate) fn eval_observed_taped(
         scope.const_arrays,
         true,
         Some(scope.ops),
+        passes,
     ))
 }
 
