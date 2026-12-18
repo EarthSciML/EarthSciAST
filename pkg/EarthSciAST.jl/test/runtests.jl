@@ -78,6 +78,7 @@ const GROUPS = [
         "subsystem_ref_test.jl",
         "mount_index_set_rename_test.jl",
         "mount_lift_over_test.jl",
+        "mount_lift_over_references_test.jl",
         "toplevel_mount_edge_pipeline_test.jl",
         "native_subsystem_walk_test.jl",
         "resolve_subsystem_refs_wrapper_test.jl",

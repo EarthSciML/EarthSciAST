@@ -944,7 +944,8 @@ function _inl_mkey(v::ASTExpr)
     end
     if _is_faq_op(v.op) && v.expr_body !== nothing
         rg = join((string(k, "=", r) for (k, r) in sort!(collect(v.ranges); by = first)), ",")
-        return string("(", v.op, " ", v.reduce, " ", v.semiring, " ", rg, " ", _inl_mkey(v.expr_body), ")")
+        oi = v.output_idx === nothing ? "" : join(v.output_idx, ",")
+        return string("(", v.op, " ", v.reduce, " ", v.semiring, " [", oi, "] ", rg, " ", _inl_mkey(v.expr_body), ")")
     end
     return string("(", v.op, " ", join((_inl_mkey(x) for x in v.args), " "), ")")
 end
@@ -1136,7 +1137,13 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
         nb = Dict{String, ASTExpr}()
         for (k, x) in b
             s = _tpl_binding_sentinel(k)
-            nb[k] = s in info.arrays ? arr(x) :
+            # An array expression bound to an array parameter of the inner
+            # call stays an array expression, its element marked as a
+            # reduction's body is (its output indices names of its own): the
+            # inner call's instance reads it lazily in turn
+            # (`_call_mark_inlined`), so an element that reads a loop of the
+            # caller is evaluated inside that loop.
+            nb[k] = s in info.arrays ? (_tpl_array_expr(x) ? _inl_mark(leaf, arr, x, B, tt) : arr(x)) :
                 s in info.fixed ? x :
                 (startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) || s in info.scalars) ?
                 _inl_mark(leaf, arr, x, B, tt) : x
@@ -1144,9 +1151,9 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
         return reconstruct(v; bindings = nb)
     end
     if _is_faq_op(v.op) && v.expr_body !== nothing
-        # A scalar reduction: its indices stay names, read where it is
-        # evaluated in the instance, and a whole index set is the dense range
-        # it denotes, as in a body (`_call_iset_ranges`).
+        # A scalar reduction or an array expression: its indices stay names,
+        # read where it is evaluated in the instance, and a whole index set is
+        # the dense range it denotes, as in a body (`_call_iset_ranges`).
         rg = empty(v.ranges)
         for (k, r) in v.ranges
             n = r isa IndexSetRef ? _tpl_iset_extent(tt, r) : nothing
@@ -1455,8 +1462,9 @@ end
 
 _tpl_is_elem(e::OpExpr) = e.bindings !== nothing && any(k -> startswith(k, _TPL_OUT), keys(e.bindings))
 
-# The element of the array-valued reference `call` at `subs`.
-function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector)
+# The element of the array-valued reference `call` at `subs`. An explicit
+# index supplies array positions. A view supplies its loop coordinates.
+function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector; positions::Bool = false)
     outs = (_tpl_call_info(tt, call.name)::_TplCallInfo).outs
     length(outs) == length(subs) || throw(
         TreeWalkError(
@@ -1464,9 +1472,16 @@ function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector)
             "template '$(call.name)' is an array of rank $(length(outs)) read with $(length(subs)) subscripts"
         )
     )
+    ranges = if positions
+        body = _tpl_def(tt, call.name).closed.body::OpExpr
+        bindings = _tpl_sentinel_map(call)
+        _map_child_ranges(b -> substitute(b, bindings), _ranges_dict(body))
+    else
+        nothing
+    end
     nb = call.bindings === nothing ? Dict{String, ASTExpr}() : copy(call.bindings)
     for (o, s) in zip(outs, subs)
-        nb[_TPL_OUT * o] = s
+        nb[_TPL_OUT * o] = positions ? _faq_coordinate(ranges, o, s; normalize_stride = true) : s
     end
     return reconstruct(call; bindings = nb)
 end
@@ -1501,20 +1516,54 @@ function _tpl_whole_view(tt::_TplTable, call::OpExpr)
     return reconstruct(body; output_idx = Any[oi...], ranges = ranges, expr_body = el, args = args)
 end
 
+# A binding of an array parameter that is a whole-array reference (an
+# array-valued body read whole), which the build passes through a buffer.
+_tpl_buffered_call_binding(tt::_TplTable, v) =
+    v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v) && _tpl_view_rank(tt, v) > 0
+
+# The call `e` with each whole-array reference bound to an array parameter
+# kept a call for buffering if it is independent of the enclosing loops.
+# Other bindings are prepared as usual, so a loop-dependent view stays lazy.
+function _tpl_keep_buffered_calls(tt::_TplTable, e::OpExpr, memo, bound)
+    e.bindings === nothing && return e
+    keep = Set{String}()
+    for k in _tpl_array_param_keys(tt, e)
+        v = e.bindings[k]
+        _tpl_buffered_call_binding(tt, v) || continue
+        (isempty(bound) || isdisjoint(bound, _tpl_free_leaves(v))) && push!(keep, k)
+    end
+    nb = e.bindings
+    for (k, v) in e.bindings
+        prepared = k in keep ? _tpl_keep_buffered_calls(tt, v::OpExpr, memo, bound) :
+            _tpl_whole_views(tt, v, memo, bound)
+        prepared === v && continue
+        nb === e.bindings && (nb = copy(nb))
+        nb[k] = prepared
+    end
+    return nb === e.bindings ? e : reconstruct(e; bindings = nb)
+end
+
+_tpl_view_memo() = Dict{Set{String}, IdDict{OpExpr, ASTExpr}}()
+
 # `e` with every element read of an array-valued reference an element call
 # and every whole-array use its view. Applied once at the build entry.
-function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}())
+function _tpl_whole_views(tt::_TplTable, e::ASTExpr, scopes = _tpl_view_memo(), bound = Set{String}())
     e isa OpExpr || return e
+    memo = get!(() -> IdDict{OpExpr, ASTExpr}(), scopes, bound)
     r = get(memo, e, nothing)
     r === nothing || return r
     if _constant_array_operand(tt, e) !== nothing
         r = e
     elseif e.op == "index" && _tpl_structless(e) && length(e.args) >= 2 &&
             _tpl_view_rank(tt, e.args[1]) == length(e.args) - 1
-        a1 = map_children(c -> _tpl_whole_views(tt, c, memo), e.args[1]::OpExpr)
-        r = _tpl_with_lanes(tt, _elem_call(tt, a1, ASTExpr[_tpl_whole_views(tt, a, memo) for a in e.args[2:end]]))
+        a1 = map_children(c -> _tpl_whole_views(tt, c, scopes, bound), e.args[1]::OpExpr)
+        subs = ASTExpr[_tpl_whole_views(tt, a, scopes, bound) for a in e.args[2:end]]
+        r = _tpl_with_lanes(tt, _elem_call(tt, a1, subs; positions = true))
     else
-        r = map_children(c -> _tpl_whole_views(tt, c, memo), e)
+        binders = _bound_symbols(e)
+        inner = isempty(binders) ? bound : union(bound, binders)
+        r = _tpl_is_call(e) ? _tpl_keep_buffered_calls(tt, e, scopes, bound) :
+            map_children(c -> _tpl_whole_views(tt, c, scopes, inner), e)
         if _tpl_view_rank(tt, r) > 0
             r = _tpl_whole_view(tt, r::OpExpr)
         elseif _tpl_is_call(r) && _tpl_call_info(tt, (r::OpExpr).name) === nothing
@@ -1795,10 +1844,11 @@ function _tpl_agg_view(
     # bindings already read so (`_tpl_whole_views` maps a reference's children
     # before its view), so only what a nested reference's skeleton wrote
     # around them is read here: each binding is its own result in the memo.
-    wm = IdDict{OpExpr, ASTExpr}()
+    wm = _tpl_view_memo()
     if lanes && call.bindings !== nothing
+        prepared = get!(() -> IdDict{OpExpr, ASTExpr}(), wm, Set{String}())
         for (_, b) in call.bindings
-            b isa OpExpr && (wm[b] = b)
+            b isa OpExpr && (prepared[b] = b)
         end
     end
     h = _tpl_unmark_rvals(h, IdDict{OpExpr, ASTExpr}()) do x
@@ -2238,7 +2288,7 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     # An array-valued reference read as a whole array is its whole-array view,
     # whose element is a call (`_tpl_whole_view`, `_tpl_agg_view`); an element
     # read of an aggregate or makearray body is `index(view, s…)`.
-    vm = IdDict{OpExpr, ASTExpr}()
+    vm = _tpl_view_memo()
     map_expressions!(e -> _tpl_whole_views(calls.tt, e, vm), model)
     return model, calls
 end
