@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "earthsci-ast"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "diffsol",
  "faer",
@@ -368,9 +368,9 @@ dependencies = [
 
 [[package]]
 name = "earthsci-ast-wasm"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
- "earthsci-ast 0.21.0",
+ "earthsci-ast 0.21.1",
  "earthsci-integrator",
  "earthsci-integrator-planner",
  "getrandom 0.3.4",
