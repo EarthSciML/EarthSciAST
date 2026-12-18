@@ -4694,13 +4694,41 @@ string.
 The key is OPTIONAL in the document and changes nothing in it: load, validation,
 `flatten` and the flattened system read it nowhere, and a source without it is
 valid. It is what a runtime that reads the source needs. A binding's
-document-driven provider construction (`providers_from_document`) reads the
-reader from `esio_format`; it MUST refuse, naming the source, to build a
-provider for a source it was asked to build that has no `esio_format` and
-whose reader it cannot otherwise determine, and it MUST NOT guess a reader
-for a source whose `esio_format` is present. A binding MAY infer a reader
-for a source without one (Python infers `netcdf` from a `.nc` URL); a
-document meant to run in every binding declares it.
+document-driven provider construction (`providers_from_document`) takes the
+source's reader from `esio_format` when it is a non-empty string, whatever
+the location's extension says. Otherwise it infers the reader from the extension of
+the source's `url_template`, by the table below, and from nothing else. When
+neither gives a reader it MUST refuse, naming the source, to build a provider
+for a source it was asked to build.
+
+| Extension | Reader |
+|---|---|
+| `.nc` | `netcdf` |
+| `.tif`, `.tiff` | `geotiff` |
+| `.csv` | `csv` |
+
+The extension is read from the `url_template` after mount-edge
+`url_substitutions` and location resolution (§4.7), before per-read template
+expansion (§8.2).
+
+1. The template is cut at its first `?` or `#`, dropping a query string and a
+   fragment.
+2. The extension is the text after the last `.` of what remains. When that
+   text contains a `/`, `{` or `}`, or there is no `.`, the template has no
+   extension. So a placeholder may stand anywhere before the extension
+   (`{var}.{date:%Y}.nc` is `netcdf`). An unresolved extension placeholder
+   (`data.{ext}`) names no reader. If a mount edge binds `ext` to `nc`, the
+   resulting `data.nc` names the `netcdf` reader.
+3. The extension is compared ignoring ASCII case (`.NC` is `netcdf`). Only the
+   last extension counts: `.csv.gz` and `.nc.zip` have the extensions `gz` and
+   `zip`, which name no reader, since none of these readers decompresses.
+
+`mirrors` and a caller's replacement location (`url_overrides`) are not read:
+they are other copies of the same files. A query parameter is not read either,
+so an image service that takes `format=tiff` declares `esio_format`. Every
+binding that builds providers infers the same reader, so a document whose
+sources all have an inferable extension needs no `esio_format`; any other
+document declares it.
 
 A source is asked to be built when the caller names it in `loaders`, or, when
 the caller names no loaders, when a parameter of the document reads it (§8.5); a
@@ -6046,7 +6074,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `subsystem_index_set_rename_unsupported_mount_form` | A mount edge carries `index_set_rename` at a mount form this binding cannot apply it at (§4.7 "Mount-edge index-set renaming", "Where it applies"). Refusing is REQUIRED: mounting the leaf under its pre-rename axis names would be silently wrong. |
 | `url_substitution_unknown_name` | A mount edge's `url_substitutions` key names no bare `{name}` placeholder of any `url_template` or `mirrors` entry of the referenced document's `data_sources` (§4.7 "Binding a data source's location at the mount"). |
 | `data_source_merge_conflict` | Two mounts contribute the same `data_sources` name to one mounting document with entries that are not identical after `url_substitutions` and §8.2.1 resolution, and the mounting document does not declare that name itself (§4.7 "A mounted document's data sources"). The message names the source and both edges. |
-| `data_source_reader_unresolved` | At provider construction from the document (`providers_from_document`, §8.1.1): a source the call builds, one the caller named in `loaders` or, when it named none, one a parameter reads, declares no `metadata.esio_format`, and the binding cannot otherwise determine its reader. The message names the source. Never answered by skipping the source, which would leave its consumers on their `default`. Raised by the bindings that build providers (Julia, Python, Rust); Go and TypeScript register it. |
+| `data_source_reader_unresolved` | At provider construction from the document (`providers_from_document`, §8.1.1): a source the call builds, one the caller named in `loaders` or, when it named none, one a parameter reads, declares no `metadata.esio_format`, and no reader is inferred from its `url_template`'s extension (§8.1.1). The message names the source. Never answered by skipping the source, which would leave its consumers on their `default`. Raised by the bindings that build providers (Julia, Python, Rust); Go and TypeScript register it. |
 | `precision_choice_conflict` | An external working precision request mixes precisions within an operator or equation or has no eligible variable to affect (§11.3.3 P4). |
 | `key_precision_unspecified` | An unspecified variable is used directly as an equality or join key (§11.3.3 P8). Refuse a binary32 evaluation request and warn during validation. |
 | `key_precision_insufficient` | A binary32 variable whose value reaches an equality or join key (an `==`/`!=` operand, through arithmetic included, or a `join.on` column) holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
@@ -7393,9 +7421,16 @@ the document default because no variable supplies its precision, identifying
 that side and its element type suffices. Neither resolution is
 available to a runtime: widening makes a quantity declared binary32 come out
 binary64 with nothing in the result to say so, and narrowing destroys the
-binary64 operand — which is the corruption the field exists to prevent. The
-author states the intent by computing the mixed step into a variable whose own
-`element_type` says which precision it lands in.
+binary64 operand — which is the corruption the field exists to prevent. Nor
+can the author route the mixed step through a variable of either precision:
+the format has no conversion operator, and an equation storing a binary64
+right-hand side into a binary32 left-hand side is itself `mixed_element_type`.
+A calculation that needs a quantity binary32 cannot hold (a Unix time, a
+ten-digit code) uses `"Float64"` for its operands and destination, including
+any explicit variable declarations that override the document default.
+Unrelated arithmetic may still use `"Float32"`. A comparison of binary64
+quantities also requires matching operand types and yields an exact 0/1 flag
+usable at either precision.
 
 Exempting a variable only where its data ENTERS is not sufficient and MUST NOT
 be offered as an implementation of this field: the first expression over the

@@ -250,8 +250,9 @@ class AssertionCoordsInvalidError(EarthSciAstError):
 class DataSourceReaderUnresolvedError(EarthSciAstError, ValueError):
     """``data_source_reader_unresolved``: ``providers_from_document`` was to
     build providers for a data source that declares no ``metadata.esio_format``
-    (esm-spec §8.1.1): one the caller named in ``loaders`` or, when it named
-    none, one a parameter reads. The source is refused rather than skipped,
+    and whose ``url_template`` has no extension naming a reader (esm-spec
+    §8.1.1): one the caller named in ``loaders`` or, when it named none, one a
+    parameter reads. The source is refused rather than skipped,
     because a skipped source leaves its consumers on their ``default``, which
     a consumer cannot tell from data. Julia and Rust raise the same code.
     """
@@ -261,8 +262,9 @@ class DataSourceReaderUnresolvedError(EarthSciAstError, ValueError):
     def __init__(self, source: str) -> None:
         self.source = source
         super().__init__(
-            f"{self.code}: data_sources.{source} declares no metadata.esio_format, "
-            f"so no reader can be built for it. Declare its format, or name the "
+            f"{self.code}: data_sources.{source} declares no metadata.esio_format "
+            f"and its url_template has no extension that names a reader (.nc, .tif, "
+            f".tiff, .csv), so no reader can be built for it. Declare its format, or name the "
             f"sources to build in `loaders` to leave this one unread "
             f"(esm-spec §8.1.1)"
         )

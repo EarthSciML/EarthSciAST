@@ -14,6 +14,7 @@
 
 using Test
 using EarthSciAST
+using EarthSciIO   # the pinned control must bypass its inferable provider
 using JSON3
 using OrdinaryDiffEqTsit5   # the inline-test surface needs an ODE algorithm
 
