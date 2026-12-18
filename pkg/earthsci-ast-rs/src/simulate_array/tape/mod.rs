@@ -97,6 +97,9 @@ mod sink;
 mod slab;
 #[cfg(test)]
 mod sweep_rows_tests;
+mod taken_branch;
+#[cfg(test)]
+mod taken_branch_tests;
 #[cfg(test)]
 mod template_fixtures;
 #[cfg(test)]
@@ -118,8 +121,9 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
-pub use census::TapeCensus;
-pub(crate) use census::census as tape_census;
+pub use census::{BranchUse, CondDepends, SelectCensus, SelectUse, TapeCensus};
+pub(crate) use census::{census as tape_census, select_census};
+pub(crate) use exec::SelectProbe;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{

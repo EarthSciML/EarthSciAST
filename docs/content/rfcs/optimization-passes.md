@@ -84,8 +84,10 @@ Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `prune`, `fuse`, `call_batching`. This is the order the
-build already used; making them passes did not reorder anything.
+`reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
+the order the build already used; making them passes did not reorder anything.
+`taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
+finishes it.
 
 ### 2.4 Switches
 
@@ -151,6 +153,7 @@ when it ran in any of them, with the firings summed.
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
+| `taken_branch` | tape | new (§4.2), off by default |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -226,6 +229,37 @@ design covers it as follows:
 4. **The report names the backend.** Its record says `backend = tape` (or
    `native`), so a report from a run that used it cannot be confused with a
    report from an `xla` run.
+
+**In Rust (`tape`).** The pass acts inside fused groups. As `fuse` finishes
+a group, the pass finds the micro-operations every use of which leads
+through one operand of one select of the group (the operand's exclusive
+cone; cones nest as selects do), places them in one contiguous span just
+before the select, and records the span, with the select's condition and
+operand, in the group's `skips`. The executor runs the group a chunk of
+elements at a time and steps over a span when no element of the chunk takes
+that operand. A chunk in which every element takes one operand therefore
+skips the other whole; a chunk with both computes both, as without the pass.
+A span is made only for an operand with enough work per element (a fixed
+threshold; `pow`, `exp` and `log` count for more), since the test reads the
+chunk's condition once. Groups with a scan or an absorbed reduction are left
+as they are; with `fuse` off the pass does nothing. An executor that does not
+read `skips` (the recurrence-frame and lane executors) computes every span,
+with the same bits. The XLA build neither fuses nor runs the pass.
+
+Guarding branches as instruction ranges before fusion was built and measured
+first. Every guarded range ended a fused group, and the extra groups,
+dispatches and slab round trips cost more than the skipped operands saved:
+the kernel benchmark was 5 to 50 percent slower per call with the pass on,
+and more so the lower the threshold. Compacting the elements of a mixed
+chunk was not chosen either: in the column's documents many selects are
+mixed inside one cell (over sections and species), and compaction would
+have to gather every input of the cone.
+
+The pass is off by default for `tape`. On the chemistry column it gains
+nothing: the cells of a chunk rarely agree on a select's side, so few spans
+are skipped, and the condition checks and the changed operation order cost
+9 to 19 percent on two of the column's documents. It stays registered so
+that it can be switched on and measured.
 
 ## 5. Tests
 

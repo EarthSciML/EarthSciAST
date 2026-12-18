@@ -78,6 +78,13 @@ const _PASSES = (
         :count_fold
     ),
     PassInfo(
+        "taken_branch", :backend, _IN_PLACE, true, :nothing,
+        "an emitted conditional (`ifelse`) evaluates only the operand its condition " *
+            "selects, per element. Off, it evaluates both operands and picks one, " *
+            "propagating an error only from the selected operand",
+        :taken_branch
+    ),
+    PassInfo(
         "cadence_tiers", :backend, _IN_PLACE, true, :nothing,
         "prelude values that depend on no state are computed once per solve (constant) " *
             "or once per time (time-dependent) rather than on every call",
@@ -119,8 +126,9 @@ What one pass did in one build: `name`, `level` (`:document` or `:backend`),
 `backend` (the backend a backend pass ran for, `:native` or `:xla`; `nothing`
 for a document pass), `ran` (whether it ran; a pass that ran may have found
 nothing to do) and `fired` (how often it changed something, in the pass's own
-unit: models rewritten, sub-trees merged, folds emitted, prelude values tiered or
-shared, kernels merged away).
+unit: models rewritten, sub-trees merged, folds emitted, conditionals emitted to
+evaluate only their taken operand, prelude values tiered or shared, kernels
+merged away).
 """
 struct PassRecord
     name::String
@@ -263,9 +271,11 @@ end
 
 # The backend-pass records of a finished build: every backend pass of the
 # backend `rec.plan` names, with whether it ran and how often it fired.
-# `count_fold` and `interning` are consulted by every build whose plan has them
-# on, so their plan field says whether they ran; the others note themselves
-# where they act.
+# `count_fold`, `interning` and `taken_branch` are consulted by every build
+# whose plan has them on, so their plan field says whether they ran; the others
+# note themselves where they act.
+const _PASSES_CONSULTED_ALWAYS = ("count_fold", "interning", "taken_branch")
+
 function _backend_pass_records(rec)
     backend = rec.plan.name
     backend in (:native, :xla) || return PassRecord[]
@@ -273,7 +283,7 @@ function _backend_pass_records(rec)
     for p in _PASSES
         p.level === :backend && backend in p.backends || continue
         on = getfield(rec.plan, p.plan_field)
-        ran = on && (p.name in ("count_fold", "interning") || haskey(rec.passes, p.name))
+        ran = on && (p.name in _PASSES_CONSULTED_ALWAYS || haskey(rec.passes, p.name))
         push!(out, PassRecord(p.name, :backend, backend, ran, get(rec.passes, p.name, 0)))
     end
     return out

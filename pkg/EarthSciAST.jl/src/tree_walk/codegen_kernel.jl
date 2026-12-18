@@ -1371,7 +1371,8 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     elseif sh === :negate
         return :(-$(operands[1]))
     elseif sh === :binary
-        return Expr(:call, _op_fnsym(s), operands[1], operands[2])
+        f = _op_fnsym(s)
+        return Expr(:call, f, operands[1], operands[2])
     elseif sh === :compare
         return :($(Expr(:call, _op_fnsym(s), operands[1], operands[2])) ? 1.0 : 0.0)
     elseif sh === :and || sh === :or
@@ -1382,7 +1383,8 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     elseif sh === :select
         return :($(operands[1]) != 0 ? $(operands[2]) : $(operands[3]))
     elseif sh === :unary
-        return Expr(:call, _op_fnsym(s), operands[1])
+        f = _op_fnsym(s)
+        return Expr(:call, f, operands[1])
     elseif sh === :atan
         n == 1 && return :(atan($(operands[1])))
         return :(atan($(operands[1]), $(operands[2])))
@@ -1404,11 +1406,69 @@ function _cg_emit_op(ctx::_CGFunction, kc, nd::_Node)
     s = get(_OP_SYM_INDEX, op, nothing)
     (s === nothing || s.shape === nothing || !(length(ch) in s.arity)) &&
         _decline(:unsupported_op, String(op))
+    if s.shape === :select
+        _compiler_plan_now().taken_branch || return _cg_emit_select_eager(ctx, kc, nd)
+        _pass_fired!("taken_branch")
+    end
     operands = Any[
         _op_arg_conditional(op, j) ? _cg_emit_region(ctx, kc, c) : _cg_emit(ctx, kc, c)
             for (j, c) in enumerate(ch)
     ]
     return _op_expr(ctx, s, operands)
+end
+
+# ---- A conditional with both operands evaluated (`taken_branch` off) ---------
+#
+# Evaluate both operands when the pass is off. Capture errors from operands
+# that may throw and raise only the error of the operand the condition selects.
+const _CG_DOMAIN_OPS = (:log, :log10, :sqrt, :sin, :cos, :tan, :asin, :acos, :acosh, :atanh, :^, :pow, :gamma, :loggamma)
+
+function _cg_select_operand_may_raise(nd::_Node, seen::IdDict{_Node, Nothing} = IdDict{_Node, Nothing}())
+    haskey(seen, nd) && return false
+    seen[nd] = nothing
+    k = nd.kind
+    (
+        k === _NK_LITERAL || k === _NK_STATE || k === _NK_PARAM || k === _NK_TIME ||
+            k === _NK_CACHED || k === _NK_LOOPVAR || k === _NK_ARG || k === _NK_ACCESS
+    ) && return false
+    if k === _NK_OP
+        nd.op in _CG_DOMAIN_OPS && return true
+    elseif !(k === _NK_CONTRACTION || k === _NK_AREDUCE)
+        return true
+    end
+    return any(c -> _cg_select_operand_may_raise(c, seen), nd.children)
+end
+
+function _cg_emit_select_eager(ctx::_CGFunction, kc, nd::_Node)
+    ch = nd.children
+    cond = _cg_emit(ctx, kc, ch[1])
+    a, b = _cg_emit_region(ctx, kc, ch[2]), _cg_emit_region(ctx, kc, ch[3])
+    ra, rb = _cg_select_operand_may_raise(ch[2]), _cg_select_operand_may_raise(ch[3])
+    (ra || rb) || return :(Base.ifelse($cond != 0, $a, $b))
+    c = _cg_name(ctx, "sc")
+    stmts = Any[:(local $c = $cond != 0)]
+    vals = Symbol[]
+    errs = Any[]
+    for (x, raises) in ((a, ra), (b, rb))
+        v = _cg_name(ctx, "sv")
+        push!(vals, v)
+        if raises
+            e, err = _cg_name(ctx, "se"), _cg_name(ctx, "err")
+            push!(stmts, :(local $e = nothing))
+            push!(stmts, Expr(:local, Expr(:(=), v, Expr(:try, Expr(:block, x), err, Expr(:block, :($e = $err), NaN)))))
+            push!(errs, e)
+        else
+            push!(stmts, :(local $v = $x))
+            push!(errs, nothing)
+        end
+    end
+    # The error of the operand the condition selects is the conditional's.
+    for (i, sel) in ((1, c), (2, :(!$c)))
+        e = errs[i]
+        e === nothing || push!(stmts, :(($sel && $e !== nothing) && throw($e)))
+    end
+    push!(stmts, :(Base.ifelse($c, $(vals[1]), $(vals[2]))))
+    return Expr(:let, Expr(:block), Expr(:block, stmts...))
 end
 
 # ---- Invariant tier → prologue locals (mirrors `_fill_invariant!`) ----------

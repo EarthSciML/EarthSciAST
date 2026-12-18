@@ -76,7 +76,12 @@ fn the_report_lists_document_passes_then_the_tape_passes() {
         .filter(|r| r.level == PassLevel::Backend)
     {
         assert_eq!(r.backend, Some("tape"), "{}", r.name);
-        assert!(r.ran, "{} runs by default", r.name);
+        let default_on = optimization_passes()
+            .iter()
+            .find(|i| i.name == r.name)
+            .unwrap()
+            .default_on;
+        assert_eq!(r.ran, default_on, "{} runs by its default", r.name);
     }
     assert!(report.pass("count_fold").unwrap().fired > 0);
 }

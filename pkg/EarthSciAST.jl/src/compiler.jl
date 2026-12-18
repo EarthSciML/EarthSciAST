@@ -46,6 +46,12 @@ struct CompilerPlan
     # per evaluation, read at each use. Off, every occurrence is emitted where
     # it stands.
     share_subtrees::Bool
+    # The emitted conditional (`ifelse`) evaluates only the operand its
+    # condition selects, element by element (`cond != 0 ? a : b`). Off, it
+    # evaluates both operands and picks one (`_cg_emit_select_eager`,
+    # codegen_kernel.jl), as the out-of-place form's `select` does, with the
+    # same bits.
+    taken_branch::Bool
     # ---- the array cascade ----
     stencil::Bool                 # the affine stencil tier
     array_contraction::Bool

@@ -1407,7 +1407,7 @@ fn bin2_pair_ok(op1: BinCode, op2: BinCode, ext_pairs: bool) -> bool {
 }
 
 /// Visit every operand of a micro-op.
-fn for_each_operand(op: &MicroOp, mut f: impl FnMut(&MRef)) {
+pub(super) fn for_each_operand(op: &MicroOp, mut f: impl FnMut(&MRef)) {
     match op {
         MicroOp::Bin { a, b, .. } => {
             f(a);
@@ -1590,7 +1590,7 @@ fn scan_fusions(
 }
 
 /// Visit every operand of a micro-op, mutably.
-fn for_each_operand_mut(op: &mut MicroOp, mut f: impl FnMut(&mut MRef)) {
+pub(super) fn for_each_operand_mut(op: &mut MicroOp, mut f: impl FnMut(&mut MRef)) {
     match op {
         MicroOp::Bin { a, b, .. } => {
             f(a);
@@ -1615,7 +1615,7 @@ fn for_each_operand_mut(op: &mut MicroOp, mut f: impl FnMut(&mut MRef)) {
 }
 
 /// Set the register a micro-op writes.
-fn set_micro_out(op: &mut MicroOp, r: GroupIx) {
+pub(super) fn set_micro_out(op: &mut MicroOp, r: GroupIx) {
     match op {
         MicroOp::Bin { out, .. }
         | MicroOp::Un { out, .. }
@@ -1701,13 +1701,18 @@ fn mop_label(op: &MicroOp) -> String {
 /// dispatch fewer per element, with the identical two kernels applied in the
 /// identical order (bit-identity is untouched). Also reuse the comparison
 /// result for a select that returns its unchanged numeric truth value.
+///
+/// Returns, per micro-op before merging and one past the last, the position
+/// of the merged micro-op that holds it (a merged-away select: the position
+/// the next micro-op takes).
 fn merge_superops(
     micro: &mut Vec<MicroOp>,
     outputs: &mut [(GroupIx, SlotId)],
     scalars: &[Operand],
     cfg: SuperopCfg,
-) {
+) -> Vec<u32> {
     let n_ssa = micro.len();
+    let mut pos: Vec<u32> = vec![0; n_ssa + 1];
     // Use counts per SSA register (live-outs count as a use).
     let mut uses = vec![0u32; n_ssa];
     let count = |m: &MRef, uses: &mut Vec<u32>| {
@@ -1777,6 +1782,7 @@ fn merge_superops(
             && matches!(scalars[b as usize], Operand::Lit(v) if v.to_bits() == 0)
         {
             new_of[i] = new_of[cond as usize];
+            pos[i] = merged.len() as u32;
             i += 1;
             continue;
         }
@@ -1811,6 +1817,8 @@ fn merge_superops(
                         };
                         merged.push(mop);
                         new_of[i + 1] = Some(new_id); // consumer's value
+                        pos[i] = u32::from(new_id);
+                        pos[i + 1] = u32::from(new_id);
                         i += 2;
                         continue;
                     }
@@ -1843,12 +1851,15 @@ fn merge_superops(
         }
         merged.push(op);
         new_of[i] = Some(new_id);
+        pos[i] = u32::from(new_id);
         i += 1;
     }
     for (ssa, _) in outputs.iter_mut() {
         *ssa = new_of[*ssa as usize].expect("live-out survives merging");
     }
+    pos[n_ssa] = merged.len() as u32;
     *micro = merged;
+    pos
 }
 
 // ---------------------------------------------------------------------------
@@ -1967,7 +1978,7 @@ pub(super) fn allocate_registers(
 // The pass.
 // ---------------------------------------------------------------------------
 
-pub(super) fn fuse_program(prog: &mut TapeProgram, cfg: SuperopCfg) {
+pub(super) fn fuse_program(prog: &mut TapeProgram, cfg: SuperopCfg, taken_branch: bool) {
     let n = prog.instrs.len();
     let du = DefUse::of(prog);
 
@@ -1988,6 +1999,7 @@ pub(super) fn fuse_program(prog: &mut TapeProgram, cfg: SuperopCfg) {
         readers: &du.readers,
         sink,
         cfg,
+        taken_branch,
         chained,
     };
 
@@ -2290,6 +2302,8 @@ struct FuseCtx<'a> {
     readers: &'a [SmallVec<[u32; 4]>],
     sink: Sink,
     cfg: SuperopCfg,
+    /// Whether the `taken_branch` pass runs ([`super::taken_branch`]).
+    taken_branch: bool,
     /// Per instruction: a tuple instruction of a segmented-reduction chain
     /// ([`chained_tuple_instrs`]), left as it is.
     chained: Vec<bool>,
@@ -2478,7 +2492,17 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         }
     }
 
-    merge_superops(&mut micro, &mut outputs, &scalars, fx.cfg);
+    // The `taken_branch` pass: each select's operand worth skipping becomes
+    // one span of micro-ops before the select (`taken_branch`).
+    let spans = if fx.taken_branch
+        && reduce.is_none()
+        && !micro.iter().any(|m| matches!(m, MicroOp::Scan { .. }))
+    {
+        super::taken_branch::order_branches(&mut micro, &mut outputs)
+    } else {
+        Vec::new()
+    };
+    let pos = merge_superops(&mut micro, &mut outputs, &scalars, fx.cfg);
     let scan_fuse = scan_fusions(&mut micro, &mut outputs);
     // A chunk-read gather with short rows in a group with little else to do
     // costs more per row than reading its box once: read it whole.
@@ -2569,6 +2593,24 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
     fx.sink.stats.group_size_hist[bucket] += 1;
 
     let direct = direct_stores(&micro, &outputs, reduce.as_ref().map(|r| r.reg));
+    // The spans in the merged, allocated micro-program, each with its
+    // select's condition register.
+    let skips: Vec<MicroSkip> = spans
+        .iter()
+        .map(|s| {
+            let MicroOp::Select { cond, .. } = micro[pos[s.select] as usize] else {
+                unreachable!("a span's select survives merging")
+            };
+            MicroSkip {
+                at: pos[s.start],
+                len: pos[s.end] - pos[s.start],
+                cond,
+                when: s.when,
+            }
+        })
+        .filter(|k| k.len > 0)
+        .collect();
+    fx.sink.stats.n_branch_skips += skips.len();
     let spec_ix = fx.sink.fused.len() as u32;
     fx.sink.fused.push(FusedSpec {
         shape,
@@ -2586,6 +2628,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         pre: None,
         n_fused_instrs: n_members as u32,
         n_folded_gathers: (folded.len() + folded_index.len()) as u32,
+        skips,
     });
     fx.sink.instrs.push((Instr::Fused { spec: spec_ix }, first));
     for ix in deferred {
