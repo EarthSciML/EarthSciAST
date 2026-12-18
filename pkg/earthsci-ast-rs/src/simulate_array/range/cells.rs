@@ -219,8 +219,9 @@ impl CellProgram {
     /// last batch of cells it evaluated: per branch of each select, the
     /// arithmetic it computed and the share of its elements whose value
     /// reached an output (see [`crate::simulate_array::tape::SelectCensus`]).
-    /// Pass one batch (at most [`Self::capacity`] cells) to census that
-    /// batch. `du` receives the same values as from [`Self::eval_cells_into`].
+    /// Pass exactly one full batch ([`Self::capacity`] cells) so padding
+    /// lanes cannot contribute to the census. `du` receives the same values
+    /// as from [`Self::eval_cells_into`].
     ///
     /// Only select instructions the tape runs on their own, outside fused
     /// groups, lane programs, recurrence sweeps and jump regions, are
@@ -241,6 +242,10 @@ impl CellProgram {
         du: &mut [f64],
         ws: &mut CellWorkspace,
     ) -> Result<crate::simulate_array::tape::SelectCensus, RhsError> {
+        let expected = self.capacity() * self.sets.len();
+        if cells.len() != expected {
+            return Err(shape("cells (one full batch)", expected, cells.len()));
+        }
         LaneProgram::swap_probe(&mut ws.ws, Some(Box::default()));
         let result = self.eval_cells_into(u, aux, p, t, forcing, cells, du, ws);
         let probe = LaneProgram::swap_probe(&mut ws.ws, None).unwrap_or_default();

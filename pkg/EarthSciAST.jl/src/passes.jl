@@ -80,9 +80,8 @@ const _PASSES = (
     PassInfo(
         "taken_branch", :backend, _IN_PLACE, true, :nothing,
         "an emitted conditional (`ifelse`) evaluates only the operand its condition " *
-            "selects, per element; off, it evaluates both operands and picks one, as the " *
-            "out-of-place form's `select` always does, a discarded operand outside its " *
-            "function's domain giving NaN rather than an error",
+            "selects, per element. Off, it evaluates both operands and picks one, " *
+            "propagating an error only from the selected operand",
         :taken_branch
     ),
     PassInfo(

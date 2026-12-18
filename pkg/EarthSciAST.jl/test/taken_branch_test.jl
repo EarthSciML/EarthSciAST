@@ -201,8 +201,8 @@ const _TB_SCALAR_STATES = (
                 any(a -> calls(a, f), ex.args)
         )
         lazy, eager = emit(true), emit(false)
-        @test !calls(lazy, :ifelse) && !calls(lazy, :_nan_safe)
-        @test calls(eager, :ifelse) && calls(eager, :_nan_safe) && calls(eager, :_nan_safe_pow)
+        @test !calls(lazy, :ifelse)
+        @test calls(eager, :ifelse) && calls(eager, :log) && calls(eager, :^)
         flazy = Core.eval(_TB, :(_cga1 -> $lazy))
         feager = Core.eval(_TB, :(_cga1 -> $eager))
         for x in (2.0, 0.5, 0.0, -0.0, -1.0, -Inf, Inf, NaN)
@@ -255,6 +255,20 @@ const _TB_SCALAR_STATES = (
         @test _tb_same(woff, won)
         @test _tb_same(coff, con)
         @test _tb_same(con, won)
+    end
+
+    @testset "a selected domain error survives a comparison" begin
+        doc = _tb_scalar_doc()
+        doc["models"]["M"]["equations"][1]["rhs"] = jop(
+            "ifelse", jop(">", "b", 0.0), jop(">", jop("log", "a"), 0.0), 0.0
+        )
+        for passes in ("taken_branch=on", "taken_branch=off")
+            prob = esm_problem(doc, (0.0, 1.0); passes)
+            bad = _tb_state(prob, Dict("a" => -0.5, "b" => 1.0))
+            @test_throws DomainError _tb_du(prob, bad, 0.0)
+            inactive = _tb_state(prob, Dict("a" => -0.5, "b" => -1.0))
+            @test _tb_du(prob, inactive, 0.0)[prob.var_map["M.a"]] == 0.0
+        end
     end
 
     @testset "a discarded read outside its table raises nothing" begin

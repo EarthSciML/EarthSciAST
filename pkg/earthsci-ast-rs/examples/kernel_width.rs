@@ -29,13 +29,16 @@
 //! over the whole domain. A lane's values depend only on its own cell, so a
 //! batch's conditions are its cells'. For each width it reports the element
 //! operations a batch computes, those it throws away, and how those split
-//! between branches no cell of the batch takes (a batch could skip them
-//! whole) and branches some cells take; and the same weighted by the cost of
-//! each kind of arithmetic in compiled loops (`--calibrate`'s), with the
-//! timed call of the default build beside it. The work thrown away is also
-//! split by what each select's condition depends on (constant, parameter or
-//! state: `SelectUse::depends`), and each observed select lists its rule,
-//! its class and the time its branches throw away per cell.
+//! between branches whose own condition rejects every element or whose
+//! enclosing branch can be skipped, and discarded work that would still run.
+//! This estimates whole-batch guards from the probe's branch regions. Actual
+//! fusion and chunking can change which work is skipped. The report also
+//! weights these counts by the cost of each kind of arithmetic in compiled
+//! loops (`--calibrate`'s) and times a call of the requested build.
+//! The work thrown away is also split by what each select's condition
+//! depends on (constant, parameter or state: `SelectUse::depends`), and each
+//! observed select lists its rule, its class and the time its branches throw
+//! away per cell.
 //!
 //! The state file is JSON: `t`, and by name the program-layout state blocks
 //! (`u`, each column-major over its shape), the read-only blocks (`aux`), the
@@ -809,11 +812,11 @@ struct Thrown {
     cells: usize,
     /// Element operations computed, in all.
     ops: f64,
-    /// Discarded in branches no cell of the batch takes.
+    /// Discarded in branches a whole-batch guard could skip.
     ops_skip: f64,
-    /// Discarded in branches some cell of the batch takes.
+    /// Discarded in branches that would still run.
     ops_mixed: f64,
-    /// In branches of selects that were not observed.
+    /// In branches whose live share is unknown.
     ops_unobserved: f64,
     /// The same, in nanoseconds of arithmetic in compiled loops.
     ns: f64,
@@ -966,18 +969,30 @@ fn selects(a: Args) -> Result<(), String> {
             t.cells += batch.len();
             t.ops += (first.arithmetic as usize * batch.len()) as f64;
             t.ns += cell_ns * batch.len() as f64;
+            let mut skipped = Vec::with_capacity(first.branches.len());
             for (i, b) in first.branches.iter().enumerate() {
-                let lives: Option<Vec<f64>> = batch.iter().map(|c| c.branches[i].live).collect();
-                let Some(lives) = lives else {
+                // A nested guard sees every element of an executing batch,
+                // including elements that discard an enclosing operand.
+                let skip = b.parent.is_some_and(|p| skipped[p])
+                    || batch.iter().all(|c| {
+                        let select = &c.selects[b.select];
+                        let rejected = if b.when_true { 0 } else { select.elements };
+                        select.taken_true == Some(rejected)
+                    });
+                skipped.push(skip);
+                let thrown: Option<f64> = batch
+                    .iter()
+                    .map(|c| c.branches[i].live.map(|l| 1.0 - l))
+                    .sum();
+                let Some(thrown) = thrown else {
                     t.ops_unobserved += (b.arithmetic as usize * batch.len()) as f64;
                     continue;
                 };
-                let thrown: f64 = lives.iter().map(|l| 1.0 - l).sum();
                 let (ops, ns) = (b.arithmetic as f64 * thrown, branch_ns[i] * thrown);
                 let class = first.selects[b.select].depends as usize;
                 t.ops_by_class[class] += ops;
                 t.ns_by_class[class] += ns;
-                if lives.iter().all(|&l| l == 0.0) {
+                if skip {
                     t.ops_skip += ops;
                     t.ns_skip += ns;
                 } else {
@@ -1204,6 +1219,59 @@ mod tests {
     }
 
     #[test]
+    fn nested_guards_check_the_whole_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        d["esm"] = json!("2.0.0");
+        d["index_sets"] = json!({"cell": {"kind": "interval", "size": 2}});
+        let model = &mut d["models"]["Decay"];
+        model["variables"] = json!({
+            "N": {"type": "unknown", "units": "1", "shape": ["cell"], "default": 1.0}
+        });
+        let n = json!({"op": "index", "args": ["N", "i"]});
+        let faq = |expr| {
+            json!({
+                "op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": {"from": "cell"}}, "expr": expr
+            })
+        };
+        model["equations"] = json!([{
+            "lhs": faq(json!({"op": "D", "args": [n], "wrt": "t"})),
+            "rhs": faq(json!({"op": "ifelse", "args": [
+                {"op": ">", "args": [n, 1.0]},
+                {"op": "ifelse", "args": [
+                    {"op": "<", "args": [n, 1.0]},
+                    {"op": "exp", "args": [n]},
+                    {"op": "sqrt", "args": [n]}
+                ]},
+                0.0
+            ]}))
+        }]);
+        let out = dir.path().join("out.json");
+        selects(Args {
+            doc: write(&dir, "nested.esm", &d),
+            state: write(&dir, "state.json", &json!({"u": {"Decay.N": [2.0, 0.5]}})),
+            widths: vec![1, 2],
+            entries: vec![],
+            sets: Some(vec!["cell".into()]),
+            lane_kind: "cells".into(),
+            min_time: 0.0,
+            json: Some(out.clone()),
+            runtime_array_parameters: true,
+            selects: true,
+            passes: PassSwitches::DEFAULT,
+        })
+        .unwrap();
+        let result: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        // At width one, the second cell skips the entire outer operand.
+        assert_eq!(result["rows"][0]["ops_skip"], 5.0);
+        // At width two, both guards run. The exp has no live output, and
+        // neither does the inner select at the second cell.
+        assert_eq!(result["rows"][1]["ops_thrown"], 5.0);
+        assert_eq!(result["rows"][1]["ops_skip"], 0.0);
+    }
+
+    #[test]
     fn snapshot_binds_a_required_parameter() {
         let dir = tempfile::tempdir().unwrap();
         let mut d = decay();
@@ -1265,7 +1333,7 @@ mod tests {
         let doc = write(&dir, "partial.esm", &d);
         let mut state =
             json!({"parameters": {"Decay.p": 3.0}, "u": {"Decay.N": [7.0], "Decay.z": [9.0]}});
-        let (prob, prog) = build(&doc, true, &state).unwrap();
+        let (prob, prog) = build(&doc, true, &state, PassSwitches::DEFAULT).unwrap();
         let inp = inputs(&prob, &prog, &state).unwrap();
         for (name, want) in [
             ("Decay.N", 7.0),
