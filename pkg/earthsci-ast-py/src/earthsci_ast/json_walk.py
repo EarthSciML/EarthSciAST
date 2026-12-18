@@ -50,7 +50,8 @@ class ExpressionTemplateError(EarthSciAstError):
     ``apply_expression_template_version_too_old``,
     ``rewrite_rule_nonterminating``,
     ``template_constraint_unknown_index_set`` (§9.6.1 `where` scoping),
-    ``makearray_region_inverted`` (§4.3.2 empty/inverted bounds),
+    ``makearray_region_inverted`` and ``makearray_region_out_of_range``
+    (§4.3.2 empty, inverted and below-1 bounds),
 
     or one of the esm-spec §9.7 template-library / metaparameter codes
     (§9.6.6, raised from :mod:`earthsci_ast.template_imports` and

@@ -779,6 +779,40 @@ func TestMakearrayRegions_EmptyLoadsInvertedRejected(t *testing.T) {
 	}
 }
 
+// TestMakearrayRegions_BelowOneRefusedUnlessEmpty pins §4.3.2: positions are
+// 1-based, so a non-empty region starting below 1 is refused at load; an empty
+// one is not, and an inverted pair keeps its own code.
+func TestMakearrayRegions_BelowOneRefusedUnlessEmpty(t *testing.T) {
+	node := func(regions ...[]any) map[string]any {
+		rs := make([]any, len(regions))
+		for i, r := range regions {
+			rs[i] = r
+		}
+		return map[string]any{"op": "makearray", "args": []any{}, "regions": rs}
+	}
+	pair := func(lo, hi int) []any { return []any{lo, hi} }
+	cases := []struct {
+		region []any
+		want   string
+	}{
+		{[]any{pair(0, 2)}, "makearray_region_out_of_range"},
+		{[]any{pair(1, 2), pair(0, 0)}, "makearray_region_out_of_range"},
+		{[]any{pair(0, -1)}, ""},
+		{[]any{pair(1, 2), pair(0, -1)}, ""},
+		{[]any{pair(0, -2)}, "makearray_region_inverted"},
+	}
+	for _, c := range cases {
+		err := validateMakearrayRegions(node(c.region), "")
+		got := ""
+		if err != nil {
+			got = tiErrCode(t, err)
+		}
+		if got != c.want {
+			t.Errorf("region %v: code %q, want %q", c.region, got, c.want)
+		}
+	}
+}
+
 // TestSubsystemIndexSetMerge pins the §4.7 mounted index_sets merge: a mounted
 // mesh file's axes join the importing document's registry (deep-equal
 // redeclaration idempotent; a merged-in axis appears), while a size disagreement

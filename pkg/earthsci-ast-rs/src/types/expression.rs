@@ -299,6 +299,135 @@ pub fn region_bounds(pair: &[RegionBound; 2]) -> Option<[i64; 2]> {
     Some([pair[0].as_i64()?, pair[1].as_i64()?])
 }
 
+/// Whether a `makearray` region of integer `[start, stop]` pairs is EMPTY
+/// (esm-spec §4.3.2): some axis is the empty spelling `stop == start - 1`.
+/// An empty region contributes nothing — no cell, no extent — and its value
+/// is never evaluated.
+#[must_use]
+pub fn region_is_empty(pairs: impl IntoIterator<Item = [i64; 2]>) -> bool {
+    pairs.into_iter().any(|[start, stop]| stop < start)
+}
+
+/// [`region_is_empty`] of a region as written: a bound still symbolic is
+/// not known empty.
+#[must_use]
+pub fn makearray_region_is_empty(region: &[[RegionBound; 2]]) -> bool {
+    region_is_empty(region.iter().filter_map(region_bounds))
+}
+
+/// A `makearray` region that loading refuses (esm-spec §4.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakearrayRegionDefect {
+    /// Axis `axis` has `stop < start - 1`: `makearray_region_inverted`.
+    Inverted {
+        /// The offending axis.
+        axis: usize,
+        /// Its start bound.
+        start: i64,
+        /// Its stop bound.
+        stop: i64,
+    },
+    /// The region is non-empty and starts below position 1 on axis `axis`:
+    /// `makearray_region_out_of_range`.
+    OutOfRange {
+        /// The offending axis.
+        axis: usize,
+        /// Its start bound.
+        start: i64,
+    },
+}
+
+/// The load-time defect of one `makearray` region, given its `[start, stop]`
+/// pairs with `None` for a bound not yet folded (esm-spec §4.3.2). An
+/// inverted pair is reported first. Otherwise a region whose pairs are all
+/// folded, none empty, with some `start < 1`, is out of range; a region that
+/// still has an unfolded pair may yet fold empty, so it is not judged.
+#[must_use]
+pub fn makearray_region_defect(pairs: &[Option<[i64; 2]>]) -> Option<MakearrayRegionDefect> {
+    for (axis, pair) in pairs.iter().enumerate() {
+        if let Some([start, stop]) = *pair
+            && stop < start - 1
+        {
+            return Some(MakearrayRegionDefect::Inverted { axis, start, stop });
+        }
+    }
+    let folded = pairs.iter().copied().collect::<Option<Vec<_>>>()?;
+    if region_is_empty(folded.iter().copied()) {
+        return None;
+    }
+    folded
+        .iter()
+        .position(|&[start, _]| start < 1)
+        .map(|axis| MakearrayRegionDefect::OutOfRange {
+            axis,
+            start: folded[axis][0],
+        })
+}
+
+/// Why [`makearray_extent`] gives a `makearray` no extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakearrayExtentError {
+    /// No regions at all, so no rank.
+    NoRegions,
+    /// Regions of different ranks.
+    RaggedRank,
+    /// A bound not yet folded to an integer (§9.7.6).
+    Unfolded,
+    /// A non-empty region reaching below position 1, where no element is.
+    /// Loading refuses this (`makearray_region_out_of_range`); it is
+    /// re-checked here for trees that skipped the load-time check.
+    BelowOne,
+}
+
+impl MakearrayExtentError {
+    /// A short phrase naming the defect.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NoRegions => "no regions",
+            Self::RaggedRank => "ragged region rank",
+            Self::Unfolded => "unfolded (symbolic) region bound",
+            Self::BelowOne => "a non-empty region starts below position 1",
+        }
+    }
+}
+
+/// The extent of an assembled `makearray` along each axis (esm-spec §4.3.2):
+/// the array runs over positions `1 ..= extent[d]`, where `extent[d]` is the
+/// largest `stop` among the NON-EMPTY regions ([`region_is_empty`]). Positions
+/// are absolute, so element `k` along an axis is coordinate `k`; a cell no
+/// region covers is 0. When every region is empty the extent is 0 on every
+/// axis.
+pub fn makearray_extent(
+    regions: &[Vec<[RegionBound; 2]>],
+) -> Result<Vec<i64>, MakearrayExtentError> {
+    let Some(first) = regions.first() else {
+        return Err(MakearrayExtentError::NoRegions);
+    };
+    let ndim = first.len();
+    let mut extent = vec![0i64; ndim];
+    for region in regions {
+        if region.len() != ndim {
+            return Err(MakearrayExtentError::RaggedRank);
+        }
+        let pairs = region
+            .iter()
+            .map(region_bounds)
+            .collect::<Option<Vec<_>>>()
+            .ok_or(MakearrayExtentError::Unfolded)?;
+        if region_is_empty(pairs.iter().copied()) {
+            continue;
+        }
+        for (d, [start, stop]) in pairs.into_iter().enumerate() {
+            if start < 1 {
+                return Err(MakearrayExtentError::BelowOne);
+            }
+            extent[d] = extent[d].max(stop);
+        }
+    }
+    Ok(extent)
+}
+
 /// A single `faq` index range (RFC semiring-faq-unified-ir
 /// §5.2). Either a dense inclusive integer interval `[lo, hi]` (the original,
 /// and still the most common form) or a reference to a declared index set.

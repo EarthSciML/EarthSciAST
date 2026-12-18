@@ -538,6 +538,7 @@ class Cell {
       }
       const starts: number[] = []
       const conditions: JsonObject[] = []
+      let empty = false
       for (const [d, dim] of dims.entries()) {
         const [start, end] = array(dim)
         const lower = integer(start)
@@ -546,8 +547,11 @@ class Cell {
           this.fail('nested makearray region bounds must fold to integers')
         }
         starts.push(lower)
+        empty ||= upper < lower
         conditions.push(node('>=', coordinates[d], lower), node('<=', coordinates[d], upper))
       }
+      // esm-spec §4.3.2: an empty region contributes nothing.
+      if (empty) continue
       const value = values[i]
       const outputs = isObject(value) && value.op === 'faq' ? strings(value.output_idx) : []
       const cell =
@@ -597,6 +601,14 @@ function liftMakearray(
   const extraBounds = liftSizes.map((size) => [1, size])
   const regions = array(makearray.regions).map(array)
   const values = array(makearray.values).map((value, i) => {
+    const region = regions[i]
+    if (
+      region?.some((dim) => {
+        const [lower, upper] = array(dim).map(integer)
+        return lower !== undefined && upper !== undefined && upper < lower
+      })
+    )
+      return 0
     if (numericValue(value) !== undefined) return value
     if (isObject(value) && value.op === 'faq') {
       const outputs = strings(value.output_idx)
@@ -613,7 +625,6 @@ function liftMakearray(
         }
       }
     }
-    const region = regions[i]
     if (
       !region?.every((dim) => {
         const [lower, upper] = array(dim).map(integer)

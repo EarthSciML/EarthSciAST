@@ -184,14 +184,14 @@ pub enum CompileError {
         expected: String,
     },
 
-    /// A `makearray` node whose `regions` are malformed: either the regions
-    /// disagree on rank (a ragged `regions` list), or a bound pair is inverted
-    /// beyond the legal empty spelling. Per esm-spec §4.3.2 a pair with
-    /// `stop == start - 1` is the canonical **empty** region and is legal;
-    /// anything further inverted (`stop < start - 1`) is rejected with
-    /// `makearray_region_inverted`.
-    #[error("makearray_region_inverted: {reason} (esm-spec §4.3.2)")]
+    /// A `makearray` node whose `regions` are malformed (esm-spec §4.3.2):
+    /// ragged, or a bound pair inverted beyond the legal empty spelling
+    /// `stop == start - 1` (`makearray_region_inverted`), or a non-empty
+    /// region starting below position 1 (`makearray_region_out_of_range`).
+    #[error("{code}: {reason} (esm-spec §4.3.2)")]
     MakearrayRegionInvalid {
+        /// The diagnostic code.
+        code: &'static str,
         /// What is wrong with the regions.
         reason: String,
     },
@@ -308,15 +308,14 @@ pub enum CompileError {
     /// nothing in the result to say so. Narrowing to the narrower destroys the
     /// binary64 operand, which is the very corruption per-variable element
     /// types exist to prevent (a ten-digit key rounded to binary32 collides
-    /// with its neighbours). So the mix is an error naming both variables, and
-    /// the author states the intent by computing the mixed step into a variable
-    /// whose own `element_type` says which precision it is in.
+    /// with its neighbours). So the mix is an error naming both variables. There
+    /// is no conversion operator to route it through, so the hint is
+    /// `precision::PRECISION_REMEDY`.
     #[error(
         "mixed_element_type: operator '{op}' mixes operands of different element types — \
          {lhs_name} is {lhs_type} and {rhs_name} is {rhs_type}. One operator cannot be both; \
-         neither widening nor narrowing is silently applied. Compute one side into a variable \
-         whose own `element_type` states which precision that step lands in, then combine the \
-         declared variables (esm-spec §11.3.1)"
+         neither widening nor narrowing is silently applied. To fix it, {} (esm-spec §11.3.1)",
+        crate::precision::PRECISION_REMEDY
     )]
     MixedElementType {
         /// The operator whose operands disagree (or `"equation"` for an
@@ -516,8 +515,11 @@ impl CompileError {
                 code,
                 details: u(details),
             },
-            CompileError::MakearrayRegionInvalid { reason } => {
-                CompileError::MakearrayRegionInvalid { reason: u(reason) }
+            CompileError::MakearrayRegionInvalid { code, reason } => {
+                CompileError::MakearrayRegionInvalid {
+                    code,
+                    reason: u(reason),
+                }
             }
             CompileError::InvalidBroadcastFn { reason } => {
                 CompileError::InvalidBroadcastFn { reason: u(reason) }
@@ -599,7 +601,7 @@ impl CompileError {
             CompileError::CompilerRefusedRule { .. } => codes::COMPILER_REFUSED_RULE,
             CompileError::UnloweredOperatorError { .. } => codes::UNLOWERED_OPERATOR,
             CompileError::InvalidOperatorArity { .. } => "invalid_operator_arity",
-            CompileError::MakearrayRegionInvalid { .. } => codes::MAKEARRAY_REGION_INVERTED,
+            CompileError::MakearrayRegionInvalid { code, .. } => code,
             CompileError::InvalidBroadcastFn { .. } => codes::INVALID_BROADCAST_FN,
             CompileError::UnevaluableOperatorError { .. } => codes::UNEVALUABLE_OPERATOR,
             CompileError::ValueInventionRefused { code, .. } => code,

@@ -128,8 +128,9 @@ provider_extent_metaparameter(::Any) = nothing
                             records_per_sample=Dict()) -> Dict{String,Any}
 
 Construct the data providers a document declares: one provider per data-fed
-parameter, drawn from a `data_sources.<name>` entry carrying a
-`metadata.esio_format` ("zarr", "ff10", …). Each source is read by EarthSciIO's
+parameter, drawn from a `data_sources.<name>` entry whose reader is its
+`metadata.esio_format` ("zarr", "ff10", …) or the one its location's extension
+names ([`reader_format`](@ref)). Each source is read by EarthSciIO's
 `provider_from_esm` (EarthSciIO spec/esm-sources.md §3): its `url_template` and
 `mirrors` are expanded at each file anchor, and a source with a `temporal` block
 is time-varying on a calendar cadence (`P1M` is a calendar month). `doc` is a raw
@@ -162,8 +163,10 @@ Keywords:
     subdirectory. Existing entries are refreshed in their own store, and new
     downloads go to the shared cache. Other roots use one subdirectory per loader.
   * `loaders` — build these loader names (`nothing` = every loader a parameter
-    reads). A loader built either way that declares no `esio_format` raises
-    `data_source_reader_unresolved` (esm-spec §8.1.1); it is never skipped.
+    reads). A loader built either way that declares no `esio_format` takes the
+    reader its `url_template`'s extension names ([`reader_format`](@ref)); one
+    with neither raises `data_source_reader_unresolved` (esm-spec §8.1.1). It
+    is never skipped.
   * `url_overrides` — loader name ⇒ URL template, replacing `url_template` and
     its mirrors. An empty entry is an error.
   * `substitutions` — loader name ⇒ `Dict(placeholder => value)`, binding the
@@ -185,10 +188,38 @@ Keywords:
     refused on a time-invariant source and on a record table.
 
 Implemented by the `EarthSciASTEarthSciIOExt` extension: load `EarthSciIO`
-alongside EarthSciAST, or the call is a `MethodError`. `esio_format` goes
-straight to EarthSciIO, whose format registry decides what is readable.
+alongside EarthSciAST, or the call is a `MethodError`. The reader
+([`reader_format`](@ref)) goes straight to EarthSciIO, whose format registry
+decides what is readable.
 """
 function providers_from_document end
+
+# The readers inferred from a `url_template`'s extension (esm-spec §8.1.1).
+const _READER_BY_EXTENSION = Dict(
+    "nc" => "netcdf", "tif" => "geotiff", "tiff" => "geotiff", "csv" => "csv"
+)
+
+"""
+    reader_format(metadata, url_template) -> Union{String, Nothing}
+
+The EarthSciIO reader for a data source (esm-spec §8.1.1), or `nothing` when it
+declares none and none is inferred. A non-empty string `metadata["esio_format"]`
+wins. Otherwise the reader is inferred from the extension of `url_template` as
+written: cut at the first `?` or `#`, the text after the last `.`, compared
+ignoring ASCII case. An extension holding a `/`, `{` or `}` is none, and only
+`.nc`, `.tif`, `.tiff` and `.csv` name a reader.
+"""
+function reader_format(metadata, url_template)
+    fmt = metadata isa AbstractDict ? get(metadata, "esio_format", nothing) : nothing
+    fmt isa AbstractString && !isempty(fmt) && return String(fmt)
+    url_template isa AbstractString || return nothing
+    path = first(split(url_template, ('?', '#'); limit = 2))
+    dot = findlast('.', path)
+    dot === nothing && return nothing
+    ext = path[nextind(path, dot):end]
+    any(in(ext), ('/', '{', '}')) && return nothing
+    return get(_READER_BY_EXTENSION, lowercase(ext), nothing)
+end
 
 """
     provider_is_gated(provider) -> Bool

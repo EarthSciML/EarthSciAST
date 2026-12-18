@@ -6190,30 +6190,15 @@ fn detect_lift_loops(
     w.out
 }
 
-/// Per-dimension grid extent of a lowered spatial operator: the largest cell
-/// index addressed in each `regions` dimension.
+/// Per-dimension grid extent of a lowered spatial operator: the assembled
+/// array's extent, the largest `stop` of its non-empty regions (esm-spec
+/// §4.3.2). Empty when the regions have no extent (§9.7.6 folds every bound
+/// to an integer before this pass runs).
 fn makearray_extents(ma: &ExpressionNode) -> Vec<i64> {
-    let Some(regions) = &ma.regions else {
-        return Vec::new();
-    };
-    let Some(first) = regions.first() else {
-        return Vec::new();
-    };
-    let rank = first.len();
-    let mut ext = vec![0i64; rank];
-    for region in regions {
-        if region.len() != rank {
-            continue;
-        }
-        for (d, r) in region.iter().enumerate() {
-            // An unfolded bound contributes no extent (it cannot: §9.7.6 folds
-            // every bound to an integer before this pass runs).
-            if let Some(hi) = r[1].as_i64() {
-                ext[d] = ext[d].max(hi);
-            }
-        }
-    }
-    ext
+    ma.regions
+        .as_deref()
+        .and_then(|r| crate::types::makearray_extent(r).ok())
+        .unwrap_or_default()
 }
 
 /// The index set each lift dimension is NAMED by, or `None` per dimension.

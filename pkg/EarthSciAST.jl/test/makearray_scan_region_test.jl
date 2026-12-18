@@ -458,3 +458,149 @@ end
         @test ESM_MSR._makearray_region_fills("F", plain, [5]) === nothing
     end
 end
+
+# The extent of an assembled makearray (esm-spec §4.3.2): `1 … max stop` on each
+# axis over the NON-EMPTY regions, positions absolute (a cell no region covers
+# reads 0), an empty region (a `[start, start - 1]` pair on any axis)
+# contributing nothing — not to the extent, not to any cell, and its value is
+# never evaluated — and 0 on every axis when every region is empty.
+_msr_regions(regs...) = Vector{Vector{Vector{Any}}}([Vector{Vector{Any}}(r) for r in regs])
+
+function _msr_extent_model(regs, vals; shape = ["n3"], inline = false)
+    F = ESM_MSR.OpExpr(
+        "makearray", ESM_MSR.ASTExpr[];
+        regions = _msr_regions(regs...), values = ESM_MSR.ASTExpr[vals...]
+    )
+    vars = Dict(
+        "w" => ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = ["n3"])
+    )
+    eqs = ESM_MSR.Equation[]
+    read = if inline
+        _op("index", F, _v("i"))
+    else
+        vars["F"] = shape === nothing ?
+            ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0) :
+            ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = shape)
+        push!(eqs, ESM_MSR.Equation(_v("F"), F))
+        _idx("F", _v("i"))
+    end
+    push!(eqs, ESM_MSR.Equation(_msr_agg(_Didx("w", _v("i")), "i" => "n3"), _msr_agg(read, "i" => "n3")))
+    return ESM_MSR.Model(vars, eqs), Dict("n3" => ESM_MSR.IndexSet("interval"; size = 3))
+end
+
+# `D(w) = F`, so the right-hand side at any state is the assembled array.
+function _msr_assembled(model, isets, compiler)
+    b = ESM_MSR.Internal.build(model; index_sets = isets, compiler = compiler)
+    du = fill(NaN, length(b.u0))
+    b.f!(du, zero(b.u0), b.p, 0.0)
+    return du
+end
+
+@testset "makearray extent: 1 … max stop over non-empty regions (esm-spec §4.3.2)" begin
+    @testset "the extent helper" begin
+        @test ESM_MSR._makearray_extents(_msr_regions([Any[2, 3]])) == [3]
+        @test ESM_MSR._makearray_extents(_msr_regions([Any[1, 3]], [Any[101, 100]])) == [3]
+        # Empty on one axis makes the whole region empty, its other bounds too.
+        @test ESM_MSR._makearray_extents(
+            _msr_regions([Any[1, 2], Any[1, 4]], [Any[50, 60], Any[7, 6]])
+        ) == [2, 4]
+        @test ESM_MSR._makearray_extents(_msr_regions([Any[1, 0]], [Any[101, 100]])) == [0]
+        @test ESM_MSR._makearray_extents(_msr_regions([Any[1, 0], Any[3, 9]])) == [0, 0]
+        @test ESM_MSR._makearray_region_empty([Any[3, 2]])
+        @test !ESM_MSR._makearray_region_empty([Any[3, 3]])
+        # A shapeless observed's setup extent reads the same rule.
+        ma(regs...) = ESM_MSR.OpExpr(
+            "makearray", ESM_MSR.ASTExpr[];
+            regions = _msr_regions(regs...), values = ESM_MSR.ASTExpr[_n(1.0) for _ in regs]
+        )
+        for (m, want) in (
+                (ma([Any[2, 3]]), [3]),
+                (ma([Any[1, 3]], [Any[101, 100]]), [3]),
+                (ma([Any[1, 0]], [Any[101, 100]]), [0]),
+            )
+            @test ESM_MSR._setup_wholearray_extents(m, String[], Dict(), Dict()) == want
+        end
+    end
+
+    # The empty region's value reads `w` far outside its 3 cells: evaluated or
+    # built, it would fail.
+    poison = _op("index", _v("w"), _i(100))
+    for compiler in (:interpreter, :native)
+        @testset "assembled under $compiler" begin
+            for kw in ((;), (; shape = nothing), (; inline = true))
+                m, is = _msr_extent_model([[Any[2, 3]]], [_n(5.0)]; kw...)
+                @test _msr_assembled(m, is, compiler) == [0.0, 5.0, 5.0]
+                m, is = _msr_extent_model([[Any[1, 3]], [Any[101, 100]]], [_n(4.0), poison]; kw...)
+                @test _msr_assembled(m, is, compiler) == [4.0, 4.0, 4.0]
+                # An empty region overwrites nothing, wherever it sits.
+                m, is = _msr_extent_model(
+                    [[Any[1, 3]], [Any[3, 2]], [Any[2, 2]]], [_n(4.0), poison, _n(7.0)]; kw...
+                )
+                @test _msr_assembled(m, is, compiler) == [4.0, 7.0, 4.0]
+            end
+        end
+    end
+
+    # Every region empty: extent 0, an array of the regions' rank with no
+    # elements. A read past the extent reads 0 (the uncovered-cell value, as
+    # past a non-empty one), and a reduction over the empty array is its
+    # identity. The two compilers must agree on every form.
+    @testset "every region empty under $compiler" for compiler in (:interpreter, :native)
+        empty_regs = [[Any[1, 0]], [Any[5, 4]]]
+        empty_vals = [_n(1.0), poison]
+        ma() = ESM_MSR.OpExpr(
+            "makearray", ESM_MSR.ASTExpr[];
+            regions = _msr_regions(empty_regs...), values = ESM_MSR.ASTExpr[empty_vals...]
+        )
+        n0 = "n0" => ESM_MSR.IndexSet("interval"; size = 0)
+        # The whole observed (shapeless, or shaped over a size-0 index set)
+        # and an inline read, each read at every cell of `n3`.
+        for kw in ((; shape = nothing), (; shape = ["n0"]), (; inline = true))
+            m, is = _msr_extent_model(empty_regs, empty_vals; kw...)
+            @test _msr_assembled(m, merge(is, Dict(n0)), compiler) == [0.0, 0.0, 0.0]
+        end
+        # Whole-array arithmetic on it, read at a cell.
+        m, is = _msr_extent_model([[Any[1, 3]]], [_n(0.0)]; inline = true)
+        m.equations[1] = ESM_MSR.Equation(
+            m.equations[1].lhs,
+            _msr_agg(_op("index", _op("+", ma(), _n(1.0)), _v("i")), "i" => "n3")
+        )
+        @test _msr_assembled(m, is, compiler) == [1.0, 1.0, 1.0]
+        # A sum over it: inline, over an observed shaped by the size-0 index
+        # set, and over `n3` (every read past the extent).
+        sum_over(read, set) = ESM_MSR.OpExpr(
+            "faq", ESM_MSR.ASTExpr[]; output_idx = Any[],
+            ranges = Dict{String, Any}("j" => _msr_set(set)), expr_body = read, reduce = "+"
+        )
+        for (read, set) in (
+                (_op("index", ma(), _v("j")), "n0"),
+                (_idx("F", _v("j")), "n0"),
+                (_op("index", ma(), _v("j")), "n3"),
+            )
+            vars = Dict(
+                "w" => ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = ["n3"]),
+                "F" => ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = ["n0"])
+            )
+            eqs = [
+                ESM_MSR.Equation(_v("F"), ma()),
+                ESM_MSR.Equation(
+                    _msr_agg(_Didx("w", _v("i")), "i" => "n3"),
+                    _msr_agg(_op("+", sum_over(read, set), _n(2.0)), "i" => "n3")
+                ),
+            ]
+            isets = Dict("n3" => ESM_MSR.IndexSet("interval"; size = 3), n0)
+            @test _msr_assembled(ESM_MSR.Model(vars, eqs), isets, compiler) == [2.0, 2.0, 2.0]
+        end
+        # A state over the size-0 index set whose derivative is the array.
+        vars = Dict(
+            "w" => ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = ["n3"]),
+            "y" => ESM_MSR.ModelVariable(ESM_MSR.UnknownVariable; default = 0.0, shape = ["n0"])
+        )
+        eqs = [
+            ESM_MSR.Equation(_msr_agg(_Didx("w", _v("i")), "i" => "n3"), _msr_agg(_n(1.0), "i" => "n3")),
+            ESM_MSR.Equation(_op("D", _v("y"); wrt = "t"), ma()),
+        ]
+        isets = Dict("n3" => ESM_MSR.IndexSet("interval"; size = 3), n0)
+        @test _msr_assembled(ESM_MSR.Model(vars, eqs), isets, compiler) == [1.0, 1.0, 1.0]
+    end
+end

@@ -18,10 +18,16 @@ struct Counting;
 thread_local! {
     /// Allocations made by this thread (tests run on several threads).
     static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    static LARGE_ALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn count() {
+const MASK_SIZE: usize = 1024;
+
+fn count(bytes: usize) {
     let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+    if bytes >= MASK_SIZE * size_of::<f64>() {
+        let _ = LARGE_ALLOCS.try_with(|c| c.set(c.get() + 1));
+    }
 }
 
 fn allocs() -> usize {
@@ -30,14 +36,14 @@ fn allocs() -> usize {
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        count();
+        count(l.size());
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        count();
+        count(n);
         unsafe { System.realloc(p, l, n) }
     }
 }
@@ -163,6 +169,51 @@ fn a_steady_tile_call_allocates_nothing() {
             .expect("eval");
     }
     assert_eq!(allocs() - before, 0, "a warm tile call allocated");
+}
+
+#[test]
+fn the_interpreter_does_not_allocate_a_dense_makearray_mask_per_cell() {
+    let mut doc = stencil(MASK_SIZE as i64);
+    doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[MASK_SIZE, MASK_SIZE]]],
+         "values": [ix("u", vec![json!("i")])]},
+        "i"
+    ]});
+    let prog = program(&doc, Compiler::Interpreter);
+    let u = vec![5.0; MASK_SIZE];
+    let before = LARGE_ALLOCS.with(Cell::get);
+    let du = whole_du(&prog, &u, &[]);
+    assert!(LARGE_ALLOCS.with(Cell::get) - before < 32);
+    assert!(du[..MASK_SIZE - 1].iter().all(|&v| v == 0.0));
+    assert_eq!(du[MASK_SIZE - 1], 5.0);
+}
+
+#[test]
+fn a_one_cell_boundary_tile_reads_the_makearray_zero_ghost() {
+    let mut doc = stencil(8);
+    doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, 8]]], "values": [5]},
+        {"op": "-", "args": ["i", 1]}
+    ]});
+    let prog = program(&doc, Compiler::Native);
+    let tile = prog
+        .tile(&dec(), &tile_box((1, 1), (1, 1)))
+        .expect("boundary tile");
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let mut du = [f64::NAN];
+    tile.eval_into(
+        &[1.0],
+        &[],
+        &p,
+        0.0,
+        &prog.default_forcing(),
+        &mut du,
+        &mut tile.new_workspace(),
+    )
+    .expect("eval");
+    assert_eq!(du, [0.0]);
 }
 
 #[test]
@@ -293,6 +344,269 @@ fn select_follows_every_region_of_a_split_observed() {
         );
         assert_eq!(got[0], 3.0 * u[1]);
     }
+}
+
+#[test]
+fn select_keeps_a_computed_join_key_column() {
+    // `capacity[c] = Σ_k cap[k]` over the classes `k` whose id equals the
+    // cell's computed `cell_class[c]`. `cell_class` is read only by the
+    // `join.on` pair, a string on the clause rather than an expression
+    // variable, yet the selection must keep its definition, or the build of
+    // the selection has no column to match the cells against.
+    let doc = model(
+        json!({
+            "cell": {"kind": "interval", "size": 4},
+            "cls": {"kind": "interval", "size": 2}
+        }),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["cell"], "default": 1.0},
+            "frac": {"type": "parameter", "units": "1", "shape": ["cell"],
+                     "default": [0.2, 0.7, 0.9, 0.1]},
+            "cls_id": {"type": "parameter", "units": "1", "shape": ["cls"], "default": [1, 2]},
+            "cap": {"type": "parameter", "units": "1", "shape": ["cls"], "default": [3.0, 5.0]},
+            "cell_class": {"type": "unknown", "units": "1", "shape": ["cell"]},
+            "capacity": {"type": "unknown", "units": "1", "shape": ["cell"]}
+        }),
+        json!([
+            {"lhs": "cell_class", "rhs": {
+                "op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}},
+                "expr": {"op": "ifelse", "args": [
+                    {"op": ">", "args": [ix("frac", vec![json!("c")]), 0.5]}, 2, 1]}}},
+            {"lhs": "capacity", "rhs": {
+                "op": "faq", "args": [], "reduce": "+", "output_idx": ["c"],
+                "ranges": {"c": {"from": "cell"}, "k": {"from": "cls"}},
+                "join": [{"on": [["cell_class", "cls_id"]]}],
+                "expr": ix("cap", vec![json!("k")])}},
+            faq_eq(
+                d_of(ix("u", vec![json!("c")])),
+                json!({"op": "*", "args": [-1.0, ix("capacity", vec![json!("c")]),
+                                            ix("u", vec![json!("c")])]}),
+                json!({"c": {"from": "cell"}}),
+                &["c"]
+            )
+        ]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let prog = program(&doc, compiler);
+        let op = prog
+            .select(&RhsSelection::default())
+            .unwrap_or_else(|e| panic!("{compiler:?}: the selection builds: {e}"));
+        assert!(
+            op.flattened()
+                .observed_variables
+                .contains_key("M.cell_class"),
+            "{compiler:?}: `cell_class` is read through the join key"
+        );
+        let u = varied(op.layout().u_len);
+        let aux = vec![0.0; op.layout().aux_len];
+        let got = whole_du(&op, &u, &aux);
+        let want = whole_du(&prog, &u, &aux);
+        assert_eq!(
+            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{compiler:?}"
+        );
+        let cap = [3.0, 5.0, 5.0, 3.0];
+        for c in 0..4 {
+            assert_eq!(got[c], -cap[c] * u[c], "{compiler:?}: cell {c}");
+        }
+    }
+}
+
+#[test]
+fn select_keeps_a_computed_ragged_extent() {
+    // `total[i]` sums each parent's members over the ragged set
+    // `members_of_parent`, whose `offsets` is the observed `count`. A range
+    // over the set names only the set, so no expression reads `count`; the
+    // selection must keep it, or the selected program has no extent for the
+    // set.
+    let doc = model(
+        json!({
+            "parents": {"kind": "interval", "size": 3},
+            "slots": {"kind": "interval", "size": 3},
+            "flat": {"kind": "interval", "size": 6},
+            "members_of_parent": {"kind": "ragged", "of": ["parents"],
+                                  "offsets": "count", "values": "member"}
+        }),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["parents"], "default": 1.0},
+            "count": {"type": "unknown", "units": "1", "shape": ["parents"]},
+            "member": {"type": "unknown", "units": "1", "shape": ["parents", "slots"]},
+            "value": {"type": "unknown", "units": "1", "shape": ["flat"]},
+            "total": {"type": "unknown", "units": "1", "shape": ["parents"]}
+        }),
+        json!([
+            {"lhs": "count", "rhs": {"op": "const", "args": [], "value": [1, 2, 3]}},
+            {"lhs": "member", "rhs": {"op": "const", "args": [],
+                "value": [[1, 0, 0], [2, 3, 0], [4, 5, 6]]}},
+            {"lhs": "value", "rhs": {"op": "const", "args": [],
+                "value": [10, 20, 30, 40, 50, 60]}},
+            {"lhs": "total", "rhs": {
+                "op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+                "ranges": {"i": {"from": "parents"},
+                           "j": {"from": "members_of_parent", "of": ["i"]}},
+                "expr": ix("value", vec![ix("member", vec![json!("i"), json!("j")])])}},
+            faq_eq(
+                d_of(ix("u", vec![json!("i")])),
+                json!({"op": "*", "args": [-1.0, ix("total", vec![json!("i")]),
+                                            ix("u", vec![json!("i")])]}),
+                json!({"i": {"from": "parents"}}),
+                &["i"]
+            )
+        ]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let prog = program(&doc, compiler);
+        let op = prog
+            .select(&RhsSelection::default())
+            .unwrap_or_else(|e| panic!("{compiler:?}: the selection builds: {e}"));
+        assert!(
+            op.flattened().observed_variables.contains_key("M.count"),
+            "{compiler:?}: `count` sizes the ragged set"
+        );
+        let u = varied(op.layout().u_len);
+        let aux = vec![0.0; op.layout().aux_len];
+        let got = whole_du(&op, &u, &aux);
+        let want = whole_du(&prog, &u, &aux);
+        assert_eq!(
+            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{compiler:?}"
+        );
+        for (i, total) in [10.0, 50.0, 150.0].into_iter().enumerate() {
+            assert_eq!(got[i], -total * u[i], "{compiler:?}: parent {i}");
+        }
+    }
+}
+
+#[test]
+fn select_follows_ranges_in_nested_operator_instances() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/value_invention_geometry/fixtures/bin_skolem_count_ode.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["BinSkolemCountODE"];
+    let rhs = &mut model["equations"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["rhs"];
+    let call = |name| json!({"op": "apply_operator", "name": name, "args": [], "bindings": {}});
+    let count = std::mem::replace(rhs, call("count_pairs"));
+    model["operators"] = json!({
+        "count_pairs": {"params": [], "body": call("reduce_pairs")},
+        "reduce_pairs": {"params": [], "body": count}
+    });
+    let prog = program(&doc, Compiler::Native);
+    assert_eq!(whole_du(&prog, &[0.0], &[]), [5.0]);
+    let op = prog
+        .select(&RhsSelection::default())
+        .expect("selects the operator's range producer");
+    assert_eq!(whole_du(&op, &[0.0], &[]), [5.0]);
+}
+
+#[test]
+fn select_keeps_the_producer_of_a_gathered_member_factor() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/static_array_semantics/fixtures/overlap_distinct_point_rect.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["Probe"];
+    model["variables"]["u"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": d_of(json!("u")), "rhs": "member_3"
+    }));
+    let prog = program(&doc, Compiler::Native);
+    assert_eq!(whole_du(&prog, &[0.0], &[]), [4.0]);
+    let op = prog
+        .select(&RhsSelection::default())
+        .expect("selects the member factor's producer");
+    assert_eq!(whole_du(&op, &[0.0], &[]), [4.0]);
+}
+
+#[test]
+fn select_keeps_index_sets_separate_from_variables() {
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "depth", "authors": ["test"]},
+        "index_sets": {"Ocean.depth": {"kind": "interval", "size": 2}},
+        "models": {
+            "Ocean": {
+                "variables": {"surface": {"type": "unknown", "default": 1.0}, "depth": {"type": "unknown"}},
+                "equations": [
+                    {"lhs": d_of(json!("surface")), "rhs": 0.0},
+                    {"lhs": "depth", "rhs": "surface"}
+                ]
+            },
+            "Tracer": {
+                "variables": {"u": {"type": "unknown", "shape": ["Ocean.depth"], "default": 1.0}},
+                "equations": [faq_eq(
+                    d_of(ix("u", vec![json!("i")])),
+                    json!({"op": "-", "args": [ix("u", vec![json!("i")])]}),
+                    json!({"i": {"from": "Ocean.depth"}}), &["i"]
+                )]
+            }
+        }
+    });
+    let prog = program(&doc, Compiler::Native);
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["Tracer.u".to_string()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "Tracer".to_string(),
+            }]),
+        })
+        .expect("selects tracer decay");
+    assert_eq!(op.layout().aux_len, 0);
+    assert!(
+        !op.flattened()
+            .observed_variables
+            .contains_key("Ocean.depth")
+    );
+    assert_eq!(whole_du(&op, &[2.0, 3.0], &[]), [-2.0, -3.0]);
+}
+
+#[test]
+fn select_uses_the_compilers_ragged_factor_scope() {
+    let mut doc = model(
+        json!({
+            "parents": {"kind": "interval", "size": 1},
+            "slots": {"kind": "interval", "size": 2},
+            "members": {"kind": "ragged", "of": ["parents"], "offsets": "count", "values": "member"}
+        }),
+        json!({
+            "u": {"type": "unknown", "shape": ["parents"], "default": 1.0},
+            "count": {"type": "parameter", "shape": ["parents"], "default": [2]},
+            "member": {"type": "parameter", "shape": ["parents", "slots"], "default": [[3, 4]]}
+        }),
+        json!([{
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "parents"}},
+                    "expr": d_of(ix("u", vec![json!("i")]))},
+            "rhs": {"op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+                   "ranges": {"i": {"from": "parents"}, "j": {"from": "members", "of": ["i"]}},
+                   "expr": ix("member", vec![json!("i"), json!("j")])}
+        }]),
+    );
+    doc["models"]["M"]["subsystems"] = json!({"Child": {
+        "variables": {"w": {"type": "unknown", "default": 1.0}, "count": {"type": "unknown"}},
+        "equations": [{"lhs": d_of(json!("w")), "rhs": 0.0}, {"lhs": "count", "rhs": "w"}]
+    }});
+    let prog = program(&doc, Compiler::Native);
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["M.u".to_string()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "M".to_string(),
+            }]),
+        })
+        .expect("selects the mesh operator");
+    assert_eq!(op.layout().aux_len, 0);
+    assert!(
+        !op.flattened()
+            .observed_variables
+            .contains_key("M.Child.count")
+    );
+    assert_eq!(whole_du(&op, &[1.0], &[]), [7.0]);
 }
 
 #[test]
@@ -1618,6 +1932,72 @@ fn a_makearray_region_faq_keeps_its_const_reads_inside_the_region() {
     assert_lanes_match(&prog, &lanes, &[nx], 0.0);
 }
 
+/// A makearray whose every region is empty is the zero-element array
+/// (esm-spec §4.3.2): its region values are never evaluated, a read of it
+/// at any subscript is the zero ghost, and a sum over such reads is 0. The
+/// lane programs answer as the interpreter and the whole-domain program do.
+#[test]
+fn an_all_empty_makearray_builds_lanes_equal_to_the_interpreter() {
+    let (nx, nz) = (3, 4);
+    let ma = |regions: serde_json::Value, values: serde_json::Value| json!({"op": "makearray", "args": [], "regions": regions, "values": values});
+    let at = |a: serde_json::Value, subs: &[&str]| {
+        let mut args = vec![a];
+        args.extend(subs.iter().map(|s| json!(s)));
+        json!({"op": "index", "args": args})
+    };
+    let ik = || vec![json!("i"), json!("k")];
+    // Region values that would fault or misfit if they were evaluated.
+    let per_cell = ma(
+        json!([[[2, 1]], [[4, 3]]]),
+        json!([
+            ix("c", vec![json!({"op": "+", "args": ["k", 10]})]),
+            ix("u", ik())
+        ]),
+    );
+    let rank_two = ma(json!([[[3, 2], [1, 4]]]), json!([5.0]));
+    let sum = faq_node(
+        &[],
+        json!({"m": {"from": "z"}}),
+        at(per_cell.clone(), &["m"]),
+    );
+    let body = json!({"op": "+", "args": [
+        {"op": "-", "args": [ix("u", ik())]},
+        at(per_cell, &["k"]),
+        at(rank_two, &["i", "k"]),
+        sum
+    ]});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": nx},
+               "z": {"kind": "interval", "size": nz}}),
+        json!({
+            "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
+            "c": {"type": "parameter", "shape": ["z"], "default": [0.5, 1.5, 2.5, 3.5]}
+        }),
+        json!([{"lhs": d_of(json!("u")),
+                "rhs": faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": {"from": "z"}}), body)}]),
+    );
+    let native = program(&doc, Compiler::Native);
+    let interpreted = program(&doc, Compiler::Interpreter);
+    let u = varied(native.layout().u_len);
+    let want = whole_du(&interpreted, &u, &[]);
+    let got = whole_du(&native, &u, &[]);
+    assert_eq!(
+        want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        got.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    );
+    let neg: Vec<f64> = u.iter().map(|x| -x).collect();
+    assert_eq!(want, neg, "every read of the empty makearray is 0");
+    let cells = LaneKind::Cells {
+        sets: vec!["x".to_string(), "z".to_string()],
+    };
+    for (kind, ext) in [(columns(&["x"]), vec![nx]), (cells, vec![nx, nz])] {
+        let lanes = native
+            .lanes(kind, 2)
+            .expect("an all-empty makearray has a lane form");
+        assert_lanes_match(&native, &lanes, &ext, 0.0);
+    }
+}
+
 /// An array `faq` whose `args` name only its operand arrays (esm-spec
 /// §4.3.1) builds lanes, equal to the whole-domain program; `args` holding
 /// anything else is a structured lane refusal, not a wrong value or a panic.
@@ -2523,4 +2903,58 @@ fn a_selected_xla_programs_fragment_writes_the_programs_own_du() {
         native.xla_fragment(),
         Err(SimulateError::CompilerUnavailable { .. })
     ));
+}
+
+/// An array observed assembled by a makearray whose every region is empty
+/// is the zero-element array (esm-spec §4.3.2), its region values never
+/// evaluated: every read of it is the zero ghost. Its lane form, over
+/// column and cell lanes, answers as the interpreter does.
+#[test]
+fn an_all_empty_makearray_observed_builds_lanes_equal_to_the_interpreter() {
+    let (nx, nz) = (3, 4);
+    let ik = || vec![json!("i"), json!("k")];
+    for (shape, regions, subs) in [
+        (
+            json!(["x", "z"]),
+            json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]),
+            ik(),
+        ),
+        (json!(["z"]), json!([[[2, 1]], [[4, 3]]]), vec![json!("k")]),
+    ] {
+        let doc = model(
+            json!({"x": {"kind": "interval", "size": nx},
+                   "z": {"kind": "interval", "size": nz}}),
+            json!({
+                "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
+                "w": {"type": "unknown", "shape": shape}
+            }),
+            json!([
+                {"lhs": "w", "rhs": {"op": "makearray", "args": [], "regions": regions,
+                    "values": [ix("u", vec![json!(1), json!(1)]), 7.0]}},
+                {"lhs": d_of(json!("u")),
+                 "rhs": faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": {"from": "z"}}),
+                    json!({"op": "-", "args": [ix("w", subs), ix("u", ik())]}))}
+            ]),
+        );
+        let native = program(&doc, Compiler::Native);
+        let u = varied(native.layout().u_len);
+        let want = whole_du(&program(&doc, Compiler::Interpreter), &u, &[]);
+        assert_eq!(
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            whole_du(&native, &u, &[])
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(want, u.iter().map(|x| -x).collect::<Vec<_>>());
+        let cells = LaneKind::Cells {
+            sets: vec!["x".to_string(), "z".to_string()],
+        };
+        for (kind, ext) in [(columns(&["x"]), vec![nx]), (cells, vec![nx, nz])] {
+            let lanes = native
+                .lanes(kind, 2)
+                .expect("an all-empty makearray observed has a lane form");
+            assert_lanes_match(&native, &lanes, &ext, 0.0);
+        }
+    }
 }

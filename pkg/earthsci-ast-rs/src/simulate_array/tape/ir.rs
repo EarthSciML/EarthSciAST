@@ -34,7 +34,7 @@
 //! * [`Instr::Region`] is one `eval_makearray` region write (later regions
 //!   overwrite earlier ones).
 //! * [`Instr::Assemble`] is a whole `eval_makearray`: the zero-filled
-//!   bounding box with every region written in order, in one instruction.
+//!   array box with every region written in order, in one instruction.
 //! * [`Instr::ConstArray`] materializes an inline array literal: the elements
 //!   `eval_const` produces for that node, in row-major order,
 //!   already precision-rounded at ingress — the same `f64`s the interpreter
@@ -1979,6 +1979,26 @@ pub(crate) struct FusedSpec {
     /// folded gathers).
     pub n_fused_instrs: u32,
     pub n_folded_gathers: u32,
+    /// The spans of `micro` that only one operand of one select reads, each
+    /// run only when some element of the chunk takes that operand (the
+    /// `taken_branch` pass, [`super::taken_branch`]), in ascending `at`, an
+    /// outer span before the spans it holds. An executor that ignores them
+    /// computes every span, with the same bits.
+    pub skips: Vec<MicroSkip>,
+}
+
+/// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MicroSkip {
+    /// The span's first micro-op.
+    pub at: u32,
+    /// How many micro-ops it holds.
+    pub len: u32,
+    /// The condition of the select whose operand the span computes.
+    pub cond: MRef,
+    /// Which operand: the span runs when some element's condition is
+    /// nonzero (`true`) or zero (`false`), as the select reads it.
+    pub when: bool,
 }
 
 /// The [`Instr::Reduce`] a [`FusedSpec`] runs ahead of its own micro-ops,
@@ -2089,6 +2109,9 @@ pub struct FuseStats {
     pub instrs_after: usize,
     /// Fused groups emitted.
     pub n_groups: usize,
+    /// Spans of micro-ops a group runs only where some element takes them
+    /// ([`FusedSpec::skips`]).
+    pub n_branch_skips: usize,
     /// Original instructions absorbed into groups (incl. folded gathers).
     pub n_member_instrs: usize,
     /// Gathers folded into consumers as shifted reads (instruction deleted).
@@ -3167,7 +3190,7 @@ impl DataGatherSpec {
     }
 }
 
-/// One makearray region: placement of a region write within its bounding box.
+/// One makearray region: placement of a region write within the assembled box.
 #[derive(Clone, Debug)]
 pub(crate) struct RegionSpec {
     /// 0-based start of the region within the base slot's box.

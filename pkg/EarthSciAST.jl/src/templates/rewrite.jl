@@ -1052,19 +1052,24 @@ end
 """
     _validate_makearray_regions(x, path="")
 
-Post-expansion validator (esm-spec §4.3.2 / §9.6.4): every `makearray` region
-bound pair `[start, stop]` on the expanded, metaparameter-folded tree must
-satisfy `stop >= start - 1`. `stop == start - 1` is the canonical EMPTY bound —
-the region covers no elements and contributes nothing (the spelling an interior
-region like `[2, N-1]` folds to at the minimum admissible extent `N = 2`).
-`stop < start - 1` is INVERTED and rejected with `makearray_region_inverted`:
-it is almost always an authoring bug (an interior stencil instantiated below
-its minimum extent, e.g. `[2, N-1]` at `N = 1` folding to `[2, 0]`), and
-silently treating it as empty would hide the defect. Template bodies are
-skipped — pre-substitution bounds may legally carry metaparameter names there;
-only concrete integer pairs are checked (a fully-folded document tree carries
-nothing else in bound position). Throws [`ExpressionTemplateError`](@ref) with
-code `makearray_region_inverted`.
+Post-expansion validator (esm-spec §4.3.2 / §9.6.4) of every `makearray` region
+on the expanded, metaparameter-folded tree ([`_makearray_region_defect`](@ref)):
+
+  * a bound pair `[start, stop]` with `stop < start - 1` is INVERTED and
+    rejected with `makearray_region_inverted`. `stop == start - 1` is the
+    canonical EMPTY bound, which contributes nothing (the spelling an interior
+    region like `[2, N-1]` folds to at the minimum admissible extent `N = 2`);
+    a further-inverted pair is almost always an authoring bug (`[2, N-1]` at
+    `N = 1` folding to `[2, 0]`), and treating it as empty would hide it;
+  * a NON-EMPTY region whose start is below 1 on some axis names positions the
+    1-based assembled array does not have, and is rejected with
+    `makearray_region_out_of_range` (a face region `[N-1, N-1]` at `N = 1`
+    folding to `[0, 0]`). An empty region with such a start is not.
+
+An inverted pair wins when a region has both. Template bodies are skipped —
+pre-substitution bounds may legally carry metaparameter names there — and a
+bound that has not folded to an integer is left to the check that runs once it
+has. Throws [`ExpressionTemplateError`](@ref).
 """
 function _validate_makearray_regions(x, path::String = "")
     _visit_json(x; path = path) do key, n, ptr
@@ -1078,26 +1083,32 @@ function _validate_makearray_regions(x, path::String = "")
         (regions !== nothing && _is_array(regions)) || return true
         for (ri, region) in enumerate(regions)
             _is_array(region) || continue
-            for (di, bounds) in enumerate(region)
-                (_is_array(bounds) && length(bounds) == 2) || continue
-                lo, hi = bounds[1], bounds[2]
-                (
-                    lo isa Integer && !(lo isa Bool) &&
-                        hi isa Integer && !(hi isa Bool)
-                ) || continue
-                hi < lo - 1 && throw(
-                    ExpressionTemplateError(
-                        ERROR_CODES.MAKEARRAY_REGION_INVERTED,
-                        "$(string(ptr)): makearray regions[$(ri - 1)] dimension $(di - 1) " *
-                            "bound pair [$lo, $hi] is inverted (stop < start - 1). " *
-                            "An empty bound is spelled [start, start-1] and " *
-                            "contributes no elements (esm-spec §4.3.2); a further-" *
-                            "inverted pair is an authoring error — e.g. an interior " *
-                            "stencil region [2, N-1] instantiated at N below the " *
-                            "scheme's minimum extent (§9.6.8)."
-                    )
+            defect = _makearray_region_defect(region)
+            defect === nothing && continue
+            kind, d = defect
+            lo, hi = region[d][1], region[d][2]
+            at = "$(string(ptr)): makearray regions[$(ri - 1)] dimension $(d - 1) bound pair [$lo, $hi]"
+            kind === :inverted && throw(
+                ExpressionTemplateError(
+                    ERROR_CODES.MAKEARRAY_REGION_INVERTED,
+                    "$at is inverted (stop < start - 1). " *
+                        "An empty bound is spelled [start, start-1] and " *
+                        "contributes no elements (esm-spec §4.3.2); a further-" *
+                        "inverted pair is an authoring error — e.g. an interior " *
+                        "stencil region [2, N-1] instantiated at N below the " *
+                        "scheme's minimum extent (§9.6.8)."
                 )
-            end
+            )
+            throw(
+                ExpressionTemplateError(
+                    ERROR_CODES.MAKEARRAY_REGION_OUT_OF_RANGE,
+                    "$at starts below 1 in a non-empty region. Region positions " *
+                        "are absolute and 1-based (esm-spec §4.3.2), so the region " *
+                        "names cells the assembled array does not have — e.g. a " *
+                        "face region [N-1, N-1] instantiated at N below the " *
+                        "scheme's minimum extent (§9.6.8)."
+                )
+            )
         end
         return true
     end
@@ -1111,7 +1122,8 @@ end
 """
     _validate_makearray_regions_in_registries(registries)
 
-esm-spec §9.6.9: `makearray_region_inverted` is discharged at registration on
+esm-spec §9.6.9: `makearray_region_inverted` and `makearray_region_out_of_range`
+are discharged at registration on
 the composed, metaparameter-folded template bodies — region bounds cannot carry
 template params (they are metaparameter expressions, §9.7.6), so the check is
 instantiation-independent. Every retained template body (match and match-less)

@@ -130,9 +130,12 @@ const (
 	// (CONFORMANCE_SPEC §5.17.4). This binding has no output derivation; the
 	// constant exists because the code vocabulary is uniform across bindings.
 	CodeAmbiguousOutputName = "ambiguous_output_name"
-	// CodeMakearrayRegionInverted: a `makearray` region's stop precedes its
-	// start, so the region denotes no cells (esm-spec §4.3.5).
+	// CodeMakearrayRegionInverted: a `makearray` region bound pair has
+	// stop < start - 1 (esm-spec §4.3.2).
 	CodeMakearrayRegionInverted = "makearray_region_inverted"
+	// CodeMakearrayRegionOutOfRange: a non-empty `makearray` region starts
+	// below position 1 on some axis (esm-spec §4.3.2).
+	CodeMakearrayRegionOutOfRange = "makearray_region_out_of_range"
 	// CodeApplyExpressionTemplateVersionTooOld: a file declaring esm < 0.4.0
 	// carries `operators` or `apply_operator`.
 	CodeApplyExpressionTemplateVersionTooOld = "operator_version_too_old"

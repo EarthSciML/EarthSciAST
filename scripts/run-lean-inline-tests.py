@@ -17,6 +17,7 @@ BINARY = INLINE.REPO_ROOT / "formal" / ".lake" / "build" / "bin" / "esm-lean"
 REFUSAL_CODES = {
     "E_TREEWALK_CONSTARRAY_OOB",
     "E_TREEWALK_JOIN_OVERLAP",
+    "array_default_without_shape",
     "array_shape_mismatch",
     "assertion_coords_invalid",
     "float32_unsupported",

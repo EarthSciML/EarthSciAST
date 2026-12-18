@@ -37,7 +37,9 @@ The evaluator covers the scalar operations and the array operations below:
 * `min` / `max`, n-ary with arity ≥ 2, left folds, NaN-propagating (§4.2: IEEE
   754-2019 `minimum`/`maximum`, not `minNum`/`maxNum`);
 * `index` with 1-based integer subscripts, checking each subscript against
-  the matching extent (§4.3.3, `E_TREEWALK_CONSTARRAY_OOB`);
+  the matching extent (§4.3.3, `E_TREEWALK_CONSTARRAY_OOB`). A complete gather
+  of a computed array expression outside its extent reads the zero ghost
+  instead (`computedGatherBase`);
 * scalar and shaped `faq` over dense, stepped or sized index-set ranges
   (§4.3.1, §9.6.1). Output symbols are bound in `output_idx` order and
   contracted tuples fold in symbol order. Only admitted tuples contribute.
@@ -1145,7 +1147,7 @@ private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (F
           | none => e) env
       cell bindings
 
-private def shapeData (value : Val α) : Except EvalError (ArrayData (Val α)) :=
+def shapeData (value : Val α) : Except EvalError (ArrayData (Val α)) :=
   match value with
   | .num _ | .inf _ => pure (ArrayData.scalar value)
   | _ =>
@@ -1160,7 +1162,7 @@ private def fromShape (data : ArrayData (Val α)) : Except EvalError (Val α) :=
     | _ => throw (.typeError "invalid scalar extent")
   else pure (.shaped data.dims data.cells)
 
-private def shapeResult {β : Type} (result : Option β) : Except EvalError β :=
+def shapeResult {β : Type} (result : Option β) : Except EvalError β :=
   match result with
   | some result => pure result
   | none => throw .shapeMismatch
@@ -1169,11 +1171,17 @@ private def shapeResult {β : Type} (result : Option β) : Except EvalError β :
 def applyCell (op : StrictOp) (values : List (Val α)) : Except EvalError (Val α) :=
   if hasInf values then strictWithInf op values else Val.num <$> applyStrict op values
 
+/-- Whether `fn` is a §4.3.4 scalar operator at `arity` operands. The unary
+functions the evaluator does not implement (the inverse trigonometric and
+hyperbolic families, `gamma`, `loggamma`, `erf`, `erfc`) are still scalar
+operators: a broadcast of one is a valid node that evaluation refuses as
+unsupported, not an `invalid_broadcast_fn`. -/
 def broadcastArity (fn : String) (arity : Nat) : Bool :=
   match Op.ofString fn with
   | .ifelse => arity == 3
   | .other s =>
-    arity == 1 && ["asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"].contains s
+    arity == 1 && ["asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+      "gamma", "loggamma", "erf", "erfc"].contains s
   | .strict o => match o with
     | .index | .bool _ => false
     | .add | .mul | .sub => arity ≥ 1
@@ -1192,6 +1200,20 @@ def isElementwiseGatherBase : Ast → Bool
   | .array (.broadcast fn) args => broadcastArity fn args.length
   | _ => false
 
+/-- A gather base that §4.3.3 calls a computed array expression: anything but
+a variable, an inline `const` literal, or a gather from one of those. A
+complete gather outside its extent reads the zero ghost (§4.3.3, ruled
+Q-122); an inline literal keeps `E_TREEWALK_CONSTARRAY_OOB`. -/
+def computedGatherBase : Ast → Bool
+  | .var _ | .const _ | .num _ _ => false
+  | .node "index" (base :: _) => computedGatherBase base
+  | _ => true
+
+/-- A complete gather whose subscripts leave the extent on some axis. -/
+def outsideExtent : List Nat → List Int → Bool
+  | d :: dims, i :: indices => i < 1 || (d : Int) < i || outsideExtent dims indices
+  | _, _ => false
+
 /-- An elementwise result that passes through a literal-array value still
 uses the rectangular result representation of the other elementwise paths. -/
 def elementwiseResult (value : Val α) : Except EvalError (Val α) :=
@@ -1204,6 +1226,18 @@ def elementwiseResult (value : Val α) : Except EvalError (Val α) :=
 
 def gatherSubscripts (values : List (Val α)) : Except EvalError (List Int) :=
   values.mapM (fun value => do asInt (← asNum value))
+
+/-- A complete gather of a computed array expression whose subscripts leave
+its extent: it reads the zero ghost (§4.3.3, Q-122). A computed array is held
+rectangular (`.shaped`); the literal-array forms come from `const` literals. -/
+def zeroGhostRead (base : Ast) (value : Val α) (indices : List (Val α)) : Bool :=
+  computedGatherBase base &&
+    match value with
+    | .shaped dims _ =>
+      match gatherSubscripts indices with
+      | .ok ints => dims.length == ints.length && outsideExtent dims ints
+      | .error _ => false
+    | _ => false
 
 def applyWholeStrict (op : StrictOp) (values : List (Val α)) : Except EvalError (Val α) := do
   let broadcast := do
@@ -1227,7 +1261,7 @@ private def reshapeDims (shape : List (Nat ⊕ String)) (env : Env α) :
       let n ← setSize set env
       if n < 0 then throw .shapeMismatch else return n.toNat
 
-private def broadcastDims (shapes : List (List Nat)) : Except EvalError (List Nat) :=
+def broadcastDims (shapes : List (List Nat)) : Except EvalError (List Nat) :=
   shapeResult (shapes.foldlM ArrayData.mergeDims [])
 
 private def projectCell (value : Val α) (ix : List Nat) : Except EvalError (Val α) := do
@@ -1277,7 +1311,7 @@ def eval : Ast → Env α → Except EvalError (Val α)
     | none => .error (.unbound s)
   | .const c, _ => constVal c
   | .array (.makearray regions) args, env => do
-    if regions.any ArrayData.invertedRegion then throw (.typeError "makearray_region_inverted")
+    if let some code := ArrayData.regionDefect regions then throw (.typeError code)
     evalShape (.makearray regions) (← evalRegions regions args env) env
   | .array (.broadcast fn) args, env => do
     unless broadcastArity fn args.length do throw (.typeError "invalid_broadcast_fn")
@@ -1410,9 +1444,11 @@ def evalIndex : List Ast → Env α → Except EvalError (Val α)
       if let .ok (some dims) := expressionDims base env (forGather := true) then
         if !dims.isEmpty && dims.length == subscripts.length then
           let indices ← gatherSubscripts (← evalList subscripts env)
+          if computedGatherBase base && outsideExtent dims indices then return .num zero
           return ← evalCell base env (← gatherCoordinate dims indices)
     let value ← eval base env
     let indices ← evalList subscripts env
+    if zeroGhostRead base value indices then return .num zero
     applyWholeStrict .index (value :: indices)
 
 /-- Infer extents without reading operand cells. A gather requires a bare
@@ -1447,7 +1483,7 @@ def expressionDims (ast : Ast) (env : Env α) (forGather : Bool := false) :
     let some shapes := (← expressionDimsList args env forGather).mapM id | return none
     some <$> shapeResult (ArrayData.concatDims axis shapes)
   | .array (.makearray regions) _, _ =>
-    some <$> shapeResult ((ArrayData.regionBounds regions).map (List.map ArrayData.extent))
+    some <$> shapeResult (ArrayData.regionDims regions)
   | .faq [] _ _ _ _, _ | .faqWhere [] _ _ _ _ _, _ | .faqJoin [] _ _ _ _ _ _, _ => return some []
   | .faq out _ rs body _, env => do
     if rs.raggedUses.any (fun range => (outputNames out).contains range.name) then
@@ -1485,7 +1521,7 @@ def evalCell : Ast → Env α → List Nat → Except EvalError (Val α)
     | .strict o => applyCell o (← evalCellList args env ix)
     | .other s => throw (.unsupported s)
   | .array (.makearray regions) args, env, ix => do
-    if regions.any ArrayData.invertedRegion then throw (.typeError "makearray_region_inverted")
+    if let some code := ArrayData.regionDefect regions then throw (.typeError code)
     projectCell (← evalShape (.makearray regions) (← evalRegions regions args env) env) ix
   | .array op args, env, ix => do
     projectCell (← evalShape op (← evalList args env) env) ix

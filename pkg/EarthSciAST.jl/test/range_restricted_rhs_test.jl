@@ -1084,6 +1084,225 @@ end
 # the whole-domain program at its own time, bit for bit, whatever the other
 # lanes' times: `t` read directly, through a 0-d observed, a 0-d observed of an
 # observed and an array observed, all in one call.
+# One model `M` over `index_sets` whose `D(u[i])` reads the observed `rate[i]`,
+# built from `defs`, the equations that define `rate` and what it reads.
+function _rrt_rate_doc(index_sets, cells, variables, defs)
+    ix(v, i) = Dict("op" => "index", "args" => Any[v, i])
+    du = Dict(
+        "lhs" => Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+            "ranges" => Dict("i" => Dict("from" => cells)),
+            "expr" => Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t")
+        ),
+        "rhs" => Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+            "ranges" => Dict("i" => Dict("from" => cells)),
+            "expr" => Dict("op" => "*", "args" => Any[-1.0, ix("rate", "i"), ix("u", "i")])
+        )
+    )
+    vars = merge(
+        Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "units" => "1", "shape" => [cells], "default" => 1.0),
+            "rate" => Dict("type" => "unknown", "units" => "1", "shape" => [cells])
+        ),
+        variables
+    )
+    return Dict{String, Any}(
+        "esm" => "2.0.0",
+        "metadata" => Dict("name" => "rrt_names"),
+        "index_sets" => index_sets,
+        "models" => Dict("M" => Dict("variables" => vars, "equations" => Any[defs..., du]))
+    )
+end
+
+# A selection keeps a definition a kept one names by a string rather than an
+# expression: a `join.on` key column, a ragged set's `offsets`.
+@testset "a selection keeps the definitions a node names by string" begin
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    p(shape, default) = Dict("type" => "parameter", "units" => "1", "shape" => [shape], "default" => default)
+    o(shape...) = Dict("type" => "unknown", "units" => "1", "shape" => collect(shape))
+    konst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+    # `rate[c] = Σ_k cap[k]` over the classes whose id is the cell's computed
+    # `cell_class[c]`, which only the `join.on` pair reads.
+    join_doc = _rrt_rate_doc(
+        Dict("cell" => Dict("kind" => "interval", "size" => 4), "cls" => Dict("kind" => "interval", "size" => 2)),
+        "cell",
+        Dict{String, Any}(
+            "frac" => p("cell", [0.2, 0.7, 0.9, 0.1]), "cls_id" => p("cls", [1, 2]),
+            "cap" => p("cls", [3.0, 5.0]), "cell_class" => o("cell")
+        ),
+        Any[
+            Dict(
+                "lhs" => "cell_class", "rhs" => Dict(
+                    "op" => "faq", "args" => Any[], "output_idx" => Any["c"],
+                    "ranges" => Dict("c" => Dict("from" => "cell")),
+                    "expr" => Dict(
+                        "op" => "ifelse",
+                        "args" => Any[Dict("op" => ">", "args" => Any[ix("frac", "c"), 0.5]), 2, 1]
+                    )
+                )
+            ),
+            Dict(
+                "lhs" => "rate", "rhs" => Dict(
+                    "op" => "faq", "args" => Any[], "reduce" => "+", "output_idx" => Any["c"],
+                    "ranges" => Dict("c" => Dict("from" => "cell"), "k" => Dict("from" => "cls")),
+                    "join" => Any[Dict("on" => Any[Any["cell_class", "cls_id"]])],
+                    "expr" => ix("cap", "k")
+                )
+            ),
+        ]
+    )
+    # `rate[i]` sums each parent's members over the ragged set whose `offsets`
+    # is the observed `count`, which no expression reads.
+    ragged_doc = _rrt_rate_doc(
+        Dict(
+            "parents" => Dict("kind" => "interval", "size" => 3),
+            "slots" => Dict("kind" => "interval", "size" => 3),
+            "flat" => Dict("kind" => "interval", "size" => 6),
+            "members_of_parent" => Dict(
+                "kind" => "ragged", "of" => ["parents"], "offsets" => "count", "values" => "member"
+            )
+        ),
+        "parents",
+        Dict{String, Any}("count" => o("parents"), "member" => o("parents", "slots"), "value" => o("flat")),
+        Any[
+            Dict("lhs" => "count", "rhs" => konst([1, 2, 3])),
+            Dict("lhs" => "member", "rhs" => konst([[1, 0, 0], [2, 3, 0], [4, 5, 6]])),
+            Dict("lhs" => "value", "rhs" => konst([10, 20, 30, 40, 50, 60])),
+            Dict(
+                "lhs" => "rate", "rhs" => Dict(
+                    "op" => "faq", "args" => Any[], "semiring" => "sum_product", "output_idx" => Any["i"],
+                    "ranges" => Dict(
+                        "i" => Dict("from" => "parents"),
+                        "j" => Dict("from" => "members_of_parent", "of" => ["i"])
+                    ),
+                    "expr" => ix("value", ix("member", "i", "j"))
+                )
+            ),
+        ]
+    )
+    @testset "keeps $named" for (doc, named, rate) in (
+            (join_doc, "M.cell_class", [3.0, 5.0, 5.0, 3.0]),
+            (ragged_doc, "M.count", [10.0, 50.0, 150.0]),
+        )
+        prob = esm_problem(doc, (0.0, 1.0))
+        prog = rhs_program(prob)
+        sel = select(prog)
+        @test haskey(sel.flat.observed_variables, named)
+        whole = _rrt_eval(prog, prob.p)
+        @test _rrt_bits.(_rrt_eval(sel, prob.p)) == _rrt_bits.(whole)
+        L = tile_layout(prog)
+        @test whole == -rate .* (0.5 .+ (1:L.n_u) ./ (L.n_u + 1))
+    end
+
+    @testset "uses the scoped ragged factor" begin
+        doc = deepcopy(ragged_doc)
+        model = doc["models"]["M"]
+        model["variables"]["count"] = p("parents", [1, 2, 3])
+        filter!(eq -> eq["lhs"] != "count", model["equations"])
+        model["subsystems"] = Dict(
+            "Child" => Dict(
+                "variables" => Dict(
+                    "w" => Dict("type" => "unknown", "default" => 1.0),
+                    "count" => Dict("type" => "unknown")
+                ),
+                "equations" => [
+                    Dict("lhs" => jD("w"), "rhs" => 0.0),
+                    Dict("lhs" => "count", "rhs" => "w"),
+                ]
+            )
+        )
+        prob = esm_problem(doc, (0.0, 1.0))
+        sel = select(rhs_program(prob); writes = ["M.u"], terms = [TermOrigin(component = "M")])
+        @test tile_layout(sel).n_aux == 0
+        @test !haskey(sel.flat.observed_variables, "M.Child.count")
+        @test _rrt_eval(sel, prob.p) == -[10.0, 50.0, 150.0] .* (0.5 .+ (1:3) ./ 4)
+    end
+
+    @testset "keeps the bare offsets when declared factors tie" begin
+        doc = deepcopy(ragged_doc)
+        model = doc["models"]["M"]
+        model["equations"][1]["rhs"] = konst([1, 1, 1])
+        rate = only(eq["rhs"] for eq in model["equations"] if eq["lhs"] == "rate")
+        rate["expr"] = jop("*", ix("count", "i"), rate["expr"])
+        doc["models"]["Other"] = Dict{String, Any}(
+            "variables" => Dict("count" => o("parents")),
+            "equations" => [Dict("lhs" => "count", "rhs" => konst([2, 2, 2]))]
+        )
+        prob = esm_problem(doc, (0.0, 1.0); const_arrays = Dict("count" => [1, 2, 3]))
+        prog = rhs_program(prob)
+        whole = _rrt_eval(prog, prob.p)
+        @test whole == -[10.0, 50.0, 150.0] .* (0.5 .+ (1:3) ./ 4)
+        sel = select(prog)
+        @test !haskey(sel.flat.observed_variables, "Other.count")
+        @test _rrt_eval(sel, prob.p) == whole
+        @test _rrt_eval(select(sel), prob.p) == whole
+    end
+end
+
+@testset "selection follows a derived range in a specialized operator" begin
+    call(name, set) = jop("apply_operator"; name, bindings = Dict("S" => set))
+    doc = jdoc(
+        Dict(
+            "u" => Dict("type" => "unknown", "default" => 0.0),
+            "active" => Dict("type" => "unknown", "shape" => ["active_cells"])
+        ),
+        [
+            Dict(
+                "lhs" => "active",
+                "rhs" => jop(
+                    "faq"; id = "active_producer", semiring = "bool_and_or", distinct = true,
+                    output_idx = ["p"], ranges = Dict("i" => Dict("from" => "cells")),
+                    key = "i", expr = jop("true")
+                )
+            ),
+            Dict("lhs" => jD("u"), "rhs" => call("count", "active_cells")),
+        ];
+        index_sets = Dict(
+            "cells" => Dict("kind" => "interval", "size" => 3),
+            "active_cells" => Dict("kind" => "derived", "from_faq" => "active_producer")
+        ),
+        operators = Dict(
+            "count" => Dict("params" => ["S"], "body" => call("reduce", "S")),
+            "reduce" => Dict("params" => ["S"], "body" => jfaq(1, [], Dict("i" => Dict("from" => "S"))))
+        )
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    prog = rhs_program(prob)
+    @test _rrt_eval(prog, prob.p) == [3.0]
+    @test _rrt_eval(select(prog), prob.p) == [3.0]
+end
+
+@testset "an index set does not read a same-named observed" begin
+    axis = "Ocean.depth"
+    ranges = Dict("i" => Dict("from" => axis))
+    doc = jdoc(
+        Dict("u" => Dict("type" => "unknown", "shape" => [axis], "default" => 1.0)),
+        [
+            Dict(
+                "lhs" => jfaq(jD(jidx("u", "i")), ["i"], ranges),
+                "rhs" => jfaq(jop("-", jidx("u", "i")), ["i"], ranges)
+            ),
+        ];
+        name = "Tracer", index_sets = Dict(axis => Dict("kind" => "interval", "size" => 2))
+    )
+    doc["models"]["Ocean"] = Dict{String, Any}(
+        "variables" => Dict(
+            "surface" => Dict("type" => "unknown", "default" => 1.0),
+            "depth" => Dict("type" => "unknown")
+        ),
+        "equations" => [
+            Dict("lhs" => jD("surface"), "rhs" => 0.0),
+            Dict("lhs" => "depth", "rhs" => "surface"),
+        ]
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    sel = select(rhs_program(prob); writes = ["Tracer.u"], terms = [TermOrigin(component = "Tracer")])
+    @test tile_layout(sel).n_aux == 0
+    @test !haskey(sel.flat.observed_variables, axis)
+    @test _rrt_eval(sel, prob.p) == -(0.5 .+ (1:2) ./ 3)
+end
+
 @testset "lanes at their own times" begin
     ix(v, i) = Dict("op" => "index", "args" => Any[v, i])
     doc = Dict(
@@ -2075,9 +2294,11 @@ _rrt_gather_allocated(li, lp, p, fs, cells, n) =
     @test bits.(du[1:n]) == bits.(ref2)
     @test bits.(ref2) != bits.(ref)
     # The lane form of the array observed Exy is materialized once per lane
-    # into a buffer its readers gather (a dynamic fill level), not spliced
-    # into each reader.
-    @test lp.f!.observed !== nothing && !isempty(lp.f!.observed.levels)
+    # into a buffer its readers gather (a fill level run on every call, or the
+    # lane tier's, filled when the lanes' cells move), not spliced into each
+    # reader.
+    @test lp.f!.observed !== nothing &&
+        !(isempty(lp.f!.observed.levels) && isempty(lp.f!.observed.lane_levels))
     # A cell outside its lane set's range is refused.
     bad = copy(cells)
     bad[2, 3] = 6
@@ -2119,6 +2340,53 @@ end
     ok = ForcingSet(fs.slots, copy(fs.bufs), RRT._next_set_epoch())
     rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.25, ok, cells, 2)
     @test all(isfinite, du)
+end
+
+@testset "short column call refreshes padding for a full-width contraction" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    nz = 16
+    ranges = Dict{String, Any}(
+        "i" => Dict("from" => "x"), "j" => Dict("from" => "z"), "k" => [nz, -1, 1]
+    )
+    weight = Dict("op" => "const", "args" => Any[], "value" => [ones(nz) for _ in 1:nz])
+    term = op("sqrt", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k"))))
+    prob = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
+        _rrt_doc_of(
+            "lane_padding", Dict("x" => 2, "z" => nz),
+            Dict(
+                "u" => _rrt_st(["x", "z"]),
+                "p" => Dict("type" => "parameter", "default" => 0.0)
+            ),
+            [
+                Dict(
+                    "lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"),
+                    "rhs" => faq(["i", "j"], ranges, term)
+                ),
+            ]
+        )
+    end
+    prog = rhs_program(prob)
+    lp = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
+        lanes(prog, :columns, ["x"]; chunk = 2)
+    end
+    @test !isempty(lp.f!.state.contractions)
+    cells = Int32[1 2]
+    u = repeat([3.0, 1.0], nz)
+    du = similar(u)
+    fs = default_forcing_set(lp)
+    p0 = parameter_vector(prog)
+    p2 = parameter_vector(prog, Dict("M.p" => 2.0))
+    li = lane_inputs(lp, 2)
+    gather_lane_inputs!(li, lp, p0, 0.0, fs, cells, 2)
+    for inputs in (fs, li)
+        ws = rhs_workspace(lp)
+        rhs!(du, lp, ws, u, Float64[], p0, 0.0, inputs, cells, 2)
+        @test du[2:2:end] == fill(Float64(nz), nz)
+        fill!(du, NaN)
+        rhs!(du, lp, ws, u, Float64[], p2, 0.0, inputs, cells, 1)
+        @test du[1:2:end] == fill(Float64(nz), nz)
+        @test all(isnan, du[2:2:end])
+    end
 end
 
 # A non-affine pre-gathered subscript whose table would be larger than
@@ -2167,6 +2435,15 @@ end
     @test bits.(du_e) == bits.(du_t)
     @test bits.(dg_e) == bits.(dg_t)
     @test all(k -> bits.(g_e[k]) == bits.(g_t[k]), eachindex(g_t))
+    # Reusing the gathered values avoids the allocating subscript evaluation.
+    ws = rhs_workspace(lp_eval)
+    li = lane_inputs(lp_eval, n)
+    aux = Float64[]
+    p = prob.p
+    gather_lane_inputs!(li, lp_eval, p, 0.25, fs, cells, n)
+    gathered_call() = rhs!(dg_e, lp_eval, ws, u, aux, p, 0.25, li, cells, n)
+    gathered_call()
+    @test minimum(_ -> @allocated(gathered_call()), 1:3) == 0
 end
 
 # #840: :cells lanes over x leave out a state over x × z that no lane rule

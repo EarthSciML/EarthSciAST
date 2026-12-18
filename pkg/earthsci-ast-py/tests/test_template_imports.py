@@ -1205,6 +1205,33 @@ def test_makearray_empty_region_min_extent_loads_and_rebind_rejects():
     assert exc.value.code == "makearray_region_inverted"
 
 
+def test_makearray_region_below_one_is_refused_unless_empty():
+    """§4.3.2: positions are 1-based, so a NON-EMPTY region starting below 1 is
+    refused at load with makearray_region_out_of_range; an empty one is not,
+    and an inverted pair keeps its own code."""
+    from earthsci_ast.lower_expression_templates import _validate_makearray_regions
+
+    def node(*regions):
+        return {
+            "op": "makearray",
+            "args": [],
+            "regions": list(regions),
+            "values": [0] * len(regions),
+        }
+
+    with pytest.raises(ExpressionTemplateError) as exc:
+        _validate_makearray_regions(node([[0, 2]]))
+    assert exc.value.code == "makearray_region_out_of_range"
+    with pytest.raises(ExpressionTemplateError) as exc:
+        _validate_makearray_regions(node([[1, 2], [0, 0]]))
+    assert exc.value.code == "makearray_region_out_of_range"
+    _validate_makearray_regions(node([[0, -1]]))  # empty: contributes nothing
+    _validate_makearray_regions(node([[1, 2], [0, -1]]))  # empty on one axis
+    with pytest.raises(ExpressionTemplateError) as exc:
+        _validate_makearray_regions(node([[0, -2]]))
+    assert exc.value.code == "makearray_region_inverted"
+
+
 def test_subsystem_index_set_merge_brings_axes_into_registry():
     """§4.7: a mounted subsystem file's top-level index_sets merge into the
     importing document's registry. The host redeclares cells deep-equal

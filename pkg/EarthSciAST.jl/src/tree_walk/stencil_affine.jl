@@ -921,24 +921,31 @@ function _region_cut_candidates(body, idx_names::Vector{String}, ranges)
         return if pe.op == "makearray"
             regions = pe.regions === nothing ? Vector{Vector{Vector{Any}}}() : pe.regions
             values = pe.values === nothing ? ASTExpr[] : pe.values
-            # Per axis, the makearray's extent over its regions (`nothing` when a
-            # bound is not a literal): a region whose axis range is that extent
-            # spans the axis.
+            # Per axis, the makearray's extent `1 … max stop` over its non-empty
+            # regions (esm-spec §4.3.2; `nothing` when a bound is not a literal
+            # or no region is non-empty): a region whose axis range is that
+            # extent spans the axis. An empty region covers no cell, so it adds
+            # no cut and its value is not walked.
+            live = [
+                r for r in eachindex(regions)
+                    if length(regions[r]) == length(subs) && !_makearray_region_empty(regions[r])
+            ]
             ext = map(eachindex(subs)) do j
-                lo = typemax(Int); hi = typemin(Int)
-                for region in regions
-                    (length(region) == length(subs) && length(region[j]) >= 2) || continue
+                hi = 0
+                for r in live
+                    region = regions[r]
+                    length(region[j]) >= 2 || continue
                     l = _ma_region_bound(region[j][1]); h = _ma_region_bound(region[j][2])
                     (l === nothing || h === nothing) && return nothing
-                    lo = min(lo, l); hi = max(hi, h)
+                    hi = max(hi, h)
                 end
-                return lo <= hi ? (lo, hi) : nothing
+                return hi >= 1 ? (1, hi) : nothing
             end
             spans(region, j) = ext[j] !== nothing &&
                 _ma_region_bound(region[j][1]) == ext[j][1] &&
                 _ma_region_bound(region[j][2]) == ext[j][2]
-            for region in regions
-                length(region) == length(subs) || continue
+            for r in live
+                region = regions[r]
                 axes = [j for j in eachindex(subs) if length(region[j]) >= 2]
                 probe = count(j -> !spans(region, j), axes) >= 2
                 for j in axes
@@ -959,6 +966,7 @@ function _region_cut_candidates(body, idx_names::Vector{String}, ranges)
                 subscript === nothing ? delete!(inner, String(n)) : (inner[String(n)] = subscript)
             end
             for (r, v) in enumerate(values)
+                r <= length(regions) && _makearray_region_empty(regions[r]) && continue
                 if _is_array_producer(v)
                     ve = v::OpExpr
                     rank = _producer_rank(ve)

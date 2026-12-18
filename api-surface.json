@@ -1449,6 +1449,13 @@
         "go": "CodeMakearrayRegionInverted"
       }
     },
+      "name": "code_makearray_region_out_of_range",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeMakearrayRegionOutOfRange"
+      }
+    },
     {
       "name": "code_metaparam_name_conflict",
       "kind": "constant",

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
+from .index_ranges import is_empty_region
 from .json_walk import _walk_json
 from .lower_expression_templates import _tpl_binders
 from .op_registry import scalar_fn_names
@@ -565,9 +566,9 @@ class _Cell:
                         {"op": "<=", "args": [coordinate, upper]},
                     ]
                 )
+            if is_empty_region(region):
+                continue  # esm-spec §4.3.2: an empty region contributes nothing
             if _op(value) == "faq" and _output(value):
-                if any(lower > upper for lower, upper in region):
-                    continue
                 value = self.region_faq(value, region, coordinates, bound)
             else:
                 value = self.rewrite(value, bound)
@@ -622,7 +623,9 @@ def _lift_makearray(
         if len(region) != len(own_shape):
             raise cell.fail(f"cannot lift a makearray region of rank {len(region)} for {own_shape}")
         regions.append([*lift_bounds, *region])
-        if isinstance(value, (int, float)):
+        if is_empty_region(region):
+            values.append(0)
+        elif isinstance(value, (int, float)):
             values.append(value)
         elif _op(value) == "faq" and _output(value):
             value = _preserve_integral_axes(value, cell.lift_loops, cell.variables.index_sets)

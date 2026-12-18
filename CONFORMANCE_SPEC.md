@@ -867,8 +867,9 @@ policy and takes the `error` default. Check each index `e_d` against its own
 dimension size `N_d` so an overflow on one axis cannot read another element.
 
 In-range gathers are unaffected. The zero-ghost convention (`u[OOB] → 0`) remains
-the state-**variable** gather's boundary default and is **never** applied to a
-const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
+the state-**variable** gather's boundary default, applies equally to a complete
+gather of a computed array expression such as a `makearray` (esm-spec §4.3.3),
+and is **never** applied to a const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
 byte-for-byte on the resolved gather; the reference numerics for `M = [10,20,30,40]`
 are `clamp(M, 5) = 40`, `periodic(M, 5) = 10`, `periodic(M, 0) = 40`. (Bead
 `ess-gj4`; enables the covariant-FV connection-term metric gathers of the
@@ -3188,8 +3189,13 @@ identifying that side and its element type suffices. A binding
 MUST NOT resolve the mix by a usual-arithmetic-conversions rule: widening makes
 a quantity declared binary32 come out binary64 with nothing in the result to say
 so, and narrowing destroys the binary64 operand, which is the corruption the
-field exists to prevent. The author states the intent by computing the mixed
-step into a variable whose own `element_type` says which precision it lands in.
+field exists to prevent. There is no mixed-precision escape (esm-spec
+§11.3.1): the format has no conversion operator, and an equation storing a
+binary64 right-hand side into a binary32 left-hand side is itself
+`mixed_element_type`. A calculation requiring binary64 uses matching
+`"Float64"` operands and destination, including explicit declarations that
+override the document default. A comparison requires matching operand
+types and yields an exact 0/1 flag usable at either precision.
 
 **Ingress is not enough.** A binding MUST NOT implement this field by exempting
 a variable only where its data enters. The first expression over the value undoes
@@ -7096,7 +7102,7 @@ runs through the ordinary binding adapters with the same golden.
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
 | `recurrence` | a causal self-reference along one index axis (esm-spec §4.3.1.1): the ordered sweep's values at zero tolerance, under every compiler each fixture's `required` map names (§5.19) |
 | `value_invention_geometry` | build-time value invention (a `distinct` producer over a ragged set, an `argmin` definition assignment, a bin-key candidate set) and polygon overlap areas (the `lib/geometry.esm` overlap-area definitions over unequal rings) feeding a right-hand side, every producer input a constant factor held in the document (esm-spec §4.2) |
-| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, and a §6.3.1 arrayed definition of an observed whose shape was never declared |
+| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, a §6.3.1 arrayed definition of an observed whose shape was never declared, and the §4.3.2 `makearray` extent (`1 … max stop` over the non-empty regions: a first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's bound does not grow the array) |
 | `bool_and_or_reductions` | §5.6.1 scalar (rank-0) `bool_and_or` reductions: a crisp OR over the admitted terms, 0 when none is non-zero, under every compiler |
 | `runtime_gather_rounding` | a gather at a subscript known only at run time (esm-spec §4.3.3): the nearest integer with a half rounded away from zero (Rust's `f64::round`), and a non-finite subscript outside the array, where a state gather reads its zero ghost |
 | `native_model_shapes` | the shapes the downstream models need from `native`: computed and data-dependent subscripts, reversed / offset / clamped / mod-floor subscripts into const arrays, a rank-0 `faq` nested in an array `faq`, an `ifelse` with a scalar condition and branches of different shapes, an out-of-range const subscript no cell takes, an initial condition gathered from a const array, a `join` keyed on a computed observed (§5.5.8), an overlap-gated `faq`, and `polygon_intersection_area` in a `faq`; each as a state-free document and as one a right-hand side reads |
@@ -7216,7 +7222,8 @@ Building providers from the document (`providers_from_document`) is not a way
 to leave a parameter unbound. A source the call builds, one the caller named in
 `loaders` or, when it named none, one a parameter reads, is refused with
 `data_source_reader_unresolved` when it names no reader in
-`metadata.esio_format` and the binding cannot otherwise determine one. The
+`metadata.esio_format` and no reader is inferred from the extension of its
+`url_template` (esm-spec §8.1.1's table: `.nc`, `.tif`, `.tiff`, `.csv`). The
 refusal names the source (esm-spec §8.1.1). Skipping it would leave its
 consumers on their `default` by the rule above without the caller having chosen
 it. A caller that does choose it names the sources it reads in `loaders`; an
@@ -7227,10 +7234,16 @@ Gate: `tests/conformance/data_source_reader_unresolved/`, consumed by
 `pkg/EarthSciAST.jl/test/data_source_reader_unresolved_conformance_test.jl`,
 `pkg/earthsci-ast-py/tests/test_data_source_reader_unresolved_conformance.py`
 and `pkg/earthsci-ast-rs/tests/data_source_reader_unresolved_conformance.rs`.
-The fixtures give no format hint. The gate covers sources read by model and
-reaction-system parameters, a source explicitly named in `loaders`, and an
-unread source passed over when no loaders are named. No case reads a file.
-Go and TypeScript build no providers and only register the code.
+The refused fixtures declare no `esio_format` and have a location with no
+extension or one that names no reader (`.csv.gz`). The gate covers sources
+read by model and reaction-system parameters, a source explicitly named in
+`loaders`, an unread source passed over when no loaders are named, and a source
+whose reader is inferred from a `.nc` location, which is built. Its
+`inference` table pins the extension rule itself (case, query string,
+fragment, placeholders, an explicit `esio_format` winning) against each
+binding's one reader-resolution function. No case reads a file. Go and
+TypeScript build no providers, have no reader-resolution function, and only
+register the code.
 
 ### 5.47 `solver.external` Location Resolution (normative)
 

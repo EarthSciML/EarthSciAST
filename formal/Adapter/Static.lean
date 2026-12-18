@@ -2,6 +2,7 @@ import Adapter.Joins
 import Adapter.Templates
 import Adapter.ValueInvention
 import Esm.Units.Grammar
+import Esm.Expr.ShapeConformance
 
 /-! `esm-lean static-assertions <document.esm> <model>` reads a JSON array of
 `{test_id, assertion_idx}` requests on stdin, and returns the values in that
@@ -84,17 +85,10 @@ private def conformShape (code name : String) (shape : Option (List String))
     Except String (Val Float) := do
   let some shape := shape | return value
   let dims ← dimensions shape sizes
-  match value.arrayData with
-  | some (actual, _) =>
-    unless actual == dims do
-      throw s!"{code}: {name} expected {dims}, got {actual}"
-    return value
-  | none =>
-    match value with
-    | .num _ | .inf _ =>
-      if dims.isEmpty then return value
-      return .shaped dims (List.replicate (dims.foldl (· * ·) 1) value)
-    | _ => throw s!"{code}: {name} is not rectangular"
+  match conformDims dims value with
+  | .ok value => return value
+  | .error (.extents actual) => throw s!"{code}: {name} expected {dims}, got {actual}"
+  | .error .notRectangular => throw s!"{code}: {name} is not rectangular"
 
 private abbrev Shapes := List (String × List String)
 
@@ -233,9 +227,12 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   let mut parameters := []
   let mut shapes := []
   for (name, decl) in vars.toArray do
-    if let .ok field := decl.getObjVal? "shape" then
-      let shape ← (← field.getArr?).toList.mapM (·.getStr?)
-      shapes := (name, shape) :: shapes
+    let field := decl.getObjValD "shape"
+    let shape ← if field.isNull then pure [] else (← field.getArr?).toList.mapM (·.getStr?)
+    unless field.isNull do shapes := (name, shape) :: shapes
+    -- Inline array data is only a shaped variable's value (esm-spec §6.3).
+    if shape.isEmpty && (decl.getObjValD "default" matches .arr _) then
+      throw s!"array_default_without_shape: {name}"
     checkPrecision s!"variable {name}" decl
     checkAngleUnit s!"variable {name}" decl
     if (decl.getObjValAs? String "type").toOption == some "parameter" then
