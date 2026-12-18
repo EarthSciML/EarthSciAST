@@ -1712,8 +1712,8 @@ identity, §5.6.1) and must simply match no row of the other side.
 every binding when its arithmetic is built only from integer operations,
 gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
 `min`/`max`, `floor`/`ceil`). A key computed through any other elementary
-function (`exp`, `log`, `sin`, …) may differ in the last ulp from one binding to
-another (§5.18.1), so `round(1e6 * sin(x))` or `exp(log(k))` can match a row in
+function (`exp`, `log`, `sin`, …) may differ by one ulp from one binding to
+another (esm-spec §4.2 "Accuracy", §5.18.1), so `round(1e6 * sin(x))` or `exp(log(k))` can match a row in
 one binding and miss it in another. Each binding still compares its own values
 exactly; which rows such a key matches is outside the cross-binding contract.
 
@@ -2122,8 +2122,8 @@ Byte identity in (c) applies to a fold built only from integer operations,
 gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
 `min`/`max`, `floor`/`ceil`), whose result is the same bits in every binding. A
 fold that passes through any other elementary function (`exp`, `log`, `sin`, …)
-is compared under the §5.9 numeric tolerance instead, because a binding's libm
-may round it differently in the last ulp (§5.18.1); its manifest entry carries
+is compared under the §5.9 numeric tolerance instead, because two bindings'
+results may differ by one ulp (esm-spec §4.2 "Accuracy", §5.18.1); its manifest entry carries
 that tolerance (`tolerance`, with `rtol` and `atol`). (a) and (b) stay exact for
 every node.
 
@@ -3107,9 +3107,10 @@ has every extent far below `2^24` and is refused (its range reaches
 Elementary functions (`exp`, `log`, `sqrt`, `sin`, …) are evaluated by the
 **binary32** entry points, not by the binary64 function rounded afterwards. The
 two differ in the last ulp, and the binary32 form is what a `real*4` reference
-implementation does. This is the one clause where a binding's platform libm can
-legitimately differ from another's by one ulp; `+ - * /` and `sqrt` are
-correctly rounded and therefore bit-identical everywhere.
+implementation does. As in binary64 (esm-spec §4.2 "Accuracy"), each binary32
+result MUST be faithfully rounded, so one binding's result can differ from
+another's by one ulp; `+ - * /` and `sqrt` are correctly rounded and therefore
+bit-identical everywhere.
 
 #### 5.18.2 No silent fallback
 

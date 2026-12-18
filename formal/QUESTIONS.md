@@ -176,12 +176,11 @@ with a pending question among its own clauses.
 - Ruling: Preserve the first literal zero in left-to-right order after recursively canonicalizing and flattening the operands, matching the bindings. When the zeros have different kinds or signs their permutation can change the canonical bytes.
 
 ## Q-119 CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1: how far two bindings' elementary functions may differ
-- Clauses: `conf.5.7.7.cadence-agreement`
+- Clauses: `spec.4.2.elementary-faithful-rounding`, `spec.4.2.elementary-faithful-result`, `conf.5.18.1.binary32-faithful-rounding`
 - Phase: 2
 - Found by: seeded differential testing of `exp`, `log`, `log10`, `^`, `sin`, `cos`, `tan` and `atan2` (`scripts/difftest/`)
 - Problem: The spec says a result of these functions "may differ in the last ulp from one binding to another" (§5.5.8, §5.7.7) and, for binary32, that a platform libm "can legitimately differ from another's by one ulp" (§5.18.1). It states no per-function accuracy for binary64: not whether each binding must be faithful (within one ulp of the real value) or correctly rounded, nor whether "one ulp" bounds the difference between two bindings or each binding's distance from the real value (which allows two ulps between bindings). `^` with an integral exponent, `tan` near a pole and `sin` at a large argument are where libraries differ most. The Lean model gives no number either: at `Bin64` each function is the real function rounded once (an idealisation), and the executable `Float` instance calls the platform libm (`Elem` in `Esm/Expr/Core.lean`). The differential driver needs a bound to compare against, and the cross-binding tolerance in §5.7.7 is the §5.9 `rtol`/`atol`, which is far looser than a last-ulp statement.
-- Provisional: `scripts/difftest/scalar.py` (`LIBM_STEPS`) allows one step in binary64 order between a participant and Lean's value of the same function at the same operands, which is what faithful rounding in every binding implies. The sweeps of 2026-12-17 (Python, Julia, Rust against glibc through Lean) saw only one-step differences (for example Julia's `tan(1e22)`).
-- Pending ruling.
+- Ruling: Ruled 2026-12-17: faithful rounding. Each binding's binary64 result of an elementary function other than `sqrt`, `abs`, `sign`, `floor`, `ceil`, `min` and `max`, and of `^`, is the exact result when representable and otherwise one of its two binary64 neighbours, so two bindings' results are equal or one ulp apart; `sqrt` and the arithmetic operators are correctly rounded. DONE: esm-spec §4.2 "Accuracy", with CONFORMANCE §5.5.8, §5.7.7 and §5.18.1 citing it; `LIBM_STEPS` in `scripts/difftest/scalar.py` is that bound. The sweeps of 2026-12-17 (Python, Julia, Rust against glibc through Lean) saw only one-step differences (for example Julia's `tan(1e22)`).
 
 ## Q-120 esm-spec.md §4.2: poles, overflow and arguments outside the domain of `exp`, `log`, `log10`, `^`, `sqrt` and the circular functions
 - Clauses: `conf.5.7.7.cadence-agreement`
@@ -192,12 +191,11 @@ with a pending question among its own clauses.
 - Pending ruling: IEEE 754 values for all of them, binding-defined as for the inverse functions, or a diagnostic.
 
 ## Q-121 esm-spec.md §4.2: `sign` of negative zero and of NaN
-- Clauses: `conf.5.7.7.cadence-agreement`
+- Clauses: `spec.4.2.sign-zero-and-nan`
 - Phase: 2
 - Found by: seeded differential testing (`scripts/difftest/`)
 - Problem: §4.8.3 says `sign` is `-1`, `0` or `+1`, and §4.2 says nothing more. For `sign(-0)` Lean and Julia return `-0.0`, while Python (NumPy `sign`) and Rust return `+0.0`. For `sign(NaN)` Lean, Julia and Python return NaN and Rust returns `+0.0` (`simulate_array/scalar_ops.rs` falls through both comparisons). §4.2's "NaN propagates" sentence sits in the `min`/`max` paragraph, so whether it binds `sign` is unclear.
-- Provisional: the scalar generator does not draw `sign`.
-- Pending ruling.
+- Ruling: Ruled 2026-12-17: `sign(±0)` is the same zero and `sign(NaN)` is NaN. DONE: esm-spec §4.2 "`sign`"; Python, Rust, Go and TypeScript fixed; the scalar generator draws `sign`, and `tests/differential/scalar/sign_zero_and_nan.esm` replays the three cases.
 
 ## Q-24 esm-spec.md §4.2: structural d unary
 - Clauses: `spec.4.2.structural-d-unary`

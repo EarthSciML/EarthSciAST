@@ -259,6 +259,33 @@
       "note": "min/max (and the max/min faq reduction) return NaN when any argument is NaN, in every argument position (ruling 2026-10-26)."
     },
     {
+      "id": "spec.4.2.elementary-faithful-rounding",
+      "section": "4.2",
+      "quote": "`max` are exact. Every other function in the list above, and `^`, MUST be",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min and max, and `^`, is faithfully rounded where its result is finite and it is defined: two bindings' results are equal or one binary64 step apart (ruling 2026-12-17, Q-119)."
+    },
+    {
+      "id": "spec.4.2.elementary-faithful-result",
+      "section": "4.2",
+      "quote": "its operands, a binding MUST return the exact real result when it is a",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "A faithfully rounded result is the exact real value when representable, otherwise one of its two binary64 neighbours."
+    },
+    {
+      "id": "spec.4.2.sign-zero-and-nan",
+      "section": "4.2",
+      "quote": "`sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "sign(x) is -1 below zero, +1 above, the same signed zero at a zero, and NaN at NaN (ruling 2026-12-17, Q-121)."
+    },
+    {
       "id": "spec.4.2.const-empty-args",
       "section": "4.2",
       "quote": "`value` is any JSON value (number, integer, or nested array of numbers/integers); `args` MUST be empty `[]`.",

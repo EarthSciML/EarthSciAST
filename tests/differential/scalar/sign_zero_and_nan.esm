@@ -1,0 +1,100 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ScalarProbe",
+    "description": "sign of -0, +0 and NaN: a zero returns itself and NaN stays NaN (esm-spec §4.2, formal/QUESTIONS.md Q-121). Python and Rust returned +0 for sign(-0), and Rust returned +0 for sign(NaN)."
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "description": "z",
+          "default": 0
+        },
+        "negative_zero": {
+          "type": "unknown",
+          "units": "1",
+          "description": "negative_zero"
+        },
+        "positive_zero": {
+          "type": "unknown",
+          "units": "1",
+          "description": "positive_zero"
+        },
+        "not_a_number": {
+          "type": "unknown",
+          "units": "1",
+          "description": "not_a_number"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "negative_zero",
+          "rhs": {
+            "op": "sign",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "z"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "positive_zero",
+          "rhs": {
+            "op": "sign",
+            "args": [
+              "z"
+            ]
+          }
+        },
+        {
+          "lhs": "not_a_number",
+          "rhs": {
+            "op": "sign",
+            "args": [
+              {
+                "op": "/",
+                "args": [
+                  "z",
+                  "z"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "probe",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "negative_zero",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "positive_zero",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "not_a_number",
+              "time": 0,
+              "expected": 0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

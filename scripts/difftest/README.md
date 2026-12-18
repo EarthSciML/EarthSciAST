@@ -31,9 +31,9 @@ separate test surfaces.
 The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
 `^` (with computed or small literal exponents) and `sqrt`, the functions the
 Lean evaluator computes with the platform math library. Only `sqrt` is
-correctly rounded. The others may differ in the last ulp between bindings
-(CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1), so they cannot be compared bit
-for bit. A bound on the final result does not work either: one step in `exp`
+correctly rounded. The others are faithfully rounded, so two bindings'
+results may be one ulp apart (esm-spec §4.2 "Accuracy"), and they cannot be
+compared bit for bit. A bound on the final result does not work either: one step in `exp`
 feeding `exp(a) - b` can change the result by any relative amount.
 
 Each application therefore defines its own variable (`lib_1 = exp(a)`,
@@ -55,12 +55,11 @@ results get a tolerance. The driver refuses a document that places a
 function anywhere else.
 
 The allowed number of steps is `0` for `sqrt` and `LIBM_STEPS` (one) for the
-others. The spec gives no per-function accuracy for binary64, and the Lean
-model gives no number either. Its `Bin64` instance rounds the real function
-once, which is an idealisation, and the executable evaluator calls glibc. One
-step is what faithful rounding implies. If both results are one of the two
-doubles around the real value, they are at most one step apart. That bound is
-provisional until `formal/QUESTIONS.md` Q-119 is ruled. A NaN against a
+others. That is the spec's bound (esm-spec §4.2 "Accuracy", ruled under
+`formal/QUESTIONS.md` Q-119): each binding's result is one of the two doubles
+around the real value, so two bindings' results are at most one step apart.
+The Lean model's `Bin64` instance rounds the real function once, which is an
+idealisation, and the executable evaluator calls glibc. A NaN against a
 number never counts as a step. Zeros of different sign match for the
 functions other than `sqrt`, provisionally under Q-120, because Julia's
 `(-0)^2147483647` is `+0` where C's `pow` gives `-0`.
@@ -76,7 +75,8 @@ function variable is NaN or infinite. A returned value is still compared.
 The sweep reports these as `declined`, and reports `re-evaluated` for each
 document Lean evaluated again with a participant's function results.
 
-`sign` is not drawn while Q-121 asks what `sign(-0)` and `sign(NaN)` are.
+`sign` is drawn with the exact operations: a zero returns itself and NaN
+stays NaN (esm-spec §4.2, Q-121).
 
 Pass `--shaped` to generate documents with static arrays. The shaped sweep
 allocates cases across seven families and compares every cell of the result.
@@ -157,7 +157,9 @@ returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
 `tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
 of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
 takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
-`0^-1`, which Python declines (Q-120).
+`0^-1`, which Python declines (Q-120). `sign_zero_and_nan.esm` checks
+`sign(-0)`, `sign(+0)` and `sign(NaN)`, where Python and Rust returned `+0`
+for `-0` and Rust returned `+0` for NaN.
 
 The 1×1 bare transpose in `tests/differential/shaped/bare_transpose_1x1.esm`
 preserves both axes of a one-cell const array and returns positive zero.

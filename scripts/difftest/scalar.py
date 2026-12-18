@@ -49,11 +49,9 @@ VALUES = st.one_of(
     ),
 )
 COMPARISONS = ("<", "<=", ">", ">=", "==", "!=")
-# PROVISIONAL, formal/QUESTIONS.md Q-119. The spec says only that results of
-# the elementary functions other than `sqrt` "may differ in the last ulp"
-# between bindings (CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1). Read as
-# faithful rounding (each binding's result is one of the two doubles around
-# the real value), two bindings differ by at most one step in binary64 order.
+# esm-spec §4.2 "Accuracy" (formal/QUESTIONS.md Q-119): the elementary
+# functions other than `sqrt` are faithfully rounded, so two bindings' results
+# are equal or one binary64 step apart.
 LIBM_STEPS = 1
 # The elementary functions the Lean model evaluates through the platform math
 # library (`Elem Float` in formal/Esm/Expr/Core.lean), with the number of
@@ -71,8 +69,7 @@ def node(op: str, *args: Any) -> dict:
 def extend(terms: st.SearchStrategy) -> st.SearchStrategy:
     conditions = st.builds(node, st.sampled_from(COMPARISONS), terms, terms)
     return st.one_of(
-        # `sign` waits for formal/QUESTIONS.md Q-121 (negative zero and NaN).
-        st.builds(node, st.sampled_from(("-", "abs", "floor", "ceil")), terms),
+        st.builds(node, st.sampled_from(("-", "abs", "floor", "ceil", "sign")), terms),
         st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
         st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
         st.builds(node, st.sampled_from(("atan2", "^")), terms, terms),
