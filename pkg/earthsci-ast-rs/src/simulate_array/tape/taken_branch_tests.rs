@@ -113,6 +113,13 @@ pub(super) fn branches_doc() -> Value {
     })
 }
 
+/// The fixture compiled with the pass switched on (it is off by default).
+fn compile_on(doc: serde_json::Value) -> super::super::ArrayCompiled {
+    let mut compiled = compile(doc);
+    compiled.passes = "taken_branch=on".parse().unwrap();
+    compiled
+}
+
 fn harness(compiled: &super::super::ArrayCompiled, lo: f64, hi: f64) {
     let opts = AbOptions {
         params: &no_params(),
@@ -150,7 +157,7 @@ fn check_spans(fs: &FusedSpec) {
 
 #[test]
 fn spans_nest_and_the_report_counts_them() {
-    let compiled = compile(branches_doc());
+    let compiled = compile_on(branches_doc());
     let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
     let prog = prog.unwrap();
     let rec = report
@@ -178,7 +185,15 @@ fn spans_nest_and_the_report_counts_them() {
 
 #[test]
 fn the_pass_off_or_fusion_off_makes_no_span() {
-    for (passes, ran) in [("taken_branch=off", false), ("fuse=off", false)] {
+    // Off by default, off when switched off, and with nothing to act on
+    // when fusion is off.
+    for (passes, ran) in [
+        ("", false),
+        ("taken_branch=off", false),
+        ("fuse=off", false),
+        // It acts while `fuse` finishes a group: with no fusion it does not run.
+        ("fuse=off,taken_branch=on", false),
+    ] {
         let mut compiled = compile(branches_doc());
         compiled.passes = PassSwitches::parse(passes).unwrap();
         let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
@@ -210,7 +225,7 @@ fn the_xla_input_has_no_record_of_the_pass() {
 fn mixed_levels_keep_the_oracle_bits() {
     // Levels on both sides of `x > 0` and `y > 0`: log(x) is NaN in the
     // operand the levels with `x <= 0` throw away.
-    harness(&compile(branches_doc()), -2.0, 2.0);
+    harness(&compile_on(branches_doc()), -2.0, 2.0);
 }
 
 #[test]
@@ -219,19 +234,24 @@ fn skipped_spans_keep_the_oracle_bits() {
     // and the inner false operand are skipped; then every level takes
     // `x <= 0`, and the whole outer true operand (with the NaN `log(x)`) is
     // skipped.
-    harness(&compile(branches_doc()), 0.25, 2.0);
-    harness(&compile(branches_doc()), -2.0, -0.25);
+    harness(&compile_on(branches_doc()), 0.25, 2.0);
+    harness(&compile_on(branches_doc()), -2.0, -0.25);
 }
 
 #[test]
 fn each_switch_combination_keeps_the_oracle_bits() {
     for passes in [
+        "",
         "taken_branch=off",
-        "fuse=off",
+        "taken_branch=on",
+        "fuse=off,taken_branch=on",
         "fuse=off,taken_branch=off",
-        "reroll=off,narrow=off,prune=off",
-        "prune=off,fuse=off",
-        "call_batching=off",
+        "taken_branch=on,reroll=off,narrow=off,prune=off",
+        "taken_branch=on,reroll=off",
+        "taken_branch=on,narrow=off",
+        "taken_branch=on,prune=off",
+        "taken_branch=off,reroll=off,narrow=off,prune=off",
+        "taken_branch=on,call_batching=off",
     ] {
         let mut compiled = compile(branches_doc());
         compiled.passes = passes.parse().unwrap();

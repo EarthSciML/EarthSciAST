@@ -153,7 +153,7 @@ when it ran in any of them, with the firings summed.
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
-| `taken_branch` | tape | new (§4.2) |
+| `taken_branch` | tape | new (§4.2), off by default |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -254,6 +254,12 @@ and more so the lower the threshold. Compacting the elements of a mixed
 chunk was not chosen either: in the column's documents many selects are
 mixed inside one cell (over sections and species), and compaction would
 have to gather every input of the cone.
+
+The pass is off by default for `tape`. On the chemistry column it gains
+nothing: the cells of a chunk rarely agree on a select's side, so few spans
+are skipped, and the condition checks and the changed operation order cost
+9 to 19 percent on two of the column's documents. It stays registered so
+that it can be switched on and measured.
 
 ## 5. Tests
 

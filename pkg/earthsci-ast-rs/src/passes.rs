@@ -244,8 +244,12 @@ pub const PASSES: [PassInfo; 12] = [
         level: PassLevel::Backend,
         // A run-time decision of a central processor's executor: an
         // accelerator program keeps every select (EarthSciIntegrator#293).
+        // Off by default: on the chemistry column the cells of a chunk
+        // rarely agree on a select's side, so the condition checks cost
+        // more than the spans they skip; it is kept to be switched on and
+        // measured.
         backends: TAPE,
-        default_on: true,
+        default_on: false,
         may_change: PassEffect::Nothing,
         summary: "inside a fused group, the operations only one operand of a select reads \
                   run as one span, which a chunk of elements skips when none of its \

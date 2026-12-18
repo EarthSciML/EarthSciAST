@@ -102,7 +102,16 @@ fn the_report_lists_each_backend_pass_of_its_backend_in_order() {
         for r in &recs {
             assert_eq!(r.level, PassLevel::Backend);
             assert_eq!(r.backend, Some(backend), "{}", r.name);
-            assert!(r.ran, "{backend}: {} runs by default", r.name);
+            let default_on = optimization_passes()
+                .iter()
+                .find(|p| p.name == r.name)
+                .unwrap()
+                .default_on;
+            assert_eq!(
+                r.ran, default_on,
+                "{backend}: {} runs by its default",
+                r.name
+            );
         }
     }
 }
@@ -133,7 +142,9 @@ fn callable_operator_bodies_are_not_counted_as_pruned() {
 fn every_backend_pass_fires_on_some_fixture() {
     let mut fired: HashMap<&str, u64> = HashMap::new();
     for (_, doc, _, _) in fixtures() {
-        let compiled = compile(doc);
+        // Every backend pass switched on, those off by default included.
+        let mut compiled = compile(doc);
+        compiled.passes = all_backend_on();
         for r in records(&compiled, true) {
             *fired.entry(r.name).or_default() += r.fired;
         }
@@ -167,6 +178,42 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
             });
             if run.is_err() {
                 failed.push(format!("{name} off on {label}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Every backend pass switched on, those off by default included.
+fn all_backend_on() -> PassSwitches {
+    backend_passes().fold(PassSwitches::new(), |s, name| {
+        s.with(name, true).expect("a pass")
+    })
+}
+
+#[test]
+fn each_backend_pass_on_keeps_the_oracle_bits() {
+    // A pass off by default is checked switched on, alone and with the
+    // others.
+    let mut failed = Vec::new();
+    for name in backend_passes() {
+        for (label, doc, lo, hi) in fixtures() {
+            for alone in [true, false] {
+                let run = std::panic::catch_unwind(|| {
+                    let mut compiled = compile(doc.clone());
+                    compiled.passes = if alone {
+                        PassSwitches::new()
+                            .all_off(PassLevel::Backend)
+                            .with(name, true)
+                            .expect("a pass")
+                    } else {
+                        all_backend_on()
+                    };
+                    harness(&compiled, lo, hi);
+                });
+                if run.is_err() {
+                    failed.push(format!("{name} on (alone: {alone}) on {label}"));
+                }
             }
         }
     }

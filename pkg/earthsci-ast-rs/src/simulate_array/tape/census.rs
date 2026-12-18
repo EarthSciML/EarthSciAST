@@ -151,6 +151,8 @@ struct Node {
     /// sweep, jump region or fused group: its position in the program, where
     /// [`select_census`] finds what its condition held.
     select_pc: Option<u32>,
+    /// For a select, what its condition depends on.
+    depends: CondDepends,
 }
 
 /// The region of a node whose value reaches no output of the call.
@@ -386,6 +388,8 @@ fn count(prog: &TapeProgram) -> (TapeCensus, Graph) {
         pc: 0,
         observable: false,
         sweep_depth: 0,
+        deps: vec![CondDepends::State; prog.tables.slots.len()],
+        micro_deps: Default::default(),
     };
     let prime_end = (prog.n_const + prog.n_segment) as usize;
     let end = (prime_end + prog.n_rhs as usize).min(prog.instrs.len());
@@ -413,6 +417,35 @@ pub(crate) struct CondSeen {
     pub(crate) taken_true: Vec<bool>,
 }
 
+/// What the condition of a select depends on, from the values its cone
+/// reads (see [`SelectUse::depends`]). The order is the order of
+/// refreshing: a condition that mixes classes takes the latest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CondDepends {
+    /// Literals, arrays written in the document and index positions only:
+    /// fixed when the program is built.
+    Constant,
+    /// Parameters or forcing data as well, but no state or time: fixed for
+    /// a solve (a segment for discrete forcing), so known before the calls.
+    Parameter,
+    /// The state or the time: known only at each call. Also the default
+    /// for a condition the census cannot follow (computed inside a fused
+    /// group or a lane instruction).
+    #[default]
+    State,
+}
+
+impl CondDepends {
+    /// The class's name: `constant`, `parameter` or `state`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CondDepends::Constant => "constant",
+            CondDepends::Parameter => "parameter",
+            CondDepends::State => "state",
+        }
+    }
+}
+
 /// One select of a [`SelectCensus`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SelectUse {
@@ -426,6 +459,22 @@ pub struct SelectUse {
     /// Of those, the elements whose condition was nonzero (`None` when not
     /// observed).
     pub taken_true: Option<u64>,
+    /// What its condition depends on: the latest class its cone reads. The
+    /// state and the time are [`CondDepends::State`]; a scalar parameter, a
+    /// forcing entry (array parameters are read from the forcing buffer) or
+    /// anything computed in the SEGMENT section is
+    /// [`CondDepends::Parameter`]; literals, arrays written in the document
+    /// and index positions are [`CondDepends::Constant`]. In a cell or lane
+    /// program a cell's indices (`__cell_*`) count as constants and its
+    /// pre-gathered inputs (`__lane_input_*`, parameters and data read at the
+    /// cell) as parameters. A value behind a scalar jump takes the jump's
+    /// condition's class too; a recurrence sweep's results and a function
+    /// call's results count as state. A parameter the build folded into a
+    /// literal counts as a constant.
+    pub depends: CondDepends,
+    /// The name of the rule the select was lowered from (`None` when not
+    /// known).
+    pub rule: Option<String>,
 }
 
 /// One branch (operand) of a select in a [`SelectCensus`]: the work whose
@@ -482,6 +531,16 @@ impl SelectCensus {
             .sum()
     }
 
+    /// [`Self::discarded`] in the branches of the selects whose condition
+    /// is of class `depends`.
+    pub fn discarded_by(&self, depends: CondDepends) -> f64 {
+        self.branches
+            .iter()
+            .filter(|b| self.selects[b.select].depends == depends)
+            .filter_map(|b| b.live.map(|l| b.arithmetic as f64 * (1.0 - l)))
+            .sum()
+    }
+
     /// Element operations in branches of selects that were not observed.
     pub fn unobserved(&self) -> u64 {
         self.branches
@@ -523,6 +582,12 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
             let cond = nd.select_pc.and_then(|pc| by_pc.get(&pc));
             out.selects.push(SelectUse {
                 pc: nd.select_pc,
+                depends: nd.depends,
+                rule: nd
+                    .select_pc
+                    .and_then(|pc| prog.provenance.get(pc as usize))
+                    .and_then(|&r| prog.rules.get(r as usize))
+                    .map(|r| r.name.clone()),
                 elements: nd.arithmetic,
                 taken_true: cond.map(|c| c.taken_true.iter().filter(|&&b| b).count() as u64),
             });
@@ -592,9 +657,113 @@ struct Counter<'a> {
     observable: bool,
     /// How many recurrence sweeps enclose the instruction being counted.
     sweep_depth: usize,
+    /// Per slot, what its value depends on (see [`SelectUse::depends`]).
+    deps: Vec<CondDepends>,
+    /// While the micro-operations of a group are counted: what each of its
+    /// inputs and scalars depends on.
+    micro_deps: (Vec<CondDepends>, Vec<CondDepends>),
 }
 
 impl Counter<'_> {
+    /// What an operand depends on.
+    fn operand_dep(&self, o: &Operand) -> CondDepends {
+        match o {
+            Operand::Lit(_) => CondDepends::Constant,
+            Operand::Param(_) => CondDepends::Parameter,
+            Operand::Time => CondDepends::State,
+            Operand::State(i) => self.state_dep(*i),
+            Operand::Slot(s) => self.deps.get(*s as usize).copied().unwrap_or_default(),
+        }
+    }
+
+    fn src_dep(&self, s: &SrcRef) -> CondDepends {
+        match s {
+            SrcRef::Slot(s) => self.operand_dep(&Operand::Slot(*s)),
+            SrcRef::State(i) => self.state_dep(*i),
+        }
+    }
+
+    /// What a state variable depends on: a lane program's cell indices and
+    /// pre-gathered inputs are state variables only in name.
+    fn state_dep(&self, i: u32) -> CondDepends {
+        match self
+            .prog
+            .state_vars
+            .get(i as usize)
+            .map(|v| v.name.as_str())
+        {
+            Some(n) if n.starts_with("__cell_") => CondDepends::Constant,
+            Some(n) if n.starts_with("__lane_input_") => CondDepends::Parameter,
+            _ => CondDepends::State,
+        }
+    }
+
+    /// Records what the slots `instr` defines depend on: the latest class
+    /// of what it reads (see [`SelectUse::depends`]).
+    fn note_deps(&mut self, instr: &Instr) {
+        let prog = self.prog;
+        let t = prog.slot_tables();
+        let mut d = CondDepends::Constant;
+        instr.for_each_read(&t, |s| d = d.max(self.operand_dep(&Operand::Slot(s))));
+        let mut ops: Vec<&Operand> = Vec::new();
+        let mut srcs: Vec<&SrcRef> = Vec::new();
+        match instr {
+            Instr::Bin { a, b, .. } => ops.extend([a, b]),
+            Instr::Un { a, .. } | Instr::Neg { a, .. } | Instr::Copy { a, .. } => ops.push(a),
+            Instr::Select { cond, a, b, .. } => ops.extend([cond, a, b]),
+            Instr::Fill { v, .. } => ops.push(v),
+            Instr::Region { src, .. } => ops.push(src),
+            Instr::Count { axis, x, .. } => {
+                ops.push(x);
+                srcs.push(axis);
+            }
+            Instr::IndexGather { src, idx, .. } => {
+                ops.push(idx);
+                srcs.push(src);
+            }
+            Instr::Gather { src, .. }
+            | Instr::LoadElem { src, .. }
+            | Instr::Reduce { src, .. }
+            | Instr::Scan { src, .. }
+            | Instr::TableGather { src, .. }
+            | Instr::DataGather { src, .. }
+            | Instr::Reshape { src, .. }
+            | Instr::ScalarRead { src, .. } => srcs.push(src),
+            Instr::Assemble { table, .. } => {
+                if let Some(a) = prog.tables.assemblies.get(*table as usize) {
+                    ops.extend(a.parts.iter().map(|(o, _)| o));
+                }
+            }
+            Instr::LoadForcing { .. } => d = d.max(CondDepends::Parameter),
+            Instr::Fused { spec } => {
+                let fs = &prog.fused[*spec as usize];
+                ops.extend(&fs.scalars);
+                srcs.extend(fs.inputs.iter().map(|i| &i.src));
+            }
+            Instr::Lanes { spec } => ops.extend(&prog.lanes[*spec as usize].scalars),
+            // A function's body is not followed.
+            Instr::Call { .. } => d = CondDepends::State,
+            _ => {}
+        }
+        for o in ops {
+            d = d.max(self.operand_dep(o));
+        }
+        for s in srcs {
+            d = d.max(self.src_dep(s));
+        }
+        let mut defs: SmallVec<[SlotId; 2]> = SmallVec::new();
+        instr.for_each_def(&t, |s| defs.push(s));
+        for s in defs {
+            let Some(desc) = prog.tables.slots.get(s as usize) else {
+                continue;
+            };
+            self.deps[s as usize] = match desc.cadence {
+                Cadence::Segment => d.max(CondDepends::Parameter),
+                Cadence::Const | Cadence::Continuous => d,
+            };
+        }
+    }
+
     fn slot(&self, s: SlotId) -> SmallVec<[u32; 1]> {
         self.def
             .get(s as usize)
@@ -721,6 +890,13 @@ impl Counter<'_> {
                         std::mem::swap(&mut self.def[s as usize], incoming);
                     }
                     self.walk(mid..end, times, jump_depth + 1);
+                    // What either arm defines also depends on the condition.
+                    let cd = self.operand_dep(cond);
+                    for &s in defs.keys() {
+                        if let Some(d) = self.deps.get_mut(s as usize) {
+                            *d = (*d).max(cd);
+                        }
+                    }
                     for (s, true_arm) in defs {
                         let reaching = &mut self.def[s as usize];
                         if true_arm != *reaching
@@ -742,6 +918,7 @@ impl Counter<'_> {
                     self.observable = jump_depth == 0 && self.sweep_depth == 0;
                     self.instr(instr, times);
                     self.observable = false;
+                    self.note_deps(instr);
                 }
             }
             if jump_depth > 0 {
@@ -780,6 +957,7 @@ impl Counter<'_> {
                 self.arith("Select".into(), n);
                 let (c, a, b) = (self.operand(cond), self.operand(a), self.operand(b));
                 let id = self.select(&c, &a, &b, n, *out);
+                self.graph.nodes[id as usize].depends = self.operand_dep(cond);
                 if self.observable {
                     self.graph.nodes[id as usize].select_pc = Some(self.pc as u32);
                 }
@@ -1000,9 +1178,27 @@ impl Counter<'_> {
                         get(self, regs, a),
                         get(self, regs, b),
                     );
+                    // A condition computed inside the group is not
+                    // followed: it counts as depending on the state.
+                    let depends = match *cond {
+                        MRef::Reg(_) => CondDepends::State,
+                        MRef::In(i) => self
+                            .micro_deps
+                            .0
+                            .get(i as usize)
+                            .copied()
+                            .unwrap_or_default(),
+                        MRef::Scal(i) => self
+                            .micro_deps
+                            .1
+                            .get(i as usize)
+                            .copied()
+                            .unwrap_or_default(),
+                    };
                     let id = self.graph.node(Node {
                         arithmetic: n,
                         select: true,
+                        depends,
                         ..Node::default()
                     });
                     self.graph.read(&c, id, Side::Plain);
@@ -1073,6 +1269,10 @@ impl Counter<'_> {
         }
         let inputs: Vec<SmallVec<[u32; 1]>> = fs.inputs.iter().map(|i| self.src(&i.src)).collect();
         let scalars: Vec<SmallVec<[u32; 1]>> = fs.scalars.iter().map(|o| self.operand(o)).collect();
+        self.micro_deps = (
+            fs.inputs.iter().map(|i| self.src_dep(&i.src)).collect(),
+            fs.scalars.iter().map(|o| self.operand_dep(o)).collect(),
+        );
         let mut regs: Vec<SmallVec<[u32; 1]>> = Vec::new();
         self.micro(
             &fs.micro,
@@ -1115,6 +1315,24 @@ impl Counter<'_> {
             })
             .collect();
         let scalars: Vec<SmallVec<[u32; 1]>> = ls.scalars.iter().map(|o| self.operand(o)).collect();
+        // A lane input's slot differs by lane: the latest class over the
+        // lanes.
+        self.micro_deps = (
+            ls.inputs
+                .iter()
+                .map(|inp| {
+                    if inp.kind == LaneKind::Slot {
+                        (0..ls.lanes as usize)
+                            .map(|l| self.operand_dep(&Operand::Slot(inp.ix.at(l))))
+                            .max()
+                            .unwrap_or_default()
+                    } else {
+                        CondDepends::State
+                    }
+                })
+                .collect(),
+            ls.scalars.iter().map(|o| self.operand_dep(o)).collect(),
+        );
         let mut regs: Vec<SmallVec<[u32; 1]>> = Vec::new();
         self.micro(
             &ls.micro,

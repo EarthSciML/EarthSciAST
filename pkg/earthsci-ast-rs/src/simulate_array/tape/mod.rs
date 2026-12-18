@@ -121,7 +121,7 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
-pub use census::{BranchUse, SelectCensus, SelectUse, TapeCensus};
+pub use census::{BranchUse, CondDepends, SelectCensus, SelectUse, TapeCensus};
 pub(crate) use census::{census as tape_census, select_census};
 pub(crate) use exec::SelectProbe;
 #[cfg(test)]

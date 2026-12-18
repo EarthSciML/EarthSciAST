@@ -15,7 +15,7 @@
 //! cargo run --release --example kernel_width -- <document.esm> <state.json> \
 //!     [--widths 1,8,59,512] [--entries whole,cells,lanes] [--sets lev] \
 //!     [--lane-kind columns|cells] [--min-time 1.0] [--json out.json] \
-//!     [--no-runtime-array-parameters] [--passes taken_branch=off]
+//!     [--no-runtime-array-parameters] [--passes taken_branch=on]
 //! cargo run --release --example kernel_width -- <document.esm> <state.json> \
 //!     --selects [--widths 1,8,59] [--sets lev] [--json out.json]
 //! ```
@@ -32,7 +32,10 @@
 //! between branches no cell of the batch takes (a batch could skip them
 //! whole) and branches some cells take; and the same weighted by the cost of
 //! each kind of arithmetic in compiled loops (`--calibrate`'s), with the
-//! timed call of the default build beside it.
+//! timed call of the default build beside it. The work thrown away is also
+//! split by what each select's condition depends on (constant, parameter or
+//! state: `SelectUse::depends`), and each observed select lists its rule,
+//! its class and the time its branches throw away per cell.
 //!
 //! The state file is JSON: `t`, and by name the program-layout state blocks
 //! (`u`, each column-major over its shape), the read-only blocks (`aux`), the
@@ -77,7 +80,7 @@ fn parse_args() -> Result<Args, String> {
     let usage = "usage: kernel_width <document.esm> <state.json> [--widths 1,8,59,512] \
                  [--entries whole,cells,lanes] [--sets lev] [--lane-kind columns|cells] \
                  [--min-time 1.0] [--json out.json] [--no-runtime-array-parameters] \
-                 [--selects] [--passes taken_branch=off]";
+                 [--selects] [--passes taken_branch=on]";
     let mut pos = Vec::new();
     let mut a = Args {
         doc: PathBuf::new(),
@@ -816,6 +819,15 @@ struct Thrown {
     ns: f64,
     ns_skip: f64,
     ns_mixed: f64,
+    /// Discarded, by what the select's condition depends on (constant,
+    /// parameter, state): element operations and nanoseconds.
+    ops_by_class: [f64; 3],
+    ns_by_class: [f64; 3],
+}
+
+/// Per class of a select's condition (constant, parameter, state).
+fn class_json(v: [f64; 3]) -> Value {
+    json!({"constant": v[0], "parameter": v[1], "state": v[2]})
 }
 
 /// The measuring tool of `--selects` (see the module documentation).
@@ -919,6 +931,14 @@ fn selects(a: Args) -> Result<(), String> {
         plain_census.arithmetic,
         probe_census.arithmetic,
     );
+    // The forcing entries the probe reads (array parameters among them): a
+    // select whose condition reads one is of the parameter class.
+    let slots: Vec<&str> = probe_prog
+        .forcing_slots()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    eprintln!("  forcing entries read: {} {slots:?}", slots.len());
     let mut widths: Vec<usize> = a.widths.iter().copied().filter(|&w| w < n).collect();
     widths.push(n);
     let mut rows = Vec::new();
@@ -954,6 +974,9 @@ fn selects(a: Args) -> Result<(), String> {
                 };
                 let thrown: f64 = lives.iter().map(|l| 1.0 - l).sum();
                 let (ops, ns) = (b.arithmetic as f64 * thrown, branch_ns[i] * thrown);
+                let class = first.selects[b.select].depends as usize;
+                t.ops_by_class[class] += ops;
+                t.ns_by_class[class] += ns;
                 if lives.iter().all(|&l| l == 0.0) {
                     t.ops_skip += ops;
                     t.ns_skip += ns;
@@ -996,6 +1019,8 @@ fn selects(a: Args) -> Result<(), String> {
             "ns_thrown": t.ns_skip + t.ns_mixed,
             "ns_skip": t.ns_skip,
             "ns_mixed": t.ns_mixed,
+            "ops_thrown_by_condition": class_json(t.ops_by_class),
+            "ns_thrown_by_condition": class_json(t.ns_by_class),
             "seconds_per_call": timed.0,
             "seconds_per_call_min": timed.1,
         });
@@ -1049,6 +1074,22 @@ fn selects(a: Args) -> Result<(), String> {
             .filter(|b| b.select == i)
             .map(|b| b.arithmetic)
             .sum();
+        // Thrown away over the domain in the branches of this select (and
+        // not in branches of selects nested in them), per cell.
+        let thrown_ns: f64 = first
+            .branches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.select == i)
+            .map(|(j, _)| {
+                per_cell
+                    .iter()
+                    .filter_map(|c| c.branches[j].live)
+                    .map(|l| branch_ns[j] * (1.0 - l))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / n as f64;
         select_rows.push(json!({
             "pc": pc,
             "elements_per_cell": s.elements,
@@ -1057,12 +1098,30 @@ fn selects(a: Args) -> Result<(), String> {
             "cells_with_true": cells_true,
             "cells_with_false": cells_false,
             "branch_operations_per_cell": arith,
+            "thrown_ns_per_cell": thrown_ns,
+            "condition": s.depends.as_str(),
+            "rule": s.rule,
         }));
     }
     eprintln!(
         "  observed selects over the domain: {uniform} take one operand in every element, \
          {mixed} take both"
     );
+    if let Some(row) = rows.first() {
+        let ns = &row["ns_thrown_by_condition"];
+        let all = row["ns"].as_f64().unwrap_or(0.0).max(1e-300);
+        eprintln!(
+            "  thrown away, share of arithmetic time, by the condition's dependence: \
+             constant {:.1}%, parameter {:.1}%, state {:.1}%",
+            100.0 * ns["constant"].as_f64().unwrap_or(0.0) / all,
+            100.0 * ns["parameter"].as_f64().unwrap_or(0.0) / all,
+            100.0 * ns["state"].as_f64().unwrap_or(0.0) / all,
+        );
+    }
+    let mut by_class = [0usize; 3];
+    for sel in &first.selects {
+        by_class[sel.depends as usize] += 1;
+    }
     if let Some(path) = &a.json {
         let out = json!({
             "language": "rust",
@@ -1080,6 +1139,11 @@ fn selects(a: Args) -> Result<(), String> {
             "selects_observed": observed,
             "selects_uniform": uniform,
             "selects_mixed": mixed,
+            "selects_by_condition": json!({
+                "constant": by_class[0],
+                "parameter": by_class[1],
+                "state": by_class[2],
+            }),
             "branches": first.branches.len(),
             "inner_discarded": [first.inner_discarded.0, first.inner_discarded.1],
             "rows": rows,

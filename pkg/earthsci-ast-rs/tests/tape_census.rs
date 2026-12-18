@@ -6,6 +6,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use earthsci_ast::simulate_array::tape::CondDepends;
 use earthsci_ast::{Compiler, LaneKind, ProblemOptions, RhsProgram, esm_problem, rhs_program};
 use serde_json::{Value, json};
 
@@ -286,9 +287,7 @@ fn select_census_counts_the_branches_each_cell_throws_away() {
             "a NaN or infinity thrown away is not seen"
         );
     }
-    // Fused selects are not instructions of their own: not observed. (The
-    // default build guards the branches, `taken_branch`, which keeps its
-    // selects out of the groups.)
+    // Fused selects are not instructions of their own: not observed.
     let fused = build_passes(&nested(), "taken_branch=off")
         .cell_program(&sets, 1)
         .unwrap();
@@ -308,4 +307,89 @@ fn select_census_counts_the_branches_each_cell_throws_away() {
     assert!(c.selects.iter().all(|s| s.pc.is_none()));
     assert_eq!(c.discarded(), 0.0);
     assert!(c.unobserved() > 0);
+}
+
+/// Per level: three selects, on the state (`x > 0.5`), on an array
+/// parameter read at run time (`w > 1`) and on the level's index (`k > 3`).
+fn three_conditions() -> Value {
+    let mut d = doc();
+    let at = |v: &str| json!({"op": "index", "args": [v, "k"]});
+    d["models"]["M"]["variables"]["w"] = json!({
+        "type": "parameter", "units": "1", "shape": ["lev"],
+        "default": [0.5, 2.0, 0.5, 2.0, 0.5, 2.0]
+    });
+    let pick = |cond: Value| {
+        json!({"op": "ifelse", "args": [
+            cond,
+            {"op": "*", "args": [{"op": "exp", "args": [at("x")]}, at("y")]},
+            {"op": "^", "args": [at("y"), 2.5]}
+        ]})
+    };
+    d["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "+", "args": [
+        {"op": "+", "args": [
+            pick(json!({"op": ">", "args": [at("x"), 0.5]})),
+            pick(json!({"op": ">", "args": [at("w"), 1.0]}))
+        ]},
+        pick(json!({"op": ">", "args": ["k", 3]}))
+    ]});
+    d
+}
+
+#[test]
+fn select_census_classes_each_condition_by_what_it_depends_on() {
+    let prob = esm_problem(
+        &three_conditions(),
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            passes: "fuse=off,reroll=off,taken_branch=off".parse().unwrap(),
+            runtime_array_parameters: true,
+            ..Default::default()
+        },
+    )
+    .expect("builds");
+    let prog = rhs_program(&prob).expect("program");
+    let cells = prog
+        .cell_program(&["lev".to_string()], 1)
+        .expect("cell program");
+    let mut u = vec![0.8; NLEV];
+    u.extend([2.0; NLEV]);
+    let p = prog.parameter_vector(&Default::default()).unwrap();
+    let forcing = prog.default_forcing();
+    let mut ws = cells.new_workspace();
+    let mut du = vec![0.0; u.len()];
+    let c = cells
+        .select_census(&u, &[], &p, 0.0, &forcing, &[2], &mut du, &mut ws)
+        .expect("census");
+    let mut classes: Vec<CondDepends> = c.selects.iter().map(|s| s.depends).collect();
+    classes.sort();
+    assert_eq!(
+        classes,
+        [
+            CondDepends::Constant,
+            CondDepends::Parameter,
+            CondDepends::State
+        ],
+        "{:?}",
+        c.selects
+    );
+    let by_class: f64 = [
+        CondDepends::Constant,
+        CondDepends::Parameter,
+        CondDepends::State,
+    ]
+    .into_iter()
+    .map(|d| c.discarded_by(d))
+    .sum();
+    assert_eq!(by_class, c.discarded());
+    // At level 2 each select takes its true operand (`x > 0.5`, `w = 2`)
+    // except the index one (`2 > 3` is false): each throws one branch away.
+    for d in [
+        CondDepends::Constant,
+        CondDepends::Parameter,
+        CondDepends::State,
+    ] {
+        assert!(c.discarded_by(d) > 0.0, "{d:?}");
+    }
+    assert!(c.selects.iter().all(|s| s.rule.is_some()));
 }
