@@ -315,6 +315,55 @@ pub fn makearray_region_is_empty(region: &[[RegionBound; 2]]) -> bool {
     region_is_empty(region.iter().filter_map(region_bounds))
 }
 
+/// A `makearray` region that loading refuses (esm-spec §4.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakearrayRegionDefect {
+    /// Axis `axis` has `stop < start - 1`: `makearray_region_inverted`.
+    Inverted {
+        /// The offending axis.
+        axis: usize,
+        /// Its start bound.
+        start: i64,
+        /// Its stop bound.
+        stop: i64,
+    },
+    /// The region is non-empty and starts below position 1 on axis `axis`:
+    /// `makearray_region_out_of_range`.
+    OutOfRange {
+        /// The offending axis.
+        axis: usize,
+        /// Its start bound.
+        start: i64,
+    },
+}
+
+/// The load-time defect of one `makearray` region, given its `[start, stop]`
+/// pairs with `None` for a bound not yet folded (esm-spec §4.3.2). An
+/// inverted pair is reported first. Otherwise a region whose pairs are all
+/// folded, none empty, with some `start < 1`, is out of range; a region that
+/// still has an unfolded pair may yet fold empty, so it is not judged.
+#[must_use]
+pub fn makearray_region_defect(pairs: &[Option<[i64; 2]>]) -> Option<MakearrayRegionDefect> {
+    for (axis, pair) in pairs.iter().enumerate() {
+        if let Some([start, stop]) = *pair
+            && stop < start - 1
+        {
+            return Some(MakearrayRegionDefect::Inverted { axis, start, stop });
+        }
+    }
+    let folded = pairs.iter().copied().collect::<Option<Vec<_>>>()?;
+    if region_is_empty(folded.iter().copied()) {
+        return None;
+    }
+    folded
+        .iter()
+        .position(|&[start, _]| start < 1)
+        .map(|axis| MakearrayRegionDefect::OutOfRange {
+            axis,
+            start: folded[axis][0],
+        })
+}
+
 /// Why [`makearray_extent`] gives a `makearray` no extent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MakearrayExtentError {
@@ -325,6 +374,8 @@ pub enum MakearrayExtentError {
     /// A bound not yet folded to an integer (§9.7.6).
     Unfolded,
     /// A non-empty region reaching below position 1, where no element is.
+    /// Loading refuses this (`makearray_region_out_of_range`); it is
+    /// re-checked here for trees that skipped the load-time check.
     BelowOne,
 }
 

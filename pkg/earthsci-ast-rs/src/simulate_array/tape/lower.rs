@@ -4008,8 +4008,10 @@ impl<'m> TapeBuilder<'m> {
         if ndim != bx.shape.len() {
             bail_tape!("makearray: region rank != output box rank");
         }
+        // Every region empty: the zero-element array of the regions' rank
+        // (§4.3.2), which every read faults on, as the oracle's does.
         if bounds.extent.contains(&0) {
-            bail_tape!("makearray: every region is empty");
+            return Ok(self.emit_zero_array(&bounds.extent, &bounds.origin()));
         }
         // The array runs over `1 ..= extent` (§4.3.2). A tile build's regions
         // were clipped to what the tile reads, so its array is placed from

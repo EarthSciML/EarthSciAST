@@ -1153,8 +1153,8 @@ impl<'m> TapeBuilder<'m> {
     }
 
     /// `eval_makearray` mirror (wholesale): the assembly over `1 ..= extent`
-    /// around region writes; a makearray whose regions are all empty
-    /// declines to the per-cell path. A region value that is a prefix scan
+    /// around region writes, the zero-element array when every region is
+    /// empty. A region value that is a prefix scan
     /// lowers to the running fold, through [`Self::lower_faq`].
     pub(super) fn lower_wholesale_makearray(&mut self, node: &Arc<ExpressionNode>) -> LResult<LV> {
         let regions: &[Vec<[crate::types::RegionBound; 2]>] =
@@ -1170,12 +1170,14 @@ impl<'m> TapeBuilder<'m> {
             return Ok(LV::Lit(f64::NAN));
         };
         let shape: DimU = extent.iter().map(|&e| e as usize).collect();
+        let origin = DimI::from_elem(1, shape.len());
+        // Every region empty: the zero-element array (§4.3.2).
         if shape.contains(&0) {
-            bail_tape!("makearray: every region is empty (per-cell path)");
+            return Ok(self.emit_zero_array(&shape, &origin));
         }
         let bx = LBox {
             syms: &[],
-            lo: DimI::from_elem(1, shape.len()),
+            lo: origin,
             shape,
             cnames: &[],
             cvals: SmallVec::new(),

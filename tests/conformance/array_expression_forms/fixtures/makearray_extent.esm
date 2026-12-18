@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "MakearrayExtent",
-  "description": "The extent of an assembled makearray is 1 … max stop on each axis over the non-empty regions (esm-spec §4.3.2). A first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's large bound does not grow the array, so both fill a declared three-element observed.",
+  "description": "The extent of an assembled makearray is 1 … max stop on each axis over the non-empty regions (esm-spec §4.3.2). A first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's large bound does not grow the array, so both fill a declared three-element observed. A makearray whose every region is empty has extent 0, so it fills a zero-length observed and sums to 0.",
   "authors": [
    "EarthSciML Authors and Contributors"
   ]
@@ -11,6 +11,10 @@
   "three": {
    "kind": "interval",
    "size": 3
+  },
+  "none": {
+   "kind": "interval",
+   "size": 0
   }
  },
  "models": {
@@ -41,6 +45,19 @@
      "type": "unknown",
      "units": "1",
      "description": "element 3 of the padded makearray"
+    },
+    "vanished": {
+     "type": "unknown",
+     "units": "1",
+     "description": "a makearray whose every region is empty: no elements",
+     "shape": [
+      "none"
+     ]
+    },
+    "vanished_sum": {
+     "type": "unknown",
+     "units": "1",
+     "description": "the sum over the empty makearray, the identity 0"
     }
    },
    "equations": [
@@ -141,6 +158,45 @@
        3
       ]
      }
+    },
+    {
+     "lhs": "vanished",
+     "rhs": {
+      "op": "makearray",
+      "args": [],
+      "regions": [
+       [
+        [
+         2,
+         1
+        ]
+       ]
+      ],
+      "values": [
+       7
+      ]
+     }
+    },
+    {
+     "lhs": "vanished_sum",
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [],
+      "reduce": "+",
+      "ranges": {
+       "i": {
+        "from": "none"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "vanished",
+        "i"
+       ]
+      }
+     }
     }
    ],
    "tests": [
@@ -208,6 +264,11 @@
        "variable": "padded_last",
        "time": 0,
        "expected": 4
+      },
+      {
+       "variable": "vanished_sum",
+       "time": 0,
+       "expected": 0
       }
      ]
     }

@@ -324,3 +324,34 @@ fn box_independent_values_are_built_once() {
     );
     agrees(ki_doc(3, 3, body, json!({})));
 }
+
+/// Every region empty: the makearray is the zero-element array of the
+/// regions' rank (esm-spec §4.3.2), as the oracle assembles it. Every read
+/// of it is out of range, the oracle's fault, whether the array is the same
+/// at every cell (lowered once) or its empty region values read the box
+/// (per cell); a sum over a zero-length range of it reads nothing and is
+/// the sum's identity, 0.
+#[test]
+fn an_all_empty_makearray_is_a_zero_element_array() {
+    let same_everywhere = ma(json!([[[2, 1]], [[4, 3]]]), vec![json!(5), json!(6)]);
+    let per_cell = ma(
+        json!([[[2, 1]], [[4, 3]]]),
+        vec![u(json!("k"), json!(1)), json!(6)],
+    );
+    let rank_two = ma(json!([[[3, 2], [1, 4]]]), vec![json!(5)]);
+    for read in [
+        idx(same_everywhere.clone(), &[json!("i")]),
+        idx(same_everywhere.clone(), &[json!(1)]),
+        idx(per_cell.clone(), &[json!("i")]),
+        idx(rank_two, &[json!("k"), json!("i")]),
+    ] {
+        let body = plus(u(json!("k"), json!("i")), read);
+        agrees(ki_doc(3, 3, body, json!({})));
+    }
+    for array in [same_everywhere, per_cell] {
+        let sum = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 0]},
+                         "expr": idx(array, &[json!("j")])});
+        let body = plus(u(json!("k"), json!("i")), sum);
+        agrees(ki_doc(3, 3, body, json!({})));
+    }
+}

@@ -50,6 +50,12 @@
       "assertion_idx": 8,
       "variable": "padded_last",
       "actual": 4.0
+    },
+    {
+      "test_id": "extent",
+      "assertion_idx": 9,
+      "variable": "vanished_sum",
+      "actual": 0.0
     }
   ]
 }

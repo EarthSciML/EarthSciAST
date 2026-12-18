@@ -84,10 +84,13 @@ pub enum OpError {
         /// The operator name.
         op: String,
     },
-    /// A `makearray` whose `regions` are ragged (regions disagreeing on rank)
-    /// or carry an inverted bound pair. Diagnostic code
-    /// `makearray_region_inverted` (esm-spec §4.3.2).
+    /// A `makearray` whose `regions` are ragged (regions disagreeing on rank),
+    /// carry an inverted bound pair (both `makearray_region_inverted`), or
+    /// hold a non-empty region starting below position 1
+    /// (`makearray_region_out_of_range`), esm-spec §4.3.2.
     MakearrayRegion {
+        /// The diagnostic code.
+        code: &'static str,
         /// What is wrong with the regions.
         reason: String,
     },
@@ -117,7 +120,7 @@ impl std::fmt::Display for OpError {
                 f,
                 "operator '{op}' has no evaluator and was not lowered by any rewrite rule"
             ),
-            Self::MakearrayRegion { reason } | Self::BroadcastFn { reason, .. } => {
+            Self::MakearrayRegion { reason, .. } | Self::BroadcastFn { reason, .. } => {
                 write!(f, "{reason}")
             }
         }
@@ -126,40 +129,43 @@ impl std::fmt::Display for OpError {
 
 /// Validate a `makearray` node's `regions` block (esm-spec §4.3.2).
 ///
-/// Two things can be wrong with it, and both used to **panic** the per-cell
-/// evaluator rather than being reported:
+/// Three things can be wrong with it:
 ///
-/// 1. **Ragged regions.** `eval_makearray` took its rank from `regions[0]` and
-///    then indexed `lo[d]`/`hi[d]` for every `d` of *every* region, so a second
-///    region of higher rank ran off the end of the bounding box.
-/// 2. **An inverted bound pair.** The bounding-box extent `hi - lo + 1` was cast
-///    `as usize`, so a reversed region such as `[5, 2]` produced an extent of
-///    `-2`, wrapped to `usize::MAX - 1`, and blew up in `ArrayD::zeros` with a
-///    capacity overflow.
+/// 1. **Ragged regions** (regions disagreeing on rank).
+/// 2. **An inverted bound pair.** `stop == start - 1` is the canonical
+///    **empty** region — what a metaparameter-folded interior region
+///    (`[2, N-1]` at `N = 2`) legitimately produces — contributes no cells,
+///    and MUST load cleanly. Anything further inverted (`stop < start - 1`) is
+///    an authoring error, `makearray_region_inverted`.
+/// 3. **A non-empty region starting below position 1.** Positions are
+///    absolute and 1-based, so it names cells the array does not have:
+///    `makearray_region_out_of_range`. An empty region is never out of range.
 ///
-/// The spec draws the line precisely: `stop == start - 1` is the canonical
-/// **empty** region — it is what a metaparameter-folded interior region
-/// (`[2, N-1]` at `N = 2`) legitimately produces, contributes no cells, and MUST
-/// load cleanly. Anything *further* inverted (`stop < start - 1`) is an
-/// authoring error and is rejected with `makearray_region_inverted`.
+/// A still-symbolic (unfolded) bound has nothing to check yet: §9.7.6 folding
+/// runs before evaluation and this same check re-runs on the folded node.
 ///
 /// # Errors
 ///
 /// [`OpError::MakearrayRegion`] naming the offending region.
 pub fn check_makearray_regions(node: &ExpressionNode) -> Result<(), OpError> {
+    use crate::diagnostic::codes;
+    use crate::types::MakearrayRegionDefect;
     let Some(regions) = node.regions.as_deref() else {
         return Ok(());
     };
-    let bad = |reason: String| Err(OpError::MakearrayRegion { reason });
+    let bad = |code, reason: String| Err(OpError::MakearrayRegion { code, reason });
 
     if let Some(values) = node.values.as_deref()
         && values.len() != regions.len()
     {
-        return bad(format!(
-            "makearray has {} region(s) but {} value(s) — they must correspond one-to-one",
-            regions.len(),
-            values.len()
-        ));
+        return bad(
+            codes::MAKEARRAY_REGION_INVERTED,
+            format!(
+                "makearray has {} region(s) but {} value(s) — they must correspond one-to-one",
+                regions.len(),
+                values.len()
+            ),
+        );
     }
 
     let Some(first) = regions.first() else {
@@ -168,28 +174,37 @@ pub fn check_makearray_regions(node: &ExpressionNode) -> Result<(), OpError> {
     let ndim = first.len();
     for (i, region) in regions.iter().enumerate() {
         if region.len() != ndim {
-            return bad(format!(
-                "makearray region {i} has rank {} but region 0 has rank {ndim} — every region \
-                 must address the same number of dimensions",
-                region.len()
-            ));
+            return bad(
+                codes::MAKEARRAY_REGION_INVERTED,
+                format!(
+                    "makearray region {i} has rank {} but region 0 has rank {ndim} — every \
+                     region must address the same number of dimensions",
+                    region.len()
+                ),
+            );
         }
-        for (d, pair) in region.iter().enumerate() {
-            // A still-symbolic (unfolded) bound has no orderable value yet, so
-            // there is nothing to check: §9.7.6 folding runs before evaluation
-            // and this same check re-runs on the folded node.
-            let Some([start, stop]) = crate::types::region_bounds(pair) else {
-                continue;
-            };
-            // `stop == start - 1` is the legal empty spelling; only a further
-            // inversion is an error.
-            if stop < start - 1 {
-                return bad(format!(
-                    "makearray region {i} dimension {d} has inverted bounds [{start}, {stop}]: \
-                     stop < start - 1 (the empty spelling [{start}, {}] is legal, anything \
-                     further inverted is not)",
-                    start - 1
-                ));
+        let pairs: Vec<_> = region.iter().map(crate::types::region_bounds).collect();
+        match crate::types::makearray_region_defect(&pairs) {
+            None => {}
+            Some(MakearrayRegionDefect::Inverted { axis, start, stop }) => {
+                return bad(
+                    codes::MAKEARRAY_REGION_INVERTED,
+                    format!(
+                        "makearray region {i} dimension {axis} has inverted bounds \
+                         [{start}, {stop}]: stop < start - 1 (the empty spelling \
+                         [{start}, {}] is legal, anything further inverted is not)",
+                        start - 1
+                    ),
+                );
+            }
+            Some(MakearrayRegionDefect::OutOfRange { axis, start }) => {
+                return bad(
+                    codes::MAKEARRAY_REGION_OUT_OF_RANGE,
+                    format!(
+                        "makearray region {i} is non-empty and starts at {start} on dimension \
+                         {axis}: positions are 1-based, so it names cells the array does not have"
+                    ),
+                );
             }
         }
     }
@@ -932,6 +947,43 @@ mod tests {
             "args": []
         }));
         check_expr(&empty).expect("[2, 1] is the canonical empty region and is legal");
+    }
+
+    /// A NON-EMPTY region starting below position 1 is
+    /// `makearray_region_out_of_range`; an EMPTY one (`[0, -1]`) is not
+    /// refused, and an inverted pair is reported as inverted first (§4.3.2).
+    #[test]
+    fn a_non_empty_region_below_one_is_out_of_range() {
+        let code_of = |regions: serde_json::Value| {
+            let n = regions.as_array().map_or(0, Vec::len);
+            let node = node(serde_json::json!({
+                "op": "makearray",
+                "regions": regions,
+                "values": vec![1.0; n],
+                "args": []
+            }));
+            match check_expr(&node) {
+                Ok(()) => None,
+                Err(OpError::MakearrayRegion { code, .. }) => Some(code),
+                Err(e) => panic!("unexpected {e:?}"),
+            }
+        };
+        let out = Some(crate::diagnostic::codes::MAKEARRAY_REGION_OUT_OF_RANGE);
+        let inverted = Some(crate::diagnostic::codes::MAKEARRAY_REGION_INVERTED);
+        assert_eq!(code_of(serde_json::json!([[[0, 2]]])), out);
+        assert_eq!(code_of(serde_json::json!([[[1, 2], [-3, 1]]])), out);
+        assert_eq!(code_of(serde_json::json!([[[1, 3]], [[0, -1]]])), None);
+        assert_eq!(code_of(serde_json::json!([[[0, 2], [3, 2]]])), None);
+        assert_eq!(code_of(serde_json::json!([[[0, 2], [5, 2]]])), inverted);
+        // A bound still unfolded is not judged until it folds (the folded
+        // form is pinned through the loader in template_imports_conformance).
+        let unfolded = node(serde_json::json!({
+            "op": "makearray",
+            "regions": [[[{"op": "-", "args": ["N", 1]}, 2]]],
+            "values": [1.0],
+            "args": []
+        }));
+        check_expr(&unfolded).expect("an unfolded start is not judged yet");
     }
 
     /// The walk must descend into sidecar fields, not just `args` — a malformed

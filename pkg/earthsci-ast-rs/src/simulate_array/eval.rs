@@ -5626,9 +5626,9 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
         return Value::Scalar(f64::NAN);
     }
     // The extent is `1 ..= max stop` over the non-empty regions (§4.3.2);
-    // positions are absolute. An unfolded bound (every bound is folded at
-    // load, §9.7.6) or a non-empty region below position 1 is refused the
-    // same way a malformed region is.
+    // positions are absolute. An unfolded bound or a non-empty region below
+    // position 1 never survives load (§9.7.6, `makearray_region_out_of_range`);
+    // it is refused here the same way a malformed region is.
     let Ok(extent) = crate::types::makearray_extent(regions) else {
         return Value::Scalar(f64::NAN);
     };
