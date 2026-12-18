@@ -373,7 +373,7 @@ export
     compiler, compiler_report, CompilerReport, CompilerRuleRecord,
     tier_histogram, COMPILER_VOCABULARY,
     # Named, switchable optimization passes (esm-libraries-spec §2.5.14).
-    optimization_passes, PassInfo, PassRecord,
+    optimization_passes, PassInfo, PassRecord, pass_records, pass_switches,
     # Inline tests (esm-spec §6.6)
     AssertionStatus, AssertionResult, PASS, FAIL, ERROR, SKIP,
     esm_root, esm_path,

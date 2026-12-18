@@ -1240,6 +1240,8 @@ function _build_evaluator_impl(
             # The report is filled even when the build THREW: a refusal is
             # exactly the case a caller wants the partial tier record for.
             products === nothing || (products.compiler_report = _finish_report(record))
+            # A program built after its Problem reports its builds' passes.
+            _note_build_passes(record)
         end
     end
 end

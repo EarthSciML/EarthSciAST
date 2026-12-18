@@ -1446,7 +1446,7 @@ end
 # the observeds and states an assertion reads are evaluations of the model, and
 # §2.5.10 puts every one of them under that compiler's refusal rule.
 _engine_actual(e::SimulateTestEngine, h::_SimulateHandle, a) =
-    _with_compiler_plan(_plan(h.compiler)) do
+    _with_compiler_plan(_problem_plan(h.problem)) do
     _evaluate_assertion(
         a, h.sim, h.var_map, h.insp, h.eval_file, e.mname,
         e.resolved_base, h.merged_renames; ctx = h.ctx, problem = h.problem,

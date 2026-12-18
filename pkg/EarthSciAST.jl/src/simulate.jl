@@ -802,6 +802,9 @@ struct _ProgramSeed
     ic_data::Dict{String, Any}
     # The Problem's optimization-pass switches, which its programs build under.
     passes::Dict{String, Bool}
+    # What the document passes did for the Problem, which every program of it
+    # reports ahead of its own backend passes.
+    document_passes::Vector{PassRecord}
 end
 
 # A Problem's own build products, plus what the Problem keeps across reads of
@@ -818,11 +821,29 @@ struct _ProblemBuild
     seed::Union{Nothing, _ProgramSeed}
     program::Base.RefValue{Any}
     program_lock::ReentrantLock
+    # The optimization-pass switches the Problem was built under
+    # (`esm_problem(…; passes)`), which every later evaluation of it runs
+    # under (`_problem_plan`). Every Problem is built inside
+    # `_with_pass_switches`, so they are read from there.
+    passes::Dict{String, Bool}
 end
 _ProblemBuild(products::BuildProducts, seed = nothing, program = nothing) = _ProblemBuild(
     products, Dict{String, _ObservedMemo}(), ReentrantLock(), seed,
-    Ref{Any}(program), ReentrantLock()
+    Ref{Any}(program), ReentrantLock(), copy(_pass_switches_now())
 )
+
+"""
+    _problem_plan(x) -> CompilerPlan
+
+The plan every evaluation and every program of a Problem runs under: its
+compiler's plan with its optimization-pass switches applied. `x` is the
+Problem, or anything built from it that knows its Problem (a program, a tile).
+A program built after the Problem (a lane, cell or tile program, an operator's
+program, an observed read, an initial-state re-seed) takes its plan from here,
+never from the compiler's default plan, so it builds under the Problem's
+switches.
+"""
+_problem_plan(seed::_ProgramSeed) = _switched_plan(seed.compiler, seed.passes)
 
 """
     EsmProblem
@@ -927,6 +948,8 @@ EsmProblem(;
     buffer_time, dirty, output_meta, run_file, param_classes, build, callback, tstops,
     save_everystep, sinks, lifecycle_sinks, symcache, merged_renames, ic_restart, stripped
 )
+
+_problem_plan(prob::EsmProblem) = _switched_plan(compiler(prob), prob.build.passes)
 
 # `prob` with the fields named in `changes` replaced.
 function _with(prob::EsmProblem; changes...)
@@ -1729,7 +1752,7 @@ function _esm_problem(
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
             prep, compiler, nothing, overrides, merged_const, merged_param,
             gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data,
-            req.passes
+            req.passes, _document_pass_records(document_passes)
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
     # representation is what the direct StableHLO emitter lowers — and the
@@ -1799,7 +1822,7 @@ function _esm_problem(
         # problem's state directly when there are no caller values to apply.
         u0_built
     else
-        _with_compiler_plan(_plan(compiler)) do
+        _with_compiler_plan(_switched_plan(compiler, req.passes)) do
             _seed_u0(u0_built, var_map, u0, req.seed_ic!)
         end
     end
@@ -1812,7 +1835,7 @@ function _esm_problem(
     # provider sampled at the new start, then the caller's `u0` and hook.
     ic_restart = _ic_restart(
         products.ic_reseed, discrete_providers, provider_shapes, var_map, u0, req.seed_ic!,
-        compiler
+        _switched_plan(compiler, req.passes)
     )
 
     cbs = _problem_callbacks(
@@ -1974,7 +1997,9 @@ end
 # (`EsmProblem.ic_restart`): `seed(t0, overrides)`, where `overrides` are the
 # `u0` overrides `remake` has applied since, each on top of the last. `nothing`
 # when the build's initial state does not depend on the start.
-function _ic_restart(reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, compiler)
+function _ic_restart(
+        reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, plan::CompilerPlan
+    )
     reseed === nothing && return nothing
     providers = copy(discrete_providers)
     seed = function (t0::Float64, overrides = ())
@@ -1983,7 +2008,7 @@ function _ic_restart(reseed, discrete_providers, provider_shapes, var_map, u0, s
                 provider_sample(prov, t0), k; shape = get(provider_shapes, k, nothing)
             ) for (k, prov) in providers
         )
-        return _with_compiler_plan(_plan(compiler)) do
+        return _with_compiler_plan(plan) do
             out = _seed_u0(reseed(t0, data), var_map, u0, seed_ic!)
             for o in overrides
                 out = _seed_u0(out, var_map, o, nothing)

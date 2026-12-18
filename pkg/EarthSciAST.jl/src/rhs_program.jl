@@ -909,7 +909,12 @@ struct RhsProgram{F}
     maps::_CopyMaps
     shared::_RhsShared
     memo::_ProgramMemo              # what its re-lowerings reuse from its build
+    # What each optimization pass did for this program (API_SPEC §5.8): the
+    # Problem's document passes, then the backend passes of its build.
+    passes::Vector{PassRecord}
 end
+
+_problem_plan(prog::RhsProgram) = _problem_plan(prog.seed::_ProgramSeed)
 
 """
     TileProgram
@@ -925,6 +930,7 @@ struct TileProgram{F}
     layout::TileLayout
     maps::_CopyMaps
     shared::_RhsShared
+    passes::Vector{PassRecord}       # as `RhsProgram`'s, for the tile's build
 end
 
 # ============================================================================
@@ -982,25 +988,27 @@ function _program_build(
     memo = _ProgramMemo()
     pa = Dict{String, Any}(String(k) => v for (k, v) in seed.param_arrays)
     cap = _WsCapture()
-    f!, u0, p, _ts, var_map = _with_ws_capture(cap) do
-        _with_range_spec(_CaptureSpec(front, memo)) do;
-            _with_pass_switches(seed.passes) do
-                _build_run(
-                    file; compiler = seed.compiler, form = :inplace,
-                    model_name = seed.model_name, parameter_overrides = seed.overrides,
-                    const_arrays = seed.const_arrays, param_arrays = pa,
-                    gated_providers = seed.gated_providers, sample_time = seed.sample_time,
-                    runtime_array_parameters = seed.runtime_array_parameters,
-                    live_fed_parameters = true,
-                    ic_t0 = seed.ic_t0,
-                    ic_data = seed.ic_data,
-                    products = products, param_classes = param_classes,
-                    caller_u0 = caller_u0
-                )
+    (f!, u0, p, _ts, var_map), passes = _capturing_passes() do
+        _with_ws_capture(cap) do
+            _with_range_spec(_CaptureSpec(front, memo)) do;
+                _with_pass_switches(seed.passes) do
+                    _build_run(
+                        file; compiler = seed.compiler, form = :inplace,
+                        model_name = seed.model_name, parameter_overrides = seed.overrides,
+                        const_arrays = seed.const_arrays, param_arrays = pa,
+                        gated_providers = seed.gated_providers, sample_time = seed.sample_time,
+                        runtime_array_parameters = seed.runtime_array_parameters,
+                        live_fed_parameters = true,
+                        ic_t0 = seed.ic_t0,
+                        ic_data = seed.ic_data,
+                        products = products, param_classes = param_classes,
+                        caller_u0 = caller_u0
+                    )
+                end
             end
         end
     end
-    return f!, var_map, front[], u0, p, pa, cap, memo
+    return f!, var_map, front[], u0, p, pa, cap, memo, vcat(seed.document_passes, passes)
 end
 
 # The parameter and forcing-slot signatures of a program built from `seed`
@@ -1056,20 +1064,23 @@ _derived_shared(
     )
 )
 
-# Re-lower a program's recorded front-door product under `spec`.
+# Re-lower a program's recorded front-door product under `spec`, under the
+# Problem's plan; also returns the pass records of the re-lowered program.
 function _relower(prog::RhsProgram, spec::_RangeSpec; form = :inplace)
     file, model_name, recorded = prog.front
     opts = _relower_options(recorded)
     opts.form = form
     cap = _WsCapture()
-    f!, _u0, _p, _ts, var_map = _with_ws_capture(cap) do
-        _with_compiler_plan(_plan(prog.compiler)) do
-            _with_range_spec(spec) do
-                _build_selected(file, model_name, opts)
+    (f!, _u0, _p, _ts, var_map), passes = _capturing_passes() do
+        _with_ws_capture(cap) do
+            _with_compiler_plan(_problem_plan(prog)) do
+                _with_range_spec(spec) do
+                    _build_selected(file, model_name, opts)
+                end
             end
         end
     end
-    return f!, var_map, cap, opts.param_arrays
+    return f!, var_map, cap, opts.param_arrays, vcat(_document_records(prog.passes), passes)
 end
 
 # Each array state's index sets, from the flattened declaration (or `dim<d>`
@@ -1222,7 +1233,7 @@ function _whole_program_built(
     all_init = _initialization_system(seed.prep.flat)
     init = flat === seed.prep.flat ? all_init : _select_init(all_init, live)
     file = _run_file(seed.prep; flat = _scalar_slots_to_arrays(flat), init = init)
-    f!, internal, front, u0, p, pa, cap, memo = _program_build(
+    f!, internal, front, u0, p, pa, cap, memo, passes = _program_build(
         seed, file; products = products, param_classes = param_classes, caller_u0 = caller_u0
     )
     present = Set{String}(
@@ -1248,7 +1259,7 @@ function _whole_program_built(
         parent === nothing ?
             _program_shared(seed, p, pa, f!, length(internal), cap) :
             _derived_shared(parent, f!, length(internal), cap, pa),
-        memo
+        memo, passes
     )
     return prog, u0, p
 end
@@ -1336,7 +1347,7 @@ function _current_program(b::_ProblemBuild, live::AbstractDict)
             prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.flat,
             prog.front, prog.f!, prog.internal, prog.shapes, prog.layout, prog.maps,
             _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory),
-            prog.memo
+            prog.memo, prog.passes
         )
         b.program[] = cur
         return cur
@@ -1378,6 +1389,26 @@ The `u`/`aux` layout of a whole-domain program or a tile (API_SPEC §5.8,
 """
 tile_layout(x::RhsProgram) = x.layout
 tile_layout(x::TileProgram) = x.layout
+
+"""
+    pass_records(x) -> Vector{PassRecord}
+
+What each optimization pass did (esm-libraries-spec §2.5.14, API_SPEC §5.8):
+for a Problem, `compiler_report(prob).passes`; for a program built from one
+([`rhs_program`](@ref), [`select`](@ref), [`restrict`](@ref),
+[`lanes`](@ref), [`cell_program`](@ref)), the Problem's document passes, then
+the backend passes of the build that made that program. Every program is built
+under its Problem's `passes` switches, so a pass switched off there did not run
+for any of them.
+
+```julia
+prob = esm_problem("model.esm", (0.0, 1.0); passes = "count_fold=off")
+lp = lanes(rhs_program(prob), :cells, ["x", "y"])
+only(r for r in pass_records(lp) if r.name == "count_fold").ran   # false
+```
+"""
+pass_records(prob::EsmProblem) = compiler_report(prob).passes
+pass_records(x::Union{RhsProgram, TileProgram}) = x.passes
 
 """
     parameters(prog) -> Vector{ParamSlot}

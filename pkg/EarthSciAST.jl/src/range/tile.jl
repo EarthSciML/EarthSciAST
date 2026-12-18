@@ -1149,7 +1149,7 @@ function _restrict(op::RhsProgram, dec::Decomposition; owned, storage, form = :i
         :tile, m, ow, st, shapes, Set(op.writes), nothing, op.memo;
         coordinate_axes = axes, share_native_code = form === :inplace
     )
-    f!, internal, cap, pa = _relower(op, spec; form)
+    f!, internal, cap, pa, passes = _relower(op, spec; form)
     # ---- the tile's layout and copy maps ----
     gb = Dict{String, Vector{UnitRange{Int}}}(
         b.name => UnitRange{Int}[b.lo[d]:b.hi[d] for d in eachindex(b.lo)]
@@ -1196,7 +1196,7 @@ function _restrict(op::RhsProgram, dec::Decomposition; owned, storage, form = :i
     end
     return TileProgram(
         op, f!, internal, layout, maps,
-        _derived_shared(op.shared, f!, length(internal), cap, pa)
+        _derived_shared(op.shared, f!, length(internal), cap, pa), passes
     )
 end
 

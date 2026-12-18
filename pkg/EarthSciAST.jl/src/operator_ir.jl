@@ -231,7 +231,7 @@ function _operator_build(prog::RhsProgram)
     file, name, recorded = prog.front
     opts = _relower_options(recorded)
     opts.form = :oop
-    f, _, _, _, _ = _with_compiler_plan(_plan(prog.compiler)) do
+    f, _, _, _, _ = _with_compiler_plan(_problem_plan(prog)) do
         _build_selected(file, name, opts)
     end
     return f
