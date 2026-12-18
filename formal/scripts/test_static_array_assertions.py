@@ -134,7 +134,7 @@ class StaticArrayAssertions(unittest.TestCase):
             }
             for name, operand, subscript in (
                 ("valid", base, 1),
-                ("invalid", base, 2),
+                ("outside", base, 2),
                 ("lazy", stable, 1),
             )
         ]
@@ -153,9 +153,10 @@ class StaticArrayAssertions(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-        valid, invalid, lazy = json.loads(proc.stdout)["results"]
+        valid, outside, lazy = json.loads(proc.stdout)["results"]
         self.assertEqual(valid["value"], 17)
-        self.assertEqual(invalid["skipped"], "E_TREEWALK_CONSTARRAY_OOB")
+        # A computed array read past its extent is the zero ghost (§4.3.3, Q-122).
+        self.assertEqual(outside["value"], 0)
         self.assertEqual(lazy["value"], 17)
 
     def test_join_rejects_rounded_declared_integer_keys(self):

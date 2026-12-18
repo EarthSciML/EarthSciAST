@@ -1,0 +1,171 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "MakearrayPastExtent",
+    "description": "A complete gather of a makearray (a computed array expression) outside its extent reads the zero ghost, 0 (esm-spec §4.3.3, ruled Q-122): the makearray [[1,2]] -> 5 has two elements, so position 3 above it and position 0 below it read 0, both as a single read and per cell.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "three": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "past_above": {
+          "type": "unknown",
+          "units": "1",
+          "description": "position 3 of a 2-element makearray"
+        },
+        "past_below": {
+          "type": "unknown",
+          "units": "1",
+          "description": "position 0 of a 2-element makearray"
+        },
+        "per_cell": {
+          "type": "unknown",
+          "units": "1",
+          "description": "positions 1..3 of a 2-element makearray, read per cell",
+          "shape": [
+            "three"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "past_above",
+          "rhs": {
+            "op": "index",
+            "args": [
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      2
+                    ]
+                  ]
+                ],
+                "values": [
+                  5
+                ]
+              },
+              3
+            ]
+          }
+        },
+        {
+          "lhs": "past_below",
+          "rhs": {
+            "op": "index",
+            "args": [
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      2
+                    ]
+                  ]
+                ],
+                "values": [
+                  5
+                ]
+              },
+              0
+            ]
+          }
+        },
+        {
+          "lhs": "per_cell",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "three"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        2
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    5
+                  ]
+                },
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "past_extent",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "past_above",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "past_below",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "per_cell",
+              "time": 0,
+              "expected": 5,
+              "coords": {
+                "three": 1
+              }
+            },
+            {
+              "variable": "per_cell",
+              "time": 0,
+              "expected": 5,
+              "coords": {
+                "three": 2
+              }
+            },
+            {
+              "variable": "per_cell",
+              "time": 0,
+              "expected": 0,
+              "coords": {
+                "three": 3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

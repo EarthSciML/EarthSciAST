@@ -431,6 +431,33 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "makearray_past_extent",
+   "path": "fixtures/makearray_past_extent.esm",
+   "model": "Probe",
+   "golden": "golden/makearray_past_extent.json",
+   "tags": [
+    "static",
+    "makearray",
+    "esm-spec-4.3.3"
+   ],
+   "note": "A complete gather of a makearray outside its extent reads the zero ghost, 0 (esm-spec §4.3.3).",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
   }
  ]
 }

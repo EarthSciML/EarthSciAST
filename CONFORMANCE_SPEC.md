@@ -867,8 +867,9 @@ policy and takes the `error` default. Check each index `e_d` against its own
 dimension size `N_d` so an overflow on one axis cannot read another element.
 
 In-range gathers are unaffected. The zero-ghost convention (`u[OOB] → 0`) remains
-the state-**variable** gather's boundary default and is **never** applied to a
-const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
+the state-**variable** gather's boundary default, applies equally to a complete
+gather of a computed array expression such as a `makearray` (esm-spec §4.3.3),
+and is **never** applied to a const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
 byte-for-byte on the resolved gather; the reference numerics for `M = [10,20,30,40]`
 are `clamp(M, 5) = 40`, `periodic(M, 5) = 10`, `periodic(M, 0) = 40`. (Bead
 `ess-gj4`; enables the covariant-FV connection-term metric gathers of the

@@ -37,7 +37,9 @@ The evaluator covers the scalar operations and the array operations below:
 * `min` / `max`, n-ary with arity ≥ 2, left folds, NaN-propagating (§4.2: IEEE
   754-2019 `minimum`/`maximum`, not `minNum`/`maxNum`);
 * `index` with 1-based integer subscripts, checking each subscript against
-  the matching extent (§4.3.3, `E_TREEWALK_CONSTARRAY_OOB`);
+  the matching extent (§4.3.3, `E_TREEWALK_CONSTARRAY_OOB`). A complete gather
+  of a computed array expression outside its extent reads the zero ghost
+  instead (`computedGatherBase`);
 * scalar and shaped `faq` over dense, stepped or sized index-set ranges
   (§4.3.1, §9.6.1). Output symbols are bound in `output_idx` order and
   contracted tuples fold in symbol order. Only admitted tuples contribute.
@@ -1185,6 +1187,20 @@ def isElementwiseGatherBase : Ast → Bool
   | .array (.broadcast fn) args => broadcastArity fn args.length
   | _ => false
 
+/-- A gather base that §4.3.3 calls a computed array expression: anything but
+a variable, an inline `const` literal, or a gather from one of those. A
+complete gather outside its extent reads the zero ghost (§4.3.3, ruled
+Q-122); an inline literal keeps `E_TREEWALK_CONSTARRAY_OOB`. -/
+def computedGatherBase : Ast → Bool
+  | .var _ | .const _ | .num _ _ => false
+  | .node "index" (base :: _) => computedGatherBase base
+  | _ => true
+
+/-- A complete gather whose subscripts leave the extent on some axis. -/
+def outsideExtent : List Nat → List Int → Bool
+  | d :: dims, i :: indices => i < 1 || (d : Int) < i || outsideExtent dims indices
+  | _, _ => false
+
 /-- An elementwise result that passes through a literal-array value still
 uses the rectangular result representation of the other elementwise paths. -/
 def elementwiseResult (value : Val α) : Except EvalError (Val α) :=
@@ -1197,6 +1213,18 @@ def elementwiseResult (value : Val α) : Except EvalError (Val α) :=
 
 def gatherSubscripts (values : List (Val α)) : Except EvalError (List Int) :=
   values.mapM (fun value => do asInt (← asNum value))
+
+/-- A complete gather of a computed array expression whose subscripts leave
+its extent: it reads the zero ghost (§4.3.3, Q-122). A computed array is held
+rectangular (`.shaped`); the literal-array forms come from `const` literals. -/
+def zeroGhostRead (base : Ast) (value : Val α) (indices : List (Val α)) : Bool :=
+  computedGatherBase base &&
+    match value with
+    | .shaped dims _ =>
+      match gatherSubscripts indices with
+      | .ok ints => outsideExtent dims ints
+      | .error _ => false
+    | _ => false
 
 def applyWholeStrict (op : StrictOp) (values : List (Val α)) : Except EvalError (Val α) := do
   let broadcast := do
@@ -1403,9 +1431,11 @@ def evalIndex : List Ast → Env α → Except EvalError (Val α)
       if let .ok (some dims) := expressionDims base env (forGather := true) then
         if !dims.isEmpty && dims.length == subscripts.length then
           let indices ← gatherSubscripts (← evalList subscripts env)
+          if computedGatherBase base && outsideExtent dims indices then return .num zero
           return ← evalCell base env (← gatherCoordinate dims indices)
     let value ← eval base env
     let indices ← evalList subscripts env
+    if zeroGhostRead base value indices then return .num zero
     applyWholeStrict .index (value :: indices)
 
 /-- Infer extents without reading operand cells. A gather requires a bare

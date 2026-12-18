@@ -473,6 +473,15 @@
       "note": "Among several defective makearray regions the first in regions order decides the code; within one region an inverted pair is reported before a start below 1."
     },
     {
+      "id": "spec.4.3.3.computed-gather-zero-ghost",
+      "section": "4.3.3",
+      "quote": "a complete gather of a computed array expression (a `makearray`, a shape operator, a `broadcast` or other elementwise expression, a `faq`, or a gather from one of these) at a position outside its extent MUST read the zero ghost, `0`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Out-of-extent reads of computed arrays give 0; only inline const literals (and const arrays without a policy) raise E_TREEWALK_CONSTARRAY_OOB. Ruled Q-122."
+    },
+    {
       "id": "spec.4.3.2.makearray-extent",
       "section": "4.3.2",
       "quote": "on each axis it MUST run from position 1 to the largest `stop` on that axis among the **non-empty** regions",

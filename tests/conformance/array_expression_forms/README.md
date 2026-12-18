@@ -27,6 +27,9 @@ Four forms name elements of an array without computing anything new:
   non-empty regions: `makearray_extent` pins a first region starting at 2,
   which leaves an uncovered 0 at position 1, and an empty region whose bound
   `[101, 100]` must not grow the array.
+* a complete gather of a `makearray` outside its extent reads the zero ghost,
+  0 (§4.3.3): `makearray_past_extent` reads position 3 above and position 0
+  below a two-element array, singly and per cell.
 
 Rust and Python ran the six corpus documents here. Julia refused every one of
 them under both of its compilers: the shape ops reached its evaluator with a
