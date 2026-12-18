@@ -296,6 +296,11 @@ mutable struct _CGFunction
     # (`_cg_shared_reads!`), each local → (order made, its definition, its
     # size counting the locals it reads at theirs).
     remat::Dict{Symbol, Tuple{Int, Any, Int}}
+    # In a lane build, the geometry entries that follow a call's active lanes
+    # (`_cg_lane_entry`): `(position in geo, kind, value)`; and the lane axis
+    # of each box asked about (`_range_lane_axis`).
+    lanegeo::Vector{NTuple{3, Int}}
+    laneaxis::IdDict{Any, Int}
 end
 _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst::Int = 0) =
     _CGFunction(
@@ -305,7 +310,7 @@ _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst:
     IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}(), Dict{Symbol, Int}(),
     IdDict{Any, Int}(), Dict{Any, Int}(),
     IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}(),
-    Dict{Symbol, Tuple{Int, Any, Int}}()
+    Dict{Symbol, Tuple{Int, Any, Int}}(), NTuple{3, Int}[], IdDict{Any, Int}()
 )
 
 # The emitted size of `ex` as LLVM sees it: a call of an inlined helper counts
@@ -389,7 +394,10 @@ _cg_uninbounds(ex) = ex isa Expr && ex.head === :macrocall && ex.args[1] === Sym
 # identity of the object that holds it, so two reads of one descriptor share one
 # local — keeping identical code identical for the split helpers' dedup — while
 # two fields that merely hold equal values at this N stay distinct.
-function _cg_geo!(ctx::_CGFunction, v::Int, key = nothing, unit::Bool = false)
+function _cg_geo!(
+        ctx::_CGFunction, v::Int, key = nothing, unit::Bool = false;
+        lane::Union{Nothing, NTuple{2, Int}} = nothing
+    )
     (unit && -1 <= v <= 1) && return v
     if key !== nothing
         got = get(ctx.nest.memo, key, nothing)
@@ -404,6 +412,7 @@ function _cg_geo!(ctx::_CGFunction, v::Int, key = nothing, unit::Bool = false)
         got === nothing || return got
     end
     push!(ctx.geo, v)
+    lane === nothing || push!(ctx.lanegeo, (length(ctx.geo), lane[1], lane[2]))
     s = _cg_name(ctx, "G")
     def = :($(_cg_tab!(ctx, ctx.geo))[$(length(ctx.geo))])
     push!(ctx.nest.sink, :(local $s = $(_cg_inbounds(def))))
@@ -662,7 +671,13 @@ end
 
 # Record that `K`'s loop nest binds `oln` over its own cells.
 function _cg_note_nest!(ctx::_CGFunction, K::_AccKernel)
-    ctx.space.nst > 0 && !haskey(ctx.space.olnext, K) && (ctx.space.olnext[K] = _cg_oln_extent(K.cells))
+    cs = K.cells
+    ctx.space.nst > 0 && !haskey(ctx.space.olnext, K) && (ctx.space.olnext[K] = _cg_oln_extent(cs))
+    # Check the emitted cell set, after any leading-axis fusion.
+    spec = _range_spec_now()
+    if _range_lane_count(spec) > 1 && _cg_lane_entry(ctx, cs, _cellset_ncells(cs), :n) === nothing
+        _range_lane_padding!(spec, cs)
+    end
     return nothing
 end
 
@@ -1836,8 +1851,45 @@ end
 # axis's loop, where a run-time one leaves a loop set up (and vectorized) for a
 # single cell per row. The slab's index stays data, so the far edge's is one
 # function too.
-_cg_box_geo!(ctx::_CGFunction, cs::_CellSet, v, f, unit::Bool = false) =
-    _cg_geo!(ctx, v, (cs, f), unit)
+function _cg_box_geo!(ctx::_CGFunction, cs::_CellSet, v, f, unit::Bool = false)
+    lane = _cg_lane_entry(ctx, cs, v, f)
+    # An entry a call sets is a table read, never a literal.
+    return _cg_geo!(ctx, v, (cs, f), unit && lane === nothing; lane)
+end
+
+# ---- A lane program's active lanes (range_hooks.jl) ----
+# In a lane build, the box geometry that says how many lanes a loop runs is
+# set by each call to its active lanes (`_lane_geometry!`, range/lanes.jl):
+# the kind and value of such an entry, or `nothing` for any other.
+#   `_CG_LANE_LAST`: the last index of a box's lane axis, `value + m - 1`;
+#   `_CG_LANE_LEN`: the length of that axis, `m`;
+#   `_CG_LANE_COUNT`: a cell count, `value · m` (`value` cells per lane).
+const _CG_LANE_LAST = 1
+const _CG_LANE_LEN = 2
+const _CG_LANE_COUNT = 3
+
+function _cg_lane_entry(ctx::_CGFunction, cs::_CellSet, v, f)
+    spec = _range_spec_now()
+    C = _range_lane_count(spec)
+    C <= 1 && return nothing
+    if _is_outs(cs)
+        f === :n || return nothing
+        q = get!(() -> _range_lane_prefix(spec, cs.outs), ctx.laneaxis, cs.outs)
+        return q > 0 ? (_CG_LANE_COUNT, q) : nothing
+    end
+    d = get!(() -> _range_lane_axis(spec, cs), ctx.laneaxis, cs)
+    d == 0 && return nothing
+    f === :n && return (_CG_LANE_COUNT, div(v, C))
+    f == (d, :last) && return (_CG_LANE_LAST, first(cs.ranges[d]))
+    f == (d, :len) && return (_CG_LANE_LEN, 0)
+    return nothing
+end
+
+# Hand the section's lane-following geometry to the lane build.
+function _cg_lane_done!(ctx::_CGFunction)
+    isempty(ctx.lanegeo) && return nothing
+    return _range_lane_geometry!(_range_spec_now(), ctx.geo, ctx.lanegeo)
+end
 
 # Axis `d` of box `cs`: `(first, last, length)` as emitted.
 function _cg_box_axis!(ctx::_CGFunction, cs::_CellSet, d::Int)
@@ -2080,6 +2132,9 @@ function _cg_fuse_leading(K::_AccKernel)
     _range_shared_code(_range_spec_now()) && return K
     nd = length(cs.strides)
     nd >= 2 || return K
+    # A lane axis fused with another is no longer an axis a call can cut to
+    # its active lanes (`_cg_lane_entry`).
+    _range_lane_axis(_range_spec_now(), cs) in (1, 2) && return K
     len1 = length(cs.ranges[1])
     (len1 >= 1 && cs.strides[2] == len1 * cs.strides[1]) || return K
     _cellset_slab(cs, 1) && return K
@@ -3799,6 +3854,7 @@ function _build_codegen_rhs(
     # is `_sec_prep_threads!`'s).
     ncells, disjoint, work, rmw = _cg_covered_outs_disjoint(acc_kernels, covered)
     tabpack = _cg_tabpack(ctx, fns)
+    _cg_lane_done!(ctx)
     return _CGBuilt(f, tabpack, covered, reasons, ncells, disjoint, work, rmw)
 end
 
@@ -3965,6 +4021,10 @@ function _make_kernel_section(
         kernels = _AccKernel[acc_kernels[j] for j in resid]
         n_emitted = count(cg.covered)
         reasons = Symbol[cg.reasons[j] for j in resid]
+    end
+    spec = _range_spec_now()
+    for K in kernels
+        _range_lane_padding!(spec, K.cells)
     end
     walk = isempty(kernels) ? nothing : _kernel_walk_license(kernels, reasons)
     return _KernelSection(
