@@ -743,11 +743,11 @@ pub struct ArrayCompiled {
     /// Which compiler this model serves. See [`RuntimeMode`]; set by the
     /// constructor that builds it.
     pub(crate) runtime_mode: RuntimeMode,
-    /// The compiler rewrites a tape build of this model applies; set by
-    /// [`crate::problem::esm_problem`] from
-    /// [`crate::ProblemOptions::rewrites`], every rewrite on for every other
-    /// entry point. Part of the tape cache's key ([`tape::TapeCache`]).
-    pub(crate) rewrites: crate::problem::CompilerRewrites,
+    /// The optimization passes a tape build of this model runs; set by
+    /// [`crate::problem::esm_problem`] from [`crate::ProblemOptions::passes`],
+    /// every pass at its default for every other entry point. Part of the
+    /// tape cache's key ([`tape::TapeCache`]).
+    pub(crate) passes: crate::passes::PassSwitches,
     /// The XLA executable this model's right-hand side runs on under
     /// [`RuntimeMode::Xla`], installed by
     /// [`crate::problem::esm_problem`] at CONSTRUCTION — so a model the
@@ -761,6 +761,10 @@ pub struct ArrayCompiled {
     /// there must never be a second.
     #[cfg(feature = "xla")]
     pub(crate) xla_rhs: std::cell::OnceCell<Rc<crate::xla_runtime::CompiledRhs>>,
+    /// The backend passes of the tape the XLA emitter lowered for this model
+    /// (`crate::passes`), set by the first emission; the Problem's compiler
+    /// report reads them under [`crate::Compiler::Xla`].
+    pub(crate) xla_passes: std::cell::OnceCell<Vec<crate::passes::PassRecord>>,
     /// Every state spelling an `operator_compose` renaming match DELETED,
     /// mapped onto the survivor (issue #230). Carried from
     /// `FlattenMetadata::merged_variable_renames` by

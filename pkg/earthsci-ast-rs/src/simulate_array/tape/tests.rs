@@ -1370,7 +1370,7 @@ fn ab_offset_prefix_scans() {
 /// top and the column total, or a zero, on the remaining one; or the reverse
 /// scan to the top). The region lowers to the O(N) running fold, never the
 /// filtered triangular box.
-fn makearray_scan_doc(n: i64, ni: i64, variant: &str) -> serde_json::Value {
+pub(super) fn makearray_scan_doc(n: i64, ni: i64, variant: &str) -> serde_json::Value {
     // `ni == 0` is the 1-D column; otherwise `ni` columns with the scan on
     // the second (non-leading) axis.
     let two_d = ni > 0;
@@ -2845,6 +2845,9 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
     assert!(any_multi_run, "wrap fold must produce a multi-run schedule");
     assert!(any_ghost, "ghost-edge fold must produce a ghost run");
     assert!(any_strided, "level-slice fold must produce a strided input");
+    let census = super::tape_census(&prog);
+    assert_eq!(census.operations["Add"], 9 * (ni * nj) as u64);
+    assert_eq!(census.operations["Mul"], (5 * ni * nj + ni + nj) as u64);
 }
 
 /// Step 4 export demotion: with no explicit request, the

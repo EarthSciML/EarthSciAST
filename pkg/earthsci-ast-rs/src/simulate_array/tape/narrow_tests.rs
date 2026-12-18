@@ -20,7 +20,7 @@ const NI: usize = 24;
 const NK: usize = 6;
 
 /// `w[k] = 0.5 + 0.01 k`, a build-time column, and `D(u[i, k]) = rhs`.
-fn column_doc(
+pub(super) fn column_doc(
     name: &str,
     extra_vars: serde_json::Value,
     rhs: serde_json::Value,

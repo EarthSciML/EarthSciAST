@@ -251,6 +251,8 @@ mod operator_compose_merge_conformance;
 mod operator_param_unread_conformance;
 #[path = "operator_validation.rs"]
 mod operator_validation;
+#[path = "optimization_passes.rs"]
+mod optimization_passes;
 #[path = "out_of_line_templates_conformance.rs"]
 mod out_of_line_templates_conformance;
 #[path = "output_derivation_conformance.rs"]
@@ -399,6 +401,8 @@ mod subsystem_loader_conformance;
 mod subsystem_mount_build;
 #[path = "subsystem_mount_join_names.rs"]
 mod subsystem_mount_join_names;
+#[path = "tape_census.rs"]
+mod tape_census;
 #[path = "tape_exec.rs"]
 mod tape_exec;
 #[path = "tape_fallback_reporting.rs"]

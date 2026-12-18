@@ -73,6 +73,7 @@ FUNCTIONS = (
     | dict.fromkeys(("^", "pow"), POW_STEPS)
 )
 EXPONENTS = st.sampled_from((-3, -2, -1, 0.5, 2, 3, 4))
+ARRAY_OPS = {"broadcast", "concat", "faq", "index", "makearray", "reshape", "transpose"}
 
 
 def node(op: str, *args: Any) -> dict:
@@ -342,6 +343,28 @@ def edge(value: float) -> str | None:
     return None
 
 
+def has_shaped_variables(model: dict) -> bool:
+    return any(variable.get("shape") for variable in model.get("variables", {}).values()) or any(
+        has_shaped_variables(subsystem) for subsystem in model.get("subsystems", {}).values()
+    )
+
+
+def is_shaped(fixture: dict) -> bool:
+    """Whether a document needs array evaluation, which scalar-only participants skip."""
+    if "index_sets" in fixture:
+        return True
+    models = fixture["models"]
+    return any(has_shaped_variables(model) for model in models.values()) or any(
+        isinstance(term, dict)
+        and (
+            "coords" in term
+            or term.get("op") in ARRAY_OPS
+            or (term.get("op") == "const" and isinstance(term.get("value"), list))
+        )
+        for term in walk(models)
+    )
+
+
 class Mismatch(Exception):
     def __init__(self, fixture: dict, outcomes: dict[str, str]):
         super().__init__(", ".join(f"{name}={value}" for name, value in outcomes.items()))
@@ -532,29 +555,47 @@ def run_sweep(
         raise
 
 
-def run(commands: dict[str, list[str]], args: argparse.Namespace) -> None:
+def run(
+    commands: dict[str, list[str]],
+    args: argparse.Namespace,
+    scalar_only: frozenset[str] = frozenset(),
+) -> None:
     with ExitStack() as stack:
         participants = {name: stack.enter_context(adapter(cmd)) for name, cmd in commands.items()}
+        # Scalar-only participants are not asked about shaped documents at all,
+        # so an error from one can never pass for agreement.
+        array_participants = {
+            name: proc for name, proc in participants.items() if name not in scalar_only
+        }
         if args.fixture is not None:
             for path in args.fixture:
                 fixture = json.loads(path.read_text(encoding="utf-8"))
+                selected = array_participants if is_shaped(fixture) else participants
                 try:
-                    compare(fixture, participants, args.timeout)
+                    compare(fixture, selected, args.timeout)
                 except Mismatch:
                     print(f"Disagreement on {path}", file=sys.stderr)
                     raise
-                print(f"{path} passed for {', '.join(participants)}")
+                print(f"{path} passed for {', '.join(selected)}")
             if args.shaped_cases is None:
                 return
-        run_sweep(participants, args, shaped=args.shaped, count=args.cases)
+        first = array_participants if args.shaped else participants
+        run_sweep(first, args, shaped=args.shaped, count=args.cases)
         if args.shaped_cases is not None:
-            run_sweep(participants, args, shaped=True, count=args.shaped_cases)
+            run_sweep(array_participants, args, shaped=True, count=args.shaped_cases)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean", type=Path, default=ROOT / "formal/.lake/build/bin/esm-lean")
     parser.add_argument("--adapter", action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument(
+        "--scalar-adapter",
+        action="append",
+        default=[],
+        metavar="NAME=COMMAND",
+        help="add a participant that is skipped for shaped documents",
+    )
     parser.add_argument("--seed", type=int, default=20261026)
     parser.add_argument("--cases", type=int, default=200)
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -580,14 +621,19 @@ def main() -> int:
         "lean": [str(args.lean.resolve()), "static-assertions-jsonl", MODEL],
         "python": [sys.executable, str(Path(__file__).with_name("scalar_python.py"))],
     }
-    for adapter_spec in args.adapter:
+    scalar_only = set()
+    specs = [(spec, False) for spec in args.adapter]
+    specs += [(spec, True) for spec in args.scalar_adapter]
+    for adapter_spec, scalar in specs:
         name, sep, command = adapter_spec.partition("=")
         argv = shlex.split(command)
         if not sep or not name or name in commands or not argv:
             parser.error(f"invalid or duplicate adapter {adapter_spec!r}")
         commands[name] = argv
+        if scalar:
+            scalar_only.add(name)
     try:
-        run(commands, args)
+        run(commands, args, frozenset(scalar_only))
     except Mismatch as exc:
         if exc.sweep_kind is not None:
             path = (

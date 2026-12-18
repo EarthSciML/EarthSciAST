@@ -191,6 +191,12 @@ impl RhsProgram {
 }
 
 impl CellProgram {
+    /// What each optimization pass did for this program: its lane program's
+    /// records ([`LaneProgram::passes`]).
+    pub fn passes(&self) -> &[crate::passes::PassRecord] {
+        self.lanes.passes()
+    }
+
     /// The cell sets, in the order a cell lists its indices.
     pub fn sets(&self) -> &[String] {
         &self.sets
@@ -199,6 +205,13 @@ impl CellProgram {
     /// The number of cells one batch evaluates.
     pub fn capacity(&self) -> usize {
         self.lanes.capacity()
+    }
+
+    /// The tape census of one batch of [`Self::eval_cells_into`]: its lane
+    /// program's ([`LaneProgram::tape_census`]). A call evaluates its cells
+    /// [`Self::capacity`] at a time.
+    pub fn tape_census(&self) -> crate::simulate_array::tape::TapeCensus {
+        self.lanes.tape_census()
     }
 
     /// Buffers for [`Self::eval_cells_into`].

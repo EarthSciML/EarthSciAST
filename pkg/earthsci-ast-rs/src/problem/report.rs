@@ -184,11 +184,20 @@ pub(super) fn rule_report(
     } else {
         (tape_report.fuse.n_groups, tape_report.fuse.n_member_instrs)
     };
+    // The interpreter runs no tape, so no backend pass ran for it. Under
+    // `xla` with an emitted program, construction replaces these with the
+    // passes of the tape the emitter lowered (`CompilerReport::passes`).
+    let passes = if compiler == Compiler::Interpreter {
+        Vec::new()
+    } else {
+        tape_report.passes
+    };
     Ok(CompilerReport {
         compiler,
         rules,
         fused_groups,
         fused_instructions,
+        passes,
     })
 }
 

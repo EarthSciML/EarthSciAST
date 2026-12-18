@@ -11,7 +11,9 @@ python scripts/difftest/scalar.py --seed 20261026 --cases 200
 Each scalar case is an ESM document with one static observation. Lean calls the
 same AST evaluator as `static-assertions`, and Python calls its public inline
 test runner using the native compiler. The optional Julia and Rust participants
-also use their native compilers. The driver compares actual results
+also use their native compilers. TypeScript and Go have no simulator, so their
+participants evaluate the observed variable's defining equation with the
+binding's public scalar evaluator. The driver compares actual results
 and ignores the inline assertion's placeholder expectation. Arithmetic,
 comparisons, logical operations, extrema, conditionals and `sqrt` use bit
 comparison. Two NaNs agree for propagation checks, with any sign or payload.
@@ -128,6 +130,23 @@ python scripts/difftest/scalar.py \
   --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
 ```
 
+TypeScript and Go take part in scalar cases only. Add them with
+`--scalar-adapter NAME=COMMAND`. The driver does not send shaped documents to
+these participants, so they neither agree nor disagree on them. A document is
+shaped when it declares `index_sets`, a non-empty variable `shape`, assertion `coords`,
+an array `const`, or an array operator such as `index` or `faq`. Each sweep
+and replay prints the participants it compared. An `error` reply to a scalar
+case is a disagreement, as for any participant. Both adapters also reply with
+an `error` if they receive a shaped observation.
+
+```sh
+npm ci --prefix pkg/earthsci-ast-ts && npm run build --prefix pkg/earthsci-ast-ts
+(cd pkg/earthsci-ast-go && go build -o ../../formal/.lake/esm-scalar-difftest ./cmd/esm-scalar-difftest)
+python scripts/difftest/scalar.py \
+  --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+  --scalar-adapter 'go=formal/.lake/esm-scalar-difftest'
+```
+
 A disagreement exits with status 1 and Hypothesis shrinks it to an ordinary ESM
 document at `conformance-results/scalar-difftest.esm` or
 `conformance-results/shaped-difftest.esm`. Use `--reproducer PATH` to choose
@@ -137,8 +156,9 @@ the test ID and assertion number for the first differing cell.
 Formal CI runs 200 scalar and 140 shaped cases with seed `20261026`. The
 nightly workflow runs 1,200 scalar and 700 shaped cases with its GitHub run ID
 as the seed, so a rerun uses the same cases. Both runs compare Lean with the
-native compilers of Python, Julia and Rust, fail on disagreement, and upload
-the shrunk reproducer.
+native compilers of Python, Julia and Rust and, for scalar cases, with the
+TypeScript and Go evaluators. They fail on disagreement and upload the shrunk
+reproducer.
 
 The 1,200-case sweep with seed 20261026 shrank one disagreement to
 `min(+0, -0)`. The model returned positive zero and Python returned negative
@@ -161,6 +181,13 @@ takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
 `sign_zero_and_nan.esm` checks
 `sign(-0)`, `sign(+0)` and `sign(NaN)`, where Python and Rust returned `+0`
 for `-0` and Rust returned `+0` for NaN.
+
+The first TypeScript and Go sweep shrank a disagreement to `-0 / -0`. Both
+evaluators raised an error for a zero denominator, where the other participants
+return NaN. Both now divide in IEEE binary64. Constant folding in Go still
+leaves `1/0` unfolded because no literal can hold the result.
+`tests/differential/scalar/division_by_zero.esm` checks `1/+0`, `1/-0` and
+`-0/-0`.
 
 The 1×1 bare transpose in `tests/differential/shaped/bare_transpose_1x1.esm`
 preserves both axes of a one-cell const array and returns positive zero.

@@ -3363,6 +3363,9 @@ pub(crate) struct DeclinedTape {
     /// decline reached while trying. At
     /// least one entry is `Some`.
     pub reasons: Vec<Option<Bail>>,
+    /// What the lowering-time passes did before the build declined (boxed:
+    /// a declined build is the rare case, and keeps the result small).
+    pub pass_counts: Box<crate::passes::PassCounts>,
 }
 
 /// Why a rule could not be lowered. Carries the DEEPEST bail site (the first
@@ -3661,6 +3664,10 @@ pub(crate) struct TapeProgram {
     /// execute as one batched call ([`super::batch`]). 0 elsewhere; empty
     /// when the program has no batch.
     pub call_batches: Vec<u16>,
+    /// What each optimization pass did in this program's build, the passes
+    /// inside the functions it calls included (`crate::passes`). Read by the
+    /// build report, never by the executor.
+    pub(crate) pass_counts: crate::passes::PassCounts,
 }
 
 /// Per function program of `funcs`, in id order: whether running it can

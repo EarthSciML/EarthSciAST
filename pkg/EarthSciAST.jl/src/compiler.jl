@@ -120,8 +120,13 @@ _compiler_plan(compiler::Symbol) = (_check_compiler(compiler); _plan(compiler))
     _plan(compiler::Symbol) -> CompilerPlan
 
 The tier plan of a vocabulary value already checked by `_check_compiler`: a
-pure expansion, with no availability probe, for an evaluation on behalf of a
-problem that compiler built.
+pure expansion, with no availability probe, at every optimization pass's
+default. An evaluation or a program on behalf of a Problem runs under that
+Problem's plan instead, which carries its pass switches: `_problem_plan`
+(or `_switched_plan` while the Problem is being built). Only a compiler named
+literally (the interpreter that evaluates a test's oracle, the compiler a
+refusal names) takes `_plan` directly; test/optimization_passes_test.jl checks
+that no source file passes it a computed compiler.
 """
 function _plan(compiler::Symbol)
     compiler === :native && return _plan_all(:native, true, true)
@@ -211,10 +216,17 @@ _with_compiler_plan(f, plan::CompilerPlan) =
     _with_build_ctx(f, _ctx_with(_build_ctx(); plan = plan))
 
 # The plan a `compiler` keyword produces; naming nothing is the strict `:native`.
-_plan_for(compiler::Symbol) = _compiler_plan(compiler)
+# The caller's optimization-pass switches (passes.jl) turn their plan fields off.
+_plan_for(compiler::Symbol) = _apply_pass_switches(_compiler_plan(compiler), _pass_switches_now())
 # The internal build entry (`_build_evaluator_impl`) also takes a plan, so a test
 # can build with one no vocabulary value names (a non-strict `native`, say).
 _plan_for(plan::CompilerPlan) = plan
+
+# The plan of `compiler` under the optimization-pass switches `passes`
+# (passes.jl), with no availability probe: the plan of a Problem that compiler
+# built under those switches.
+_switched_plan(compiler::Symbol, passes::AbstractDict) =
+    _apply_pass_switches(_plan(compiler), passes)
 
 # ---------------------------------------------------------------------------
 # The report: which tier each rule landed on
@@ -416,6 +428,10 @@ What a build did, per rule. [`compiler_report`](@ref) returns one.
   array, in build order.
 * `tally` — this build's cascade counters, for the counts a per-rule row does
   not carry: emitted kernels, class merges, subtree-table rescues.
+* `passes` — a [`PassRecord`](@ref) per optimization pass of the build
+  (esm-libraries-spec §2.5.14), in pass order: the document passes, then the
+  backend passes of the backend that built the right-hand side (none under
+  `:interpreter`).
 
 `tier_histogram(report)` folds `rules` into tier → count, which is what
 `show(::EsmProblem)` prints.
@@ -424,7 +440,10 @@ struct CompilerReport
     compiler::Symbol
     rules::Vector{CompilerRuleRecord}
     tally::Dict{Symbol, Int}
+    passes::Vector{PassRecord}
 end
+CompilerReport(compiler::Symbol, rules, tally) =
+    CompilerReport(compiler, rules, tally, PassRecord[])
 CompilerReport(compiler::Symbol) =
     CompilerReport(compiler, CompilerRuleRecord[], Dict{Symbol, Int}())
 
@@ -488,11 +507,13 @@ mutable struct _BuildRecord
     current::String
     current_kind::Symbol
     declines::Vector{_DeclineRow}
+    # Per backend pass that ran: how often it fired (`_pass_fired!`, passes.jl).
+    passes::Dict{String, Int}
 end
 _BuildRecord(plan::CompilerPlan) =
     _BuildRecord(
     plan, CompilerRuleRecord[], Dict{Symbol, Int}(), "", :equation,
-    _DeclineRow[]
+    _DeclineRow[], Dict{String, Int}()
 )
 
 _build_record()::Union{Nothing, _BuildRecord} =
@@ -901,7 +922,7 @@ function _finish_report(rec::_BuildRecord)
             CompilerRuleRecord(_hoist_public_label(r.rule), r.kind, r.tier, r.declines) : r
             for r in rec.rules
     ]
-    return CompilerReport(rec.plan.name, rules, copy(rec.tally))
+    return CompilerReport(rec.plan.name, rules, copy(rec.tally), _backend_pass_records(rec))
 end
 
 # ---------------------------------------------------------------------------

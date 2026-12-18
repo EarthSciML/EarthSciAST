@@ -114,7 +114,7 @@ func simplifyExprNode(node ExprNode) Expression {
 	case "^":
 		return simplifyExponentiation(simplified)
 	default:
-		if result, ok := tryConstantFolding(simplified); ok {
+		if result, done := foldConstants(simplified); done {
 			return result
 		}
 		return simplified
@@ -123,7 +123,7 @@ func simplifyExprNode(node ExprNode) Expression {
 
 // simplifyAddition handles addition simplification
 func simplifyAddition(node ExprNode) Expression {
-	if result, ok := tryConstantFolding(node); ok {
+	if result, done := foldConstants(node); done {
 		return result
 	}
 
@@ -155,7 +155,7 @@ func simplifySubtraction(node ExprNode) Expression {
 		return node
 	}
 
-	if result, ok := tryConstantFolding(node); ok {
+	if result, done := foldConstants(node); done {
 		return result
 	}
 	// x - 0 = x
@@ -168,7 +168,7 @@ func simplifySubtraction(node ExprNode) Expression {
 
 // simplifyMultiplication handles multiplication simplification
 func simplifyMultiplication(node ExprNode) Expression {
-	if result, ok := tryConstantFolding(node); ok {
+	if result, done := foldConstants(node); done {
 		return result
 	}
 
@@ -203,7 +203,7 @@ func simplifyDivision(node ExprNode) Expression {
 		return node
 	}
 
-	if result, ok := tryConstantFolding(node); ok {
+	if result, done := foldConstants(node); done {
 		return result
 	}
 
@@ -226,7 +226,7 @@ func simplifyExponentiation(node ExprNode) Expression {
 		return node
 	}
 
-	if result, ok := tryConstantFolding(node); ok {
+	if result, done := foldConstants(node); done {
 		return result
 	}
 
@@ -259,15 +259,14 @@ func simplifyExponentiation(node ExprNode) Expression {
 // arithOp describes a numeric operator: its inclusive arity bounds and a pure
 // reduction over already-evaluated float64 arguments. The SAME table drives
 // both the scalar evaluator (evaluateExprNode) and constant folding
-// (tryConstantFolding), so the two can never again disagree on which ops exist,
+// (foldConstants), so the two can never again disagree on which ops exist,
 // their arity, or how they reduce. maxArgs < 0 means unbounded (n-ary).
 //
 // A pole, an overflow or an operand outside a function's domain gives the IEEE
 // 754 / C99 Annex F value (`1/0` is +Inf, `log(0)` is -Inf, `log(-1)` and
 // `sqrt(-1)` are NaN; esm-spec §4.2), never an error. apply returns an error
-// only for an operator-specific refusal; folding treats ANY apply error, an
-// arity mismatch or a non-finite result as "cannot fold" and leaves the node
-// untouched, since a document literal cannot spell NaN or an infinity.
+// only for an operator-specific refusal; folding treats ANY apply error or an
+// arity mismatch as "cannot fold" and keeps a non-finite result unfolded.
 type arithOp struct {
 	minArgs, maxArgs int
 	apply            func(args []float64) (float64, error)
@@ -345,6 +344,8 @@ var arithOpTable = map[string]arithOp{
 		}
 		return d, nil
 	}},
+	// IEEE binary64 division: a zero denominator gives ±Inf or NaN, never an
+	// error (esm-spec §4.2, §11.3.1, CONFORMANCE_SPEC §5.5).
 	"/":     {2, 2, func(a []float64) (float64, error) { return a[0] / a[1], nil }},
 	"^":     {2, 2, powApply},
 	"pow":   {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
@@ -392,14 +393,14 @@ var arithOpTable = map[string]arithOp{
 	"min": {2, -1, func(a []float64) (float64, error) {
 		r := a[0]
 		for _, x := range a[1:] {
-			r = math.Min(r, x)
+			r = min(r, x)
 		}
 		return r, nil
 	}},
 	"max": {2, -1, func(a []float64) (float64, error) {
 		r := a[0]
 		for _, x := range a[1:] {
-			r = math.Max(r, x)
+			r = max(r, x)
 		}
 		return r, nil
 	}},
@@ -488,25 +489,25 @@ var lazyOps = map[string]struct{}{
 
 // evalLazyOp evaluates a short-circuiting operator, evaluating only the
 // arguments its semantics actually demand.
-func evalLazyOp(node ExprNode, bindings map[string]float64) (float64, error) {
+func evalLazyOp(node ExprNode, lookup variableLookup) (float64, error) {
 	op := arithOpTable[node.Op]
 	if !op.arityOK(len(node.Args)) {
 		return 0, fmt.Errorf("%s: got %d argument(s), expected %s", node.Op, len(node.Args), arityDesc(op))
 	}
 	switch node.Op {
 	case "ifelse":
-		cond, err := evaluateExpr(node.Args[0], bindings)
+		cond, err := evaluateExpr(node.Args[0], lookup)
 		if err != nil {
 			return 0, err
 		}
 		if cond != 0 {
-			return evaluateExpr(node.Args[1], bindings)
+			return evaluateExpr(node.Args[1], lookup)
 		}
-		return evaluateExpr(node.Args[2], bindings)
+		return evaluateExpr(node.Args[2], lookup)
 
 	case "and":
 		for _, arg := range node.Args {
-			v, err := evaluateExpr(arg, bindings)
+			v, err := evaluateExpr(arg, lookup)
 			if err != nil {
 				return 0, err
 			}
@@ -518,7 +519,7 @@ func evalLazyOp(node ExprNode, bindings map[string]float64) (float64, error) {
 
 	case "or":
 		for _, arg := range node.Args {
-			v, err := evaluateExpr(arg, bindings)
+			v, err := evaluateExpr(arg, lookup)
 			if err != nil {
 				return 0, err
 			}
@@ -543,13 +544,11 @@ var closedNonScalarOps = map[string]struct{}{
 	"apply_operator": {}, "ic": {},
 }
 
-// tryConstantFolding evaluates a node whose op is in arithOpTable and whose
-// arguments are all numeric literals, returning (foldedValue, true). It returns
-// (node, false) when the op is not foldable, the arity is wrong, an argument is
-// non-numeric, or the result is not finite (e.g. log of a non-positive constant —
-// left unfolded rather than folded to NaN, which no literal spells). Numeric coercion is STRICT: a bare
-// string is a variable, never a literal, so a variable named "0" never folds.
-func tryConstantFolding(node ExprNode) (Expression, bool) {
+// foldConstants folds numeric literals using arithOpTable. Its bool reports
+// whether to stop simplifying this node. If evaluation returns a non-finite
+// value, keep the node: JSON cannot encode the value, and identities like 0*x
+// could erase it.
+func foldConstants(node ExprNode) (Expression, bool) {
 	op, ok := arithOpTable[node.Op]
 	if !ok || !op.arityOK(len(node.Args)) {
 		return node, false
@@ -563,8 +562,11 @@ func tryConstantFolding(node ExprNode) (Expression, bool) {
 		nums[i] = f
 	}
 	result, err := op.apply(nums)
-	if err != nil || math.IsNaN(result) || math.IsInf(result, 0) {
+	if err != nil {
 		return node, false
+	}
+	if math.IsInf(result, 0) || math.IsNaN(result) {
+		return node, true
 	}
 	return result, true
 }
@@ -584,6 +586,14 @@ func Evaluate(expr Expression, bindings map[string]float64) (float64, error) {
 	return evaluateIn(expr, bindings, nil)
 }
 
+// EvaluateWithLookup evaluates an expression like Evaluate, resolving variables
+// through lookup only when evaluation reaches them.
+func EvaluateWithLookup(expr Expression, lookup func(string) (float64, error)) (float64, error) {
+	return evaluateWithLookupIn(expr, lookup, nil)
+}
+
+type variableLookup func(string) (float64, error)
+
 // operatorScope is the definitions in scope of an evaluated expression: the
 // registry (name → raw entry) and the declared shapes its `where` constraints
 // read. It is read only to explain an `unlowered_operator` refusal (esm-spec
@@ -596,10 +606,19 @@ type operatorScope struct {
 // evaluateIn is Evaluate with the definitions in scope of expr, which an
 // `unlowered_operator` refusal lists with the reason each was not eligible.
 func evaluateIn(expr Expression, bindings map[string]float64, scope *operatorScope) (float64, error) {
+	return evaluateWithLookupIn(expr, func(name string) (float64, error) {
+		if value, exists := bindings[name]; exists {
+			return value, nil
+		}
+		return 0, fmt.Errorf("unbound variable: %s", name)
+	}, scope)
+}
+
+func evaluateWithLookupIn(expr Expression, lookup variableLookup, scope *operatorScope) (float64, error) {
 	if err := checkEvaluableIn(expr, scope); err != nil {
 		return 0, err
 	}
-	return evaluateExpr(expr, bindings)
+	return evaluateExpr(expr, lookup)
 }
 
 // checkEvaluableIn returns the diagnostic for the first operator (pre-order)
@@ -643,7 +662,7 @@ func checkEvaluableIn(expr Expression, scope *operatorScope) error {
 
 // evaluateExpr is Evaluate without the up-front walk, for recursion inside an
 // expression Evaluate has already walked.
-func evaluateExpr(expr Expression, bindings map[string]float64) (float64, error) {
+func evaluateExpr(expr Expression, lookup variableLookup) (float64, error) {
 	switch e := expr.(type) {
 	case float64:
 		return e, nil
@@ -654,20 +673,16 @@ func evaluateExpr(expr Expression, bindings map[string]float64) (float64, error)
 	case bool:
 		return boolValue(e), nil
 	case string:
-		// Variable lookup
-		if value, exists := bindings[e]; exists {
-			return value, nil
-		}
-		return 0, fmt.Errorf("unbound variable: %s", e)
+		return lookup(e)
 	}
 	if node, ok := asExprNode(expr); ok {
-		return evaluateExprNode(node, bindings)
+		return evaluateExprNode(node, lookup)
 	}
 	return 0, fmt.Errorf("unknown expression type: %T", expr)
 }
 
 // evaluateExprNode evaluates an expression node
-func evaluateExprNode(node ExprNode, bindings map[string]float64) (float64, error) {
+func evaluateExprNode(node ExprNode, lookup variableLookup) (float64, error) {
 	// `const` carries an inline literal payload that the scalar-only fast path
 	// below would reject (a `const` array is not a float). Handle it first.
 	switch node.Op {
@@ -682,7 +697,7 @@ func evaluateExprNode(node ExprNode, bindings map[string]float64) (float64, erro
 		// (esm-spec §9.3). Reaching it here is a bug in the loader.
 		return 0, enumNotLoweredError()
 	case "index":
-		return evaluateConstVectorIndex(node, bindings)
+		return evaluateConstVectorIndex(node, lookup)
 	case "D":
 		// esm-spec §4.2 / §9.6.8: `D` is evaluable-core only in its STRUCTURAL
 		// equation-LHS role. One reaching the evaluator is an unlowered
@@ -695,7 +710,7 @@ func evaluateExprNode(node ExprNode, bindings map[string]float64) (float64, erro
 	// expression guards against (esm-spec §4.2; `ifelse(x>0, log(x), 0)` at
 	// x = -1 must return 0). Matches the Julia reference's lazy `_eval_node_op`.
 	if _, lazy := lazyOps[node.Op]; lazy {
-		return evalLazyOp(node, bindings)
+		return evalLazyOp(node, lookup)
 	}
 
 	op, ok := arithOpTable[node.Op]
@@ -708,7 +723,7 @@ func evaluateExprNode(node ExprNode, bindings map[string]float64) (float64, erro
 	// diverge on op set / arity).
 	args := make([]float64, len(node.Args))
 	for i, arg := range node.Args {
-		val, err := evaluateExpr(arg, bindings)
+		val, err := evaluateExpr(arg, lookup)
 		if err != nil {
 			return 0, err
 		}
@@ -758,12 +773,12 @@ func constVectorIndex(node ExprNode) ([]float64, bool) {
 
 // evaluateConstVectorIndex evaluates `index(<const 1-D array>, i)`. The
 // subscript must be an integer in 1..N.
-func evaluateConstVectorIndex(node ExprNode, bindings map[string]float64) (float64, error) {
+func evaluateConstVectorIndex(node ExprNode, lookup variableLookup) (float64, error) {
 	values, ok := constVectorIndex(node)
 	if !ok {
 		return 0, unevaluableOpError(node)
 	}
-	sub, err := evaluateExpr(node.Args[1], bindings)
+	sub, err := evaluateExpr(node.Args[1], lookup)
 	if err != nil {
 		return 0, err
 	}

@@ -144,6 +144,8 @@ export const OPS: Record<string, OpInfo> = {
     scalar: true,
     arityName: 'Division',
     cost: 4,
+    // IEEE binary64 division: a zero denominator gives ±Infinity or NaN,
+    // never an error (esm-spec §4.2, §11.3.1, CONFORMANCE_SPEC §5.5).
     evaluate: (args) => args[0] / args[1],
   },
   '^': {

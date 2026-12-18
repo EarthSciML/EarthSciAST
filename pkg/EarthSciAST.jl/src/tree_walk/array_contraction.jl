@@ -663,7 +663,7 @@ function _cg_contraction_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi; span 
     haskey(kc.loops, spec.ref) && _decline(:loop_reentered, "a contraction loop")
     if _compiler_plan_now().count_fold
         cnt = _cg_count_loop(ctx, kc, nd, lo, st, hi, span)
-        cnt === nothing || return cnt
+        cnt === nothing || (_pass_fired!("count_fold"); return cnt)
     end
     fnsym = _cg_oplus_fn(nd.op)
     kv = _cg_name(ctx, "lk")

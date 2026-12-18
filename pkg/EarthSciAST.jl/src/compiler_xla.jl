@@ -148,7 +148,7 @@ function _xla_refuse_emit(err::DirectEmitError)
 end
 
 """
-    _xla_compile_rhs(f_oop, var_map, u0, p, device) -> callable
+    _xla_compile_rhs(f_oop, var_map, u0, p, device; count_fold) -> callable
 
 Compile an out-of-place build product into an in-place `f!(du, u, p, t)` backed
 by an XLA executable on `device`'s client. **Declared here, implemented in the
@@ -253,8 +253,9 @@ function _xla_problem_rhs(f_oop, var_map, u0, p, report::CompilerReport)
     device = _xla_device()
     bufs = forcing_buffers(f_oop)
     isempty(bufs) || _xla_refuse_live_buffers(keys(bufs))
+    plan = _apply_pass_switches(_plan(:xla), _pass_switches_now())
     w = try
-        _xla_compile_rhs(f_oop, var_map, u0, p, device)
+        _xla_compile_rhs(f_oop, var_map, u0, p, device; count_fold = plan.count_fold)
     catch err
         de = _find_direct_emit_error(err)
         de === nothing ? rethrow() : _xla_refuse_emit(de)
@@ -294,6 +295,12 @@ function _xla_record!(
     )
     for (k, v) in stats
         report.tally[Symbol("xla_", k)] = v
+    end
+    count = get(stats, :count_fold, 0)
+    if count > 0
+        i = findfirst(r -> r.name == "count_fold", report.passes)::Int
+        r = report.passes[i]
+        report.passes[i] = PassRecord(r.name, r.level, r.backend, r.ran, r.fired + count)
     end
     return report
 end

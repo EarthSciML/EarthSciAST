@@ -306,7 +306,7 @@ function _geo_compile_agg(expr::OpExpr, g::_GeoCompileCtx)::_Node
     if oplus == "+" && zero === 0.0 && length(slots) == 1 &&
             gates === nothing && overlaps === nothing && filt === nothing
         cnt = _geo_count_node(body, slots[1], exts[1])
-        cnt === nothing || return cnt
+        cnt === nothing || (_pass_fired!("count_fold"); return cnt)
     end
     return _mknode(
         kind = _NK_OP, op = :geo_agg,

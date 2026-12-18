@@ -533,7 +533,7 @@ function _field_at(ctx::_AnalysisPlotContext, h, variable::AbstractString, t::Fl
     e = ctx.engine
     i, j, w = _time_bracket(ctx.times, t, "at_time")
     owner, loc = _resolve_asserted_name(h.eval_file, e.mname, String(variable))
-    sample(ti) = _with_compiler_plan(_plan(h.compiler)) do
+    sample(ti) = _with_compiler_plan(_problem_plan(h.problem)) do
         _sample_field(
             h.sim, _grid_sample(h.sim, ctx.times[ti]), h.problem, h.insp, h.eval_file, e.mname,
             owner, loc, h.var_map, variable; ctx = h.ctx, forcing_time = h.forcing_time

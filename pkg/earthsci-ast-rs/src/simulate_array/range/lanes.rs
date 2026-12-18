@@ -105,6 +105,9 @@ struct LaneInner {
     inputs: InputPrecisions,
     declared: Arc<HashSet<String>>,
     precision: crate::precision::Precision,
+    /// What each pass did for the lane and gather programs together
+    /// ([`LaneProgram::passes`]).
+    pass_records: Vec<crate::passes::PassRecord>,
 }
 
 /// How a lane program reads `t` (U19).
@@ -199,6 +202,7 @@ impl std::fmt::Debug for LaneProgram {
             .field("capacity", &self.inner.capacity)
             .field("sets", &self.inner.sets)
             .field("layout", &self.inner.layout)
+            .field("passes", &self.inner.pass_records)
             .finish()
     }
 }
@@ -242,6 +246,13 @@ const PROG: usize = 0;
 const GATHER: usize = 1;
 
 impl LaneProgram {
+    /// What each optimization pass did for this program: the Problem's
+    /// document passes, then the tape's backend passes over the lane and
+    /// gather programs together ([`super::RhsProgram::passes`]).
+    pub fn passes(&self) -> &[crate::passes::PassRecord] {
+        &self.inner.pass_records
+    }
+
     /// The lane layout (RFC U3 §6): each variable a column-major block whose
     /// first axis is the lane (`1..=capacity`) and whose other axes are the
     /// variable's axes outside the lane's sets, in order.
@@ -266,6 +277,28 @@ impl LaneProgram {
     /// The forcing slots a set for this program holds: the whole program's.
     pub fn forcing_slots(&self) -> &[ForcingSlot] {
         self.inner.default_set.slots()
+    }
+
+    /// The tape census of one call of [`Self::eval_into`] (see
+    /// `RhsProgram::tape_census`): the lane program and, when it hoists
+    /// reads, the gather a plain call runs first. It counts the program as
+    /// built, for all [`Self::capacity`] lanes, which a call evaluates
+    /// whatever the number of lanes it is given.
+    pub fn tape_census(&self) -> crate::simulate_array::tape::TapeCensus {
+        use crate::simulate_array::tape::tape_census;
+        let inner = &*self.inner;
+        let mut census = tape_census(&inner.prog);
+        if inner.n_inputs > 0 {
+            let gather = {
+                let state = match inner.shared.state.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                Arc::clone(&state.ctx.prog)
+            };
+            census.add_scaled(&tape_census(&gather), 1);
+        }
+        census
     }
 
     fn gather_bufs(&self) -> GatherBufs {
@@ -2975,6 +3008,11 @@ pub(super) fn build(
         slot_map(&lane_tape, &prog.inner.slots)?,
         slot_map(&gather_tape, &prog.inner.slots)?,
     ];
+    // The lane program runs both tapes, so a pass ran for it when it ran for
+    // either, and fired as often as it did in both.
+    let mut counts = lane_tape.pass_counts;
+    counts.absorb(&gather_tape.pass_counts);
+    let pass_records = counts.program_records(prog.passes(), "tape");
     let gather = Arc::new(gather_tape);
     Ok(LaneProgram {
         inner: Arc::new(LaneInner {
@@ -2994,6 +3032,7 @@ pub(super) fn build(
             inputs,
             declared: Arc::clone(&prog.inner.declared),
             precision,
+            pass_records,
         }),
     })
 }

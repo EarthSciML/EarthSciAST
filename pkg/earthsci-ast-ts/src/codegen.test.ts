@@ -153,6 +153,9 @@ describe('compileExpression / evaluateExpression — TS scalar runner', () => {
         evaluateExpression({ op, args } as any, bindings)
       expect(ev('/', 1, 0)).toBe(Infinity)
       expect(ev('/', -1, 0)).toBe(-Infinity)
+      expect(evaluateExpression({ op: '/', args: [1, { op: '-', args: [0] }] }, bindings)).toBe(
+        -Infinity,
+      )
       expect(ev('/', 0, 0)).toBeNaN()
       expect(ev('log', 0)).toBe(-Infinity)
       expect(ev('log', -1)).toBeNaN()

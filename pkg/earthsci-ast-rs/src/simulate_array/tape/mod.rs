@@ -61,6 +61,7 @@ mod array_tests;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod census;
 #[cfg(test)]
 mod closed_template_tests;
 #[cfg(test)]
@@ -82,6 +83,8 @@ mod makearray_index_tests;
 mod narrow;
 #[cfg(test)]
 mod narrow_tests;
+#[cfg(test)]
+mod passes_tests;
 mod prepared;
 mod prune;
 #[cfg(test)]
@@ -115,9 +118,8 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
-/// The A/B seam of the compiler rewrites ([`crate::ProblemOptions::rewrites`]).
-#[doc(hidden)]
-pub use crate::problem::CompilerRewrites;
+pub use census::TapeCensus;
+pub(crate) use census::census as tape_census;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{
@@ -194,6 +196,10 @@ pub struct TapeBuildReport {
     pub n_call_batches: usize,
     /// The calls those batches hold.
     pub n_batched_calls: usize,
+    /// Every backend pass that exists for the backend this tape was built
+    /// for, in pass order: whether it ran and how often it fired
+    /// (esm-libraries-spec §2.5.14).
+    pub passes: Vec<crate::passes::PassRecord>,
 }
 
 impl fmt::Display for TapeBuildReport {
@@ -304,7 +310,11 @@ pub(crate) struct TapeRuleRecord {
 }
 
 /// Assemble the report from a finished program.
-pub(crate) fn make_report(prog: &TapeProgram, vn_hits: (usize, usize)) -> TapeBuildReport {
+pub(crate) fn make_report(
+    prog: &TapeProgram,
+    vn_hits: (usize, usize),
+    backend: &'static str,
+) -> TapeBuildReport {
     let mut opcode_counts: std::collections::HashMap<&'static str, usize> =
         std::collections::HashMap::new();
     for i in &prog.instrs {
@@ -358,6 +368,7 @@ pub(crate) fn make_report(prog: &TapeProgram, vn_hits: (usize, usize)) -> TapeBu
             .chain(prog.funcs.iter().map(|f| &**f))
             .map(|p| p.call_batches.iter().map(|&n| n as usize).sum::<usize>())
             .sum(),
+        passes: prog.pass_counts.backend_records(backend),
     }
 }
 
@@ -366,6 +377,7 @@ pub(crate) fn make_report(prog: &TapeProgram, vn_hits: (usize, usize)) -> TapeBu
 pub(crate) fn make_declined_report(
     declined: &DeclinedTape,
     vn_hits: (usize, usize),
+    backend: &'static str,
 ) -> TapeBuildReport {
     let fallbacks = declined.declined_rules();
     TapeBuildReport {
@@ -374,6 +386,7 @@ pub(crate) fn make_declined_report(
         fallbacks,
         vn_scope_hits: vn_hits.0,
         vn_hoist_hits: vn_hits.1,
+        passes: declined.pass_counts.backend_records(backend),
         ..TapeBuildReport::default()
     }
 }
@@ -479,8 +492,8 @@ pub(crate) type TapeBuild = Result<std::sync::Arc<TapeProgram>, Rc<DeclinedTape>
 ///   literal the build folds;
 /// * whether the tape serves the observed passes (the runtime mode), which
 ///   decides what it exports;
-/// * the compiler rewrites the build applies (`ArrayCompiled::rewrites`),
-///   which decide the instructions a recognised shape lowers to.
+/// * the optimization passes the build runs (`ArrayCompiled::passes`), which
+///   decide the instructions it lowers to and how they are arranged.
 ///
 /// The last five are the key an entry is looked up by. Parameter VALUES and
 /// the forcing buffer's VALUES are not inputs: the program reads parameters
@@ -506,7 +519,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    rewrites: crate::problem::CompilerRewrites,
+    passes: u32,
 }
 
 impl TapeCache {
@@ -560,7 +573,7 @@ impl ArrayCompiled {
             unsized_forcing: forcing.unsized_,
             precision: crate::precision::active(),
             serves_passes: self.tape_serves_passes(),
-            rewrites: self.rewrites,
+            passes: self.passes.effective(),
         }
     }
 
@@ -643,8 +656,10 @@ impl ArrayCompiled {
         self.build_tape_opts(discrete_forcing, Some(fuse::SuperopCfg::from_env()))
     }
 
-    /// [`Self::build_tape`] with the Step 4 fusion pass explicitly on/off
-    /// (the entry the fused-vs-unfused A/B tests drive).
+    /// [`Self::build_tape`] with the fusion pass explicitly on (`Some`, with
+    /// its superop configuration) or off (`None`: the program the XLA emitter
+    /// lowers, without the passes that exist only for the tape executor —
+    /// the entry the fused-vs-unfused A/B tests drive).
     pub(crate) fn build_tape_opts(
         &self,
         discrete_forcing: &HashSet<String>,
@@ -663,6 +678,22 @@ impl ArrayCompiled {
         fuse: Option<fuse::SuperopCfg>,
         align_layout: bool,
     ) -> (Result<TapeProgram, DeclinedTape>, TapeBuildReport) {
+        let backend = if fuse.is_some() { "tape" } else { "xla" };
+        let cfg = fuse.unwrap_or_else(fuse::SuperopCfg::from_env);
+        self.build_tape_backend(discrete_forcing, backend, cfg, align_layout)
+    }
+
+    /// The tape of this model for `backend` (`"tape"`, the executor `native`
+    /// runs, or `"xla"`, the emitter's input): built with the optimization
+    /// passes of [`ArrayCompiled::passes`] that exist for that backend
+    /// (`crate::passes`), and reporting them.
+    pub(crate) fn build_tape_backend(
+        &self,
+        discrete_forcing: &HashSet<String>,
+        backend: &'static str,
+        cfg: fuse::SuperopCfg,
+        align_layout: bool,
+    ) -> (Result<TapeProgram, DeclinedTape>, TapeBuildReport) {
         let deps = self.observed_dependencies(discrete_forcing);
         let const_names = deps.at_most(crate::cadence::Cadence::Const);
         let seg_names = deps.at_most(crate::cadence::Cadence::Discrete);
@@ -672,13 +703,14 @@ impl ArrayCompiled {
             &const_names,
             &seg_names,
             &forcing,
-            fuse,
+            backend,
+            cfg,
             align_layout,
             None,
         );
         let report = match &prog {
-            Ok(prog) => make_report(prog, vn_hits),
-            Err(declined) => make_declined_report(declined, vn_hits),
+            Ok(prog) => make_report(prog, vn_hits, backend),
+            Err(declined) => make_declined_report(declined, vn_hits, backend),
         };
         (prog, report)
     }
@@ -702,7 +734,8 @@ impl ArrayCompiled {
             &const_names,
             &seg_names,
             &forcing,
-            Some(fuse::SuperopCfg::from_env()),
+            "tape",
+            fuse::SuperopCfg::from_env(),
             true,
             Some(tile),
         )

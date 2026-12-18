@@ -32,7 +32,9 @@ impl<'m> TapeBuilder<'m> {
                     return self.lower_wholesale_op(node);
                 }
                 let key = VnKey::Node(Arc::as_ptr(node) as usize, crate::precision::active());
-                if let Some(hit) = self.rule.scope_frames.last().and_then(|f| f.map.get(&key)) {
+                if self.passes.on(Pass::ValueNumbering)
+                    && let Some(hit) = self.rule.scope_frames.last().and_then(|f| f.map.get(&key))
+                {
                     self.vn_scope_hits += 1;
                     return Ok(hit.clone());
                 }
@@ -958,13 +960,16 @@ impl<'m> TapeBuilder<'m> {
         nested: bool,
         query: Option<LV>,
     ) -> Option<LV> {
-        if !self.count_fold || bx.tuple != 0 || self.rule.sweep.is_some() {
+        if !self.passes.on(Pass::CountFold) || bx.tuple != 0 || self.rule.sweep.is_some() {
             return None;
         }
         let ic = detect_indicator_count(spec)?;
         let txn = self.sub_txn();
         match self.lower_indicator_count(&ic, bx, nested, query) {
-            Ok(Some(v)) => Some(v),
+            Ok(Some(v)) => {
+                self.count_folds += 1;
+                Some(v)
+            }
             // The general reduction reports what it refuses itself.
             Ok(None) | Err(_) => {
                 self.sub_rollback(txn);
@@ -981,7 +986,7 @@ impl<'m> TapeBuilder<'m> {
     /// (and nothing emitted) for any other reduction, outside a whole-body
     /// frame, or when the query notes a fault or is not a scalar.
     pub(super) fn wholesale_count_query(&mut self, spec: &ArrayOpSpec) -> Option<LV> {
-        if !self.count_fold
+        if !self.passes.on(Pass::CountFold)
             || self.rule.sweep.is_some()
             || !self.rule.scope_frames.last().is_some_and(|f| f.wholesale)
         {

@@ -62,6 +62,7 @@ mod chain;
 mod fused;
 mod interp;
 mod kernels;
+pub(super) use kernels::COUNT_SCAN_MAX;
 mod lane_fold;
 mod lanes;
 #[cfg(not(target_arch = "wasm32"))]
