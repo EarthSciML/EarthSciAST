@@ -1426,6 +1426,10 @@ function _try_codegen_array_contraction(
     end
     # The chunk walked a row of the first output dimension at a time: the
     # cells of a row are one counted loop, the odometer carries between rows.
+    # In a lane build whose rows are the lanes (`lanecap`, below), a row's
+    # loop stops at the call's active lanes; the odometer still steps whole
+    # rows, so every cell keeps its ordinal.
+    lanecap = nothing
     function rowloop(store)
         isempty(stepper) && return quote
             $store
@@ -1433,12 +1437,13 @@ function _try_codegen_array_contraction(
         q1, iv1, lo1, len1, st1 = stepper[1]
         nr = _cg_name(ctx, "nrow"); is = _cg_name(ctx, "ivs")
         cs = _cg_name(ctx, "cs"); kk = _cg_name(ctx, "kk")
+        nrun = lanecap === nothing ? nr : :(min($nr, $lanecap - $q1))
         return quote
             while true
                 local $nr = min($len1 - $q1, $bv - $cv + 1)
                 local $is = $iv1
                 local $cs = $cv
-                for $kk in 0:($nr - 1)
+                for $kk in 0:($nrun - 1)
                     local $iv1 = $is + $kk * $st1
                     local $cv = $cs + $kk
                     $store
@@ -1497,10 +1502,17 @@ function _try_codegen_array_contraction(
     # In a lane build, a call runs the cells of its active lanes when the
     # first cells are those lanes' (`_cg_lane_entry`); a gated fold's mask,
     # refilled only when `p` moves, keeps every cell.
-    q = maskloop === nothing ? _range_lane_prefix(_range_spec_now(), outs) : 0
+    # When instead the lanes run fastest and the first output dimension's
+    # rows are exactly the lanes, each row stops at the active lanes.
+    spec = _range_spec_now()
+    q = maskloop === nothing ? _range_lane_prefix(spec, outs) : 0
     ncells = _cg_geo!(
         ctx, length(outs), (outs, :n); lane = q > 0 ? (_CG_LANE_COUNT, q) : nothing
     )
+    if q == 0 && maskloop === nothing && !isempty(stepper) &&
+            lens[1] == _range_lane_count(spec) && _range_lane_inner(spec, outs)
+        lanecap = _cg_geo!(ctx, lens[1], (outs, :lanes); lane = (_CG_LANE_LEN, 0))
+    end
     # On a two-buffer slot space, `du` as the buffer every output cell is in.
     oside = isempty(outs) ? :x : _cg_slot_side(nst, extrema(outs)...)
     dstore = oside === :x ? :du : :(_cg_dview(du, Val($(QuoteNode(oside)))))
@@ -1575,7 +1587,8 @@ function _try_codegen_array_contraction(
         mask = _ACMask(mf, _CSE_INVALID, 0)
     end
     tabpack = _cg_tabpack(ctx, fns)
-    q == 0 && _range_lane_padding!(_range_spec_now(), outs)
+    # Rows cut to the active lanes (`lanecap`) evaluate no padding lane.
+    q == 0 && lanecap === nothing && _range_lane_padding!(_range_spec_now(), outs)
     _cg_lane_done!(ctx)
     # Output slots are globally unique — each was claimed in `covered` at build,
     # which throws on a second claim — so the cell axis chunks like the kernel
