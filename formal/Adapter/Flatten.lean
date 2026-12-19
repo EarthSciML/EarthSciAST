@@ -51,10 +51,53 @@ private partial def mentionsOp (name : String) : Json → Bool
     (get node "op" >>= string?) == some name || fields.any fun (_, value) => mentionsOp name value
   | _ => false
 
+/-- §4.9.1.3 (Q-124): a key that scoped references walk never contains `.`. -/
+private def checkWalkedKeys (path field : String) (keys : List String) : Except Failure Unit := do
+  if let some key := keys.find? (·.contains '.') then
+    throw ⟨"dotted_declaration_key", s!"{path}{field}/{key}"⟩
+
+/-- The §11.4.4 rewrite of a deprecated `initialization_equations` entry:
+each read of one of the model's unknowns `w` becomes `ic(w)` and each `D(w)`
+becomes `ic(D(w))`; parameters, `t` and coordinate names stay. -/
+private partial def migrateInitialization (unknowns : List String) : Json → Json
+  | .str name =>
+    if unknowns.contains name then .obj [("op", .str "ic"), ("args", .arr [.str name])] else .str name
+  | node@(.obj _) =>
+    if (get node "op" >>= string?) == some "ic" then node
+    else if (get node "op" >>= string?) == some "D" then .obj [("op", .str "ic"), ("args", .arr [node])]
+    else match get node "args" with
+      | some (.arr args) => set node "args" (.arr (args.map (migrateInitialization unknowns)))
+      | _ => node
+  | value => value
+
+/-- A model's `equations`, with its deprecated `initialization_equations` moved in
+(§11.4.4). The parameter-default and no-time-derivative rewrites are not modelled. -/
+private def modelEquations (path : String) (node : Json) (decls : Entries) :
+    Except Failure (List Json) := do
+  let equations ← readList node "equations"
+  let initialization ← readList node "initialization_equations"
+  if initialization.isEmpty then return equations
+  let isDerivative (equation : Json) :=
+    ((get equation "lhs").bind (get · "op") >>= string?) == some "D"
+  unless equations.any isDerivative do
+    throw (unsupported s!"{path}: initialization_equations of a model with no time derivative")
+  let unknowns := decls.filterMap fun (name, declaration) =>
+    if (get declaration "type" >>= string?) == some "unknown" then some name else none
+  let parameters := decls.filterMap fun (name, declaration) =>
+    if (get declaration "type" >>= string?) == some "parameter" then some name else none
+  let migrated ← initialization.mapM fun equation => do
+    if let some (.str name) := get equation "lhs" then
+      if parameters.contains name then
+        throw (unsupported s!"{path}: initial value of parameter {name}")
+    return set (set equation "lhs" (migrateInitialization unknowns ((get equation "lhs").getD .null)))
+      "rhs" (migrateInitialization unknowns ((get equation "rhs").getD .null))
+  return equations ++ migrated
+
 private partial def readComponent (path : String) (reaction : Bool) (node : Json) :
     Except Failure (List Component) := do
-  if ["continuous_events", "discrete_events", "initialization_equations", "guesses"].any
-      (hasContent node) then
+  for field in ["variables", "species", "parameters", "subsystems"] do
+    checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
+  if ["continuous_events", "discrete_events", "guesses"].any (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
   if (get node "ref").isSome then throw ⟨"unresolved_subsystem_ref", path⟩
   -- §11.4.1: a reaction system hosts no initial conditions of its own.
@@ -77,7 +120,7 @@ private partial def readComponent (path : String) (reaction : Bool) (node : Json
     | _ => throw (invalid s!"{scopedName path name} has an invalid shape")
     if let some (.arr _) := get declaration "default" then
       throw (unsupported s!"{scopedName path name} has an array default")
-  let equations ← readList model "equations"
+  let equations ← if reaction then readList model "equations" else modelEquations path model decls
   let children ← (← readEntries node "subsystems").mapM fun (name, child) =>
     readComponent (scopedName path name) ((get child "species").isSome) child
   return ⟨path, decls, equations, participants⟩ :: children.flatten
@@ -120,7 +163,7 @@ private def op (name : String) (args : List Json) : Json :=
   .obj [("op", .str name), ("args", .arr args)]
 
 private inductive ExprContext where
-  | value | equation | update
+  | value | equation | update | initialization
   deriving BEq
 
 /-- A named coupling can replace a read with a scaled variable. Its constant
@@ -145,6 +188,11 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) : Json → Exc
         throw (unsupported "non-scalar const expression")
       return value
     if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
+    -- §11.4.3: an initialization equation may read a starting value anywhere.
+    if name == "ic" && context == .initialization then
+      let [.str target] := args | throw (unsupported "ic requires a scalar variable")
+      let .str renamed ← f target | throw (invalid s!"ic target {target} is not a variable")
+      return set value "args" (.arr [.str renamed])
     if ["ic", "enum", "faq", "makearray", "index", "broadcast", "reshape",
         "transpose", "concat", "apply_operator"].contains name ||
         ["dim", "shape", "expr", "filter", "key", "lower", "upper", "values", "bindings"].any
@@ -155,7 +203,8 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) : Json → Exc
       let [.str operand] := args | throw (invalid "Pre requires a scalar variable")
       return preValue value (← f operand)
     if name == "D" then
-      unless context == .equation && Tendencies.isTimeDerivative value do
+      unless (context == .equation || context == .initialization) &&
+          Tendencies.isTimeDerivative value do
         throw ⟨"unlowered_operator", "D outside a scalar equation right hand side"⟩
       unless args.length == 1 do throw ⟨"operator_arity", "D requires one operand"⟩
     return set value "args" (.arr (← args.mapM (mapExpr f context)))
@@ -182,7 +231,22 @@ private structure Equation where
   rhs : Json
   origin : Json
 
+/-- §4.9.1 clause (iii) (Q-128): in an equation that mentions `ic`, on either
+side, a bare name that names no declared variable is a spatial coordinate. -/
+private def coordinateFallback (f : NameMap) : NameMap := fun name =>
+  match f name with
+  | .error failure =>
+    if failure.code == "undefined_variable" && !name.contains '.' then .ok (.str name)
+    else .error failure
+  | ok => ok
+
 private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failure Equation := do
+  if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
+    let f := coordinateFallback f
+    let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
+      if opName expr == some "ic" then mapEquationSide f isLhs expr
+      else mapExpr f .initialization expr
+    return { equation with lhs := ← side true equation.lhs, rhs := ← side false equation.rhs }
   let lhs ← mapEquationSide f true equation.lhs
   let rhs ← mapEquationSide f false equation.rhs
   return { equation with lhs, rhs }
@@ -374,12 +438,21 @@ private def checkObservedCycles (observed : List Variable) (equations : List Equ
 private def encode (document : Json) (roots : List String) (flat : Flat) : Except Failure Json := do
   let mut equations := []
   let mut initial := []
+  let mut initialization := []
+  -- §11.4.3: an explicit initial condition sets a starting value; every other
+  -- equation that mentions `ic` belongs to the initialization system.
   for equation in flat.equations do
     match scalarTarget equation.lhs "ic", scalarTarget equation.rhs "ic" with
-    | some _, some _ => throw (unsupported "coupled initialization equation")
-    | some state, none => initial := initial ++ [(state, equation.rhs)]
-    | none, some state => initial := initial ++ [(state, equation.lhs)]
-    | none, none => equations := equations ++ [equation]
+    | some state, none =>
+      if mentionsOp "ic" equation.rhs then initialization := initialization ++ [equation]
+      else initial := initial ++ [(state, equation.rhs)]
+    | none, some state =>
+      if mentionsOp "ic" equation.lhs then initialization := initialization ++ [equation]
+      else initial := initial ++ [(state, equation.lhs)]
+    | _, _ =>
+      if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
+        initialization := initialization ++ [equation]
+      else equations := equations ++ [equation]
   let parameters := flat.decls.filter Variable.isParameter
   let unknowns := flat.decls.filter (fun var => !var.isParameter)
   for equation in equations do
@@ -435,13 +508,16 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     ("index_sets", (get document "index_sets").getD (.obj [])), ("template_registry", .obj []),
     ("field_ics", .arr (initial.map fun (name, rhs) => .obj [("target", .str name), ("rhs", rhs)])),
     ("loader_fields", .arr loaders.flatten), ("lifted_shapes", .obj []),
-    ("initialization_equations", .arr []), ("system_kind", .str kind)]
+    ("initialization_equations", .arr (initialization.map Equation.encode)),
+    ("system_kind", .str kind)]
 
 /-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
 scoped parameter updates and provenance. The scalar subset has no spatial promotion. -/
 def flatten (document authored : Json) : Except Failure Json := do
   let models ← readEntries document "models"
   let reactions ← readEntries document "reaction_systems"
+  checkWalkedKeys "" "/models" (models.map Prod.fst)
+  checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
   if roots.eraseDups.length != roots.length then throw (invalid "duplicate top-level component name")

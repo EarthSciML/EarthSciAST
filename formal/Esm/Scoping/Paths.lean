@@ -242,4 +242,15 @@ theorem dotted_key_unreachable : ¬ ∀ (system : System), WellKeyed system → 
   revert walked
   decide
 
+/-- The keys of a valid document's component tree (§4.9.1.3, Q-124 ruling
+2026-12-19): distinct at each level, as JSON object keys are, and free of `.`. -/
+def ValidKeys (system : System) : Prop := WellKeyed system ∧ Avoids '.' system
+
+/-- With the dotted-key rule in force, splitting a reference on `.` and
+walking agrees with the dotted-name lookup for every valid document. -/
+theorem valid_resolve_segments_iff_mem_dotted (system : System) (valid : ValidKeys system)
+    (reference : String) :
+    resolve system (segments reference) = true ↔ reference ∈ (paths system).map dotted :=
+  resolve_segments_iff_mem_dotted system valid.1 valid.2 reference
+
 end Esm.Scoping

@@ -44,6 +44,8 @@ INVALID_DOCUMENTS = (
     "circular_coupling.esm",
     "circular_coupling_subsystem.esm",
     "data_source_undefined_reference.esm",
+    "dotted_declaration_key_model.esm",
+    "dotted_declaration_key_variable.esm",
     "data_source_url_env_var.esm",
     "enum_duplicate_value.esm",
     "enum_duplicate_zero_value.esm",
@@ -108,6 +110,30 @@ def check_scoped_refusals(adapter):
         '"op":"*"',
     )
     flatten(adapter, directory / "control_scalar_derivative_only.esm")
+
+
+def check_initialization_coordinates(adapter):
+    # §4.9.1 clause (iii): an undeclared name in any equation that mentions
+    # `ic` is a coordinate, in an explicit initial condition, in one with `ic`
+    # inside a side, and in the deprecated field the loader rewrites (§11.4.4).
+    fixture = "valid/initial_conditions/coordinate_in_initialization_equation.esm"
+    output = flatten(adapter, fixture)
+    lon = {"op": "*", "args": [2, "lon"]}
+    assert output["field_ics"] == [{"target": "M.u", "rhs": lon}], output["field_ics"]
+    sides = [(eq["lhs"], eq["rhs"]) for eq in output["initialization_equations"]]
+    assert sides == [
+        ({"op": "*", "args": [{"op": "ic", "args": ["M.w"]}, 2]}, lon),
+        ({"op": "+", "args": [{"op": "ic", "args": ["M.z"]}, "lon"]}, 0.0),
+    ], sides
+    document = json.loads((TESTS / fixture).read_bytes())
+    model = document["models"]["M"]
+    model["equations"] = model["equations"][:3]
+    model["initialization_equations"] = [{"lhs": "u", "rhs": lon}]
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "deprecated.esm", document)
+        result = run(adapter, "flatten", path)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["field_ics"] == [{"target": "M.u", "rhs": lon}]
 
 
 def check_reaction_mount(adapter):
@@ -391,6 +417,7 @@ def main():
     check_coupled_mount(args.adapter)
     check_invalid_documents(args.adapter)
     check_scoped_refusals(args.adapter)
+    check_initialization_coordinates(args.adapter)
     for case in (
         "autocatalytic_reaction",
         "basic_partition",
