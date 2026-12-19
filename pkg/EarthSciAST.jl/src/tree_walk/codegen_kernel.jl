@@ -131,12 +131,18 @@ end
 # would have a TYPE that alone makes inference super-linear in the number of
 # tabs. `types[g]` is group g's element type, `objs[g]` its objects (deduped by
 # identity via `id` → (group, position)).
+#
+# A group holds either objects that read a discrete-cadence cache or objects
+# that read none (`cache[g]`, discrete_shadow.jl): a group of caches is read
+# through `_dcache_grp`, which under dual-number parameters hands back the
+# caches' shadows of their value type in place of the group.
 struct _CGTabs
     types::Vector{DataType}
     objs::Vector{Vector{Any}}
     id::IdDict{Any, Tuple{Int, Int}}
+    cache::Vector{Bool}
 end
-_CGTabs() = _CGTabs(DataType[], Vector{Any}[], IdDict{Any, Tuple{Int, Int}}())
+_CGTabs() = _CGTabs(DataType[], Vector{Any}[], IdDict{Any, Tuple{Int, Int}}(), Bool[])
 
 # The shared invariant prologue (see `_cg_inv!`): its statements; the
 # invariant-slot local names per kernel object, with the kernels in
@@ -347,9 +353,10 @@ function _cg_tab!(tabs::_CGTabs, obj)
     got = get(tabs.id, obj, nothing)
     got !== nothing && return :($(_cg_grp_sym(got[1]))[$(got[2])])
     T = typeof(obj)
-    g = findfirst(==(T), tabs.types)
+    c = _dcache_obj_entry(obj) !== nothing
+    g = findfirst(i -> tabs.types[i] == T && tabs.cache[i] == c, eachindex(tabs.types))
     if g === nothing
-        push!(tabs.types, T); push!(tabs.objs, Any[])
+        push!(tabs.types, T); push!(tabs.objs, Any[]); push!(tabs.cache, c)
         g = length(tabs.types)
     end
     push!(tabs.objs[g], obj)
@@ -3271,10 +3278,17 @@ to `_cg_tabpack`.
 """
 function _cg_finish(ctx::_CGFunction, args::Tuple, stmts...; pre = (), by_value = nothing)
     ngrp = length(ctx.tabs.types)
+    # A group of discrete-cadence caches is read at the call's value types
+    # (`_dcache_grp`, discrete_shadow.jl), so `_cgT` comes first when there is one.
+    cached = any(ctx.tabs.cache)
+    hoist(g) = ctx.tabs.cache[g] ?
+        :(local $(_cg_grp_sym(g)) = _dcache_grp(tabs[$g], p, _cgT)) :
+        :(local $(_cg_grp_sym(g)) = tabs[$g])
     body = Expr(
         :block,
-        Any[:(local $(_cg_grp_sym(g)) = tabs[$g]) for g in 1:ngrp]...,
-        :(local _cgT = _rhs_value_type(u, p, t)),
+        (cached ? Any[:(local _cgT = _rhs_value_type(u, p, t))] : Any[])...,
+        Any[hoist(g) for g in 1:ngrp]...,
+        (cached ? Any[] : Any[:(local _cgT = _rhs_value_type(u, p, t))])...,
         pre...,
         ctx.helpers...,
         stmts...,
@@ -3289,7 +3303,8 @@ end
 # …), packed in a small tuple, plus the split helpers in the by-value transport.
 function _cg_tabpack(ctx::_CGFunction, fns)
     tabs = ctx.tabs
-    return _cg_pack_fns(ntuple(g -> Vector{tabs.types[g]}(tabs.objs[g]), length(tabs.types)), fns)
+    grp(g) = (v = Vector{tabs.types[g]}(tabs.objs[g]); tabs.cache[g] ? _DCacheGroup(v) : v)
+    return _cg_pack_fns(ntuple(grp, length(tabs.types)), fns)
 end
 
 # The signature of a section's generated function.

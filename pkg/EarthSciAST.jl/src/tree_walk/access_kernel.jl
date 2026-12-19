@@ -209,7 +209,7 @@ end
 # no dynamic dispatch and no boxing. Hot Cartesian cases first. The result is
 # `eltype(u)` for a state read and `Float64` for a const/forcing/loop-index read;
 # a small `Union` the caller's operators promote (identical to `_eval_node`).
-@inline function _fetch(a::_AccDesc, u, oln, midx)
+@inline function _fetch(a::_AccDesc, u, p, oln, midx, ::Type{T}) where {T}
     k = a.kind
     if k === _AK_STATE_AFFINE
         return @inbounds u[oln + a.delta]
@@ -220,14 +220,14 @@ end
     elseif k === _AK_LOOP_IDX
         return Float64(midx[a.dim])
     elseif k === _AK_ARR_FIXED
-        return @inbounds a.arr[a.idx]
+        return @inbounds _dcache_vec(a.arr, p, T)[a.idx]
     elseif k === _AK_FORCING_BOX
-        return @inbounds a.arr[_acc_boxaddr(a, midx)]
+        return @inbounds _dcache_vec(a.arr, p, T)[_acc_boxaddr(a, midx)]
     elseif k === _AK_STATE_TBL_BOX
         s = @inbounds a.conn[_acc_boxaddr(a, midx)]
         return s == 0 ? 0.0 : @inbounds u[s]     # 0 ⇒ ghost literal, as per cell
     elseif k === _AK_ARR_TBL_BOX
-        return @inbounds a.arr[a.conn[_acc_boxaddr(a, midx)]]
+        return @inbounds _dcache_vec(a.arr, p, T)[a.conn[_acc_boxaddr(a, midx)]]
     end
     throw(TreeWalkError("E_TREEWALK_ACC_BAD_DESC", "unknown access kind $(Int(k))"))
 end
@@ -346,7 +346,7 @@ function _eval_acc(
     ) where {T}
     k = nd.kind
     if k === _NK_ACCESS
-        return _fetch(K.acc[nd.idx], u, oln, midx)
+        return _fetch(K.acc[nd.idx], u, p, oln, midx, T)
     elseif k === _NK_LITERAL
         return nd.literal
     elseif k === _NK_AREDUCE
@@ -380,7 +380,7 @@ function _eval_acc(
             cg, length(nd.children),
             d -> _runtime_sub(_eval_acc(nd.children[d], u, p, t, oln, midx, K, T))
         )
-        return @inbounds cg.flat[off]
+        return @inbounds _dcache_vec(cg.flat, p, T)[off]
     elseif k === _NK_CALL
         # A template call: its arguments in this kernel's cell context, its
         # body (a pure function of them) by the scalar walker.
