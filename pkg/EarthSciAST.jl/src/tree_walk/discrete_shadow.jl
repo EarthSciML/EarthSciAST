@@ -1,41 +1,7 @@
-# tree_walk/discrete_shadow.jl — the discrete-cadence caches under parameters
-# that are not `Float64`: their shadow copies of the parameters' value type, and
-# how every reader picks the copy its call's parameters ask for.
-#
-# A discrete-cadence cache (build_discrete_cache.jl) holds a forcing-derived
-# field that may read scalar parameters, filled once per refresh. Its buffer is
-# `Float64`, and every reader holds that buffer by identity (a node payload, an
-# access descriptor, a generated function's tab). Called with dual-number
-# parameters — a forward sensitivity with respect to `p` — a `Float64` buffer
-# cannot carry the derivative of the field with respect to `p`, so each cache
-# gets a SHADOW of the parameters' value type `S` (`_dcache_type`): filled from
-# that `p` and the current forcing by the same fills, in the same order, the
-# first time a call with such a `p` comes and again whenever `p` (its partials
-# included) or the forcing moves (`_DiscreteRefill`, obs_buffers.jl).
-#
-# Readers choose by the call's value types, with the `Float64` choice made at
-# compile time from the types alone: a `Float64` call reads the `Float64`
-# buffer through the same code as before. Under any other value type a reader
-# asks for the buffer of `S`:
-#
-#   * the walkers (`_eval_node`, `_eval_acc` and its `_fetch`) through
-#     `_dcache_vec`, which finds the cache behind a buffer in a process-wide
-#     index by the buffer's identity (`_dcache_entry`); a buffer that is not a
-#     cache (a raw forcing buffer, a const array) is returned as it is;
-#   * generated code through its tab groups: a group whose objects read a cache
-#     is a group of its own (`_cg_tab!`), packed as a `_DCacheGroup`, and the
-#     function's group hoist reads it through `_dcache_grp`, which hands back
-#     the group of shadow objects of `S` (built once per `S`).
-#
-# The shadows of `S` are allocated on the first call with a `p` of that value
-# type (`_shadow_set!`), and are never reallocated, so a group of shadow objects
-# stays valid. A reader of a cache whose shadows of `S` were never filled — a
-# call with dual-number parameters that reached a reader without coming through
-# a refill — throws rather than read a buffer of the wrong type.
-#
-# The `Float64` caches are kept at the primal of a dual-number `p`, so a reader
-# that needs only the primal of a cache value (an integer subscript,
-# `_index_int`) reads the right one from the `Float64` buffer.
+# Parameter-dependent discrete caches have a primal buffer and lazily allocated
+# shadows, one set per parameter value type. Refill selects each cache's active
+# shadow before any fill or RHS reader runs. Interpreted gathers then load that
+# buffer directly, and generated kernels hoist typed tab groups out of the loops.
 
 # ---- The parameters' value type --------------------------------------------
 #
@@ -56,13 +22,8 @@
 @inline _dcache_num(::Type{A}) where {A <: AbstractArray} = _dcache_num(eltype(A))
 @inline _dcache_num(::Type) = Float64
 
-# ---- The shadows of one build ------------------------------------------------
-#
-# One per build with discrete caches: the caches' lengths, in fill order, and a
-# `_ShadowSet` per value type met. `stamp` is the `p` the set was filled for
-# (`_pstamp`: a dual number's partials are part of it, so a call with the same
-# primal and other partials refills), `filled_epoch` the build's forcing epoch
-# at that fill.
+# A set is stamped with the full parameters (including partials) and the
+# epoch at the last successful fill. Its vectors retain their identity.
 mutable struct _ShadowSet{S}
     vecs::Vector{Vector{S}}
     stamp::Any
@@ -70,107 +31,40 @@ mutable struct _ShadowSet{S}
     filled::Bool
 end
 
-mutable struct _DiscreteShadows  # mutable: the buffer index holds it by a weak reference
-    lens::Vector{Int}
-    names::Vector{String}
-    sets::Vector{Any}
-end
-_DiscreteShadows() = _DiscreteShadows(Int[], String[], Any[])
-
-function _shadow_set(sh::_DiscreteShadows, ::Type{S}) where {S}
-    for s in sh.sets
-        s isa _ShadowSet{S} && return s
+function _shadow_set!(sets::Vector{Any}, buffers::Vector{_DCacheBuffer}, ::Type{S}) where {S}
+    for set in sets
+        set isa _ShadowSet{S} && return set
     end
-    return nothing
+    set = _ShadowSet{S}([zeros(S, length(b)) for b in buffers], nothing, UInt64(0), false)
+    push!(sets, set)
+    return set
 end
 
-# The set of `S`, allocated (zeroed, not filled) on first use. Called only by
-# the refill, before any reader of the call runs.
-function _shadow_set!(sh::_DiscreteShadows, ::Type{S}) where {S}
-    s = _shadow_set(sh, S)
-    s === nothing || return s
-    s = _ShadowSet{S}(Vector{S}[zeros(S, n) for n in sh.lens], nothing, UInt64(0), false)
-    push!(sh.sets, s)
-    return s
-end
-
-@noinline function _throw_no_shadow(sh::Union{Nothing, _DiscreteShadows}, k::Int, ::Type{S}) where {S}
-    name = sh === nothing ? "a discrete-cadence cache" : "discrete-cadence cache '$(sh.names[k])'"
+@noinline function _throw_no_shadow(b::_DCacheBuffer, ::Type{S}) where {S}
     throw(
         TreeWalkError(
             "E_TREEWALK_DISCRETE_MATERIALIZE",
-            "$name was read with parameters of value type $S, for which it has no " *
-                "filled shadow: the reader was called without the build's refill for " *
-                "those parameters (the in-place right-hand side and the observed reads " *
-                "refill first). A Float64 cache cannot carry a derivative with respect " *
-                "to the parameters, so the read is refused rather than answered from it."
+            "discrete-cadence cache '$(b.name)' has no selected shadow of value type $S. " *
+                "Refill the build's caches with the call's parameters before reading them."
         )
     )
 end
 
-# ---- The index from a buffer to its cache -------------------------------------
-#
-# Every cache buffer the readers hold (the `pgather` flat) → its build's shadows
-# and its position in them. Keyed by the buffer's address and holding weak
-# references only, so a build that is dropped takes its caches with it; an
-# entry whose buffer is gone is skipped and pruned at the next registration.
-# Readers load the current dictionary without a lock; a registration replaces
-# it with a new one.
-struct _DCacheEntry
-    flat::WeakRef
-    shadows::WeakRef
-    k::Int
+@inline _dcache_vec(f::Vector{Float64}, p, ::Type) = f
+@inline _dcache_vec(b::_DCacheBuffer, p, ::Type{Float64}) = b.primal
+@inline _dcache_vec(b::_DCacheBuffer, p, ::Type) = _dcache_vec_s(b, _dcache_type(p))
+@inline _dcache_vec_s(b::_DCacheBuffer, ::Type{Float64}) = b.primal
+@inline function _dcache_vec_s(b::_DCacheBuffer, ::Type{S}) where {S}
+    v = b.active
+    v isa Vector{S} || _throw_no_shadow(b, S)
+    return v
 end
 
-mutable struct _DCacheIndex
-    @atomic entries::Dict{UInt, _DCacheEntry}
+@inline _dcache_vec(cg::_ConstGatherArray, p, ::Type{Float64}) = cg.flat
+@inline function _dcache_vec(cg::_ConstGatherArray, p, ::Type{T}) where {T}
+    b = cg.shadow
+    return b === nothing ? cg.flat : _dcache_vec_s(b, _dcache_type(p))
 end
-const _DCACHE_INDEX = _DCacheIndex(Dict{UInt, _DCacheEntry}())
-const _DCACHE_INDEX_LOCK = ReentrantLock()
-
-_dcache_index_reset!() = (@atomic _DCACHE_INDEX.entries = Dict{UInt, _DCacheEntry}(); nothing)
-
-@inline _dcache_key(f::Vector{Float64}) = UInt(pointer_from_objref(f))
-
-function _dcache_register!(f::Vector{Float64}, sh::_DiscreteShadows, k::Int)
-    lock(_DCACHE_INDEX_LOCK) do
-        old = @atomic _DCACHE_INDEX.entries
-        new = Dict{UInt, _DCacheEntry}()
-        for (key, e) in old
-            e.flat.value === nothing || (new[key] = e)
-        end
-        new[_dcache_key(f)] = _DCacheEntry(WeakRef(f), WeakRef(sh), k)
-        @atomic _DCACHE_INDEX.entries = new
-    end
-    return nothing
-end
-
-# The entry of the cache whose buffer is `f`, or `nothing` for any other buffer.
-function _dcache_entry(f::Vector{Float64})
-    e = get(@atomic(_DCACHE_INDEX.entries), _dcache_key(f), nothing)
-    (e === nothing || e.flat.value !== f) && return nothing
-    return e
-end
-_dcache_entry(::Any) = nothing
-
-# The shadow buffer of `S` behind `f`, or `f` itself when it is not a cache.
-@noinline function _dcache_shadow(f::Vector{Float64}, ::Type{S}) where {S}
-    e = _dcache_entry(f)
-    e === nothing && return f
-    sh = e.shadows.value
-    set = sh === nothing ? nothing : _shadow_set(sh::_DiscreteShadows, S)
-    (set === nothing || !set.filled) && _throw_no_shadow(sh, e.k, S)
-    return set.vecs[e.k]
-end
-
-# ---- A walker's read -----------------------------------------------------------
-#
-# The buffer a walker reads for `f` in a call at value type `T` with parameters
-# `p`. At `T === Float64` it is `f`, chosen by dispatch.
-@inline _dcache_vec(f::Vector{Float64}, p, ::Type{Float64}) = f
-@inline _dcache_vec(f::Vector{Float64}, p, ::Type{T}) where {T} = _dcache_vec_s(f, _dcache_type(p))
-@inline _dcache_vec_s(f::Vector{Float64}, ::Type{Float64}) = f
-@inline _dcache_vec_s(f::Vector{Float64}, ::Type{S}) where {S} = _dcache_shadow(f, S)
 
 # ---- Generated code's read -------------------------------------------------------
 #
@@ -184,10 +78,7 @@ struct _ShadowGather{S}
     name::String
 end
 
-# Whether a tab object reads a cache, and which: its entry, or `nothing`.
-_dcache_obj_entry(o::Vector{Float64}) = _dcache_entry(o)
-_dcache_obj_entry(o::_ConstGatherArray) = _dcache_entry(o.flat)
-_dcache_obj_entry(::Any) = nothing
+_dcache_obj_buffer(o::_ConstGatherArray) = o.shadow
 
 _dshadow_type(::Type{Vector{Float64}}, ::Type{S}) where {S} = Vector{S}
 _dshadow_type(::Type{_ConstGatherArray}, ::Type{S}) where {S} = _ShadowGather{S}
@@ -195,31 +86,19 @@ _dshadow_obj(::Vector{Float64}, v::Vector{S}) where {S} = v
 _dshadow_obj(o::_ConstGatherArray, v::Vector{S}) where {S} =
     _ShadowGather{S}(v, o.strides, o.dims, o.boundary, o.name)
 
-# A generated function's tab group whose objects read caches. `objs` is the
-# group a `Float64` call reads; `alts` the groups of shadow objects, one per
-# value type, built on the first read at that type and replaced (never
-# mutated) under `lock`, so the chunks of a threaded section read it freely.
-struct _DCacheGroup{E}
-    objs::Vector{E}
-    refs::Vector{Tuple{_DiscreteShadows, Int}}
-    alts::Base.RefValue{Vector{Any}}
-    lock::Threads.SpinLock
+# Generated chunks can first encounter a type in parallel. Publish each fully
+# initialized alternate as part of an immutable snapshot of the group list.
+mutable struct _DCacheGroup{E}
+    const objs::Vector{E}
+    const buffers::Vector{_DCacheBuffer}
+    @atomic alts::Vector{Any}
+    const lock::Threads.SpinLock
 end
-function _DCacheGroup(objs::Vector{E}) where {E}
-    refs = Tuple{_DiscreteShadows, Int}[]
-    for o in objs
-        e = _dcache_obj_entry(o)
-        sh = e === nothing ? nothing : e.shadows.value
-        sh === nothing && throw(
-            TreeWalkError(
-                "E_TREEWALK_INTERNAL",
-                "a codegen tab group of discrete-cadence caches holds an object that reads none"
-            )
-        )
-        push!(refs, (sh::_DiscreteShadows, e.k))
-    end
-    return _DCacheGroup{E}(objs, refs, Ref(Any[]), Threads.SpinLock())
-end
+
+_DCacheGroup(objs::Vector{_DCacheBuffer}) =
+    _DCacheGroup(_dcache_primal.(objs), objs, Any[], Threads.SpinLock())
+_DCacheGroup(objs::Vector{_ConstGatherArray}) =
+    _DCacheGroup(objs, _DCacheBuffer[o.shadow for o in objs], Any[], Threads.SpinLock())
 
 @inline _dcache_grp(g::_DCacheGroup, p, ::Type{Float64}) = g.objs
 @inline _dcache_grp(g::_DCacheGroup, p, ::Type{T}) where {T} = _dcache_grp_s(g, _dcache_type(p))
@@ -229,22 +108,20 @@ end
 
 @noinline function _dcache_grp_alt(g::_DCacheGroup{E}, ::Type{S}) where {E, S}
     V = Vector{_dshadow_type(E, S)}
-    for a in g.alts[]
+    for a in (@atomic :acquire g.alts)
         a isa V && return a
     end
     lock(g.lock)
     try
-        for a in g.alts[]
+        alts = @atomic :acquire g.alts
+        for a in alts
             a isa V && return a
         end
         alt = V(undef, length(g.objs))
         for i in eachindex(g.objs)
-            sh, k = g.refs[i]
-            set = _shadow_set(sh, S)
-            (set === nothing || !set.filled) && _throw_no_shadow(sh, k, S)
-            alt[i] = _dshadow_obj(g.objs[i], set.vecs[k])
+            alt[i] = _dshadow_obj(g.objs[i], _dcache_vec_s(g.buffers[i], S))
         end
-        g.alts[] = Any[g.alts[]..., alt]
+        @atomic :release g.alts = Any[alts..., alt]
         return alt
     finally
         unlock(g.lock)

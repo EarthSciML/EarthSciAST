@@ -30,16 +30,9 @@
     elseif k === _NK_PARAM
         return _read_param(p, n.sym, n.idx)
     elseif k === _NK_PARAM_GATHER
-        # Live read of a captured forcing buffer. `payload` is the
-        # aliased flat `Vector{Float64}` (a `_PGatherArray.flat`) and `idx` the
-        # pre-linearized column-major offset, both fixed at build time; the buffer
-        # CONTENTS are refreshed in place by the J1 discrete callback. The concrete
-        # `::Vector{Float64}` assert keeps this monomorphic + zero-alloc (no
-        # runtime-symbol `getfield`, so the scalar `p` NamedTuple stays homogeneous).
-        # Under parameters that are not `Float64` a discrete-cadence cache is
-        # read from its shadow of their value type (`_dcache_vec`,
-        # discrete_shadow.jl); at `T === Float64` it is the buffer itself.
-        @inbounds return _dcache_vec(n.payload::Vector{Float64}, p, T)[n.idx]
+        # The compiled payload holds the forcing buffer or a cache handle.
+        # The refill selects the shadow for the latter before the walk starts.
+        @inbounds return _dcache_vec(n.payload::_GatherBuffer, p, T)[n.idx]
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         # Runtime-indexed read of a captured const/provider array,
         # or of a live forcing buffer (`_NK_LIVE_GATHER`, the same read).
@@ -123,7 +116,7 @@ _eval_state_gather(n::_Node, u, p, t, ::Type{T}) where {T} =
         sub = _const_gather_sub(cg, d, _runtime_sub(_eval_node(children[d], u, p, t, T)))
         off += (sub - 1) * strides[d]
     end
-    @inbounds return _dcache_vec(cg.flat, p, T)[off]
+    @inbounds return _dcache_vec(cg, p, T)[off]
 end
 
 # The state gather of `sg` at the subscripts `children`.

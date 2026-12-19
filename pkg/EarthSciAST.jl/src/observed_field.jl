@@ -133,7 +133,11 @@ function _observed_field_memo(
     # for a `p` of dual numbers, their shadows) are brought to it as `f!`
     # brings them to its own. It also settles the epoch the memo is keyed on,
     # since a refill bumps it.
-    p === nothing ? prob.dm.refresh!() : prob.dm.refill!(p)
+    # Remakes share the same buffers and memo. Restore the build's parameter
+    # binding before looking for a memo hit or gathering any cache.
+    ctx = _obs_ctx(prob)
+    cache_p = build_time && ctx !== nothing ? ctx.p : p
+    cache_p === nothing ? prob.dm.refresh!() : prob.dm.refill!(cache_p)
     epoch = _epoch_value(prob.dm.epoch)
     if memoizable
         hit = lock(() -> get(build.observed_memo, name, nothing), build.observed_lock)

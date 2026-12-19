@@ -416,9 +416,6 @@ scales.
 """
 function __init__()
     _init_stdlib_dir!()
-    # The buffer index of the discrete-cadence caches holds addresses of this
-    # session's buffers; the precompile workload's must not carry over.
-    _dcache_index_reset!()
     return Unitful.register(EarthSciAST)
 end
 

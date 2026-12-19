@@ -33,7 +33,8 @@ struct _DiscreteRefill{F, FS}
     materialize!::F
     epoch::_ForcingEpoch
     filled_epoch::Base.RefValue{UInt64}
-    shadows::_DiscreteShadows
+    buffers::Vector{_DCacheBuffer}
+    sets::Vector{Any}
     fill_shadows!::FS
 end
 @inline _discrete_forcing_current(g::_DiscreteRefill) =
@@ -43,7 +44,9 @@ end
 # take, which are the same parameters.
 @inline function _refill_f64!(g::_DiscreteRefill, p)
     q = _discrete_fill_p(p)
-    (_pstamp_same(g.stamp[], q) && _discrete_forcing_current(g)) || g.materialize!(q)
+    if !_discrete_forcing_current(g) || (!isempty(g.buffers) && !_pstamp_same(g.stamp[], q))
+        g.materialize!(q, false)
+    end
     return nothing
 end
 @inline _discrete_fill_p(::Nothing) = NamedTuple()
@@ -55,18 +58,30 @@ end
 @inline (g::_DiscreteRefill)(p) = _refill_s!(g, p, _dcache_type(p))
 @inline _refill_s!(g::_DiscreteRefill, p, ::Type{Float64}) = _refill_f64!(g, p)
 @noinline function _refill_s!(g::_DiscreteRefill, p, ::Type{S}) where {S}
-    _refill_f64!(g, _pprimal(p))
-    set = _shadow_set!(g.shadows, S)
+    if !_discrete_forcing_current(g) || (!isempty(g.buffers) && !_pprimal_same(g.stamp[], p))
+        g.materialize!(_pprimal(p), false)
+    end
+    isempty(g.buffers) && return nothing
+    set = _shadow_set!(g.sets, g.buffers, S)
+    # Select buffers before the first fill so downstream fills can gather
+    # their upstream values. The same vectors are reused for this type.
+    if first(g.buffers).active !== first(set.vecs)
+        for i in eachindex(g.buffers)
+            g.buffers[i].active = set.vecs[i]
+        end
+    end
     set.filled && set.filled_epoch === _epoch_value(g.epoch) &&
         _pstamp_same(set.stamp, p) && return nothing
-    set.filled = true                 # readers of an upstream cache, during the fill
     try
         g.fill_shadows!(set.vecs, p)
     catch
+        for b in g.buffers
+            b.active = nothing
+        end
         set.filled = false
-        set.stamp = nothing
         rethrow()
     end
+    set.filled = true
     set.stamp = _pstamp_reuse(set.stamp, p)
     set.filled_epoch = _epoch_value(g.epoch)
     return nothing

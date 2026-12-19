@@ -68,7 +68,7 @@ struct _ObservedProgram
     cells::Vector{Vector{Int}}
     levels::Tuple
     scalar::Any                          # `_Node` or `nothing`
-    cache::Union{Nothing, Array{Float64}}
+    cache::Union{Nothing, _GatherBuffer}
     n_total::Int
     n_states::Int
     out_slots::Vector{Int}
@@ -164,7 +164,7 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
         dims = collect(Int, size(cache))
         return _ObservedProgram(
             name, dims, _row_major_cells(dims), (), nothing,
-            cache, 0, ctx.n_states, Int[], false, false
+            ctx.scope.pgather[name].flat, 0, ctx.n_states, Int[], false, false
         )
     end
     haskey(ctx.defs, name) || return nothing
@@ -422,9 +422,12 @@ function _run_observed_program(
         u::Union{Nothing, AbstractVector}, t::Float64,
         p = nothing
     )
+    pp = p !== nothing ? p : ctx.p === nothing ? NamedTuple() : ctx.p
     if prog.cache !== nothing
-        c = prog.cache
-        return ndims(c) > 1 ? vec(permutedims(c, reverse(1:ndims(c)))) : vec(copy(c))
+        flat = _dcache_vec(prog.cache, pp, _dcache_type(pp))
+        rank = length(prog.dims)
+        rank <= 1 && return copy(flat)
+        return vec(permutedims(reshape(flat, Tuple(prog.dims)), rank:-1:1))
     end
     if u !== nothing && length(u) != prog.n_states
         throw(
@@ -435,13 +438,13 @@ function _run_observed_program(
             )
         )
     end
-    pp = p !== nothing ? p : ctx.p === nothing ? NamedTuple() : ctx.p
+    T = _dcache_type(pp)
     return lock(ctx.lock) do
-        ue = zeros(Float64, prog.n_total)
+        ue = zeros(T, prog.n_total)
         u === nothing || copyto!(ue, 1, u, 1, prog.n_states)
-        _fill_obs_levels!(prog.levels, ue, pp, t, Float64)
+        _fill_obs_levels!(prog.levels, ue, pp, t, T)
         prog.scalar === nothing ? ue[prog.out_slots] :
-            Float64[_eval_node(prog.scalar, ue, pp, t)]
+            T[_eval_node(prog.scalar, ue, pp, t)]
     end
 end
 

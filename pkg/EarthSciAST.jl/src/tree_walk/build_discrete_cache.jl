@@ -100,10 +100,10 @@ end
 
 # Dependency order over the discrete-materialize vars (a cache that gathers another
 # cache must fill AFTER it). Mirrors `_geom_setup_order`.
-function _discrete_fill_order(discrete_vars::Set{String}, discrete_defs)
+function _discrete_fill_order(discrete_vars::Set{String}, reads)
     return _dependency_order(
         collect(discrete_vars),
-        n -> intersect(_referenced_var_names(discrete_defs[n]), discrete_vars);
+        n -> intersect(reads[n], discrete_vars);
         on_cycle = done -> throw(
             TreeWalkError(
                 "E_TREEWALK_DISCRETE_MATERIALIZE",
@@ -206,16 +206,22 @@ function _build_discrete_materializer!(
         cs::_CompileScope, p::Union{Nothing, NamedTuple}, n_states::Int
     )
     isempty(discrete_vars) && return nothing
-    order = _discrete_fill_order(discrete_vars, discrete_defs)
+    # Resolve scalar observeds before finding dependencies. This includes
+    # parameter and cache reads inherited through an inlined scalar observed.
+    fill_defs = Dict(
+        n => (isempty(resolved_obs) ? discrete_defs[n] : _sub_preserving(discrete_defs[n], resolved_obs))
+            for n in discrete_vars
+    )
+    reads = Dict(n => _referenced_var_names(def) for (n, def) in fill_defs)
+    order = _discrete_fill_order(discrete_vars, reads)
     caches = Dict{String, Array{Float64}}()
     cells_of = Dict{String, Tuple{Vector{String}, Vector{Vector{Int}}}}()
-    # Each cache's buffer as its readers hold it (the `pgather` flat), in fill
-    # order, and the shadows of other value types (discrete_shadow.jl), whose
-    # index finds them from that buffer.
     flats = Vector{Float64}[]
-    shadows = _DiscreteShadows()
-    # 1. Allocate + register EVERY cache first, so a fill body that gathers another
-    #    discrete cache resolves to a pgather over it (values filled later, in order).
+    # Only parameter-dependent fills get shadow buffers, in dependency order.
+    shadow_slots = Int[]
+    shadow_buffers = _DCacheBuffer[]
+    # Register all primal buffers first so the fill definitions can resolve
+    # live gathers. Attach the shadow handles as each upstream fill is built.
     for name in order
         rhs = discrete_defs[name]
         (rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op)) ||
@@ -245,8 +251,6 @@ function _build_discrete_materializer!(
         cs.pgather[name] = _PGatherArray(flat, collect(size(cache)), true)
         cells_of[name] = (idx_names, rngs)
         push!(flats, flat)
-        push!(shadows.lens, length(flat)); push!(shadows.names, name)
-        _dcache_register!(flat, shadows, length(flats))
     end
     uz = zeros(Float64, n_states)
     pp = isnothing(p) ? NamedTuple() : p
@@ -257,9 +261,9 @@ function _build_discrete_materializer!(
     #    `index(other_discrete, i)` stays a pgather over that cache (other discrete
     #    vars are excluded from `resolved_obs`).
     fills = Any[]                         # one per var, in dependency order
-    for name in order
+    for (k, name) in enumerate(order)
         rop = discrete_defs[name]::OpExpr
-        rop_res = isempty(resolved_obs) ? rop : _sub_preserving(rop, resolved_obs)
+        rop_res = fill_defs[name]
         rop_res isa OpExpr ||
             throw(
             TreeWalkError(
@@ -267,6 +271,17 @@ function _build_discrete_materializer!(
                 "discrete-cadence var '$name' resolved to a non-faq expression"
             )
         )
+        reads_parameters = any(reads[name]) do n
+            haskey(cs.param_index, Symbol(n)) ||
+                (haskey(cs.pgather, n) && cs.pgather[n].flat isa _DCacheBuffer)
+        end
+        if reads_parameters
+            pg = cs.pgather[name]
+            buffer = _DCacheBuffer(flats[k], name, nothing)
+            cs.pgather[name] = _PGatherArray(buffer, pg.dims, true)
+            push!(shadow_slots, k)
+            push!(shadow_buffers, buffer)
+        end
         idx_names, rngs = cells_of[name]
         if compiled && !isempty(idx_names)
             # The cadence cut is CHECKED, not assumed (see
@@ -329,9 +344,15 @@ function _build_discrete_materializer!(
     epoch = mut.epoch
     # The build's forcing epoch as the last fill left it.
     filled_epoch = Ref{UInt64}(0)
-    function materialize!(q = filled_p[])
-        for k in eachindex(fills)
-            fills[k](q, flats[k])
+    function materialize!(q = filled_p[], force = true)
+        if force || filled_epoch[] !== _epoch_value(epoch)
+            for k in eachindex(fills)
+                fills[k](q, flats[k])
+            end
+        else
+            for k in shadow_slots
+                fills[k](q, flats[k])
+            end
         end
         filled_p[] = q
         stamp[] = _pstamp(q)
@@ -348,12 +369,14 @@ function _build_discrete_materializer!(
     mut.materialize! = materialize!
     mut.var_order = order
     function fill_shadows!(vecs::Vector{Vector{S}}, q) where {S}
-        for k in eachindex(fills)
-            fills[k](q, vecs[k])
+        for (i, k) in enumerate(shadow_slots)
+            fills[k](q, vecs[i])
         end
         return nothing
     end
-    refill = _DiscreteRefill(stamp, materialize!, epoch, filled_epoch, shadows, fill_shadows!)
+    refill = _DiscreteRefill(
+        stamp, materialize!, epoch, filled_epoch, shadow_buffers, Any[], fill_shadows!
+    )
     mut.refresh! = () -> _refresh_forcing!(refill)
     mut.refill! = q -> refill(q)
     return refill

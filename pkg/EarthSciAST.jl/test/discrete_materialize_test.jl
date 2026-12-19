@@ -589,7 +589,7 @@ end
 # The fixture with `g` reading `offset` and a second cache `h[j] = g[j]·offset`
 # that gathers the first, `D(c[j]) = h[j] + k[j]`: a fill that reads another
 # cache, under the derivative.
-function _dmd_chained_file()
+function _dmd_chained_file(; transitive_only = false)
     d = JSON3.read(read(_dm_fixture(), String), Dict{String, Any})
     m = d["models"]["M"]
     g = m["equations"][2]["rhs"]
@@ -606,6 +606,15 @@ function _dmd_chained_file()
         )
     )
     m["equations"][1]["rhs"]["expr"]["args"][1] = ix("h")
+    if transitive_only
+        d["index_sets"] = Dict("j" => Dict("kind" => "interval", "size" => 3))
+        m["equations"][end]["rhs"]["expr"]["args"][2] = 2
+        m["variables"]["sample"] = Dict("type" => "unknown", "shape" => ["j"])
+        push!(
+            m["equations"],
+            Dict("lhs" => "sample", "rhs" => faq(Dict("op" => "+", "args" => [ix("h"), ix("c")])))
+        )
+    end
     return _DM_ESS.load_string(JSON3.write(d))
 end
 
@@ -791,19 +800,74 @@ end
         pd = merge(prob.p, NamedTuple{(key,)}((ForwardDiff.Dual(1.0, 1.0),)))
         T = typeof(pd[key])
         flat = prob.dm.caches["M.g"]
+        handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
         err = try
-            _DM_ESS._dcache_vec(flat, pd, T)
+            _DM_ESS._dcache_vec(handle, pd, T)
             nothing
         catch e
             e
         end
         @test err isa _DM_ESS.TreeWalkError && err.code == "E_TREEWALK_DISCRETE_MATERIALIZE"
         @test _DM_ESS._dcache_vec(src, pd, T) === src
-        @test _DM_ESS._dcache_vec(flat, prob.p, Float64) === flat
+        @test _DM_ESS._dcache_vec(handle, prob.p, Float64) === flat
         du = zeros(T, length(prob.u0))
         prob.f!(du, prob.u0, pd, 0.0)               # the refill fills them
-        @test _DM_ESS._dcache_vec(flat, pd, T) isa Vector{T}
-        @test ForwardDiff.value.(_DM_ESS._dcache_vec(flat, pd, T)) == flat
+        @test _DM_ESS._dcache_vec(handle, pd, T) isa Vector{T}
+        @test ForwardDiff.value.(_DM_ESS._dcache_vec(handle, pd, T)) == flat
+    end
+    @testset "timed and build-time observed reads" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmd_chained_file(; transitive_only = true), (0.0, 1.0);
+            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
+        )
+        g = _dm_g(src)
+        remade = _DM_ESS.remake(prob; p = Dict("offset" => ForwardDiff.Dual(3.0, 1.0)))
+        for (name, expected) in (("M.g", g), ("M.h", 2 .* g))
+            got = _DM_ESS.observed_field(remade, name; t = 0.0)
+            @test ForwardDiff.value.(got) ≈ 3 .* expected
+            @test ForwardDiff.partials.(got, 1) ≈ expected
+            @test _DM_ESS.observed_field(prob, name) ≈ expected
+            @test _DM_ESS.observed_field(remade, name) ≈ expected
+        end
+        sample = _DM_ESS.observed_field(remade, "M.sample"; u = prob.u0, t = 0.0)
+        @test ForwardDiff.value.(sample) ≈ 6 .* g
+        @test ForwardDiff.partials.(sample, 1) ≈ 2 .* g
+    end
+    @testset "forcing-only fills ignore scalar parameter changes" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _DM_ESS.load_path(_dm_fixture()), (0.0, 1.0);
+            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
+        )
+        @test _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat isa Vector{Float64}
+        g = copy(prob.dm.caches["M.g"])
+        src .= [3.0, 5.0]
+        for offset in (ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(1.0, 2.0), ForwardDiff.Dual(2.0, 1.0))
+            q = _DM_ESS.remake_parameters(prob, Dict("offset" => offset))
+            prob.f!(zeros(typeof(offset), length(prob.u0)), prob.u0, q, 0.0)
+            @test prob.dm.caches["M.g"] == g
+        end
+        _DM_ESS.notify_forcing_refresh!(prob)
+        prob.f!(zero(prob.u0), prob.u0, prob.p, 0.0)
+        @test prob.dm.caches["M.g"] ≈ _dm_g(src)
+    end
+    @testset "parallel first reads of a generated shadow group" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmp_file(), (0.0, 1.0); const_arrays = Dict("W" => _DM_W),
+            param_arrays = Dict("src" => src)
+        )
+        handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
+        group = _DM_ESS._DCacheGroup([handle])
+        q = _DM_ESS.remake_parameters(prob, Dict("offset" => ForwardDiff.Dual(1.0, 1.0)))
+        prob.dm.refill!(q)
+        alts = Vector{Any}(undef, 64)
+        Threads.@threads for i in eachindex(alts)
+            alts[i] = _DM_ESS._dcache_grp(group, q, _DM_ESS._dcache_type(q))
+        end
+        @test all(a -> a === first(alts), alts)
+        @test ForwardDiff.partials.(only(first(alts)), 1) ≈ _dm_g(src)
     end
     if VERSION >= v"1.12"
         @testset "a same-p Float64 call still does not allocate after dual calls" begin
@@ -818,6 +882,10 @@ end
             du = zero(u0); dud = zeros(eltype(pd[key]), length(u0))
             f!(du, u0, p, 0.0); f!(dud, u0, pd, 0.0); f!(du, u0, p, 0.0)
             @test (@allocated f!(du, u0, p, 0.0)) == 0
+            q = collect(values(pd))
+            dm.refill!(q)
+            dm.refill!(q)
+            @test (@allocated dm.refill!(q)) == 0
         end
     end
 end

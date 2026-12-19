@@ -353,7 +353,7 @@ function _cg_tab!(tabs::_CGTabs, obj)
     got = get(tabs.id, obj, nothing)
     got !== nothing && return :($(_cg_grp_sym(got[1]))[$(got[2])])
     T = typeof(obj)
-    c = _dcache_obj_entry(obj) !== nothing
+    c = _dcache_obj_buffer(obj) !== nothing
     g = findfirst(i -> tabs.types[i] == T && tabs.cache[i] == c, eachindex(tabs.types))
     if g === nothing
         push!(tabs.types, T); push!(tabs.objs, Any[]); push!(tabs.cache, c)

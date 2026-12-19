@@ -18,6 +18,20 @@
 # The compiled tree keeps the semantics of the expression it was compiled
 # from; `_eval_node` walks it.
 
+# A parameter-derived cache owns its primal buffer and a handle to the shadow
+# selected by the refill. Ordinary forcing and const buffers remain vectors.
+mutable struct _DCacheBuffer
+    const primal::Vector{Float64}
+    const name::String
+    active::Any
+end
+const _GatherBuffer = Union{Vector{Float64}, _DCacheBuffer}
+@inline _dcache_primal(f::Vector{Float64}) = f
+@inline _dcache_primal(f::_DCacheBuffer) = f.primal
+@inline _dcache_obj_buffer(::Any) = nothing
+@inline _dcache_obj_buffer(f::_DCacheBuffer) = f
+Base.length(f::_DCacheBuffer) = length(f.primal)
+
 # _NKind encodes what a node is. Keeping it as a Bare integer (UInt8)
 # gives a fast `kind === K_*` dispatch inside `_eval_node`.
 const _NK_LITERAL = UInt8(1)
@@ -48,8 +62,8 @@ const _NK_ARG_GATHER = UInt8(18)  # read an ARRAY argument of the running call a
 # `Enzyme.API.strictAliasing!(false)` for reverse-mode AD on the CPU — see
 # scripts/enzyme_aliasing/ for the measurement and what a payload-free lowering
 # would and would not buy:
-#   * `_NK_PARAM_GATHER` — the aliased flat `Vector{Float64}` of a live
-#     forcing buffer (`_PGatherArray.flat`); `idx` holds the
+#   * `_NK_PARAM_GATHER` — the aliased live forcing vector or a discrete
+#     cache handle (`_PGatherArray.flat`); `idx` holds the
 #     pre-linearized column-major offset.
 #   * `_NK_CONST_GATHER` — a `_ConstGatherArray`: the flattened
 #     const/provider array plus its column-major strides. The subscripts are the
@@ -133,7 +147,7 @@ end
 # whose canonical JSON would carry this value; it therefore has a canonicalizable
 # identity (`name`), which `_cse_key` swaps in (`_pgather_key_expr`).
 struct _PGatherRef
-    flat::Vector{Float64}   # aliased flat view of the caller's live buffer
+    flat::_GatherBuffer   # aliased flat view of the caller's live buffer
     lin::Int                # pre-linearized column-major offset into `flat`
     # The buffer's `pgather` key, the gather's CSE identity: names are distinct
     # dictionary keys, so two gathers share `(name, lin)` exactly when they read
@@ -157,7 +171,7 @@ end
 # are the resolved subscripts, and `_compile` lowers it to a `_NK_LIVE_GATHER`
 # (`_live_gather_node`).
 struct _LiveGatherRef
-    flat::Vector{Float64}   # the aliased flat buffer (`_PGatherArray.flat`), read at eval time
+    flat::_GatherBuffer   # the aliased flat buffer (`_PGatherArray.flat`), read at eval time
     dims::Vector{Int}       # its shape: each subscript is checked against its own axis
     name::String            # its `pgather` registry name, for `E_TREEWALK_PGATHER_OOB`
 end
@@ -265,8 +279,9 @@ struct _ConstGatherArray
     dims::Vector{Int}       # size(A): each subscript is checked against its own axis
     boundary::Vector{Symbol}  # per-axis policy (`_const_dim_boundary`) for an out-of-range subscript
     name::String            # the array's registry name, for `E_TREEWALK_CONSTARRAY_OOB`
+    shadow::Union{Nothing, _DCacheBuffer}
     _ConstGatherArray(flat, strides, dims, boundary, name) =
-        _new_typed(_ConstGatherArray, flat, strides, dims, boundary, name)
+        _new_typed(_ConstGatherArray, _dcache_primal(flat), strides, dims, boundary, name, _dcache_obj_buffer(flat))
 end
 _def_new_typed(_ConstGatherArray)
 
