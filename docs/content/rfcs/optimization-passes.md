@@ -398,9 +398,11 @@ list held, in the electrolyte sums of the MESA documents, twelve times as many
 tuples as the kept terms, and made most of the pass's build time; folding the
 whole box behind the jump needs no list and is what the program does without
 the pass. For the electrolyte formation document it took the build from 1.06
-to 0.70 s (0.19 s without the pass); the process's peak memory went from 97 to
-116 MB (69 MB without the pass), as the program now holds the whole fold as
-well as the kept terms. Measured again with this fallback at 3%, the MESA
+to 0.70 s (0.19 s without the pass); laying out the known factors once over
+the box and listing every guard in one pass over it then took it to 0.54 s.
+The program holds the whole fold as well as the kept terms: the benchmark
+process's peak memory at the whole column is 116 MB (69 MB without the pass,
+97 MB with the per-cell guard list), and at one cell 58 MB (53 MB). Measured again with this fallback at 3%, the MESA
 Jacobian at the whole column is 1% faster than with the pass off with the
 array parameters at run time and 3% faster with them baked, within the
 repeat spread.
