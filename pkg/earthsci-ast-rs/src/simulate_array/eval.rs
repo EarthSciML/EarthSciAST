@@ -5724,7 +5724,8 @@ fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut 
                         .iter()
                         .zip(&raw)
                         .zip(covered)
-                        .filter_map(|((&(lo, _), &i), axis)| axis.then(|| (i - lo) as usize))
+                        .filter(|(_, axis)| *axis)
+                        .map(|((&(lo, _), &i), _)| (i - lo) as usize)
                         .collect();
                     return Value::Scalar(a[IxDyn(&offsets)]);
                 }
