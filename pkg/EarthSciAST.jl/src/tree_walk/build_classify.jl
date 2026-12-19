@@ -413,14 +413,25 @@ function _recur_unconditional_reach(defs, roots)
     return live
 end
 
-# A call that receives a whole array needs its producer to have a buffer.
-function _whole_array_call_observeds(equations, candidates)
+# Non-observed equations seed RHS reachability. Builds that own an initial
+# state also seed from explicit `ic` and initialization system equations.
+function _array_obs_root_equations(model, equations, include_initialization)
+    active = (
+        eq for eq in equations if !(eq.lhs isa VarExpr) &&
+            (include_initialization || !_is_ic_node(eq.lhs))
+    )
+    return Iterators.flatten((active, include_initialization ? model.initialization_equations : ()))
+end
+
+# A call that receives a whole array needs its producer to have a buffer when
+# the consumer is reachable from the RHS (or the initial-state build).
+function _whole_array_call_observeds(root_equations, graph::_DefGraph, roots, candidates)
     required = Set{String}()
     calls = _call_table()
     (calls === nothing || isempty(candidates)) && return required
     seen = IdDict{OpExpr, Nothing}()
-    for eq in equations
-        _foreach_subexpr_once(eq.rhs, seen) do e
+    function inspect(body)
+        return _foreach_subexpr_once(body, seen) do e
             _tpl_is_call(e) && e.bindings !== nothing || return
             slots = _call_array_slots(calls.tt, e)
             slots === nothing && return
@@ -430,6 +441,20 @@ function _whole_array_call_observeds(equations, candidates)
                 end
             end
         end
+    end
+    frontier = String[n for n in roots]
+    for eq in root_equations
+        inspect(eq.rhs)
+        append!(frontier, _referenced_var_names(eq.lhs))
+        append!(frontier, _referenced_var_names(eq.rhs))
+    end
+    live = Set{String}()
+    while !isempty(frontier)
+        name = pop!(frontier)
+        (name in live || !haskey(graph.defs, name)) && continue
+        push!(live, name)
+        inspect(graph.defs[name])
+        append!(frontier, graph.reads[name])
     end
     return required
 end
@@ -477,15 +502,8 @@ function _collect_materialized_array_obs(
     if !inline
         frontier = String[n for n in roots]
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
-        for eq in equations
-            eq.lhs isa VarExpr && continue  # an observed definition, not a root
-            !include_initialization && _is_ic_node(eq.lhs) && continue
+        for eq in _array_obs_root_equations(model, equations, include_initialization)
             seed(eq.lhs); seed(eq.rhs)
-        end
-        if include_initialization
-            for eq in model.initialization_equations
-                seed(eq.lhs); seed(eq.rhs)
-            end
         end
         while !isempty(frontier)
             n = pop!(frontier)

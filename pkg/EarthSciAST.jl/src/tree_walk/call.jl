@@ -1517,9 +1517,19 @@ function _tpl_whole_view(tt::_TplTable, call::OpExpr)
 end
 
 # A binding of an array parameter that is a whole-array reference (an
-# array-valued body read whole), which the build passes through a buffer.
-_tpl_buffered_call_binding(tt::_TplTable, v) =
-    v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v) && _tpl_view_rank(tt, v) > 0
+# array-valued body read whole, or an aggregate one read through its view),
+# which the build passes through a buffer (frames.jl `_tpl_buffered_array_expr`).
+function _tpl_buffered_call_binding(tt::_TplTable, v)
+    (v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v)) || return false
+    info = _tpl_call_info(tt, v.name)
+    info === nothing || return !isempty(info.outs)
+    sk = _tpl_skel(tt, v.name)
+    sk === nothing && return false
+    h = sk[1]
+    # A literal output slot binds no index and a positional read can omit
+    # it. Keep the caller-side view for those slots.
+    return !_is_faq_op(h.op) || all(o -> o isa AbstractString, h.output_idx)
+end
 
 # The call `e` with each whole-array reference bound to an array parameter
 # kept a call for buffering if it is independent of the enclosing loops.
@@ -1691,6 +1701,72 @@ function _tpl_leaf!(parts, raw)
     return VarExpr(_TPL_LEAF * string(length(parts)))
 end
 
+# Whether the filter of `faq` `e` compares two of its own loop indices.
+function _tpl_index_window(e::OpExpr)
+    f = e.filter
+    (f isa OpExpr && f.op in ("<", "<=", ">", ">=") && length(f.args) == 2) || return false
+    e.ranges === nothing && return false
+    return all(a -> a isa VarExpr && haskey(e.ranges, a.name), f.args)
+end
+
+# Whether the body of template `name` is a reduction over a window of its own
+# indices (`max over i >= k`, `sum over j <= i`): its skeleton's header
+# contracts an index and keeps that window (`_tpl_skel_node!`).
+function _tpl_windowed_reduction(tt::_TplTable, call::OpExpr)
+    sk = _tpl_skel(tt, call.name)
+    sk === nothing && return false
+    h = sk[1]
+    (h isa OpExpr && _is_faq_op(h.op) && h.ranges !== nothing && h.output_idx !== nothing) || return false
+    _tpl_index_window(h) || return false
+    # An element call keeps the caller's bindings separate from its output
+    # loop names. Moving them into the header must not capture those names.
+    call.bindings === nothing ||
+        all(v -> isdisjoint(keys(h.ranges), _tpl_free_leaves(v)), values(call.bindings)) || return false
+    return any(k -> !(k in h.output_idx), keys(h.ranges))
+end
+
+# In an elementwise FAQ whose entire term is a scalar prefix reduction,
+# present both sets of loops in one header and keep just the term as a part.
+# A scalar suffix folds ascending. A strict prefix is safe to expose only
+# on a staggered axis, where the scan never evaluates a term at the last node.
+function _tpl_nested_prefix(tt::_TplTable, e::OpExpr)
+    _tpl_elementwise_faq_form(e) && e.ranges !== nothing || return nothing
+    inner = e.expr_body
+    (inner isa OpExpr && _is_faq_op(inner.op) && isempty(something(inner.output_idx, ()))) || return nothing
+    (
+        inner.expr_body !== nothing && inner.ranges !== nothing && length(inner.ranges) == 1 &&
+            inner.join === nothing && inner.join_gates === nothing && inner.key === nothing &&
+            inner.values === nothing && inner.lower === nothing && inner.upper === nothing &&
+            all(a -> a isa VarExpr, inner.args)
+    ) || return nothing
+    j, range = only(inner.ranges)
+    j in e.output_idx && return nothing
+    (range isa IndexSetRef ? isempty(range.of) : range isa AbstractVector && _is_const_int_range(range)) || return nothing
+    f = inner.filter
+    (f isa OpExpr && length(f.args) == 2) || return nothing
+    low, high = f.op in ("<=", "<") ? f.args :
+        f.op in (">=", ">") ? (f.args[2], f.args[1]) : return nothing
+    (low isa VarExpr && low.name == j && high isa VarExpr && high.name in e.output_idx) || return nothing
+    high.name in _tpl_free_leaves(inner.expr_body) && return nothing
+    # Scalar Boolean reductions cannot become array-producing FAQs.
+    oplus = if inner.semiring === nothing
+        something(inner.reduce, "+")
+    else
+        sr = get(_SEMIRING_REGISTRY, inner.semiring, nothing)
+        sr === nothing && return nothing
+        sr.oplus
+    end
+    _is_numeric_reducer(oplus) || return nothing
+    if f.op in ("<", ">")
+        nout = _argarr_axis_extent(tt, get(e.ranges, high.name, nothing))
+        # The scan sees the same iterator for [1, n] and [1, 1, n].
+        nterm = range isa AbstractVector && length(range) == 3 && range[1] == range[2] == 1 ?
+            Int(range[3]) : _argarr_axis_extent(tt, range)
+        (nout !== nothing && nterm !== nothing && 0 < nterm == nout - 1) || return nothing
+    end
+    return reconstruct(inner; output_idx = e.output_idx, ranges = merge(e.ranges, inner.ranges))
+end
+
 function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
     e isa OpExpr || return nothing
     if _is_faq_op(e.op) && e.output_idx !== nothing && !isempty(e.output_idx)
@@ -1704,9 +1780,18 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         ) || return nothing
         rx = _raw_get(raw, "expr")
         rx === nothing && return nothing
+        if (prefix = _tpl_nested_prefix(tt, e)) !== nothing
+            return _tpl_skel_node!(tt, parts, prefix, rx)
+        end
         le = _tpl_leaf!(parts, rx)
         lf = nothing
-        if e.filter !== nothing
+        if _tpl_index_window(e)
+            # A comparison of two of the loop's own indices (`i >= k`) is
+            # part of the loop structure, as a range is: it stays in the
+            # header, where the build sees the window it admits (a prefix
+            # reduction, scan.jl).
+            lf = e.filter
+        elseif e.filter !== nothing
             rf = _raw_get(raw, "filter")
             rf === nothing && return nothing
             lf = _tpl_leaf!(parts, rf)
@@ -1825,10 +1910,13 @@ end
 # that is a binding (`_TPL_RVAL`) is pushed to `rvals` when one is given.
 function _tpl_agg_view(
         tt::_TplTable, call::OpExpr; lanes::Bool = true,
-        rvals::Union{Nothing, Vector{ASTExpr}} = nothing
+        rvals::Union{Nothing, Vector{ASTExpr}} = nothing, elementwise::Bool = false
     )
     _tpl_is_elem(call) && return nothing
-    _tpl_call_info(tt, call.name) === nothing || return nothing
+    # A template with an element call is read through its view only when the
+    # caller asks (`elementwise`): `_hoist_array_arguments` does, for a
+    # windowed reduction it buffers.
+    elementwise || _tpl_call_info(tt, call.name) === nothing || return nothing
     sk = _tpl_skel(tt, call.name)
     sk === nothing && return nothing
     h, n = sk
@@ -2482,7 +2570,18 @@ function _hoist_array_arguments(model::Model, index_sets::AbstractDict, tt::_Tpl
         end
         # Read as an equation's right-hand side is read after preparation: an
         # array-valued reference in it through its view (`_tpl_whole_views`).
-        vv = _tpl_whole_views(tt, v)
+        # A reduction over a window of its own indices is read through its
+        # loop header instead (`_tpl_agg_view`), so the array's equation is
+        # that reduction and the build sees its window: a prefix reduction is
+        # then a scan, O(N) per column (scan.jl), where the element call
+        # would fold the whole window at every element, O(N²).
+        vv = if _tpl_is_call(v) && _tpl_call_info(tt, v.name) !== nothing && _tpl_windowed_reduction(tt, v)
+            pv = _tpl_keep_buffered_calls(tt, v, _tpl_view_memo(), Set{String}())
+            av = _tpl_agg_view(tt, pv; elementwise = true)
+            av === nothing ? _tpl_whole_views(tt, v) : av
+        else
+            _tpl_whole_views(tt, v)
+        end
         ext = vv isa OpExpr ? _argarr_extents(tt, vv) : nothing
         ext === nothing && throw(
             _tpl_argarr_error(
