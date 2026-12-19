@@ -34,7 +34,7 @@ use super::{
 use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
 use crate::simulate::SimulateError;
-use crate::simulate_array::eval::scan_window;
+use crate::simulate_array::eval::{detect_prefix_scan, scan_window};
 use crate::simulate_array::tape::{
     CallInputs, ForcingView, Instr, RuleKind, TapeCtx, TapeProgram, TileLowering, ZeroDy,
     funcs_can_fault, rhs_rule_writes_plus_zero, run_tape_inputs,
@@ -1551,7 +1551,7 @@ impl Rewriter<'_> {
             }
             let v = match value {
                 Expr::Number(_) | Expr::Integer(_) => value.clone(),
-                Expr::Operator(f) if f.op == "faq" => self.lane_region_faq(f, &lane_set)?,
+                Expr::Operator(f) if f.op == "faq" => self.lane_array_faq(f, &lane_set)?,
                 _ => return self.refuse("holds a makearray region value with no lane form"),
             };
             new_regions.push(r);
@@ -1572,10 +1572,10 @@ impl Rewriter<'_> {
         Ok((Expr::operator(nm), shape))
     }
 
-    /// A `faq` region value of [`Self::lane_makearray`] over the lane box:
-    /// its outputs along the lane sets (each over the whole set) become the
-    /// one lane output, the others and every contracted range unchanged.
-    fn lane_region_faq(
+    /// An array `faq` over the lane box: its outputs along the lane sets
+    /// (each over the whole set) become the one lane output, the others
+    /// and every contracted range unchanged.
+    fn lane_array_faq(
         &mut self,
         f: &ExpressionNode,
         lane_set: &dyn Fn(usize) -> Option<String>,
@@ -1635,6 +1635,68 @@ impl Rewriter<'_> {
         n.output_idx = Some(new_outs);
         n.ranges = Some(new_ranges.into_iter().collect());
         Ok(Expr::operator(n))
+    }
+
+    /// Keep a wholesale reverse scan over an inner axis as an array so
+    /// native lowering can reuse each suffix as it sweeps the axis.
+    fn lane_reverse_scan(
+        &mut self,
+        var: &str,
+        body: &Expr,
+        output_ranges: &[(i64, i64)],
+        lane_set: &dyn Fn(usize) -> Option<String>,
+    ) -> Option<RResult<AlgebraicRule>> {
+        let Expr::Operator(f) = body else {
+            return None;
+        };
+        if f.op != "faq" {
+            return None;
+        }
+        let outputs = f.output_idx.as_deref()?;
+        let axis = faq_reverse_window_axis(f)?;
+        if lane_set(axis).is_some() {
+            return None;
+        }
+        let (contract, range) = f
+            .ranges
+            .as_ref()?
+            .iter()
+            .find(|(k, _)| !outputs.contains(k))?;
+        let bounds = self.range_bounds(range)?;
+        let term = f.expr.as_deref()?;
+        let scan = detect_prefix_scan(
+            outputs,
+            output_ranges,
+            std::slice::from_ref(contract),
+            Some(&[bounds]),
+            term,
+            f.filter.as_deref(),
+        )?;
+        let mut f = ExpressionNode::clone(f);
+        if !scan.inclusive {
+            // No suffix admits the low endpoint. Keep its term unevaluated,
+            // as in the scalar filtered fold, even though Scan takes a full box.
+            let reduce =
+                crate::faq::effective_reduce_kind(f.semiring.as_deref(), f.reduce.as_deref())
+                    .ok()?;
+            let keep = op_node(
+                ">",
+                vec![Expr::Variable(contract.clone()), Expr::Integer(bounds.0)],
+            );
+            f.expr = Some(Box::new(op_node(
+                "ifelse",
+                vec![keep, term.clone(), Expr::Number(reduce.identity())],
+            )));
+        }
+        Some(
+            self.lane_array_faq(&f, lane_set)
+                .map(|body| AlgebraicRule::Scalar {
+                    var: var.to_string(),
+                    body: Arc::new(body),
+                    declared_shape: None,
+                    data_shaped: None,
+                }),
+        )
     }
 
     /// Whether the range `r` runs over the whole lane set `set`: `from` it,
@@ -1834,8 +1896,7 @@ impl Rewriter<'_> {
     /// becomes a fresh `c'` over the same range, read as `lo + hi - c'` in
     /// the body and the filter, so an ascending fold over `c'` visits the
     /// terms from the top, as the whole-domain program's reverse scan folds
-    /// them. `None` when the range has no bounds or `c` is bound again
-    /// inside the body or the filter.
+    /// them. `None` when the range has no bounds.
     fn reflect_window(
         &self,
         f: &ExpressionNode,
@@ -1848,15 +1909,10 @@ impl Rewriter<'_> {
         };
         let (lo, hi) = self.range_bounds(r)?;
         let filter = f.filter.as_deref()?;
-        let mut bound = HashSet::new();
-        collect_binders(body, Binders::SCOPE, &mut bound);
-        collect_binders(filter, Binders::SCOPE, &mut bound);
-        if bound.contains(c) {
-            return None;
-        }
         let mut names: HashSet<String> = free_names(body, Binders::SCOPE);
         names.extend(free_names(filter, Binders::SCOPE));
-        names.extend(bound);
+        collect_binders(body, Binders::SCOPE, &mut names);
+        collect_binders(filter, Binders::SCOPE, &mut names);
         let mut fresh = format!("{c}__desc");
         while names.contains(&fresh) || outs.iter().any(|o| **o == fresh) {
             fresh.push('_');
@@ -2431,6 +2487,13 @@ fn rewrite(
                 ..
             } if lane_vars.contains(var) => lane_box(&rw, var, output_idx_names, output_ranges)
                 .and_then(|(sc, syms, ranges)| {
+                    if let AlgebraicRule::Scalar { body, .. } = rule
+                        && let Some(scan) = rw.lane_reverse_scan(var, body, output_ranges, &|d| {
+                            sc.lane_set(&output_idx_names[d]).map(str::to_string)
+                        })
+                    {
+                        return scan;
+                    }
                     Ok(AlgebraicRule::ArrayLoop {
                         var: var.clone(),
                         output_idx_names: syms,

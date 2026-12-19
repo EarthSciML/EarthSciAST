@@ -2,10 +2,9 @@
 //! along an axis that is not a cell set (esm-spec §4.3.1): an exclusive
 //! forward scan `L[k, b, s] = Π_{i < s} m[k, b, i]^w[i]` and the exclusive
 //! reverse scan `R` over `i > s`, the pair a product reduction's derivative
-//! reads its exclusion products from (EarthSciASTDiff spec §3.5.1). A cell
-//! program evaluates each element of an array observed as a scalar fold; the
-//! reverse scan folds from the top of its range, as the whole-domain program
-//! does, so every written element equals the whole-domain value bit for bit.
+//! reads its exclusion products from (EarthSciASTDiff spec §3.5.1).
+//! Reverse scans and scalarized reverse windows both fold from the top of
+//! their range, matching the whole-domain program bit for bit.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -60,8 +59,25 @@ fn doc() -> Value {
 
 #[test]
 fn a_reverse_scan_observed_is_the_whole_domain_value_bit_for_bit() {
+    check_reverse_window(&doc(), true);
+}
+
+#[test]
+fn reflection_preserves_a_nested_contraction_that_shadows_the_outer_index() {
+    let mut model = doc();
+    // Reading s makes this a per-element window. The nested i runs over a
+    // different interval so reflecting its reads would change the result.
+    model["models"]["M"]["equations"][1]["rhs"]["expr"] = json!({
+        "op": "*", "args": [ix("m", &["k", "b", "i"]), "s",
+            {"op": "faq", "args": [], "output_idx": [], "reduce": "*",
+             "ranges": {"i": [1, 2]}, "expr": ix("w", &["i"])}]
+    });
+    check_reverse_window(&model, false);
+}
+
+fn check_reverse_window(model: &Value, expect_scan: bool) {
     let prob = esm_problem(
-        &doc(),
+        model,
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
@@ -89,6 +105,15 @@ fn a_reverse_scan_observed_is_the_whole_domain_value_bit_for_bit() {
     let sets = vec!["lev".to_string(), "bin".to_string()];
     for capacity in [1, 3, 16] {
         let cp = prog.cell_program(&sets, capacity).expect("cell program");
+        if expect_scan {
+            let census = cp.tape_census();
+            assert_eq!(
+                census.instructions.get("Scan").copied().unwrap_or(0)
+                    + census.micro_ops.get("Scan").copied().unwrap_or(0),
+                1,
+                "expected a reverse scan at capacity {capacity}"
+            );
+        }
         let mut cells = Vec::new();
         for k in 1..=NLEV as i32 {
             for b in 1..=NBIN as i32 {
