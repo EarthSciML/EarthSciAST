@@ -39,14 +39,6 @@ const STATES_FILE: &str = "states.json";
 /// plan's `inputs` name it, and its `model` is read as a file beside it.
 const RUN_CONFIG_NAME: &str = "run.json";
 
-// EarthSciIntegrator 0.8.0 links atexit for its optional ESI_PROFILE report.
-// Browser WebAssembly has no process exit, so report that registration failed.
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-#[unsafe(no_mangle)]
-extern "C" fn atexit(_callback: extern "C" fn()) -> std::ffi::c_int {
-    1
-}
-
 fn js_err<E: std::fmt::Display>(context: &str) -> impl Fn(E) -> JsValue + '_ {
     move |e| JsValue::from_str(&format!("{context}: {e}"))
 }

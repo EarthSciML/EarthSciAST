@@ -29,7 +29,7 @@ from earthsci_ast.flatten import (
     UnsupportedDimensionalityError,
     flatten,
 )
-from earthsci_ast.problem import ReturnCode, _rhs_of, esm_problem, solve
+from earthsci_ast.problem import ReturnCode, _rhs_of, esm_problem, remake, solve
 from earthsci_ast.sympy_bridge import _compile_flat_rhs
 
 
@@ -279,6 +279,28 @@ def test_simulate_caches_cse_true_and_false_independently():
     assert flat._simulate_compile_cache is cse_true_cache
     # The two compiles produce different lambdified callables.
     assert cse_false_cache.rhs_vector_func is not cse_true_cache.rhs_vector_func
+
+
+def test_simulate_recompiles_when_the_lowered_rhs_changes():
+    flat = flatten(_decay_file())
+    equation = next(eq for eq in flat.equations if eq.lhs.args == ["Decay.A"])
+    equation.rhs = ExprNode("^", [2, 2])
+
+    prob = esm_problem(flat, (0.0, 1.0), compiler="sympy")
+    first = solve(prob)
+    compile1 = flat._simulate_compile_cache
+    assert first.retcode is ReturnCode.Success
+    a_idx = first.vars.index("Decay.A")
+    assert first.y[a_idx, -1] == pytest.approx(5.0)
+    repeated = esm_problem(flat, (0.0, 1.0), compiler="sympy")
+    assert remake(repeated, u0={"A": 2.0}).scalar_build.compiled is compile1
+
+    equation.rhs.args[0] = 3
+    second = solve(esm_problem(flat, (0.0, 1.0), compiler="sympy"))
+    assert second.retcode is ReturnCode.Success
+    assert flat._simulate_compile_cache is not compile1
+    assert second.y[a_idx, -1] == pytest.approx(10.0)
+    assert equation.rhs.op == "^"
 
 
 def test_compile_flat_rhs_cse_false_skips_lambdify_cse():

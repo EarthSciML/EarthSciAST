@@ -334,6 +334,7 @@ jobs:
       with:
         scope: adapters
         dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+        profile: dev-opt0
 
     - name: Restore Rust adapter dependencies
       uses: actions/cache/restore@v6
@@ -400,10 +401,11 @@ jobs:
     - name: Build Rust differential adapter
       run: |
         # Use cheaper code generation for the binding's small static probes.
-        # Keep dependency settings aligned with the shared compiler cache.
-        cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml \
+        # Resolve workspace features as in standard conformance while
+        # building just the inline adapter.
+        cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml --workspace \
           --config 'profile.dev.package.earthsci-ast.opt-level=0' \
-          --features conformance-adapters --bin earthsci-inline-tests-adapter-rust
+          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust
         sccache --show-stats
 
     # TypeScript and Go have no simulator. Their adapters answer the scalar

@@ -8,6 +8,9 @@ inputs:
   dependencies:
     description: Hash of the workspace lockfiles
     required: true
+  profile:
+    description: Build profile marker for the primary cache key
+    required: false
 
 outputs:
   key:
@@ -28,11 +31,12 @@ runs:
       env:
         SCOPE: ${{ inputs.scope }}
         DEPS: ${{ inputs.dependencies }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
         prefix="ast-sccache-v1-$RUNNER_OS-$RUNNER_ARCH-$SCOPE-$rustc_id"
         echo "prefix=$prefix-" >> "$GITHUB_OUTPUT"
-        echo "key=$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix-$DEPS${PROFILE:+-$PROFILE}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@v6
       with:

@@ -2271,16 +2271,9 @@ impl<'a> Emitter<'a> {
             }
             UnCode::Sqrt => self.wrap(a.sqrt(), "sqrt"),
             UnCode::Abs => self.wrap(a.abs(), "abs"),
-            UnCode::Sign => {
-                // The interpreter's kernel is `x>0 ? 1 : x<0 ? -1 : 0`, which
-                // maps NaN and -0.0 to +0.0; XLA's `sign` maps NaN to NaN and
-                // -0.0 to -0.0. Spell out the interpreter's form.
-                let neg = self.splat_like(a, -1.0)?;
-                let pos = self.wrap(a.gt(&zero), "sign: >0")?;
-                let negp = self.wrap(a.lt(&zero), "sign: <0")?;
-                let inner = self.wrap(negp.select(&neg, &zero), "sign: inner")?;
-                self.wrap(pos.select(&one, &inner), "sign: outer")
-            }
+            // XLA's `sign` keeps a zero's sign and maps NaN to NaN, as
+            // esm-spec §4.2 requires.
+            UnCode::Sign => self.wrap(a.sign(), "sign"),
             UnCode::Floor => self.wrap(a.floor(), "floor"),
             UnCode::Ceil => self.wrap(a.ceil(), "ceil"),
             UnCode::Sin => self.wrap(a.sin(), "sin"),

@@ -930,11 +930,12 @@ def _esm_problem_under(
     # per-cell `faq` here, after flatten, so an array a coupling feeds into a
     # parameter the component declared scalar is seen too.
     flat = lift_elementwise_applications(flat)
+    compile_cache_owner = input if isinstance(input, FlattenedSystem) else None
 
     # Lift first so both the expansion provenance and the sharing of any
     # repeated base survive into the evaluator.
     if power_lowering:
-        if isinstance(input, FlattenedSystem):
+        if compile_cache_owner is not None:
             # The caller can edit its flat system between builds. Copy the
             # current fields without carrying over cached compilation products.
             flat = copy.deepcopy(replace(flat, _infer_shapes_cache=None))
@@ -1104,7 +1105,6 @@ def _esm_problem_under(
     build: _NumpyRhsBuild | None = None
     scalar_build: _ScalarRhsBuild | None = None
     scalar_build_error: Exception | None = None
-    compile_cache_owner = input if isinstance(input, FlattenedSystem) else flat
     if engine == "array":
         build = _build_numpy_rhs(
             flat,
@@ -1156,7 +1156,7 @@ def _esm_problem_under(
         # surface it with this cause attached instead of meeting it again blind.
         try:
             scalar_build = _build_scalar_rhs(
-                flat, p, u0, cse=cse, t0=tspan[0], cache_owner=compile_cache_owner
+                flat, p, u0, cse=cse, t0=tspan[0], compile_cache_owner=compile_cache_owner
             )
         except Exception as exc:  # noqa: BLE001 — recorded below, raised by solve()
             if getattr(exc, "code", None) is not None:
@@ -1169,7 +1169,7 @@ def _esm_problem_under(
             scalar_build_error = exc
     elif engine == "scalar":
         scalar_build = _build_scalar_rhs(
-            flat, p, u0, cse=cse, t0=tspan[0], cache_owner=compile_cache_owner
+            flat, p, u0, cse=cse, t0=tspan[0], compile_cache_owner=compile_cache_owner
         )
     # The loader- and discrete-provider engines rebuild the right-hand side at
     # every cadence boundary — a refreshed forcing changes the const-hoisted

@@ -272,43 +272,6 @@ fn forward_scan_work_grows_linearly_not_quadratically() {
     }
 }
 
-/// Diagnostic (not an assertion): the scanned `j <= i` against the same window
-/// spelled `j <= i + 0`, which the detector does not recognize, at the same `N`
-/// and the same admitted work — the only difference is whether the pattern is
-/// recognized — so the ratio isolates the optimization from everything else.
-#[test]
-fn report_scan_versus_triangle() {
-    use std::time::Instant;
-    let best = |expr: &earthsci_ast::Expr, n: usize| -> f64 {
-        let u = vec![1.0; n];
-        let _ = eval_with(expr, &u);
-        (0..5)
-            .map(|_| {
-                let t0 = Instant::now();
-                let _ = eval_with(expr, &u);
-                t0.elapsed().as_secs_f64()
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    for n in [256usize, 1024, 4096] {
-        let scanned = best(&prefix_agg("<=", n as i64, "+"), n);
-        let unrecognized: earthsci_ast::Expr = serde_json::from_value(json!({
-            "op": "faq", "args": ["u"], "output_idx": ["i"], "reduce": "+",
-            "ranges": { "i": [1, n], "j": [1, n] },
-            "filter": { "op": "<=", "args": ["j", { "op": "+", "args": ["i", 0] }] },
-            "expr": { "op": "index", "args": ["u", "j"] }
-        }))
-        .expect("aggregate parses");
-        let triangle = best(&unrecognized, n);
-        println!(
-            "N={n:5}  scanned {:>10.6}s   triangle {:>10.6}s   speedup {:>7.1}x",
-            scanned,
-            triangle,
-            triangle / scanned.max(1e-12)
-        );
-    }
-}
-
 /// Rank-2 output: the scan sweeps ONE axis while the other is an independent
 /// family of scans. This exercises the axis bookkeeping (moving the scanned axis
 /// out of the outer tuple and back into the flat index), which the rank-1 tests
