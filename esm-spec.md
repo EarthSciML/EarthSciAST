@@ -2269,7 +2269,7 @@ The **last** segment is always the variable (or species/parameter) name. All pre
 | `"SuperFast.GasPhase.O3"` | Variable `O3` in subsystem `GasPhase` of model `SuperFast` |
 | `"Atmosphere.Chemistry.FastChem.NO2"` | Variable `NO2` in `Atmosphere` → `Chemistry` → `FastChem` |
 
-**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
+**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
 
 **Bare references** (no dot) refer to a variable within the current system context. In coupling entries, all references must be fully qualified from the top-level system name.
 
@@ -2832,6 +2832,20 @@ scoped references and keep their dotted names: an import's `prefix` writes
 `Host.scale` into the flattened `operators` registry (§9.6.4).
 `tests/invalid/dotted_declaration_key_model.esm` and
 `tests/invalid/dotted_declaration_key_variable.esm` pin the two forms.
+
+##### 4.9.1.4 A model and a reaction system MUST NOT share a key (`duplicate_component_key`)
+
+The first segment of a scoped reference is looked up in the top-level `models`
+map or the top-level `reaction_systems` map (§4.6), so the two maps form one
+namespace. A key that appears in both MUST be refused at load: with model `X`
+declaring `u` and reaction system `X` declaring `c`, the walk could not tell
+which `X` the reference `X.c` starts from. `validate()` reports the collision
+as `duplicate_component_key` at the reaction system's pointer
+(`/reaction_systems/X`), and a build refuses the document with the same code.
+Within one map the keys are distinct already, because a JSON object holds one
+value per key; the same holds for each component's `subsystems` map, so with
+this rule the keys the walk looks up are distinct at every level.
+`tests/invalid/duplicate_component_key.esm` pins the rule.
 
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 

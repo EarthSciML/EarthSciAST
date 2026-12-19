@@ -537,9 +537,12 @@ def flatten (document authored : Json) : Except Failure Json := do
   let reactions ← readEntries document "reaction_systems"
   checkWalkedKeys "" "/models" (models.map Prod.fst)
   checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
+  checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
+  -- §4.9.1.4 (Q-131): `models` and `reaction_systems` share one namespace.
+  if let some (name, _) := reactions.find? (fun (name, _) => models.any (·.1 == name)) then
+    throw ⟨"duplicate_component_key", s!"/reaction_systems/{name}"⟩
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
-  if roots.eraseDups.length != roots.length then throw (invalid "duplicate top-level component name")
   let modelComponents ← models.mapM fun (name, node) => readComponent name false node
   let reactionComponents ← reactions.mapM fun (name, node) => readComponent name true node
   let components := modelComponents.flatten ++ reactionComponents.flatten

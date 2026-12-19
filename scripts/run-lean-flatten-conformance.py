@@ -46,6 +46,7 @@ INVALID_DOCUMENTS = (
     "data_source_undefined_reference.esm",
     "dotted_declaration_key_model.esm",
     "dotted_declaration_key_variable.esm",
+    "duplicate_component_key.esm",
     "data_source_url_env_var.esm",
     "enum_duplicate_value.esm",
     "enum_duplicate_zero_value.esm",
@@ -111,6 +112,13 @@ def check_scoped_refusals(adapter):
         '"op":"*"',
     )
     flatten(adapter, directory / "control_scalar_derivative_only.esm")
+    # §4.9.1.3: a `coupling_roles` key is walked too, so it never contains `.`.
+    document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
+    document["models"] = {"Host": document["models"]["Host"]}
+    document["coupling_roles"] = {"a.b": {}}
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "dotted_role.esm", document)
+        expect_failure(adapter, path, "dotted_declaration_key", "/coupling_roles/a.b")
 
 
 def check_initialization_coordinates(adapter):

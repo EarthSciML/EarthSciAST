@@ -1173,6 +1173,24 @@
       "note": "The maps are the top-level models, reaction_systems and coupling_roles and each component's subsystems, variables, species and parameters; index_sets, operators and data_sources keep dotted names."
     },
     {
+      "id": "spec.4.9.1.4.duplicate-component-key",
+      "section": "4.9.1.4",
+      "quote": "A model and a reaction system MUST NOT share a key (`duplicate_component_key`)",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A model and a reaction system sharing a top-level key is duplicate_component_key at /reaction_systems/<key> (Q-131 ruling 2026-12-19); the Lean flatten adapter refuses it, scored on tests/invalid/duplicate_component_key.esm."
+    },
+    {
+      "id": "spec.4.9.1.4.refused-at-load",
+      "section": "4.9.1.4",
+      "quote": "A key that appears in both MUST be refused at load",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "validate() reports the shared key at /reaction_systems/<key> and a build refuses the document with the same code."
+    },
+    {
       "id": "spec.4.9.2.scoped-ref-arbitrary-depth",
       "section": "4.9.2",
       "quote": "A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map. A resolver MUST NOT split on `\".\"` and treat segment `[0]` as the system and segment `[1]` as the variable.",

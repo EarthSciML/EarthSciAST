@@ -4968,5 +4968,20 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a710.3 (Q-127 ruling 2026-12-19): a connector expression follows the \u00a710.4 transform rule, so a bare name other than a loop symbol the expression binds or the independent variable is undefined_variable at the expression's pointer."
+  },
+  "duplicate_component_key.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/X",
+        "code": "duplicate_component_key",
+        "message": "Reaction system key 'X' is also a model key; top-level models and reaction systems share one namespace",
+        "details": {
+          "name": "X"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.1.4 (Q-131 ruling 2026-12-19). The first segment of a scoped reference is looked up in `models` or `reaction_systems`, so the two maps share one namespace and `X.c` would be ambiguous."
   }
 }
