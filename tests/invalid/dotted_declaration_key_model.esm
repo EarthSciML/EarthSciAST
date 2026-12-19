@@ -1,0 +1,62 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "DottedDeclarationKeyModel",
+    "description": "Invalid: a top-level model keyed `A.B` (esm-spec §4.9.1.3). A scoped reference is split on `.` and walked, so `A.B.c` would walk `A` → `B` → `c` and could never reach this model; with a model `A` that mounts a subsystem `B` declaring `c` the two would also collide. Expected error: dotted_declaration_key @ /models/A.B (and the schema's pattern on `$defs/ComponentKey`).",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "A.B": {
+      "variables": {
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "c"
+            ]
+          }
+        }
+      ]
+    },
+    "Host": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  }
+}

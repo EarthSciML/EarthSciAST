@@ -4924,5 +4924,49 @@
     ],
     "is_valid": false,
     "notes": "Expression-node ids are unique across sibling subsystems. Both pointers must be reported."
+  },
+  "dotted_declaration_key_model.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A.B",
+        "code": "dotted_declaration_key",
+        "message": "Model key 'A.B' contains '.', which a scoped reference cannot reach",
+        "details": {
+          "name": "A.B"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.1.3 (Q-124 ruling 2026-12-19). The schema also refuses the key (`$defs/ComponentKey` pattern); its finding is not pinned because validators place propertyNames findings at different paths."
+  },
+  "dotted_declaration_key_variable.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/variables/x.y",
+        "code": "dotted_declaration_key",
+        "message": "Variable key 'x.y' contains '.', which a scoped reference cannot reach",
+        "details": {
+          "name": "x.y"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.1.3 (Q-124 ruling 2026-12-19). The schema also refuses the key (`$defs/ComponentKey` pattern); its finding is not pinned because validators place propertyNames findings at different paths."
+  },
+  "undefined_variable_in_connector_expression.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/coupling/0/connector/equations/0/expression",
+        "code": "undefined_variable",
+        "details": {
+          "variable": "k"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a710.3 (Q-127 ruling 2026-12-19): a connector expression follows the \u00a710.4 transform rule, so a bare name other than a loop symbol the expression binds or the independent variable is undefined_variable at the expression's pointer."
   }
 }

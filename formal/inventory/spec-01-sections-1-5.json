@@ -1155,6 +1155,24 @@
       "note": "A declaration-map key containing U+0000–U+001F or U+007F fails schema validation at load."
     },
     {
+      "id": "spec.4.9.1.3.dotted-declaration-key",
+      "section": "4.9.1.3",
+      "quote": "A component or variable key MUST NOT contain `.` (`dotted_declaration_key`)",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A key containing '.' in models, reaction_systems, coupling_roles, or a component's subsystems/variables/species/parameters (any depth) is dotted_declaration_key at the key's pointer, in validate and at build (Q-124 ruling 2026-12-19)."
+    },
+    {
+      "id": "spec.4.9.1.3.walked-maps",
+      "section": "4.9.1.3",
+      "quote": "A key of a map whose keys are walked by scoped references MUST NOT\ncontain `.`",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "The maps are the top-level models, reaction_systems and coupling_roles and each component's subsystems, variables, species and parameters; index_sets, operators and data_sources keep dotted names."
+    },
+    {
       "id": "spec.4.9.2.scoped-ref-arbitrary-depth",
       "section": "4.9.2",
       "quote": "A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map. A resolver MUST NOT split on `\".\"` and treat segment `[0]` as the system and segment `[1]` as the variable.",
