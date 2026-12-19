@@ -130,13 +130,24 @@ noncomputable def realPow (a b : ℝ) : Num :=
   else if a = 0 ∧ b < 0 then .nan
   else .fin (Real.rpow a b)
 
+/-- `pow` on the exact scalars with C99 Annex F's two cases that hold at a NaN
+operand: `pow(x, ±0)` and `pow(+1, y)` are 1 for every `x` and `y`
+(esm-spec §4.2). `realPow` already gives 1 there for finite operands. The
+exact types have no infinities, so a pole (`0^-1`, Annex F's `+∞`) is NaN
+here; the executable `Float` instance returns the IEEE value. -/
+noncomputable def numPow : Num → Num → Num
+  | .fin a, .fin b => realPow a b
+  | .nan, .fin b => if b = 0 then .fin 1 else .nan
+  | .fin a, .nan => if a = 1 then .fin 1 else .nan
+  | .nan, .nan => .nan
+
 noncomputable instance : Elem Num where
   floor | .fin r => .fin ⌊r⌋ | .nan => .nan
   ceil | .fin r => .fin ⌈r⌉ | .nan => .nan
   exp | .fin r => .fin (Real.exp r) | .nan => .nan
   log | .fin r => if 0 < r then .fin (Real.log r) else .nan | .nan => .nan
   log10 | .fin r => if 0 < r then .fin (Real.log r / Real.log 10) else .nan | .nan => .nan
-  pow | .fin a, .fin b => realPow a b | _, _ => .nan
+  pow := numPow
   tan | .fin r => .fin (Real.tan r) | .nan => .nan
   abs | .fin r => .fin |r| | .nan => .nan
   neg | .fin r => .fin (-r) | .nan => .nan
@@ -155,7 +166,9 @@ noncomputable instance : Elem Bin64 where
     | .fin a, .fin b => match realPow a b with
       | .fin r => .fin (Esm.F64.rn r)
       | .nan => .nan
-    | _, _ => .nan
+    | .nan, .fin b => if b = 0 then .fin 1 else .nan
+    | .fin a, .nan => if a = 1 then .fin 1 else .nan
+    | .nan, .nan => .nan
   tan | .fin r => .fin (Esm.F64.rn (Real.tan r)) | .nan => .nan
   abs | .fin r => .fin |r| | .nan => .nan
   neg | .fin r => .fin (-r) | .nan => .nan

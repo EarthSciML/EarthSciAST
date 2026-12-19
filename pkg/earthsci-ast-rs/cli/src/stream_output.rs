@@ -35,6 +35,9 @@ pub(crate) fn forward_spec(
     // Already the 0.6 default; kept explicit to state the bounded-memory
     // intent. A run config with an adjoint `functional` still keeps history.
     spec.history = false;
+    // The CLI uses one executor thread. Keep groups in order to avoid
+    // Integrator 0.9 sorting them by cost on every lock-step subcycle.
+    spec.set_lanes(1);
     Ok(spec)
 }
 

@@ -15,7 +15,7 @@ const _AnySpec = Union{Nothing, _RangeSpec}
 # The equation stream after the ODE partition, clipped to the needed cells.
 _range_restrict_parts(
     ::_AnySpec, model, cls, parts, index_sets, const_arrays,
-    param_arrays
+    param_arrays, const_registry
 ) = parts
 
 # Each array state's block, rebased onto the cells the program stores.

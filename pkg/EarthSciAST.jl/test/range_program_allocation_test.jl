@@ -223,13 +223,11 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
         @testset "cell values are the whole domain's" begin
             whole = fill(NaN, length(u))
             rhs!(whole, prog, rhs_workspace(prog), u, aux, p, 0.0, fs)
-            # `x` is left out: it reads the array parameter `dz` through an
-            # operator, which a lane build reads at the lane's position rather
-            # than the cell's index, a separate defect.
+            xb = only(b for b in L.u if b.name == "M.x")
             jb = only(b for b in L.u if b.name == "M.J")
             wb = only(b for b in L.u if b.name == "M.w")
             slots(b) = reshape(b.base:(b.base + prod(length.(b.storage)) - 1), length.(b.storage)...)
-            jslots, wslots = slots(jb), slots(wb)
+            xslots, jslots, wslots = slots(xb), slots(jb), slots(wb)
             for chunk in (2, 4)
                 cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
                 ws = rhs_workspace(cp)
@@ -238,11 +236,12 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
                 for (width, shift) in ((4, 0), (1, 5), (3, 2), (9, 1), (1, 0), (4, 7))
                     sel = circshift(all_cells, shift)[1:width]
                     cells = Int32[c[d] for d in 1:2, c in sel]
+                    expected_x = [xslots[k, b, i] for (k, b) in sel, i in axes(xslots, 3)]
                     expected_j = [jslots[k, b, i, j] for (k, b) in sel, i in axes(jslots, 3), j in axes(jslots, 4)]
                     expected_w = [wslots[k, b] for (k, b) in sel]
                     du = fill(NaN, length(u))
                     rhs!(du, cp, ws, u, aux, p, 0.0, fs, cells)
-                    for expected in (expected_j, expected_w)
+                    for expected in (expected_x, expected_j, expected_w)
                         @test all(isfinite, du[expected])
                         @test reinterpret(UInt64, du[expected]) == reinterpret(UInt64, whole[expected])
                     end
