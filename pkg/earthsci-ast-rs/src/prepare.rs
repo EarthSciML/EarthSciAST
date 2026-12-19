@@ -1503,6 +1503,22 @@ fn apply_pushdown_rewrite<'a>(
 /// gate per document (`metadata.x_esd.pushdown`), so a document in which it
 /// matches several models is refused, naming them, rather than rewritten in
 /// one and silently left unrewritten in the rest.
+/// Whether the projection-pushdown rewrite leaves `doc` as it is, read as
+/// the build pipeline would read it with no providers and no metaparameters
+/// they discover. A document with template imports is not answered here (the
+/// pipeline resolves them before the rewrite): `None`.
+pub(crate) fn pushdown_leaves_unchanged(
+    doc: &JsonValue,
+    model_name: Option<&str>,
+    options: &LoadOptions,
+) -> Result<Option<bool>, SimulateError> {
+    if has_template_import_edge(doc) {
+        return Ok(None);
+    }
+    let out = desugar_pushdown_for_build(doc, model_name, options)?;
+    Ok(Some(matches!(out, std::borrow::Cow::Borrowed(_))))
+}
+
 fn desugar_pushdown_for_build<'a>(
     doc: &'a JsonValue,
     model_name: Option<&str>,

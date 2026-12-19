@@ -1711,6 +1711,28 @@ fn build_problem(
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut retained_data_keys: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // The projection-pushdown pass is done by the build pipeline. When it is
+    // the pipeline's only reason and its rewrite leaves the document as it
+    // is, the pass has run and changed nothing, and the build takes the route
+    // it takes with the pass off.
+    #[cfg(not(target_arch = "wasm32"))]
+    if opts.pushdown_rewrite
+        && !opts.build_pipeline
+        && opts.const_arrays.is_empty()
+        && opts.providers.is_empty()
+        && let Some(raw) = owned_json.as_ref()
+    {
+        let options = crate::LoadOptions {
+            base_path: opts.base_path.clone(),
+            metaparameters: opts.metaparameters.clone(),
+        };
+        let unchanged =
+            crate::prepare::pushdown_leaves_unchanged(raw, opts.model_name.as_deref(), &options)?;
+        if unchanged == Some(true) {
+            opts.pushdown_rewrite = false;
+            document_passes.note(crate::passes::Pass::ProjectionPushdown, 0);
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(raw) = owned_json.as_mut().filter(|_| wants_build_pipeline(&opts)) {
         refuse_pipeline_provider_const_overlap(raw, &opts, &supplied.const_keys)?;

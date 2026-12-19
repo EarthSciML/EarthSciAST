@@ -410,3 +410,70 @@ fn each_backend_pass_off_reaches_every_program_built_from_a_problem() {
         }
     }
 }
+
+/// Two models whose equations name each other's variables by their scoped
+/// names, as a document written from a flattened system does, with a
+/// parameter fed at run time by a data update no provider of the build
+/// serves (a runtime sets it after the build).
+fn coupled_fed_doc() -> Value {
+    let sum_c = json!({"op": "faq", "args": [], "output_idx": [], "reduce": "+",
+        "ranges": {"g": {"from": "gas"}},
+        "expr": {"op": "*", "args": [2.0, ix("B.c", &["g"])]}});
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "pushdown_no_match", "authors": ["test"]},
+        "data_sources": {"fed_at_run_time": {"kind": "static",
+            "source": {"url_template": "{fed_at_run_time}"}}},
+        "index_sets": {"gas": {"kind": "interval", "size": 2}},
+        "models": {
+            "A": {
+                "variables": {
+                    "x": {"type": "unknown", "units": "1", "default": 1.0},
+                    "k": {"type": "parameter", "units": "1", "default": 0.5}
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["A.x"], "wrt": "t"},
+                    "rhs": {"op": "*", "args": [-1.0, "A.k", "B.y", "A.x"]}}]
+            },
+            "B": {
+                "variables": {
+                    "y": {"type": "unknown", "units": "1"},
+                    "c": {"type": "parameter", "units": "1", "shape": ["gas"], "default": 0.25,
+                          "update": {"kind": "data", "source": "fed_at_run_time",
+                                     "from": {"file_variable": "B.c"}}}
+                },
+                "equations": [{"lhs": "B.y", "rhs": sum_c}]
+            }
+        }
+    })
+}
+
+/// Projection pushdown switched on for a document its pattern does not
+/// match is a pass that ran and changed nothing: the build is the build with
+/// the pass off, even for a document the build pipeline (where the pass
+/// runs when it rewrites) would not take.
+#[test]
+fn projection_pushdown_that_matches_nothing_builds_as_with_it_off() {
+    let doc = coupled_fed_doc();
+    let build = |passes: PassSwitches| {
+        esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                passes,
+                rhs: Rhs::Always,
+                ..Default::default()
+            },
+        )
+        .expect("builds")
+    };
+    let off = build(PassSwitches::new());
+    let on = build(
+        PassSwitches::new()
+            .with("projection_pushdown", true)
+            .unwrap(),
+    );
+    let pd = *on.compiler_report().pass("projection_pushdown").unwrap();
+    assert!(pd.ran && pd.fired == 0, "{pd:?}");
+    assert_eq!(bits(&on), bits(&off));
+}
