@@ -54,6 +54,18 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             -2.0,
             2.0,
         ),
+        (
+            "selects on indices",
+            super::known_at_build_tests::fixture("select_index_chain"),
+            -2.0,
+            2.0,
+        ),
+        (
+            "known zeros",
+            super::known_at_build_tests::fixture("sparse_zero_inside"),
+            0.25,
+            2.5,
+        ),
     ]
 }
 

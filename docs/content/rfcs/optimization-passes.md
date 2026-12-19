@@ -36,7 +36,7 @@ A pass has:
 | `level` | `document` or `backend` |
 | `backends` | for a backend pass, the backends that implement it |
 | `default_on` | whether it runs when no switch names it |
-| `may_change` | `nothing`, or `last_bits` (document passes only) |
+| `may_change` | `nothing`; `last_bits` (document passes only); or `nan_payload` (a NaN result stays NaN, but which NaN it is may differ) |
 | `summary` | one sentence on what it does |
 
 Each binding exposes the list as `optimization_passes()`, in the order a build
@@ -82,7 +82,8 @@ run time and not only at build time, as long as the bits do not change.
 
 Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
-(`value_numbering`, `count_fold`) run while the tape is lowered; the others run
+(`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
+while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
@@ -154,6 +155,8 @@ when it ran in any of them, with the firings summed.
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
+| `static_select` | tape | new (§4.3) |
+| `sparse_contraction` | tape | new (§4.3) |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -266,6 +269,95 @@ nothing: the cells of a chunk rarely agree on a select's side, so few spans
 are skipped, and the condition checks and the changed operation order cost
 9 to 19 percent on two of the column's documents. It stays registered so
 that it can be switched on and measured.
+
+### 4.3 What the build knows: decided selects and listed contractions
+
+Two lowering passes of the `tape` backend share one analysis: the value of an
+expression over a box of loop indices, when everything it reads is fixed when
+the program is built (Rust `tape/lower/known.rs`). That is a literal, a loop
+index, an array written in the document, a shaped parameter the build bakes
+because it is not a run-time input, an observed the build folds from those,
+and arithmetic, comparisons, logical operators, `ifelse`, `min`, `max`, `abs`
+and the elementary functions of them, evaluated with the executor's own
+kernels so a value known here is the value the program would compute. A state,
+the time, a parameter, a forcing input or a run-time array parameter is not
+known, nor is anything computed from one; an operator body is compiled once
+for every call site, so its arguments are not known inside it either. A `pow`
+is not evaluated (power lowering may compute it otherwise). The analysis only
+declines: a read outside its array, an operator it does not follow, a box over
+2^20 elements, or a program built in single precision is not known.
+
+What is known therefore follows the build's own rule for what is a constant:
+with `runtime_array_parameters` on, an array parameter is a run-time input and
+nothing read from it is known. A rule that names which array parameters a host
+will set (and bakes the rest) would change what is known without any change
+to the passes.
+
+**`static_select`.** An `ifelse` over a box whose condition is known is decided
+when the program is built. A condition that is the same for every element
+lowers only the operand it takes. Otherwise the box is cut, along the axis
+with the fewest runs and then within each run, into boxes on which the
+condition is uniform; an operand that is itself an `ifelse` with a known
+condition is followed into its own boxes; each operand is lowered over its
+own boxes only; one `Assemble` writes the pieces into the result (as a
+`makearray` does). Every element is computed by the operand the select gives
+it, by the same instructions, so every value keeps its bits (`may_change =
+nothing`), NaN payloads included. The untaken operand is not computed at an
+element, as the oracle does not compute it either. A select is cut into at
+most `ESS_STATIC_SELECT_MAX_PIECES` pieces (a tuning bound, default 32); a
+piece that cannot be lowered on its own box leaves the select to the general
+lowering. The pass does not change the program an accelerator runs: it is
+listed only for `tape`, and the XLA emitter keeps the select.
+
+**`sparse_contraction`.** A sum or product over static ranges is lowered over
+its whole box (output cells by tuples) and folded. The pass lists instead, when
+the program is built, only the terms that can change the result, and folds
+them with the tuple-list form (one `SegReduce` per output cell's run). A term
+is left out when:
+
+- its filter is known and excludes it, or it is a sum's `ifelse(c, t, 0)` (or
+  `ifelse(c, 0, t)`) with `c` known, at an element the select gives `0`: the
+  oracle skips a filtered tuple and does not evaluate an untaken operand;
+- it is a sum's product (`a * b / c …`, folded left as the oracle folds it)
+  with a factor known to be zero that multiplies it (not a divisor);
+- it is a product's `x ^ e` with `e` known to be zero, which is exactly one for
+  every `x`, NaN included.
+
+A minimum or maximum is never listed (a NaN term decides it), nor a fold from
+the top of its window. A contraction is listed only when it keeps at most half
+its terms (`ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE`, a tuning bound).
+
+What the results keep (`may_change = nan_payload`): every finite and infinite
+result has the same bits. A sum's fold starts from `+0`, and under
+round-to-nearest adding `±0` to an accumulator changes nothing (a `+0`
+accumulator stays `+0`), so a term that is zero can be left out; a factor of
+exactly one changes nothing. A term with a known zero factor is zero only
+while the factors the build does not know are finite (a divisor: nonzero and
+not NaN); otherwise it is NaN. So that a NaN is not lost, the dropped terms
+are summed again in a guard: per output cell, the product before the zero
+times zero, then each later factor the build does not know by its own step
+(`(p * 0) * u / v`); known factors that cannot make it NaN are left out, and a
+term with a known factor that can is kept. The guard is `+0`, or NaN where a
+dropped term was NaN. At every call it is first summed once across all cells,
+over each distinct value of the indices it reads (for a table `S[i, j]` times
+`u[j]`, once per `j`, not once per `(i, j)`). Only when that sum is NaN does a
+jump, as a scalar `ifelse` takes, lead to the guard summed per output cell,
+and the result is `kept + guard`. A NaN result stays a NaN; its sign and
+payload are not kept.
+
+**Where they find work in the chemistry column.** With run-time array
+parameters on, as the integrator builds its documents, the stoichiometric and
+mass-transfer tables are run-time inputs and `sparse_contraction` finds no
+known zero in them; it lists the index-filtered sums of the Jacobians.
+`static_select` decides the Jacobians' selects on indices. Operator bodies are
+reached only for what they know on their own (their literals and indices); a
+census of the selects inside calls by condition class is printed by the
+kernel benchmark (`--selects`).
+
+**Julia (`native`).** Not yet implemented. The fixtures in
+`tests/fixtures/known_at_build/` are the documents both bindings test the
+passes on, against the interpreter, at states holding signed zeros,
+infinities, NaN, subnormals and values whose products overflow.
 
 ## 5. Tests
 

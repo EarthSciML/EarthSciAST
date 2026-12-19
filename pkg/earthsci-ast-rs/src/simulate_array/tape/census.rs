@@ -89,6 +89,45 @@ pub struct TapeCensus {
     /// Setup arithmetic, including called function sections primed once per
     /// context. Excluded from the steady-state counts above.
     pub primed_arithmetic: u64,
+    /// The selects inside called functions.
+    pub call_selects: CallSelects,
+}
+
+/// The selects inside the functions a program calls (operator bodies, each
+/// compiled once for every call site), per call of the program: their element
+/// selects and the arithmetic in their branches, by what their condition
+/// depends on (indexed by [`CondDepends`]). A function's arguments count as
+/// the state: what a call site passes is not known inside the body.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CallSelects {
+    /// Element selects.
+    pub select_ops: [u64; 3],
+    /// Element operations of arithmetic in their branches, each counted at
+    /// the innermost select it sits under.
+    pub branch_work: [u64; 3],
+}
+
+impl CallSelects {
+    fn add_scaled(&mut self, other: &CallSelects, k: u64) {
+        for c in 0..3 {
+            self.select_ops[c] += other.select_ops[c] * k;
+            self.branch_work[c] += other.branch_work[c] * k;
+        }
+    }
+
+    /// The selects of one call of `func`, those of the functions it calls
+    /// included.
+    fn of(func: &TapeProgram) -> CallSelects {
+        let sc = select_census(func, &[]);
+        let mut out = sc.in_calls;
+        for s in &sc.selects {
+            out.select_ops[s.depends as usize] += s.elements;
+        }
+        for b in &sc.branches {
+            out.branch_work[sc.selects[b.select].depends as usize] += b.arithmetic;
+        }
+        out
+    }
 }
 
 impl TapeCensus {
@@ -117,6 +156,7 @@ impl TapeCensus {
         self.behind_jumps += other.behind_jumps * k;
         self.value_dependent_count |= k != 0 && other.value_dependent_count;
         self.primed_arithmetic += other.primed_arithmetic * k;
+        self.call_selects.add_scaled(&other.call_selects, k);
     }
 }
 
@@ -390,6 +430,7 @@ fn count(prog: &TapeProgram) -> (TapeCensus, Graph) {
         graph: Graph::default(),
         def: vec![None; prog.tables.slots.len()],
         functions: Default::default(),
+        function_selects: Default::default(),
         pc: 0,
         observable: false,
         sweep_depth: 0,
@@ -537,6 +578,8 @@ pub struct SelectCensus {
     /// The bounds of the work called functions discard inside themselves
     /// (static, as in [`TapeCensus`]): their selects are not observed.
     pub inner_discarded: (u64, u64),
+    /// The selects inside called functions, by class ([`CallSelects`]).
+    pub in_calls: CallSelects,
 }
 
 impl BranchUse {
@@ -592,6 +635,7 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
     let mut out = SelectCensus {
         arithmetic: census.arithmetic,
         costly: [census.pow, census.exp, census.log],
+        in_calls: census.call_selects,
         ..SelectCensus::default()
     };
     // Follow the uses back from the selects. Even equal-sized arrays may have
@@ -716,6 +760,7 @@ struct Counter<'a> {
     def: Vec<Option<SmallVec<[u32; 1]>>>,
     /// The census of each called function, by its index.
     functions: std::collections::HashMap<u32, TapeCensus>,
+    function_selects: std::collections::HashMap<u32, CallSelects>,
     /// The position of the instruction being counted.
     pc: usize,
     /// Whether a call runs that instruction once, at the top level of the
@@ -1113,7 +1158,15 @@ impl Counter<'_> {
                     .clone();
                 // The function's own counts, but not its discarded bounds or
                 // unused work, which the graph below accounts.
+                // The selects inside the function are counted by their own
+                // census, which `counted` carries for nested calls only.
+                let selects = *self
+                    .function_selects
+                    .entry(spec.func)
+                    .or_insert_with(|| CallSelects::of(&prog.funcs[spec.func as usize]));
+                self.census.call_selects.add_scaled(&selects, times);
                 let mut counted = body.clone();
+                counted.call_selects = CallSelects::default();
                 counted.discarded_min = 0;
                 counted.discarded_max = 0;
                 counted.under_select = 0;

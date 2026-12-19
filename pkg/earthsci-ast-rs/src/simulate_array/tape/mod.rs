@@ -74,6 +74,8 @@ mod fuse;
 #[cfg(test)]
 mod interp_template_tests;
 mod ir;
+#[cfg(test)]
+mod known_at_build_tests;
 mod layout;
 mod lower;
 #[cfg(test)]
@@ -95,6 +97,7 @@ mod scan_shift;
 mod scatter_tests;
 mod sink;
 mod slab;
+
 #[cfg(test)]
 mod sweep_rows_tests;
 mod taken_branch;
@@ -121,7 +124,7 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
-pub use census::{BranchUse, CondDepends, SelectCensus, SelectUse, TapeCensus};
+pub use census::{BranchUse, CallSelects, CondDepends, SelectCensus, SelectUse, TapeCensus};
 pub(crate) use census::{census as tape_census, select_census};
 pub(crate) use exec::SelectProbe;
 #[cfg(test)]

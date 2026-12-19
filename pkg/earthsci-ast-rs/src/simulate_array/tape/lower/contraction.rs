@@ -151,6 +151,33 @@ impl<'m> TapeBuilder<'m> {
         if wshape.contains(&0) {
             return Ok(self.emit_fill(&LV::Lit(identity), &bx.shape, &bx.lo, Cadence::Const));
         }
+        {
+            let whi: SmallVec<[i64; 4]> = wlo
+                .iter()
+                .zip(&wshape)
+                .map(|(&l, &n)| l + n as i64 - 1)
+                .collect();
+            let window = ContractWindow {
+                names: &spec.contract_names,
+                lo: &wlo,
+                hi: &whi,
+            };
+            // Only a box visited in its own axis order is listed.
+            if bx.visit.iter().enumerate().all(|(i, &v)| v as usize == i)
+                && let Some(v) = self.try_sparse_contraction(
+                    bx.syms,
+                    &bx.lo,
+                    &bx.shape,
+                    &window,
+                    spec.body,
+                    spec.filter,
+                    spec.reduce,
+                    combine_op,
+                )
+            {
+                return Ok(v);
+            }
+        }
         let plan = PromotedPlan::new(
             PromotedKind::PerCell,
             bx.syms,
@@ -517,6 +544,13 @@ impl<'m> TapeBuilder<'m> {
             lo: &clo[..nc],
             hi: &chi[..nc],
         };
+        if !folds_from_the_top(idx_names, contract_names, filter)
+            && let Some(v) = self.try_sparse_contraction(
+                idx_names, lo, shape, &window, c.body, filter, reduce, combine_op,
+            )
+        {
+            return Ok(v);
+        }
         match self.attempt(|b| b.lower_contracted_box(c, lo, shape, &window, combine_op)) {
             Ok(v) => Ok(v),
             Err(first) => {
