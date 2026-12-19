@@ -918,7 +918,7 @@ declared version (§4.7).
 | `-` | n-ary | `{"op": "-", "args": ["a", "b", "c"]}`, `{"op": "-", "args": ["a"]}` | (a − b) − c; one operand: −a |
 | `*` | n-ary | `{"op": "*", "args": ["k", "A", "B"]}` | k·A·B |
 | `/` | binary | `{"op": "/", "args": ["a", "b"]}` | a / b |
-| `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² |
+| `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² (a build evaluates a literal exponent that is a multiple of one half between −4 and 4 by the products and square root of esm-libraries-spec §2.5.14, "Power lowering") |
 | `pow` | binary | `{"op": "pow", "args": ["x", 2]}` | **Deprecated** (below): the word spelling of `^`, rewritten to `^` on load |
 | `neg` | unary | `{"op": "neg", "args": ["a"]}` | **Deprecated** (below): the word spelling of unary `-`, rewritten to `-` on load |
 

@@ -159,6 +159,27 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
     )
 
+    # Provenance of a power whose exponent became literal during template expansion.
+    substituted_exponent: bool | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_substituted_exponent"},
+    )
+    # Scope and value markers for shared operands introduced by AST transforms.
+    share_operands: bool | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_share_operands"},
+    )
+    shared_operand: bool | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_shared_operand"},
+    )
+
     def __str__(self) -> str:
         """The expression as Typst math (``print_math`` under its own names)."""
         from ._show import show_expr
@@ -230,6 +251,9 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "substituted_exponent",
+    "share_operands",
+    "shared_operand",
 )
 
 #: The ExprNode fields that annotate a node rather than parameterize its op: its

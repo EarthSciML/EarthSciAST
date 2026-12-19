@@ -201,14 +201,20 @@ on that the compiler's plan has off, so `:interpreter` stays the reference.
 
 ## 4. Planned passes
 
-### 4.1 Integer power lowering (a document pass that changes last bits)
+### 4.1 Power lowering (a document pass that changes last bits)
 
-Lowering `x^n` for a small integer `n` to repeated multiplication changes the
-last bits of a result. As a document pass it runs once on the tree, before any
-backend, so the tape, the native compiler, the XLA emitter and every derived
-document evaluate the same products. It enters the §2.5.14 table with
-`may_change = last_bits` and one default for every binding, and its record in
-the report is what tells two runs apart.
+Implemented as `power_lowering` (esm-libraries-spec §2.5.14, "Power
+lowering"), default on in every binding. A `^` whose exponent is a literal
+multiple of one half between −4 and 4 becomes multiplications, a division,
+`sqrt` and `abs`, in one fixed form per exponent. It runs on the flattened
+system a build compiles, so the tape, the native compiler, the interpreter, the
+XLA emitter and every derived document (a Jacobian built into a Problem of its
+own) evaluate the same rewritten tree, and its record in the report is what
+tells two runs apart. The choices it settles, with the counts behind them, are
+in the pull request that added it (EarthSciML/EarthSciAST, "Power lowering as a
+document pass"): the set of exponents and its bound, the forms that keep
+`pow`'s value at `−0`, the one special value they do not keep (a half power of
+−∞), and why the base is repeated rather than named.
 
 ### 4.2 Evaluating only the taken branch (a backend pass for some backends)
 

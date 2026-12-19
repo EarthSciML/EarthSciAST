@@ -1290,6 +1290,9 @@ pub fn esm_problem<'a>(
 ) -> Result<EsmProblem, SimulateError> {
     let input = input.into();
     let set = std::mem::take(&mut opts.strip);
+    // Every system this build flattens takes the power-lowering document pass
+    // under the build's switches (esm-libraries-spec §2.5.14).
+    let _document_passes = crate::power_lowering::Scope::enter(opts.passes);
     if set.is_empty() {
         return build_problem(input, tspan, opts, set);
     }
@@ -1449,23 +1452,23 @@ fn stripped_initialization(
     if !plan.has_implicit_part() {
         return Ok(out);
     }
-    let sys = &c.init_system;
     let flat = crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?;
     let mut counters: HashMap<String, usize> = HashMap::new();
     for &k in &plan.removed {
-        let e = &sys.equations[k];
-        let prefix = match &e.origin {
+        let e = &flat.initialization_equations[k];
+        let origin = &c.init_system.equations[k].origin;
+        let prefix = match origin {
             crate::flatten::TermOrigin::Component { component } => component.clone(),
             crate::flatten::TermOrigin::Coupling { coupling } => format!("coupling[{coupling}]"),
         };
         let j = counters.entry(prefix.clone()).or_insert(0);
         *j += 1;
-        let expr = crate::strip::residual_expr(&e.equation.lhs, &e.equation.rhs);
+        let expr = crate::strip::residual_expr(&e.lhs, &e.rhs);
         let sets = crate::strip::expr_sets(&crate::initialization::read_ic_as_value(&expr), &flat)
             .unwrap_or_default();
         out.residuals.push(crate::strip::StrippedResidual {
             id: format!("{prefix}.initialization[{j}]"),
-            origin: e.origin.clone(),
+            origin: origin.clone(),
             shape: crate::strip::set_sizes(&sets, &flat),
             expr,
             sets,
@@ -1498,6 +1501,7 @@ fn build_problem(
     let mut owned_json: Option<JsonValue> = None;
     let mut owned_file: Option<EsmFile> = None;
     let mut flat_only: Option<&FlattenedSystem> = None;
+    let mut lowered_flat: Option<FlattenedSystem> = None;
     // `owned_json` is exactly what the parser made of the file's text, so it
     // nests within the parser's recursion limit (see stage (3)).
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -1539,7 +1543,14 @@ fn build_problem(
         }
         ProblemInput::Json(v) => owned_json = Some(v.clone()),
         ProblemInput::File(f) => owned_file = Some(f.clone()),
-        ProblemInput::Flattened(f) => flat_only = Some(f),
+        // A system handed in already flattened takes the power-lowering pass
+        // as a flattened document does (esm-libraries-spec §2.5.14), on a copy.
+        ProblemInput::Flattened(f) => {
+            flat_only = Some(match crate::power_lowering::lowered_copy(f) {
+                Some(lowered) => &*lowered_flat.insert(lowered),
+                None => f,
+            })
+        }
     }
 
     // ---- (1b) The working precision, and the guard that arms it. ----------
@@ -2107,6 +2118,13 @@ fn build_problem(
     )?;
     compiler_report.rules.splice(0..0, route_rows);
     compiler_report.passes.extend(static_passes);
+    if opts.passes.on(crate::passes::Pass::PowerLowering) {
+        // The most powers the pass rewrote in one system this build flattened.
+        document_passes.note(
+            crate::passes::Pass::PowerLowering,
+            crate::power_lowering::last_fired(),
+        );
+    }
     compiler_report
         .passes
         .splice(0..0, document_passes.document_records());
@@ -2594,7 +2612,7 @@ fn static_observed_fields(
         // a coupling-import error — is a build failure, raised as one
         // (esm-libraries-spec §2.5.2) rather than answered with no fields.
         (None, Some(file)) => {
-            owned_flat = crate::flatten::flatten(file).map_err(|e| {
+            owned_flat = crate::power_lowering::flatten_for_build(file).map_err(|e| {
                 SimulateError::Compile(crate::compile_error::CompileError::Flatten(e))
             })?;
             &owned_flat

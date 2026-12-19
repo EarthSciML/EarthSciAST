@@ -57,6 +57,7 @@ pub(crate) fn build_array_compiled(
         invented,
         runtime_array_parameters,
         compiler,
+        true,
     )
 }
 
@@ -68,6 +69,7 @@ fn build_array(
     invented: Option<crate::simulate_array::InventedSets<'_>>,
     runtime_array_parameters: bool,
     compiler: crate::Compiler,
+    problem_build: bool,
 ) -> Result<(crate::simulate_array::ArrayCompiled, Arc<FlattenedSystem>), SimulateError> {
     use std::borrow::Cow;
     // Arm the document's whole precision environment for the build
@@ -92,6 +94,7 @@ fn build_array(
         invented,
         runtime_array_parameters,
         compiler,
+        problem_build,
     )?)
 }
 
@@ -130,6 +133,7 @@ pub fn compile_array(file: EsmFile) -> Result<crate::simulate_array::ArrayCompil
         None,
         false,
         crate::Compiler::Native,
+        false,
     )
     .map(|(compiled, _)| compiled)
 }

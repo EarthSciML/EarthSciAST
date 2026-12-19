@@ -1,8 +1,8 @@
 //! The tape census (`RhsProgram::tape_census` and its cell and lane
 //! counterparts): what one call of a program's tape runs, counted from its
 //! instructions. The model computes, per level, `exp(x) * y` where `x > 0.5`
-//! and `y ^ 2.5` elsewhere, both branches for every level, and a census must
-//! neither run nor change the program.
+//! and `y ^ exponent` elsewhere, both branches for every level. The default
+//! power-lowering pass rewrites the `2.5` exponent and leaves `2.25` intact.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 const NLEV: usize = 6;
 
-fn doc() -> Value {
+fn doc(exponent: f64) -> Value {
     let k = json!({"k": {"from": "lev"}});
     let at = |v: &str| json!({"op": "index", "args": [v, "k"]});
     let faq = |expr: Value| json!({"op": "faq", "args": [], "output_idx": ["k"], "ranges": k, "expr": expr});
@@ -30,7 +30,7 @@ fn doc() -> Value {
                 {"lhs": d("x"), "rhs": faq(json!({"op": "ifelse", "args": [
                     {"op": ">", "args": [at("x"), 0.5]},
                     {"op": "*", "args": [{"op": "exp", "args": [at("x")]}, at("y")]},
-                    {"op": "^", "args": [at("y"), 2.5]}
+                    {"op": "^", "args": [at("y"), exponent]}
                 ]}))},
                 {"lhs": d("y"), "rhs": faq(json!({"op": "-", "args": [at("y")]}))}
             ]
@@ -39,7 +39,7 @@ fn doc() -> Value {
 }
 
 fn program() -> RhsProgram {
-    build(&doc())
+    build(&doc(2.25))
 }
 
 fn build(doc: &Value) -> RhsProgram {
@@ -57,7 +57,7 @@ fn build(doc: &Value) -> RhsProgram {
 
 #[test]
 fn bounds_include_a_shared_true_arm() {
-    let mut d = doc();
+    let mut d = doc(2.25);
     let shared = json!({"op": "exp", "args": [{"op": "index", "args": ["x", "k"]}]});
     let equations = d["models"]["M"]["equations"].as_array_mut().unwrap();
     for (eq, var) in equations.iter_mut().zip(["x", "y"]) {
@@ -147,22 +147,24 @@ fn whole_domain_census_counts_both_branches_and_bounds_the_discarded_one() {
 
 #[test]
 fn cell_and_lane_census_count_their_capacity() {
-    let prog = program();
     let sets = vec!["lev".to_string()];
-    for cap in [1usize, 4] {
-        let cells = prog.cell_program(&sets, cap).expect("cell program");
-        let c = cells.tape_census();
-        assert_eq!(c.pow, cap as u64, "cells at capacity {cap}");
-        assert_eq!(c.exp, cap as u64);
-        assert_eq!(c.selects, cap as u64);
-        let lanes = prog
-            .lanes(LaneKind::Columns { sets: sets.clone() }, cap)
-            .expect("lane program");
-        assert_eq!(
-            lanes.tape_census().pow,
-            cap as u64,
-            "lanes at capacity {cap}"
-        );
+    for (exponent, powers_per_cell, roots_per_cell) in [(2.25, 1, 0), (2.5, 0, 1)] {
+        let prog = build(&doc(exponent));
+        for cap in [1usize, 4] {
+            let cells = prog.cell_program(&sets, cap).expect("cell program");
+            let lanes = prog
+                .lanes(LaneKind::Columns { sets: sets.clone() }, cap)
+                .expect("lane program");
+            for c in [cells.tape_census(), lanes.tape_census()] {
+                assert_eq!(c.pow, powers_per_cell * cap as u64);
+                assert_eq!(
+                    c.operations.get("Sqrt").copied().unwrap_or(0),
+                    roots_per_cell * cap as u64
+                );
+                assert_eq!(c.exp, cap as u64);
+                assert_eq!(c.selects, cap as u64);
+            }
+        }
     }
 }
 
@@ -183,9 +185,9 @@ fn a_census_changes_no_result() {
     );
 }
 
-/// Per level: `ifelse(x > 0.5, ifelse(y > 1, exp(x) * y, sqrt(y)), y ^ 2.5)`.
+/// Per level: `ifelse(x > 0.5, ifelse(y > 1, exp(x) * y, sqrt(y)), y ^ 2.25)`.
 fn nested() -> Value {
-    let mut d = doc();
+    let mut d = doc(2.25);
     let at = |v: &str| json!({"op": "index", "args": [v, "k"]});
     d["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "ifelse", "args": [
         {"op": ">", "args": [at("x"), 0.5]},
@@ -194,7 +196,7 @@ fn nested() -> Value {
             {"op": "*", "args": [{"op": "exp", "args": [at("x")]}, at("y")]},
             {"op": "sqrt", "args": [at("y")]}
         ]},
-        {"op": "^", "args": [at("y"), 2.5]}
+        {"op": "^", "args": [at("y"), 2.25]}
     ]});
     d
 }
@@ -312,7 +314,7 @@ fn select_census_counts_the_branches_each_cell_throws_away() {
 /// Per level: three selects, on the state (`x > 0.5`), on an array
 /// parameter read at run time (`w > 1`) and on the level's index (`k > 3`).
 fn three_conditions() -> Value {
-    let mut d = doc();
+    let mut d = doc(2.25);
     let at = |v: &str| json!({"op": "index", "args": [v, "k"]});
     d["models"]["M"]["variables"]["w"] = json!({
         "type": "parameter", "units": "1", "shape": ["lev"],
@@ -322,7 +324,7 @@ fn three_conditions() -> Value {
         json!({"op": "ifelse", "args": [
             cond,
             {"op": "*", "args": [{"op": "exp", "args": [at("x")]}, at("y")]},
-            {"op": "^", "args": [at("y"), 2.5]}
+            {"op": "^", "args": [at("y"), 2.25]}
         ]})
     };
     d["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "+", "args": [
@@ -507,7 +509,7 @@ fn select_census_tracks_a_direct_parameter_subscript() {
 
 #[test]
 fn select_census_requires_one_full_batch() {
-    let prog = build_passes(&doc(), "fuse=off,reroll=off,taken_branch=off");
+    let prog = build_passes(&doc(2.25), "fuse=off,reroll=off,taken_branch=off");
     let cp = prog.cell_program(&["lev".into()], 8).unwrap();
     let u = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0];
     let p = prog.parameter_vector(&Default::default()).unwrap();

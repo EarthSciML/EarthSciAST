@@ -675,6 +675,7 @@ impl ArrayCompiled {
             None,
             runtime_array_parameters,
             compiler,
+            false,
         )
         .map(|(compiled, _)| compiled)
     }
@@ -700,6 +701,7 @@ impl ArrayCompiled {
             None,
             runtime_array_parameters,
             compiler,
+            false,
         )
         .map(|(compiled, _)| compiled)
     }
@@ -724,6 +726,7 @@ impl ArrayCompiled {
         invented: Option<InventedSets<'_>>,
         runtime_array_parameters: bool,
         compiler: crate::Compiler,
+        problem_build: bool,
     ) -> Result<(Self, Arc<FlattenedSystem>), CompileError> {
         let shown = one_model_name(&file);
         let show = |e: CompileError| match &shown {
@@ -741,6 +744,7 @@ impl ArrayCompiled {
         }
         let flat = match flattened {
             Some(flat) => Arc::clone(flat),
+            None if problem_build => Arc::new(crate::power_lowering::flatten_for_build(&file)?),
             None => Arc::new(crate::flatten::flatten(&file)?),
         };
         drop(file);

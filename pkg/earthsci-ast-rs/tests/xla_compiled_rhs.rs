@@ -1576,3 +1576,79 @@ fn a_branch_joins_only_the_slots_its_arms_define() {
         );
     }
 }
+
+/// With the power-lowering pass applied (esm-libraries-spec §2.5.14, "Power
+/// lowering"), the XLA program and the per-cell interpreter evaluate the same
+/// tree of multiplications, divisions, square roots and absolute values: no
+/// rewritten power reaches the XLA emitter's own `pow` spelling (`xla_pow`),
+/// whose repeated squaring rounds differently. They agree bit for bit except
+/// at a negative half-integer exponent, whose division by a square root XLA's
+/// algebraic simplifier turns into a multiplication by its reciprocal square
+/// root (`a / sqrt(b)` to `a * rsqrt(b)`), which is not correctly rounded:
+/// there they agree within two units in the last place.
+#[test]
+fn lowered_powers_agree_with_the_interpreter() {
+    if !runtime_available() {
+        return;
+    }
+    let exponents: [f64; 16] = [
+        -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0,
+    ];
+    let mut variables = serde_json::Map::new();
+    let mut equations = Vec::new();
+    for (i, c) in exponents.iter().enumerate() {
+        let u = format!("u{i}");
+        variables.insert(
+            u.clone(),
+            serde_json::json!({"type": "unknown", "units": "1", "default": 1.0}),
+        );
+        // A computed base without a transcendental: XLA's `exp` is not the
+        // interpreter's, and the comparison is of the power's spelling.
+        let base = serde_json::json!({"op": "+", "args": [u.clone(), 0.25]});
+        equations.push(serde_json::json!({
+            "lhs": {"op": "D", "args": [u.clone()], "wrt": "t"},
+            "rhs": {"op": "^", "args": [base, c]}
+        }));
+    }
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "LoweredPowers"},
+        "models": {"M": {"variables": variables, "equations": equations}}
+    });
+    let (lowered, fired) = earthsci_ast::lower_powers(&doc);
+    assert_eq!(fired, exponents.len());
+    let file = load_string(&lowered.to_string()).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let program = CompiledRhs::compile(&compiled).expect("xla compiles");
+    let params: HashMap<String, f64> = HashMap::new();
+    let param_vec = oracle(&compiled, &params).params().to_vec();
+    let n = compiled.state_variable_names().len();
+    let names = compiled.state_variable_names().to_vec();
+    let mut differ = vec![(0usize, 0u64); n];
+    for k in 0..400 {
+        let u: Vec<f64> = (0..n)
+            .map(|i| 0.013 + 0.0371 * ((k * 7 + i * 13) % 500) as f64)
+            .collect();
+        let want = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &param_vec, 0.0).expect("compiled eval");
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            if g.to_bits() != w.to_bits() {
+                differ[i].0 += 1;
+                differ[i].1 = differ[i].1.max(g.to_bits().abs_diff(w.to_bits()));
+            }
+        }
+    }
+    for (i, (count, ulps)) in differ.iter().enumerate() {
+        let c: f64 = exponents[names[i]
+            .trim_start_matches(|ch: char| !ch.is_ascii_digit())
+            .parse::<usize>()
+            .unwrap()];
+        eprintln!("x^{c}: {count} of 400 differ, by at most {ulps} units in the last place");
+        let negative_half = c < 0.0 && c.fract() != 0.0;
+        let allowed = if negative_half { 2 } else { 0 };
+        assert!(
+            *ulps <= allowed,
+            "x^{c}: XLA and the interpreter differ by {ulps} units in the last place"
+        );
+    }
+}

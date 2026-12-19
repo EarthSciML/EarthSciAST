@@ -202,6 +202,8 @@ include("checkpoint.jl")
 # emitter's `DirectEmitError`, and before simulate.jl, which dispatches on it.
 include("compiler_xla.jl")
 include("prepared_run.jl")
+# The power-lowering document pass (esm-libraries-spec §2.5.14).
+include("power_lowering.jl")
 include("simulate.jl")
 include("observed_field.jl")
 include("rhs_program.jl")
@@ -375,7 +377,7 @@ export
     compiler, compiler_report, CompilerReport, CompilerRuleRecord,
     tier_histogram, COMPILER_VOCABULARY,
     # Named, switchable optimization passes (esm-libraries-spec §2.5.14).
-    optimization_passes, PassInfo, PassRecord, pass_records, pass_switches,
+    optimization_passes, PassInfo, PassRecord, pass_records, pass_switches, lower_powers, lowers_exponent,
     # Inline tests (esm-spec §6.6)
     AssertionStatus, AssertionResult, PASS, FAIL, ERROR, SKIP,
     esm_root, esm_path,

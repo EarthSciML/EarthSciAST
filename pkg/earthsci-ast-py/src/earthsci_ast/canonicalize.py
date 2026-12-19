@@ -384,6 +384,9 @@ _CANONICAL_IGNORED_FIELDS: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "substituted_exponent",
+    "share_operands",
+    "shared_operand",
 )
 
 # ExprNode fields WITHOUT a pinned slot in the cross-binding canonical JSON node
