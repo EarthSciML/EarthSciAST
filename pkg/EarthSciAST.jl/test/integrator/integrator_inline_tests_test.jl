@@ -254,9 +254,9 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "a zero starting derivative does not prove a state is constant" begin
         test = Dict{String, Any}(
-            "id" => "omitted_rhs",
+            "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
-            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
         doc = _it_decay_doc([test])
         doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
@@ -267,10 +267,22 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
-        p = _it_write(dir, "omitted_rhs.esm", doc)
-        result = only(run_inline_tests(p; alg = _IT_ALG))
-        @test result.status == ERROR
-        @test occursin("which has an equation that may change it", result.message)
+        p = _it_write(dir, "time_dependent_rhs.esm", doc)
+        # The default plan advances both cells: u(1) = ∫₀¹ t dt = 0.5.
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
+
+        # Exercise the guard with a plan layout missing the second cell.
+        prob = esm_problem(p, (0.0, 1.0))
+        dofs = collect(eachindex(prob.u0))
+        cell = "Decay.u[2]"
+        dofs[prob.var_map[cell]] = 0
+        pp = (plan = Dict("operators" => Dict("pointwise" => Dict("writes" => ["Decay.x", "Decay.u"]))),)
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        @test_throws SimulateError(
+            "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
+                "$cell, which has an equation that may change it",
+            EarthSciAST.ERROR_CODES.INVALID_ARGUMENT
+        ) ext._check_unwritten_states(prob, pp, dofs)
         rm(p)
     end
 
