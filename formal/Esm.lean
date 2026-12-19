@@ -7,6 +7,7 @@ import Esm.Closed.Interp.Bilinear64
 import Esm.Closed.Interp.Template
 import Esm.Expr.Core
 import Esm.Expr.JoinProofs
+import Esm.Expr.JoinKeys
 import Esm.Expr.ArrayProofs
 import Esm.Expr.ArrayConformance
 import Esm.Expr.ShapeConformance

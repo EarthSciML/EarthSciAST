@@ -1,4 +1,5 @@
 import Esm.Expr.Join
+import Esm.Expr.JoinKeys
 import Lean.Data.Json
 
 /-! Document-local resolution of FAQ equality and overlap joins
@@ -198,6 +199,10 @@ def overlap (scope : Scope) (node clause value : Json) : Except String OverlapGa
 def resolve (scope : Scope) (node : Json) : Except String (List JoinGate) := do
   let ranges := visitOrder node (fields (node.getObjValD "ranges"))
   let clauses ← (← node.getObjVal? "join").getArr?
+  let keys := clauses.toList.flatMap fun clause =>
+    (clause.getObjValD "on").getArr?.toOption.getD #[] |>.toList.flatMap strings
+  if let some (key, set, kind) := joinKeyKindFault scope.sets scope.shapes ranges keys then
+    throw s!"join_key_kind: {key} is read at a range over {kind} index set {set}"
   let gates ← clauses.toList.mapM fun clause =>
     match clause.getObjVal? "overlap" with
     | .ok overlap => do
