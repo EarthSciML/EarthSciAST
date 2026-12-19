@@ -56,12 +56,14 @@ use crate::simulate_array::{ArrayCompiled, BuildInspection};
 mod observed;
 mod remake;
 mod report;
+mod runtime_arrays;
 mod solve;
 mod supplied;
 
 pub use observed::*;
 pub use remake::*;
 use report::*;
+pub use runtime_arrays::RuntimeArrayParameters;
 pub use solve::*;
 pub(crate) use supplied::is_shaped_parameter;
 #[cfg(not(target_arch = "wasm32"))]
@@ -721,17 +723,19 @@ pub struct ProblemOptions {
     /// and refreshes at every refresh time inside `tspan`.
     pub sample_time: Option<f64>,
 
-    /// Leave every shaped parameter that has a value and is not fed from
-    /// outside the model (no `update`) as a run-time input of
+    /// Which shaped parameters that have a value and are not fed from
+    /// outside the model (no `update`) to leave as run-time inputs of
     /// [`crate::rhs_program`]: an [`crate::SlotKind::ArrayParameter`] forcing
     /// slot, seeded with that value, instead of build-time data (API_SPEC
-    /// §5.8). The value is the document's (inline array data, or one scalar
-    /// broadcast over its grid) or the caller's [`Self::const_arrays`] entry,
-    /// which takes precedence. The Problem itself
-    /// reads it from its forcing buffer, where construction serves that
-    /// value, so `solve` integrates the same numbers either way. Off by
-    /// default.
-    pub runtime_array_parameters: bool,
+    /// §5.8). [`RuntimeArrayParameters::All`] (`true.into()`) keeps every one,
+    /// [`RuntimeArrayParameters::Named`] the named ones (the rest are baked,
+    /// and a name that is not such a parameter is refused), and
+    /// [`RuntimeArrayParameters::None`], the default, none. The value is the
+    /// document's (inline array data, or one scalar broadcast over its grid)
+    /// or the caller's [`Self::const_arrays`] entry, which takes precedence.
+    /// The Problem itself reads it from its forcing buffer, where construction
+    /// serves that value, so `solve` integrates the same numbers either way.
+    pub runtime_array_parameters: RuntimeArrayParameters,
 
     /// The construct classes construction removes and hands back instead of
     /// refusing (API_SPEC §5.8, "Strip and expose"). Empty, the default,
@@ -954,7 +958,7 @@ pub struct EsmProblem {
     /// (API_SPEC §5.8). `None` for a problem with no array backend.
     pub(crate) program_source: Option<ProgramSource>,
     /// [`ProblemOptions::runtime_array_parameters`], for `rhs_program`.
-    pub(crate) runtime_array_parameters: bool,
+    pub(crate) runtime_array_parameters: crate::RuntimeArrayParameters,
     /// What [`ProblemOptions::strip`] removed (empty when nothing was).
     pub(crate) stripped: Rc<crate::strip::StrippedConstructs>,
     /// The stripped document the Problem was built from, for
@@ -1952,7 +1956,7 @@ fn build_problem(
         opts.rhs,
         compiler,
         opts.passes,
-        opts.runtime_array_parameters,
+        opts.runtime_array_parameters.clone(),
     )?;
     // `strip` class `initialization` (API_SPEC §5.8): the caller takes the
     // implicit part of the initialization system.
@@ -2199,7 +2203,7 @@ fn build_problem(
         #[cfg(not(target_arch = "wasm32"))]
         provider_keys,
         program_source,
-        runtime_array_parameters: opts.runtime_array_parameters,
+        runtime_array_parameters: opts.runtime_array_parameters.clone(),
         stripped: Rc::default(),
         strip_source: None,
     };
@@ -2687,8 +2691,9 @@ fn static_observed_fields(
     // The same gates the array route runs — the evaluable-core operator gate
     // (esm-spec §9.6.3 constraint 6), events, operator arity — fire here too:
     // a state-free document is evaluated, so it is built.
-    let mut compiled = ArrayCompiled::from_flattened_with(flat, false, compiler)
-        .map_err(SimulateError::Compile)?;
+    let mut compiled =
+        ArrayCompiled::from_flattened_with(flat, crate::RuntimeArrayParameters::None, compiler)
+            .map_err(SimulateError::Compile)?;
     compiled.passes = passes;
     let compiled = Rc::new(compiled);
     let report = rule_report(
@@ -2735,7 +2740,7 @@ fn compile_backend(
     mode: Rhs,
     compiler: Compiler,
     passes: PassSwitches,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
 ) -> Result<(Backend, Option<ProgramSource>), SimulateError> {
     if let Some(details) = unavailable_reason(compiler) {
         return Err(SimulateError::CompilerUnavailable {

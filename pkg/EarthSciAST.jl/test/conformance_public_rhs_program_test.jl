@@ -44,8 +44,11 @@ _prc_kind(k) = k == "array_parameter" ? :array_parameter : Symbol(k)
 
 function _prc_problem(c, opts; param_arrays = nothing)
     kw = Dict{Symbol, Any}(:compiler => :native)
-    haskey(opts, :runtime_array_parameters) &&
-        (kw[:runtime_array_parameters] = Bool(opts.runtime_array_parameters))
+    # `true`, `false`, or the names of the array parameters that are run-time inputs.
+    if haskey(opts, :runtime_array_parameters)
+        r = opts.runtime_array_parameters
+        kw[:runtime_array_parameters] = r isa Bool ? r : String[String(n) for n in r]
+    end
     param_arrays === nothing || (kw[:param_arrays] = param_arrays)
     return PRC.esm_problem(joinpath(_PRC_DIR, c.document), (0.0, 1.0); kw...)
 end

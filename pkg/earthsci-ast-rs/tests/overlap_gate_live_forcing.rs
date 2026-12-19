@@ -171,7 +171,7 @@ fn program(compiler: Compiler, fed: bool, f: &[f64]) -> RhsProgram {
             Box::new(Discrete(f.to_vec())) as Box<dyn DataProvider>,
         )]);
     } else {
-        opts.runtime_array_parameters = true;
+        opts.runtime_array_parameters = true.into();
     }
     let prob = esm_problem(&document(fed), (0.0, 1.0), opts)
         .unwrap_or_else(|e| panic!("{compiler} builds the live-source regrid: {e}"));

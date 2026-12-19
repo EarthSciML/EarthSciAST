@@ -55,7 +55,8 @@ use earthsci_ast::simulate_array::ArrayCompiled;
 use earthsci_ast::simulate_array::tape::{BranchUse, TapeCensus};
 use earthsci_ast::{
     CompileError, Compiler, EsmProblem, ForcingSet, LaneKind, PassSwitches, ProblemInput,
-    ProblemOptions, RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
+    ProblemOptions, RhsProgram, RuntimeArrayParameters, SimulateError, TileBlock, esm_problem,
+    flatten, rhs_program,
 };
 #[cfg(feature = "solve")]
 use earthsci_ast::{Remake, initial_state_with_snapshot, remake};
@@ -74,7 +75,7 @@ struct Args {
     lane_kind: String,
     min_time: f64,
     json: Option<PathBuf>,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: RuntimeArrayParameters,
     selects: bool,
     passes: PassSwitches,
 }
@@ -94,7 +95,7 @@ fn parse_args() -> Result<Args, String> {
         lane_kind: "columns".into(),
         min_time: 1.0,
         json: None,
-        runtime_array_parameters: true,
+        runtime_array_parameters: RuntimeArrayParameters::All,
         selects: false,
         passes: PassSwitches::DEFAULT,
     };
@@ -117,7 +118,14 @@ fn parse_args() -> Result<Args, String> {
             "--lane-kind" => a.lane_kind = value()?,
             "--min-time" => a.min_time = value()?.parse().map_err(|e| format!("{e}"))?,
             "--json" => a.json = Some(value()?.into()),
-            "--no-runtime-array-parameters" => a.runtime_array_parameters = false,
+            "--no-runtime-array-parameters" => {
+                a.runtime_array_parameters = RuntimeArrayParameters::None
+            }
+            // Only these array parameters are run-time inputs; the rest are
+            // baked.
+            "--runtime-array-parameters" => {
+                a.runtime_array_parameters = RuntimeArrayParameters::named(list(value()?))
+            }
             "--selects" => a.selects = true,
             "--passes" => {
                 a.passes = PassSwitches::parse(&value()?).map_err(|e| e.to_string())?;
@@ -139,7 +147,7 @@ fn parse_args() -> Result<Args, String> {
 /// benchmark sets the state itself.
 fn build(
     path: &Path,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: &RuntimeArrayParameters,
     state: &Value,
     passes: PassSwitches,
 ) -> Result<(EsmProblem, RhsProgram), String> {
@@ -149,7 +157,7 @@ fn build(
     loop {
         let opts = ProblemOptions {
             compiler: Some(Compiler::Native),
-            runtime_array_parameters,
+            runtime_array_parameters: runtime_array_parameters.clone(),
             u0: u0.clone(),
             p: p.clone(),
             passes,
@@ -599,7 +607,7 @@ fn benchmark(a: Args) -> Result<(), String> {
     )
     .map_err(|e| format!("{}: {e}", a.state.display()))?;
     let t0 = Instant::now();
-    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state, a.passes)?;
+    let (prob, prog) = build(&a.doc, &a.runtime_array_parameters, &state, a.passes)?;
     let build_s = t0.elapsed().as_secs_f64();
     let inp = inputs(&prob, &prog, &state)?;
     let given = a.sets.or_else(|| {
@@ -858,10 +866,10 @@ fn selects(a: Args) -> Result<(), String> {
     )
     .map_err(|e| format!("{}: {e}", a.state.display()))?;
     let ns = calibrate();
-    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state, a.passes)?;
+    let (prob, prog) = build(&a.doc, &a.runtime_array_parameters, &state, a.passes)?;
     let off =
         PassSwitches::parse("fuse=off,reroll=off,taken_branch=off").map_err(|e| e.to_string())?;
-    let (probe_prob, probe_prog) = build(&a.doc, a.runtime_array_parameters, &state, off)?;
+    let (probe_prob, probe_prog) = build(&a.doc, &a.runtime_array_parameters, &state, off)?;
     let inp = inputs(&prob, &prog, &state)?;
     let pinp = inputs(&probe_prob, &probe_prog, &state)?;
     let given = a.sets.or_else(|| {
@@ -1225,7 +1233,7 @@ mod tests {
                 lane_kind: "cells".into(),
                 min_time: 0.0,
                 json: Some(out.clone()),
-                runtime_array_parameters: true,
+                runtime_array_parameters: RuntimeArrayParameters::All,
                 selects: false,
                 passes: PassSwitches::DEFAULT,
             })
@@ -1275,7 +1283,7 @@ mod tests {
             lane_kind: "cells".into(),
             min_time: 0.0,
             json: Some(out.clone()),
-            runtime_array_parameters: true,
+            runtime_array_parameters: RuntimeArrayParameters::All,
             selects: true,
             passes: PassSwitches::DEFAULT,
         })

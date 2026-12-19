@@ -438,8 +438,8 @@ pub use simulate::{
 // The EsmProblem / `solve` surface. `simulate` is deleted in all its forms.
 pub use problem::{
     CallbackFn, CallbackSet, Compiler, CompilerReport, CompilerRuleReport, EnsembleProblem,
-    EsmProblem, ProblemInput, ProblemOptions, Remake, Rhs, callbacks, compose, esm_problem,
-    observed_field, remake,
+    EsmProblem, ProblemInput, ProblemOptions, Remake, Rhs, RuntimeArrayParameters, callbacks,
+    compose, esm_problem, observed_field, remake,
 };
 #[cfg(feature = "solve")]
 pub use problem::{
