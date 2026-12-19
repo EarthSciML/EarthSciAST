@@ -6,14 +6,16 @@ surviving into the flattened system) with UnsupportedDimensionalityError.
 Discretized PDEs simulate normally.
 """
 
+from __future__ import annotations
+
 import numpy as np
 import pytest
 
 pytest.importorskip("scipy")  # the solve() path requires scipy
 
 from earthsci_ast.esm_types import (
-    EsmFile,
     Equation,
+    EsmFile,
     ExprNode,
     Metadata,
     Model,
@@ -199,6 +201,32 @@ def test_simulate_cache_survives_parameter_overrides():
     x_idx = r1.vars.index("Decay.x")
     # Larger k means faster decay, so r2's x should fall further.
     assert r2.y[x_idx, -1] < r1.y[x_idx, -1] - 1e-3
+
+
+def test_sympy_cache_tracks_lowered_equations():
+    flat = flatten(_decay_file())
+    equation = next(eq for eq in flat.equations if eq.lhs.args == ["Decay.A"])
+    equation.rhs = ExprNode("^", ["Decay.A", 2])
+
+    def build(**kwargs):
+        return esm_problem(flat, (0.0, 1.0), u0={"A": 0.5, "B": 0.0}, compiler="sympy", **kwargs)
+
+    first = build()
+    assert equation.rhs.op == "^"
+    assert build().scalar_build.compiled is first.scalar_build.compiled
+    passes_off = build(passes={"power_lowering": False})
+    assert passes_off.scalar_build.compiled is not first.scalar_build.compiled
+
+    # An in-place change inside the caller's AST must also invalidate the cache.
+    before_edit = build()
+    equation.rhs.args[1] = 3
+    edited = build()
+    assert edited.scalar_build.compiled is not before_edit.scalar_build.compiled
+    r1 = solve(first, alg="RK45")
+    r2 = solve(edited, alg="RK45")
+    assert r1.retcode is r2.retcode is ReturnCode.Success
+    a_idx = r1.vars.index("Decay.A")
+    assert r2.y[a_idx, -1] < r1.y[a_idx, -1] - 1e-3
 
 
 def test_compile_flat_rhs_returns_parametric_form():

@@ -25,6 +25,7 @@ and are re-imported here so existing ``sympy_bridge`` imports keep working.
 
 from __future__ import annotations
 
+import pickle
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -689,9 +690,26 @@ class _CompiledRhs:
     algebraic_vector_func: Callable | None
     observed_names: list[str] = field(default_factory=list)
     observed_vector_func: Callable | None = None
+    _signature: bytes | None = field(default=None, repr=False, compare=False)
 
 
-def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
+def _rhs_signature(flat: FlattenedSystem) -> bytes:
+    # Capture the ordered inputs to both SymPy lowering walks. Pickle preserves
+    # shared subtrees introduced by power lowering without expanding them.
+    return pickle.dumps(
+        (
+            tuple(flat.state_variables),
+            tuple(flat.parameters),
+            tuple(flat.observed_variables),
+            [(eq.lhs, eq.rhs) for eq in flat.equations],
+        ),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+
+
+def _compile_flat_rhs(
+    flat: FlattenedSystem, cse: bool = True, *, cache_owner: FlattenedSystem | None = None
+) -> _CompiledRhs:
     """Compile (and cache) the RHS of a FlattenedSystem to numpy callables.
 
     The compile step (`_flat_to_sympy_rhs` + vector ``sp.lambdify`` with
@@ -716,6 +734,9 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
         ``cse=False`` non-finite-derivative regression captured by esm-5gk).
         Compiles for ``cse=True`` and ``cse=False`` are cached independently
         on ``flat`` so flipping the flag does not invalidate the other.
+    cache_owner:
+        The original flattened system when document passes built a working
+        copy. Cache reuse is checked against the equations actually compiled.
 
     Notes
     -----
@@ -731,9 +752,18 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
     # (notably the EarthSciModels inline-test runner pre-population path
     # documented above _observed_to_sympy_value_exprs) continue to work.
     cache_attr = "_simulate_compile_cache" if cse else "_simulate_compile_cache_no_cse"
-    cached = getattr(flat, cache_attr, None)
+    owner = flat if cache_owner is None else cache_owner
+    signature = _rhs_signature(flat)
+    cached = getattr(owner, cache_attr, None)
     if cached is not None:
-        return cached
+        # A caller may have pre-populated the legacy cache for its own AST.
+        cached_signature = getattr(cached, "_signature", None) or (
+            signature if owner is flat else _rhs_signature(owner)
+        )
+        if cached_signature == signature:
+            if owner is not flat:
+                setattr(flat, cache_attr, cached)
+            return cached
 
     (
         state_names,
@@ -878,9 +908,12 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
         algebraic_vector_func=algebraic_vector_func,
         observed_names=observed_names,
         observed_vector_func=observed_vector_func,
+        _signature=signature,
     )
     try:
         setattr(flat, cache_attr, compiled)
+        if owner is not flat:
+            setattr(owner, cache_attr, compiled)
     except (AttributeError, TypeError):
         # FlattenedSystem instances are dataclasses without __slots__, so
         # attribute assignment normally succeeds. Fall back to no-cache if
