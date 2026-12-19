@@ -1081,9 +1081,11 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
         return desugar_pushdown(raw; model_name, base_path)
     end
+    _pushdown_record(raw) === nothing || return raw
+    doc = _pd_local_names(_wire_old_spellings(raw))
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name, base_path)
+        rewritten = _desugar_pushdown(raw, doc, name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1673,13 +1675,15 @@ function _esm_problem(
     # here puts the provenance record in hand BEFORE the provider
     # classification below needs it.
     pd_coupling = Pair{String, String}[]
+    pd_gates = nothing
     # What each document pass did (esm-libraries-spec §2.5.14).
     document_passes = Dict{String, Int}()
     if req.pushdown_rewrite
         input, rewritten = _pushdown_input(input, req.model_name, metaparams, req.base_path)
         document_passes["projection_pushdown"] = Int(rewritten !== nothing)
         if rewritten !== nothing
-            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
+            pd_gates = _pushdown_provider_gates(rewritten, providers)
+            for (k, gate) in pd_gates
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1722,6 +1726,11 @@ function _esm_problem(
             prep, _routable_provider_keys(traits);
             model_name = req.model_name
         )
+    # A selection can remove a compacted parameter and its support producer.
+    # Skip its provider entirely so it cannot fall through to a whole fetch.
+    if req.select_flat !== nothing && pd_gates !== nothing
+        union!(provider_shadowed, (k for k in keys(pd_gates) if !haskey(prep.flat.parameters, k)))
+    end
     _refuse_provider_registry_overlap(
         provider_targets, prep,
         "const_arrays" => req.const_arrays, "param_arrays" => req.param_arrays;
@@ -1932,7 +1941,7 @@ function _sample_providers(
     )
     for (rawk, prov) in req.providers
         k = String(rawk)
-        # A key that lost to an exact key for the same parameter is not read
+        # Skip pruned rewrite targets and keys that lost to an exact key
         # (esm-spec §6.6.2, as for `parameter_overrides`).
         k in provider_shadowed && continue
         tk = get(provider_targets, k, k)

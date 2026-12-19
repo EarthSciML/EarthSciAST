@@ -302,3 +302,39 @@ fn pushdown_goldens_match_with_scoped_names() {
     }
     assert!(any, "no fixture has a reference to scope");
 }
+
+#[test]
+fn scoped_pushdown_preserves_data_source_identifiers() {
+    let input =
+        common::read_json(common::category_dir("pushdown").join("fixtures/pushdown_l1.esm"));
+    let mut doc = scoped(&input, "ISRM");
+    let source = doc["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"]
+        .as_str()
+        .unwrap();
+    let key = "ISRM.SR_SOA";
+    doc["data_sources"][key] = doc["data_sources"][source].clone();
+    doc["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"] = key.into();
+    let out = desugar_pushdown(&doc, Some("ISRM")).unwrap();
+    assert!(matches!(out, Cow::Owned(_)));
+    assert_eq!(
+        out["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"],
+        key
+    );
+}
+
+#[test]
+fn scoped_pushdown_declines_inline_matrices() {
+    let input =
+        common::read_json(common::category_dir("pushdown").join("fixtures/pushdown_l1.esm"));
+    let mut doc = scoped(&input, "ISRM");
+    let cells = doc["index_sets"]["src_cells"]["size"].as_u64().unwrap() as usize;
+    let receptors = doc["index_sets"]["rcv_cells"]["size"].as_u64().unwrap() as usize;
+    for (name, var) in doc["models"]["ISRM"]["variables"].as_object_mut().unwrap() {
+        if name.starts_with("SR_") {
+            var.as_object_mut().unwrap().remove("update");
+            var["default"] = serde_json::json!(vec![vec![1.0; receptors]; cells]);
+        }
+    }
+    let out = desugar_pushdown(&doc, Some("ISRM")).unwrap();
+    assert!(matches!(out, Cow::Borrowed(_)));
+}

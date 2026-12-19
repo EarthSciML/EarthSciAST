@@ -466,6 +466,9 @@ end
         )
         @test EA._pd_local_names(other)["models"]["Other"]["equations"][1]["rhs"] == "ISRM.fact"
         @test EA._pd_local_names(other)["models"]["ISRM"]["equations"][1]["lhs"] == "E_VOC"
+        whole = EA._desugar_pushdown_for_build(other, nothing, pwd())
+        @test whole !== other
+        @test whole == EA.desugar_pushdown(other; model_name = "ISRM")
 
         prob, m = build_scoped(sd)
         record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
@@ -478,6 +481,21 @@ end
         for name in obs_names
             @test observed_field(prob, "ISRM.$name") == observed_field(clean, "ISRM.$name")
         end
+    end
+
+    @testset "scoped names with inline matrices" begin
+        d = scoped_doc()
+        for name in PATHS
+            d["models"]["ISRM"]["variables"][name]["default"] =
+                [collect(fullSR[name][1, cell, :]) for cell in 1:GRID]
+        end
+        @test EA.desugar_pushdown(d) === d
+        prob = EA.esm_problem(
+            d, (0.0, 0.0);
+            const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca),
+            passes = "projection_pushdown=on"
+        )
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
     end
 
     @testset "a selection made after flattening" begin
