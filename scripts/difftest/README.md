@@ -31,8 +31,10 @@ separate test surfaces.
 ## Elementary functions
 
 The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
-`^` (with computed or small literal exponents) and `sqrt`, the functions the
-Lean evaluator computes with the platform math library. Only `sqrt` is
+`^` (with computed exponents or parameters holding small exponents) and
+`sqrt`, the functions the Lean evaluator computes with the platform math
+library. The power-lowering conformance fixtures cover the separate rewrite
+of small literal exponents. Only `sqrt` is
 correctly rounded. The others are within one ulp of the correctly rounded
 result, so two bindings' results may differ (esm-spec §4.2 "Accuracy"), and
 they cannot be compared bit for bit. A bound on the final result does not work either: one step in `exp`

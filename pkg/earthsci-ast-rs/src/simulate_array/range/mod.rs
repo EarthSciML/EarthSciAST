@@ -2256,6 +2256,26 @@ mod tests {
     }
 
     #[test]
+    fn selected_rhs_program_keeps_parent_pass_switches() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench/interp_bracket/interp_bracket_const_compose_N59.esm");
+        for on in [true, false] {
+            let prob = crate::esm_problem(
+                path.as_path(),
+                (0.0, 1.0),
+                ProblemOptions {
+                    passes: crate::PassSwitches::new().with("count_fold", on).unwrap(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let parent = rhs_program(&prob).unwrap();
+            let selected = parent.select(&RhsSelection::default()).unwrap();
+            assert_eq!(selected.inner.model.passes.is_on("count_fold"), Ok(on));
+        }
+    }
+
+    #[test]
     fn rhs_program_reuses_problem_build_when_forcing_cadence_matches() {
         let doc = json!({
             "esm": "2.6.0",

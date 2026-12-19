@@ -48,7 +48,7 @@ from .expression import (  # noqa: F401
     _expr_to_sympy,
 )
 from .flatten import FlattenedSystem
-from .numpy_interpreter import _apply_pow
+from .numpy_interpreter import _apply_div, _apply_pow
 
 # Module-mapping handed to every :func:`_lambdify` call in this tier (which is
 # every lambdify in it — there are no bare ``sp.lambdify`` call sites left).
@@ -62,6 +62,7 @@ from .numpy_interpreter import _apply_pow
 _LAMBDIFY_MODULES = [
     {
         "_ess_numeric_abs": np.abs,
+        "_ess_div": _apply_div,
         "_ess_pow": _apply_pow,
         "_ess_loggamma": special_functions.loggamma,
         "gamma": special_functions.gamma,
@@ -158,13 +159,24 @@ class _EsmNumPyPrinter(NumPyPrinter):
     def _print_Pow(self, expr: sp.Pow, rational: bool = False) -> str:
         # SymPy represents sqrt as a rational half power. Keep NumPy's sqrt
         # lowering, which preserves the sign of a zero operand.
-        if expr.exp in (sp.S.Half, -sp.S.Half):
+        if expr.exp == sp.S.Half:
             return super()._print_Pow(expr, rational=rational)
+        if expr.exp == -sp.S.Half:
+            root = self._print(sp.Pow(expr.base, sp.S.Half, evaluate=False))
+            return f"_ess_div(1.0, {root})"
         exponent = expr.exp
         # Like NumPyPrinter, avoid a negative integer power of a NumPy integer.
         if exponent.is_integer and exponent.is_negative:
             exponent = exponent.evalf()
         return f"_ess_pow({self._print(expr.base)}, {self._print(exponent)})"
+
+    def _print_Mul(self, expr: sp.Mul) -> str:
+        # SymPy prints a reciprocal factor as division, bypassing _print_Pow.
+        # The power-lowering pass also introduces such factors via 1/x.
+        numerator, denominator = sp.fraction(expr, exact=True)
+        if denominator != 1:
+            return f"_ess_div({self._print(numerator)}, {self._print(denominator)})"
+        return super()._print_Mul(expr)
 
     def _print__ess_pow(self, expr: _ess_pow) -> str:
         base, exponent = expr.args

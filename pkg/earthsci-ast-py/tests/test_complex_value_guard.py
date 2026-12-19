@@ -113,8 +113,8 @@ def test_real_powers_are_untouched():
 @pytest.mark.parametrize("base, want", [(0.0, np.inf), (-0.0, -np.inf)])
 @pytest.mark.parametrize(
     "exponent, product",
-    [("exponent", False), (-1, False), (-1, True)],
-    ids=["parameter-exponent", "literal-exponent", "product"],
+    [("exponent", False), (-1, False), (-1, True), (-0.5, False)],
+    ids=["parameter-exponent", "literal-exponent", "product", "reciprocal-square-root"],
 )
 def test_sympy_power_pole(base, want, exponent, product):
     power = {"op": "^", "args": ["x", exponent]}
@@ -128,7 +128,8 @@ def test_sympy_power_pole(base, want, exponent, product):
     prob = esm_problem(doc, (0.0, 1.0), model_name="M", compiler="sympy")
     sol = solve(prob, saveat=[0.0, 1.0])
     assert sol.retcode.name == "Success", sol.message
-    np.testing.assert_array_equal(sol["M.y"], [want, want])
+    expected = np.inf if exponent == -0.5 else want
+    np.testing.assert_array_equal(sol["M.y"], [expected, expected])
 
 
 def test_array_operand_keeps_numpy_nan_semantics():

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from scalar import (
+    EXPONENT_INPUTS,
     ROOT,
     AdapterRejection,
     Mismatch,
@@ -150,6 +151,15 @@ ONE = 0x3FF0000000000000
 class ElementaryFunctions(unittest.TestCase):
     fixture = document(node("-", node("exp", "a"), "b"), (1.0, 2.0, 3.0))
     participants = {"lean": object(), "python": object()}
+
+    def test_small_exponents_are_parameters(self):
+        for name, value in EXPONENT_INPUTS.items():
+            with self.subTest(exponent=value):
+                fixture = document(node("^", "a", name), (1.0, 2.0, 3.0))
+                model = fixture["models"]["Probe"]
+                self.assertEqual(model["variables"][name]["type"], "parameter")
+                self.assertEqual(model["variables"][name]["default"], value)
+                self.assertEqual(model["equations"][0]["rhs"], node("^", "a", name))
 
     def test_each_application_defines_a_variable(self):
         equations = self.fixture["models"]["Probe"]["equations"]

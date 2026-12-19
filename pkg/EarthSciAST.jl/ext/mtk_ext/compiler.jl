@@ -698,7 +698,7 @@ EarthSciAST.param_map(::ModelingToolkit.MTKParameters) = Dict{String, Int}()
 #                       an observed equation of the compiled system
 #   :mtk_observed       an ESM observed the compiled system answers as observed
 #   :mtk_continuous_event / :mtk_discrete_event   lowered to a callback
-function _mtk_report(flat::FlattenedSystem, system, rev::Dict{Symbol, String})
+function _mtk_report(flat::FlattenedSystem, system, rev::Dict{Symbol, String}, document_passes)
     rules = EarthSciAST.CompilerRuleRecord[]
     tally = Dict{Symbol, Int}()
     bump!(k) = (tally[k] = get(tally, k, 0) + 1)
@@ -783,7 +783,7 @@ function _mtk_report(flat::FlattenedSystem, system, rev::Dict{Symbol, String})
     tally[:mtk_unknowns] = length(ModelingToolkit.unknowns(system))
     tally[:mtk_observed_equations] = length(ModelingToolkit.observed(system))
     tally[:mtk_equations] = length(ModelingToolkit.equations(system))
-    passes = EarthSciAST._document_pass_records(Dict{String, Int}())
+    passes = EarthSciAST._document_pass_records(document_passes)
     return EarthSciAST.CompilerReport(:mtk, rules, tally, passes)
 end
 
@@ -903,7 +903,9 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
 
     req.inspect === nothing || EarthSciAST._take_inspection!(req.inspect)
     products = EarthSciAST.BuildProducts()
-    products.compiler_report = _mtk_report(flat, system, rev)
+    document_passes = Dict{String, Int}()
+    prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
+    products.compiler_report = _mtk_report(flat, system, rev, document_passes)
     merge!(
         products.params, Dict{String, Float64}(
             k => Float64(v) for (k, v) in resolved if v isa Real

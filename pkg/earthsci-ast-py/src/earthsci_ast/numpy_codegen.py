@@ -16,10 +16,10 @@ tree in the identical order:
   evaluating the same compiled closure once — and an ``index`` gather over
   folded subscripts precomputes its 0-based intp index tuple outright
   (:func:`_gather_hoisted`);
-* each remaining (state-dependent) node becomes one generated line calling the
-  very same ``_apply_*`` kernel / :func:`_gather_index` the closure tier calls
-  (plain ``+``/``-``/``*`` chains are inlined — those helpers ARE the
-  left-associated operator chains), so the numerics are bit-for-bit identical;
+* each remaining (state-dependent) node uses the same NumPy operations and
+  ``_apply_*`` kernels as the closure tier. The emitter inlines the left folds
+  for ``+``/``-``/``*`` and calls ``_apply_pow`` for powers so both tiers
+  use the same IEEE special-value handling;
 * a bare symbol resolves through :func:`_resolve_symbol` once per evaluation
   instead of once per occurrence. That is safe because ``ctx`` cannot change
   between the lines of one body evaluation — every construct that binds
@@ -62,16 +62,16 @@ from .numpy_interpreter import (
     _apply_minmax,
     _apply_not,
     _apply_pow,
-    _const_gather_subscripts,
     _compile_expr,
     _const_gather_name,
+    _const_gather_subscripts,
     _gather_index,
     _has_cell_conditional,
     _resolve_symbol,
     eval_expr,
 )
 
-#: Safety cap on generated lines per body; over it the body declines to
+#: Safety cap on emitted statements per body; over it the body declines to
 #: the closure tier (no semantic difference — codegen is purely an optimization).
 _MAX_LINES = 20000
 
@@ -248,6 +248,11 @@ class _Emitter:
                 return ("const", evaluate(self.fold_ctx))
             except (NumpyInterpreterError, ArithmeticError, IndexError, ValueError) as error:
                 raise _Decline from error
+        if expr.share_operands:
+            var = self.fresh("t")
+            self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
+            self.sym_vars.clear()
+            return ("dyn", var)
         op = expr.op
         if op not in _COMPILED_OPS:
             return ("dyn", self.delegate(expr))

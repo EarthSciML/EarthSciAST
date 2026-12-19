@@ -75,7 +75,12 @@ FUNCTIONS = (
     | dict.fromkeys((*LIBM_UNARY, "atan2"), LIBM_STEPS)
     | dict.fromkeys(("^", "pow"), POW_STEPS)
 )
-EXPONENTS = st.sampled_from((-3, -2, -1, 0.5, 2, 3, 4))
+# Use parameters to exercise pow itself in every participant. Native builds
+# rewrite small literal exponents, which have separate conformance fixtures.
+EXPONENT_INPUTS = {
+    f"exponent_{i}": value for i, value in enumerate((-3, -2, -1, 0.5, 2, 3, 4), 1)
+}
+EXPONENTS = st.sampled_from(tuple(EXPONENT_INPUTS))
 ARRAY_OPS = {"broadcast", "concat", "faq", "index", "makearray", "reshape", "transpose"}
 
 
@@ -157,7 +162,8 @@ def document(expr: Any, values: tuple[float, ...]) -> dict:
 def input_values(values: tuple[float, ...]) -> Iterator[tuple[str, float]]:
     # §5.5.3.1 permits numeric narrowing at parse time. Construct negative
     # zero in the AST from an integer zero rather than depending on spelling.
-    return zip((*PARAMETERS, "zero"), (*values, 0), strict=True)
+    yield from zip((*PARAMETERS, "zero"), (*values, 0), strict=True)
+    yield from EXPONENT_INPUTS.items()
 
 
 def dumps(value: Any, **kwargs: Any) -> str:

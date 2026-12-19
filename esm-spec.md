@@ -918,7 +918,7 @@ declared version (§4.7).
 | `-` | n-ary | `{"op": "-", "args": ["a", "b", "c"]}`, `{"op": "-", "args": ["a"]}` | (a − b) − c; one operand: −a |
 | `*` | n-ary | `{"op": "*", "args": ["k", "A", "B"]}` | k·A·B |
 | `/` | binary | `{"op": "/", "args": ["a", "b"]}` | a / b |
-| `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² |
+| `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² (a build evaluates a literal exponent that is a multiple of one half between −4 and 4 by the products and square root of esm-libraries-spec §2.5.14, "Power lowering") |
 | `pow` | binary | `{"op": "pow", "args": ["x", 2]}` | **Deprecated** (below): the word spelling of `^`, rewritten to `^` on load |
 | `neg` | unary | `{"op": "neg", "args": ["a"]}` | **Deprecated** (below): the word spelling of unary `-`, rewritten to `-` on load |
 
@@ -1260,6 +1260,9 @@ operators, so it may raise a domain error for an expression such as
 `sqrt(-1)`.
 The Rust XLA CPU backend may also treat subnormal `^` operands as signed zeros
 when applying these special-value rules (CONFORMANCE_SPEC.md §5.5.8).
+The power-lowering pass may return NaN for a base of `−∞` and a literal
+exponent of the form `n + 1/2` with integer `n`, as specified in
+esm-libraries-spec §2.5.14.
 
 **`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
 `sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,
