@@ -138,6 +138,95 @@ end
     _tc_check(_tc_doc(vars, eqs, T, Dict("x" => N, "tr" => S)))
 end
 
+@testset "an array argument with a literal output slot" begin
+    T = _tc_d(
+        "row" => _tc_tpl(
+            ["u"], _tc_op(
+                "faq", "u"; output_idx = Any[1, "s"], ranges = _tc_d("s" => [1, 3]),
+                expr = _tc_ix("u", "s")
+            )
+        ),
+        "sample" => _tc_tpl(["a", "s"], _tc_ix("a", 1, "s")),
+    )
+    vars = _tc_d("u" => _tc_d("type" => "unknown", "shape" => ["x"], "default" => 1.0))
+    rhs = _tc_op(
+        "faq"; output_idx = ["i"], ranges = _tc_d("i" => [1, 3]),
+        expr = _tc_ref("sample"; a = _tc_ref("row"; u = "u"), s = "i")
+    )
+    eqs = [_tc_d("lhs" => _tc_D("u"), "rhs" => rhs)]
+    path = _tc_path(_tc_doc(vars, eqs, T, Dict("x" => 3)))
+    @test first(_tc_du(path, :native)) == first(_tc_du(path, :interpreter)) == [1.01, 1.02, 1.03]
+end
+
+@testset "a buffered nested FAQ exposes its forward scan" begin
+    T = _tc_d(
+        "prefix" => _tc_tpl(
+            ["u"], _tc_op(
+                "faq", "u"; output_idx = ["i"], ranges = _tc_d("i" => [1, 4]),
+                expr = _tc_op(
+                    "faq", "u"; output_idx = [], ranges = _tc_d("j" => [1, 4]),
+                    filter = _tc_op("<=", "j", "i"), expr = _tc_ix("u", "j"), reduce = "+"
+                )
+            )
+        ),
+        "sample" => _tc_tpl(["a", "s"], _tc_ix("a", "s")),
+    )
+    vars = _tc_d("u" => _tc_d("type" => "unknown", "shape" => ["x"], "default" => 1.0))
+    rhs = _tc_op(
+        "faq"; output_idx = ["i"], ranges = _tc_d("i" => [1, 4]),
+        expr = _tc_ref("sample"; a = _tc_ref("prefix"; u = "u"), s = "i")
+    )
+    doc = _tc_doc(vars, [_tc_d("lhs" => _tc_D("u"), "rhs" => rhs)], T, Dict("x" => 4))
+    for (comparison, expected, scans) in (
+            ("<=", [1.0e16, 0.0, 1.0, 1.0], 1),
+            ("<", [0.0, 1.0e16, 0.0, 1.0], 0),
+            (">=", [1.0, -1.0e16, 1.0, 0.0], 0),
+        )
+        T["prefix"]["body"]["expr"]["filter"]["op"] = comparison
+        build = _TC.Internal.build(_TC.load_document(doc))
+        u = [1.0e16, -1.0e16, 1.0, 0.0]
+        du = similar(u)
+        build.f!(du, u, build.p, 0.0)
+        @test du == expected
+        @test build.report.stats.n_scan_folds == scans
+    end
+end
+
+@testset "a buffered nested FAQ scans from centres to nodes" begin
+    T = _tc_d(
+        "prefix" => _tc_tpl(
+            ["u"], _tc_op(
+                "faq", "u"; output_idx = ["i"], ranges = _tc_d("i" => _tc_d("from" => "nodes")),
+                expr = _tc_op(
+                    "faq", "u"; output_idx = [], ranges = _tc_d("j" => _tc_d("from" => "centres")),
+                    filter = _tc_op("<", "j", "i"), expr = _tc_ix("u", "j"), reduce = "+"
+                )
+            )
+        ),
+        "sample" => _tc_tpl(["a", "s"], _tc_ix("a", "s")),
+    )
+    vars = _tc_d(
+        "u" => _tc_d("type" => "unknown", "shape" => ["centres"], "default" => 1.0),
+        "p" => _tc_d("type" => "unknown", "shape" => ["nodes"], "default" => 0.0),
+    )
+    rhs = _tc_op(
+        "faq"; output_idx = ["i"], ranges = _tc_d("i" => _tc_d("from" => "nodes")),
+        expr = _tc_ref("sample"; a = _tc_ref("prefix"; u = "u"), s = "i")
+    )
+    eqs = [_tc_d("lhs" => _tc_D("u"), "rhs" => 0.0), _tc_d("lhs" => _tc_D("p"), "rhs" => rhs)]
+    doc = _tc_doc(vars, eqs, T, Dict("centres" => 3, "nodes" => 4))
+    for (cmp, a, b) in (("<", "j", "i"), (">", "i", "j"))
+        T["prefix"]["body"]["expr"]["filter"] = _tc_op(cmp, a, b)
+        build = _TC.Internal.build(_TC.load_document(doc))
+        u = copy(build.u0)
+        u[[build.var_map["M.u[$j]"] for j in 1:3]] .= [1.0e16, -1.0e16, 1.0]
+        du = similar(u)
+        build.f!(du, u, build.p, 0.0)
+        @test [du[build.var_map["M.p[$i]"]] for i in 1:4] == [0.0, 1.0e16, 0.0, 1.0]
+        @test build.report.stats.n_scan_folds == 1
+    end
+end
+
 @testset "an elementwise array observed bound by name to an array parameter" begin
     N = 7
     T = _tc_d(

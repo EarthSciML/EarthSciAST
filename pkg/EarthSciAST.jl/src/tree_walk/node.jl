@@ -361,6 +361,15 @@ end
 # materialized array reads 0; a const array takes its boundary policy) instead
 # of `round` raising `InexactError`.
 @inline function _runtime_sub(x::Real)::Int
+    # An integral subscript inside the `Int` range (every subscript a loop
+    # counter or an integer argument names) is its own nearest integer: one
+    # truncation and a comparison, which agrees with the general rule below
+    # wherever it is taken (a non-integral, NaN or out-of-range `x` fails the
+    # comparison, and only then is `round` needed).
+    if x isa Float64
+        i = unsafe_trunc(Int, x)
+        (-0x1p63 <= x < 0x1p63 && Float64(i) == x) && return i
+    end
     r = round(x, RoundNearestTiesAway)
     -0x1p63 <= r < 0x1p63 && return unsafe_trunc(Int, r)
     # Past the `Int` range, an infinity, or NaN (which no comparison admits).
