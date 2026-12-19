@@ -254,7 +254,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "a zero starting derivative does not prove a state is constant" begin
         test = Dict{String, Any}(
-            "id" => "indexed_rhs",
+            "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
             "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
@@ -267,7 +267,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
-        p = _it_write(dir, "indexed_rhs.esm", doc)
+        p = _it_write(dir, "time_dependent_rhs.esm", doc)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
         # The default plan advances u. Exercise the omission guard with a

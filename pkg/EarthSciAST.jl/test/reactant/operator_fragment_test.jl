@@ -41,7 +41,7 @@ end
 # A model over `cell` (size `N`) whose states each get one equation
 # `D(name[i]) = rhs`, with array parameters `arrays` (name => (values, shape)).
 function cell_problem(
-        eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(),
+        eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(), operators = Dict(),
         runtime_array_parameters = false, version = "2.0.0"
     )
     op(name, args...) = Dict("op" => name, "args" => Any[args...])
@@ -69,7 +69,7 @@ function cell_problem(
     doc = Dict(
         "esm" => version, "metadata" => Dict("name" => "Fragment test"),
         "index_sets" => index_sets,
-        "models" => Dict("M" => Dict("variables" => vars, "equations" => equations))
+        "models" => Dict("M" => Dict("variables" => vars, "equations" => equations, "operators" => operators))
     )
     return esm_problem(doc, (0.0, 1.0); runtime_array_parameters)
 end
@@ -799,6 +799,26 @@ end
         distinct = ConcreteRArray(reshape(Int32[4, 1, 2], 1, 3))
         scattered = Reactant.@compile scatter_lanes(lane, full, lanes_u, distinct)
         @test Array(scattered(lane, full, lanes_u, distinct)) == [1.0, 3.0, 30.0, 3.0]
+    end
+
+    @testset "guarded operator read at the lane's cell" begin
+        at = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "at",
+            "bindings" => Dict("a" => "dz", "k" => "i")
+        )
+        prob = cell_problem(
+            ["u" => _op("ifelse", _op(">", _ix("u", "i"), 0), at, 0)];
+            arrays = Dict("dz" => ([10.0, 20.0, 30.0, 40.0], "cell")),
+            operators = Dict("at" => Dict("params" => ["a", "k"], "body" => _ix("a", "k")))
+        )
+        prog = rhs_program(prob)
+        frag = emit_fragment(operator_ir(prog; target = Lanes(:cells, ["cell"], 3)))
+        u = ConcreteRArray([1.0, -1.0, 1.0])
+        aux = ConcreteRArray(Float64[])
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+        cells = ConcreteRArray(reshape(Int32[4, 3, 2], 1, 3))
+        run = Reactant.@compile frag(u, aux, p, t, (), cells)
+        @test Array(run(u, aux, p, t, (), cells)) == [40.0, 0.0, 20.0]
     end
 
     @testset "reusable tile with traced origin and compact forcing" begin

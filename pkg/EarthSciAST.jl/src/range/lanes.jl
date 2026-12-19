@@ -506,13 +506,16 @@ end
 # lane set to that set; `first` is the variable carrying the lane index;
 # `ranges` holds the document range of every loop variable in scope (the
 # innermost binder's), which an array `faq` read at that variable is checked
-# against.
+# against. `guarded` marks a lazy operand and its descendants.
 struct _LaneScope
     lanevars::Dict{String, String}
     first::String
     columns::Dict{String, UnitRange{Int}}
     ranges::Dict{String, Any}
+    guarded::Bool
 end
+
+_LaneScope(lanevars, first, columns, ranges) = _LaneScope(lanevars, first, columns, ranges, false)
 
 function _lane_value(spec::_LaneSpec, sc::_LaneScope, set::String)
     return OpExpr("index", ASTExpr[VarExpr("__lane_" * set), VarExpr(sc.first)])
@@ -542,6 +545,25 @@ function _lane_own_set(spec::_LaneSpec, s, sc::_LaneScope)
 end
 
 const _LANE_TPL = "\0lane\0"
+
+# A bare lane coordinate ranges from 1 to its set's extent. Every axis must
+# be covered before a hoisted read can run outside the caller's guard.
+function _lane_full_axis_read(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope)
+    e isa OpExpr && e.op == "index" && !isempty(e.args) || return false
+    target = first(e.args)
+    target isa VarExpr || return false
+    arr = get(ctx.arrays, target.name, nothing)
+    arr === nothing && return false
+    length(e.args) == ndims(arr) + 1 || return false
+    for d in 1:ndims(arr)
+        sub = e.args[d + 1]
+        sub isa VarExpr || return false
+        set = get(sc.lanevars, sub.name, nothing)
+        set === nothing && return false
+        spec.ext[set] <= size(arr, d) || return false
+    end
+    return true
+end
 
 function _lane_index_param(tt::_TplTable)
     return _tpl_memo(
@@ -581,6 +603,9 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
     decl = _TemplateDecl(tt.reg[name])
     newb = o.bindings === nothing ? Dict{String, ASTExpr}() : copy(o.bindings)
     fr = _LaneFrame(Dict{String, _LaneBinding}())
+    # Keep potentially failing reads and subscripts under the caller's guard,
+    # with the lane's global indices.
+    callctx = sc.guarded && _call_has_lanes(o) ? merge(ctx, (; pregather = false)) : ctx
     for p in decl.params
         b = get(newb, p, nothing)
         b === nothing && continue
@@ -589,9 +614,19 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
             fr.params[p] = (:array, root)
         else
             set = _lane_own_set(spec, b, sc)
-            newb[p] = _lane_rewrite(spec, ctx, b, sc, rule)
+            newb[p] = _lane_rewrite(spec, callctx, b, sc, rule)
             fr.params[p] = set === nothing ? (:value, nothing) : (:cell, set)
         end
+    end
+    # The reads the caller makes for the body (`"\0lane\0k"`, call.jl
+    # `_tpl_with_lanes`) are the caller's expressions, so they are rewritten at
+    # the call site like any: a read along a lane set at the lane's cell.
+    for p in collect(keys(newb))
+        startswith(p, _TPL_LANE) || continue
+        b = newb[p]
+        bctx = sc.guarded && ctx.pregather && _lane_full_axis_read(spec, ctx, b, sc) ?
+            ctx : callctx
+        newb[p] = _lane_rewrite(spec, bctx, b, sc, rule)
     end
     # Only the array and cell bindings affect the body rewrite. Ordinary
     # binding values still belong to each individual call site.
@@ -667,6 +702,16 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
         return _lane_rewrite_index(spec, ctx, o, sc, rule)
     end
     _tpl_is_call(o) && return _lane_call(spec, ctx, o, sc, rule)
+    lazy_from = _op_lazy_from(o.op)
+    if lazy_from > 0 && !sc.guarded
+        guarded = _LaneScope(sc.lanevars, sc.first, sc.columns, sc.ranges, true)
+        return reconstruct(
+            o; args = ASTExpr[
+                _lane_rewrite(spec, ctx, a, i < lazy_from ? sc : guarded, rule)
+                    for (i, a) in enumerate(o.args)
+            ]
+        )
+    end
     if _is_faq_op(o.op) && o.ranges !== nothing
         for k in keys(o.ranges)
             haskey(sc.lanevars, String(k)) && _lane_refuse(
@@ -689,7 +734,7 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
         for (k, r) in o.ranges
             ranges[String(k)] = r
         end
-        body = _LaneScope(sc.lanevars, sc.first, columns, ranges)
+        body = _LaneScope(sc.lanevars, sc.first, columns, ranges, sc.guarded)
         # An `args` list of operand names (esm-spec §4.3.1) carries no
         # meaning of its own (`_lane_faq_fields_ok`): it is kept as written,
         # not read as a whole-array reference. A template's operand passed
@@ -750,7 +795,8 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         end
         return reconstruct(o; args = new)
     end
-    if spec.frame === nothing && target isa VarExpr && haskey(ctx.arrays, (target::VarExpr).name)
+    if spec.frame === nothing && target isa VarExpr &&
+            haskey(ctx.arrays, (target::VarExpr).name) && ctx.pregather
         n = (target::VarExpr).name
         refs = Set{String}()
         for s in subs
@@ -1218,6 +1264,7 @@ end
 # Const data as the flat `Float64` vector a pre-gather reads by linear
 # position (its own memory when it is one already).
 _lane_flat(a::Array{Float64}) = vec(a)
+_lane_flat(a::BoundedConstArray) = vec(a.data)
 _lane_flat(a::AbstractArray) = Float64[Float64(a[i]) for i in 1:length(a)]
 
 # Axis position `i` of axis `d` resolved by its boundary policy, as
@@ -1274,16 +1321,10 @@ end
 
 function _range_restrict_parts(
         spec::_LaneSpec, model, cls, parts, index_sets,
-        const_arrays, param_arrays
+        const_arrays, param_arrays, const_registry
     )
     # ---- the context: arrays, extents, observeds ----
-    arrays = Dict{String, Any}()
-    for (k, v) in const_arrays
-        arrays[String(k)] = v
-    end
-    for (k, v) in cls.const_obs_arrays
-        arrays[String(k)] = v
-    end
+    arrays = Dict{String, Any}(const_registry)
     for (k, v) in param_arrays
         arrays[String(k)] = v
     end
@@ -1342,7 +1383,7 @@ function _range_restrict_parts(
         Set{String}(), Dict{String, Vector{_Bind}}(), String[], Set{String}()
     )
     livein = Set{String}(String(k) for k in keys(param_arrays))
-    ctx = (; arrays, live, livein, need = needctx)
+    ctx = (; arrays, live, livein, need = needctx, pregather = true)
     eqs = Equation[]
     for eq in parts.equations
         tgt = _d_target(eq.lhs)

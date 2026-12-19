@@ -455,7 +455,9 @@ function _prt_fault_doc()
                         "lhs" => jop("D", "a"),
                         "rhs" => jop("+", two(jop("exp", "k")), two(jop("*", "k", "k")))
                     ),
-                    Dict("lhs" => jop("D", "b"), "rhs" => two(jop("log", "k"))),
+                    # `asin` outside [-1, 1] throws in Julia (binding-defined,
+                    # esm-spec §4.2); `log` of a negative is NaN.
+                    Dict("lhs" => jop("D", "b"), "rhs" => two(jop("asin", "k"))),
                     Dict(
                         "lhs" => jop("D", "c"),
                         "rhs" => jop(
@@ -465,7 +467,7 @@ function _prt_fault_doc()
                     ),
                     Dict(
                         "lhs" => jop("D", "d"),
-                        "rhs" => two(jop("log", jop("-", 2, "t")))
+                        "rhs" => two(jop("asin", jop("-", "t", 0.5)))
                     ),
                 ]
             )
@@ -478,7 +480,7 @@ end
     fs = default_forcing_set(prog)
     u = zeros(4)
     noaux = Float64[]
-    p1, p2 = [0.5], [-0.9]
+    p1, p2 = [0.5], [-1.9]
     fresh(p, t) = (d = fill(NaN, 4); rhs!(d, prog, rhs_workspace(prog), u, noaux, p, t, fs); d)
     ref = fresh(p1, 0.3)
     # The parameters' tier, then the time tier, each refilled under the stamp

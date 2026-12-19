@@ -723,3 +723,229 @@ end
         @test _cp_bits(du[s]) == _cp_bits(whole[s])
     end
 end
+
+# An operator whose body reads an array parameter at a cell index it is
+# passed (`at(dz, k) = dz[k]`): the read is made by the caller (call.jl
+# `_tpl_with_lanes`, the binding `"\0lane\0k"`), so in a lane build it must be
+# made at the lane's cell, as a direct read `dz[k]` is. Before, it was made at
+# the lane's position in the chunk (`dz[1]` for the first lane, whatever its
+# cell), and a chunk larger than the levels did not build.
+@testset "cell_program: an array parameter read through an operator is read at the cell" begin
+    kb = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"))
+    st = Dict{String, Any}("type" => "unknown", "units" => "1", "shape" => ["lev", "bin"], "default" => 0.0)
+    at = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "at",
+        "bindings" => Dict("dz" => "dz", "k" => "k")
+    )
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "operator_parameter_read", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => _CP_NLEV),
+            "bin" => Dict("kind" => "interval", "size" => _CP_NBIN)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("at" => Dict("params" => Any["dz", "k"], "body" => _cp_ix("dz", "k"))),
+                "variables" => Dict(
+                    "x" => st, "y" => st,
+                    "dz" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["lev"],
+                        "default" => [10.0 * k for k in 1:_CP_NLEV]
+                    )
+                ),
+                "equations" => Any[
+                    _cp_deq("x", ["k", "b"], kb, at),
+                    _cp_deq("y", ["k", "b"], kb, _cp_ix("dz", "k")),
+                ]
+            )
+        )
+    )
+    all_cells = vec([(k, b) for k in 1:_CP_NLEV, b in 1:_CP_NBIN])
+    # `dz` from the document, and from the forcing buffer (an array a
+    # runtime hands over, as an observed of another operator is).
+    for runtime_array_parameters in (false, true)
+        prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = runtime_array_parameters)
+        prog = rhs_program(prob)
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        fs = default_forcing_set(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
+        @test sort!(unique(whole)) == [10.0 * k for k in 1:_CP_NLEV]
+        for chunk in (2, 4, 16)
+            cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+            ws = rhs_workspace(cp)
+            for cells in ([(3, 2)], [(5, 3), (1, 1)], all_cells)
+                du = fill(NaN, L.n_u)
+                rhs!(du, cp, ws, u, aux, prob.p, 0.0, fs, Int32[c[d] for d in 1:2, c in cells])
+                for c in cells, s in _cp_slots_on(L, c)
+                    @test _cp_bits(du[s]) == _cp_bits(whole[s])
+                end
+            end
+        end
+    end
+end
+
+# The same read through a definition (`takev(vv, kk, bb) = vv[kk, bb]`), of an
+# array that is data-fed (a parameter updated from a data source, read from a
+# forcing slot) or constant, with cell sets `[lev]` and `[lev, bin]` and
+# chunks below and above the number of levels. Before, the lanes read the
+# array at their positions, and a chunk above the extent did not build
+# (E_TREEWALK_PGATHER_OOB for the data-fed array, E_TREEWALK_CONSTARRAY_OOB
+# for the constant one).
+@testset "cell_program: a data-fed or constant array bound to a definition is read at the cell" begin
+    nl, nb = 4, 2
+    vals = Float64[100 * l + b for l in 1:nl, b in 1:nb]
+    ranges = Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin"))
+    q(e) = _cp_faq(["i", "j"], ranges, e)
+    for fed in (true, false)
+        v = Dict{String, Any}("type" => "parameter", "shape" => ["lev", "bin"])
+        if fed
+            v["default"] = 0.0
+            v["update"] = Dict("from" => Dict("file_variable" => "Box.v"), "kind" => "data", "source" => "stub")
+        else
+            v["default"] = [vals[l, :] for l in 1:nl]
+        end
+        takev = Dict(
+            "op" => "apply_operator", "name" => "takev", "args" => Any[],
+            "bindings" => Dict("vv" => "Box.v", "kk" => "i", "bb" => "j")
+        )
+        doc = Dict{String, Any}(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "box"),
+            "index_sets" => Dict(
+                "lev" => Dict("kind" => "interval", "size" => nl),
+                "bin" => Dict("kind" => "interval", "size" => nb)
+            ),
+            "models" => Dict(
+                "Box" => Dict(
+                    "operators" => Dict(
+                        "takev" => Dict("defines" => "takev", "params" => ["vv", "kk", "bb"], "body" => _cp_ix("vv", "kk", "bb"))
+                    ),
+                    "variables" => Dict(
+                        "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.0),
+                        "y" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.0),
+                        "v" => v
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => q(Dict("op" => "D", "args" => Any[_cp_ix("x", "i", "j")], "wrt" => "t")), "rhs" => q(takev)),
+                        Dict("lhs" => q(Dict("op" => "D", "args" => Any[_cp_ix("y", "i", "j")], "wrt" => "t")), "rhs" => q(_cp_ix("v", "i", "j"))),
+                    ]
+                )
+            )
+        )
+        fed && (doc["data_sources"] = Dict("stub" => Dict("kind" => "static", "source" => Dict("url_template" => "{stub}"))))
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :native, program_build = true)
+        prog = rhs_program(prob)
+        fs = default_forcing_set(prog)
+        if fed
+            k = findfirst(s -> s.name == "Box.v", forcing_slots(prog))
+            fs = replace_forcing(fs, k, vec(vals))
+        end
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        P = parameter_vector(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), u, aux, P, 0.0, fs)
+        @test whole == vcat(vec(vals), vec(vals))
+        for (sets, cells) in ((["lev"], Int32[3 4]), (["lev", "bin"], Int32[3 4 2; 2 1 2])), chunk in (64, 4, 2)
+            cp = cell_program(prog, sets; chunk = chunk)
+            du = fill(NaN, L.n_u)
+            rhs!(du, cp, rhs_workspace(cp), u, aux, P, 0.0, fs, cells)
+            selected = size(cells, 1) == 1 ?
+                [(k, b) for k in cells for b in 1:nb] : Tuple.(eachcol(cells))
+            slots = Set(s for c in selected for s in _cp_slots_on(L, c))
+            @test length(slots) == 2 * length(selected)
+            for i in eachindex(du)
+                @test _cp_bits(du[i]) == _cp_bits(i in slots ? whole[i] : NaN)
+            end
+        end
+    end
+end
+
+@testset "cell_program: boundary and guard on an operator array read" begin
+    range = Dict("k" => Dict("from" => "lev"))
+    array(set, data) = Dict("type" => "parameter", "units" => "1", "shape" => [set], "default" => data)
+    call(j) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "at",
+        "bindings" => Dict("a" => "dz", "j" => j)
+    )
+    doc(rhs) = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "operator_read", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 4),
+            "wet" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("at" => Dict("params" => ["a", "j"], "body" => _cp_ix("a", "j"))),
+                "variables" => Dict(
+                    "x" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"], "default" => 0.0),
+                    "dz" => array("lev", [10.0, 20.0, 30.0, 40.0]),
+                    "wet_map" => array("wet", [4, 3])
+                ),
+                "equations" => [_cp_deq("x", ["k"], range, rhs)]
+            )
+        )
+    )
+    function check(prog, p, whole, cells, expected)
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        fs = default_forcing_set(prog)
+        cp = cell_program(prog, ["lev"]; chunk = 4)
+        du = fill(NaN, L.n_u)
+        rhs!(du, cp, rhs_workspace(cp), u, aux, p, 0.0, fs, reshape(Int32.(cells), 1, :))
+        block = only(L.u)
+        slots = [block.base + (k - first(only(block.storage))) * only(block.strides) for k in cells]
+        @test whole[slots] == expected
+        @test du[slots] == whole[slots]
+    end
+
+    function periodic_program(rhs)
+        ESA = EarthSciAST
+        # Boundary policies enter through the internal build seam. Capture its
+        # front door and use it to re-lower the same document over lanes.
+        front = Ref{Any}(nothing)
+        memo = ESA._ProgramMemo()
+        built = ESA._with_range_spec(ESA._CaptureSpec(front, memo)) do
+            ESA.Internal.build(
+                doc(rhs);
+                const_array_boundaries = Dict("M.dz" => [:periodic]), tspan = (0.0, 1.0)
+            )
+        end
+        base = rhs_program(esm_problem(doc(call("k")), (0.0, 1.0)))
+        prog = ESA.RhsProgram(
+            base.seed, base.compiler, base.writes, base.aux_names, base.flat,
+            front[], built.f!, base.internal, base.shapes, base.layout, base.maps,
+            base.shared, memo, base.passes
+        )
+        whole = similar(built.u0)
+        built.f!(whole, built.u0, built.p, 0.0)
+        return prog, built.p, whole
+    end
+
+    @testset "periodic seam" begin
+        prog, p, whole = periodic_program(call(Dict("op" => "+", "args" => Any["k", 1])))
+        check(prog, p, whole, [4, 2], [10.0, 30.0])
+    end
+
+    @testset "wet and dry levels in one batch" begin
+        rhs = Dict(
+            "op" => "ifelse", "args" => Any[
+                Dict("op" => "<=", "args" => Any["k", 2]),
+                call(_cp_ix("wet_map", "k")), 0.0,
+            ]
+        )
+        prob = esm_problem(doc(rhs), (0.0, 1.0))
+        prog = rhs_program(prob)
+        L = tile_layout(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), zeros(L.n_u), zeros(L.n_aux), prob.p, 0.0, default_forcing_set(prog))
+        check(prog, prob.p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
+
+        prog, p, whole = periodic_program(rhs)
+        check(prog, p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
+    end
+end

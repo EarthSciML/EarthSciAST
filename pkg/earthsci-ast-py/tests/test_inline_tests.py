@@ -618,6 +618,87 @@ def test_scalar_extrema_preserve_ieee_zero_sign_and_propagate_nan(op: str, zero_
         assert actual[name] is not None and math.isnan(actual[name])
 
 
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+@pytest.mark.parametrize(("op", "zero_sign"), [("min", -1.0), ("max", 1.0)])
+def test_array_extrema_order_negative_zero_below_positive_zero(
+    compiler: str, op: str, zero_sign: float
+):
+    # Element-wise `broadcast` extrema, `faq` reductions and a running `faq`
+    # scan over a positive and a negative zero, in both orders. IEEE 754-2019
+    # `minimum` and `maximum` order -0.0 below +0.0 (esm-spec §4.2).
+    def const(value):
+        return {"op": "const", "args": [], "value": value}
+
+    def zeros(signs):
+        return {"op": "broadcast", "args": ["zeros", signs], "fn": "*"}
+
+    def index(*args):
+        return {"op": "index", "args": list(args)}
+
+    sides = {"positive_first": [1, -1], "negative_first": [-1, 1]}
+    equations = {"zeros": const([0, 0])}
+    observed = []
+    for name, signs in sides.items():
+        equations[name] = zeros(const(signs))
+        equations[f"{name}_reversed"] = zeros(const(signs[::-1]))
+        equations[f"{name}_broadcast"] = {
+            "op": "broadcast",
+            "args": [name, f"{name}_reversed"],
+            "fn": op,
+        }
+        equations[f"{name}_faq"] = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"j": {"from": "cells"}},
+            "expr": index(name, "j"),
+            "reduce": op,
+        }
+        equations[f"{name}_scan"] = {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "cells"}, "j": {"from": "cells"}},
+            "expr": index(name, "j"),
+            "filter": {"op": "<=", "args": ["j", "i"]},
+            "reduce": op,
+        }
+        observed += [(f"{name}_broadcast", 1), (f"{name}_broadcast", 2), (f"{name}_faq", None)]
+        observed.append((f"{name}_scan", 2))
+    shaped = {name for name in equations if not name.endswith("_faq")}
+    doc = {
+        "esm": "2.4.0",
+        "metadata": {"name": "array_extrema"},
+        "index_sets": {"cells": {"kind": "interval", "size": 2}},
+        "models": {
+            "M": {
+                "variables": {
+                    name: {"type": "unknown", "units": "1"}
+                    | ({"shape": ["cells"]} if name in shaped else {})
+                    for name in equations
+                },
+                "equations": [{"lhs": lhs, "rhs": rhs} for lhs, rhs in equations.items()],
+                "tests": [
+                    {
+                        "id": "extrema",
+                        "time_span": {"start": 0, "end": 1},
+                        "assertions": [
+                            {"variable": name, "time": 0, "expected": 0}
+                            | ({"coords": {"cells": cell}} if cell else {})
+                            for name, cell in observed
+                        ],
+                    }
+                ],
+            }
+        },
+    }
+    rows = run_inline_tests(load_string(json.dumps(doc)), compiler=compiler)
+    assert len(rows) == len(observed)
+    for row in rows:
+        assert row.actual == 0.0, row.variable
+        assert math.copysign(1.0, row.actual) == zero_sign, row.variable
+
+
 def test_a_stateless_document_answers_at_the_asserted_time():
     """An algebraic-only document is sampled AT the assertion times.
 
