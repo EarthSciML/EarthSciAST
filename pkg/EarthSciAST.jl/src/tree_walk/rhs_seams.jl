@@ -122,3 +122,8 @@ end
 @inline _esm_max(x, y) = max(x, y)
 @inline _esm_min(x, y) = min(x, y)
 @inline _esm_abs(x) = abs(x)
+
+# Reverse extrema scans encounter the lowest index last. Keep the primal
+# operand order and select the incoming term's tangent on a tie (§3.5).
+@inline _esm_max_last(x, y) = max(x, y)
+@inline _esm_min_last(x, y) = min(x, y)

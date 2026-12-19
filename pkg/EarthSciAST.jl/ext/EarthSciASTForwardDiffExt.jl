@@ -20,7 +20,7 @@ the tests of `ifelse`, `and`, `or` and `not`. `_esm_max`, `_esm_min` and
 """
 module EarthSciASTForwardDiffExt
 
-import EarthSciAST: _value, _esm_max, _esm_min, _esm_abs
+import EarthSciAST: _value, _esm_max, _esm_min, _esm_abs, _esm_max_last, _esm_min_last
 import ForwardDiff
 using ForwardDiff: Dual, value, partials, tagtype
 
@@ -38,15 +38,12 @@ using ForwardDiff: Dual, value, partials, tagtype
 # argument), and `ifelse(a < 0, -1, 1) * d[a]` for `abs`. ForwardDiff's own
 # methods break a tie of the values on the partials (`isless`), and its `abs`
 # takes the sign bit, so -0.0 differentiates as -1.
-@inline function _esm_max(x::D, y::D) where {D <: Dual}
-    return Dual{tagtype(D)}(_esm_max(value(x), value(y)), partials(_value(x) >= _value(y) ? x : y))
-end
-@inline function _esm_min(x::D, y::D) where {D <: Dual}
-    return Dual{tagtype(D)}(_esm_min(value(x), value(y)), partials(_value(x) <= _value(y) ? x : y))
-end
-# Mixed arguments (a `Float64` literal or seed, or two tags) promote first.
-for f in (:_esm_max, :_esm_min)
+for (f, cmp) in ((:_esm_max, :>=), (:_esm_min, :<=), (:_esm_max_last, :>), (:_esm_min_last, :<))
     @eval begin
+        @inline function $f(x::D, y::D) where {D <: Dual}
+            return Dual{tagtype(D)}($f(value(x), value(y)), partials($cmp(_value(x), _value(y)) ? x : y))
+        end
+        # Mixed arguments (a `Float64` literal or seed, or two tags) promote first.
         @inline $f(x::Dual, y::Dual) = $f(promote(x, y)...)
         @inline $f(x::Dual, y::Real) = $f(promote(x, y)...)
         @inline $f(x::Real, y::Dual) = $f(promote(x, y)...)

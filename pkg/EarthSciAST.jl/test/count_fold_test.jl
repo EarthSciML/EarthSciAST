@@ -162,6 +162,20 @@ end
         @test get(tn, :count_fold_search, 0) == 0
     end
 
+    @testset "state axis: a positive tangent leaves an exact tie in the count" begin
+        N = 59
+        ics = _cf_ics(N; axis = :state)
+        ics["q[1]"] = 1.0  # zax[5] == 1.0
+        f!, u0, p, vm, tally = _cf_build(_cf_doc(N; axis = :state), ics, :native)
+        @test get(tally, :count_fold_linear, 0) >= 1
+        seed = zero(u0)
+        seed[vm["M.zax[5]"]] = 1.0
+        u = ForwardDiff.Dual.(u0, seed)
+        du = similar(u)
+        f!(du, u, p, 0.0)
+        @test ForwardDiff.value(du[vm["M.q[1]"]]) === 5.0
+    end
+
     # A constant axis that does not ascend is counted entry by entry, and one
     # that ascends only under `<=` (a -0.0 after a 0.0) is searched: the count
     # is exact for any content, so either agrees.

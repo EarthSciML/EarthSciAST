@@ -54,7 +54,7 @@ const ESM = EarthSciAST
 # expression-valued, so the equation takes the per-cell path (`:percell_acc`).
 _xq_khi() = _op("-", _op("+", _v("i"), _i(2)), _v("i"))
 
-function _xq_percell_eq(x::String, body, N::Int)
+function _xq_percell_eq(x::String, body, N::Int; reduce = "+")
     lhs = ESM.OpExpr(
         "faq", ESM.ASTExpr[]; output_idx = Any["i"],
         expr_body = _Didx(x, _v("i")), ranges = Dict("i" => [1, N])
@@ -62,7 +62,7 @@ function _xq_percell_eq(x::String, body, N::Int)
     rhs = ESM.OpExpr(
         "faq", ESM.ASTExpr[]; output_idx = Any["i"],
         expr_body = body, ranges = Dict("i" => [1, N], "k" => Any[_i(1), _xq_khi()]),
-        reduce = "+"
+        reduce = reduce
     )
     return ESM.Equation(lhs, rhs)
 end
@@ -191,6 +191,21 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
         # INTERPRETER: no merge.
         @test _xq_repair(rref.tally) == 0
         @test _xq_directmerge(rref.tally) == 0
+    end
+
+    @testset "walked per-cell access kernels keep the first extremum tangent" begin
+        for reduce in ("max", "min")
+            vars = Dict("u" => ESM.ModelVariable(ESM.UnknownVariable))
+            m = ESM.Model(vars, [_xq_percell_eq("u", _idx("u", _v("k")), 2; reduce)])
+            r = _xq_build(m, Dict("M.u[1]" => 1.0, "M.u[2]" => 1.0); codegen = false)
+            @test get(r.tally, :percell_acc, 0) == 1
+            slots = [r.vm["M.u[$i]"] for i in 1:2]
+            seed = zero(r.u0)
+            seed[slots] = reduce == "max" ? [1.0, 2.0] : [2.0, 1.0]
+            u = ForwardDiff.Dual.(r.u0, seed)
+            du = _xq_du(r.f, u, r.p, 0.0)
+            @test all(d -> ForwardDiff.value(d) === 1.0 && ForwardDiff.partials(d)[1] === seed[slots[1]], du[slots])
+        end
     end
 
     @testset "(b) affine-box classes: the rounds merge, a second application finds nothing" begin

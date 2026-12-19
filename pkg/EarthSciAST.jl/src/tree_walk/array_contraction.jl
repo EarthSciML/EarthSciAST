@@ -765,7 +765,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
             let
                 local $cv = 0
                 for $kv in $lo:$st:$hi
-                    $cv += $(test(ae)) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
+                    $cv += $(test(:(_value($ae)))) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
                 end
                 Float64($cv)
             end

@@ -447,7 +447,7 @@ function _eval_acc_contraction(
     elseif op === :max
         s = nd.literal
         @inbounds for k in eachindex(ch)
-            s = max(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = _esm_max(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     elseif op === :or
@@ -459,7 +459,7 @@ function _eval_acc_contraction(
     elseif op === :min
         s = nd.literal
         @inbounds for k in eachindex(ch)
-            s = min(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = _esm_min(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     end

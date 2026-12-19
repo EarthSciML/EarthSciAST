@@ -125,21 +125,21 @@ struct _ScanFold
     oplus::Symbol         # :+ :* :max :min
     zerobar::Float64
     inclusive::Bool
+    reverse::Bool
     terms::Vector{Any}
     lstride::Int
     kstride::Int
 end
 function _ScanFold(
         slots::Union{Vector{Int}, _ColumnScanSlots}, len::Int, oplus::Symbol, zerobar::Float64,
-        inclusive::Bool, terms::Vector{Any}
+        inclusive::Bool, terms::Vector{Any} = Any[]; reverse::Bool = false
     )
     ls, ks = _scan_strides(slots, len)
-    return _ScanFold(slots, len, oplus, zerobar, inclusive, terms, ls, ks)
+    return _ScanFold(slots, len, oplus, zerobar, inclusive, reverse, terms, ls, ks)
 end
-_ScanFold(
-    slots::Union{Vector{Int}, _ColumnScanSlots}, len::Int, oplus::Symbol, zerobar::Float64,
-    inclusive::Bool
-) = _ScanFold(slots, len, oplus, zerobar, inclusive, Any[])
+
+_scan_max(S::_ScanFold) = S.reverse ? _esm_max_last : _esm_max
+_scan_min(S::_ScanFold) = S.reverse ? _esm_min_last : _esm_min
 
 _scan_strides(slots::_ColumnScanSlots, ::Int) = (1, slots.stride)
 
@@ -185,9 +185,9 @@ function _apply_scan_fold!(
     elseif op === :*
         _scan_lanes!(du, S, *, l1, l2)
     elseif op === :max
-        _scan_lanes!(du, S, _esm_max, l1, l2)
+        _scan_lanes!(du, S, _scan_max(S), l1, l2)
     elseif op === :min
-        _scan_lanes!(du, S, _esm_min, l1, l2)
+        _scan_lanes!(du, S, _scan_min(S), l1, l2)
     else
         throw(
             TreeWalkError(

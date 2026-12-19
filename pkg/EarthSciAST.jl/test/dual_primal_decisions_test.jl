@@ -79,6 +79,15 @@ end
             @test tans[at("x5")] == 0.0          # d x4
             @test du[at("x6")] === 3.0           # x5 = -0.0 is false
             @test tans[at("x6")] == 0.0          # d 3
+
+            u[at("x1")] = -0.0
+            u[at("x2")] = +0.0
+            f!(du, u, p, 0.0)
+            f!(dd, ForwardDiff.Dual{:dpd}.(u, δ), p, 0.0)
+            @test ForwardDiff.value(dd[at("x2")]) === du[at("x2")] === +0.0
+            @test ForwardDiff.value(dd[at("x3")]) === du[at("x3")] === -0.0
+            @test ForwardDiff.partials(dd[at("x2")])[1] === 1.0
+            @test ForwardDiff.partials(dd[at("x3")])[1] === 2.0
         end
     end
 end

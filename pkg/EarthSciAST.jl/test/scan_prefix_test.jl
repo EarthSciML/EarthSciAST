@@ -170,6 +170,44 @@ end
         end
     end
 
+    @testset "reverse extrema scans keep the lowest-index tangent" begin
+        walked = ESM._plan_with(ESM._compiler_plan(:native); strict = false, codegen = false)
+        vars = Dict(v => ESM.ModelVariable(ESM.UnknownVariable; default = 0.0) for v in ("u", "c"))
+        box(body) = ESM.OpExpr(
+            "faq", ESM.ASTExpr[]; output_idx = Any["col", "i"], expr_body = body,
+            ranges = Dict("col" => [1, 2], "i" => [1, 3])
+        )
+        for red in ("max", "min"), (filt, expected) in ((">=", [1.0, 2.0, 3.0]), (">", [2.0, 3.0, 0.0]))
+            rhs = ESM.OpExpr(
+                "faq", ESM.ASTExpr[]; output_idx = Any["col", "i"],
+                expr_body = _idx("u", _v("col"), _v("j")),
+                ranges = Dict("col" => [1, 2], "i" => [1, 3], "j" => [1, 3]),
+                reduce = red, filter = _op(filt, _v("j"), _v("i"))
+            )
+            m = ESM.Model(
+                vars, [
+                    ESM.Equation(box(_Didx("c", _v("col"), _v("i"))), rhs),
+                    ESM.Equation(box(_Didx("u", _v("col"), _v("i"))), box(_n(0.0))),
+                ]
+            )
+            for compiler in (:native, walked)
+                f!, u0, p, _, vm, rep = ESM.Internal.build(m; compiler)
+                @test rep.stats.n_scan_folds == 1
+                @test get(rep.counts, :scan_colscan, 0) == Int(compiler === :native)
+                u = ForwardDiff.Dual.(ones(length(u0)), zeros(length(u0)))
+                for col in 1:2, i in 1:3
+                    u[vm["M.u[$col,$i]"]] = ForwardDiff.Dual(1.0, Float64(i))
+                end
+                du = similar(u)
+                f!(du, u, p, 0.0)
+                for col in 1:2
+                    suffix = [du[vm["M.c[$col,$i]"]] for i in 1:3]
+                    @test [ForwardDiff.partials(d)[1] for d in suffix] == expected
+                end
+            end
+        end
+    end
+
     @testset "empty window takes the semiring identity, not zero" begin
         # Strict `j < i` at cell 1 reduces over the EMPTY set (esm-spec §4.3.1).
         # Under `max` that is -Inf, which is exactly the case a hardcoded 0.0
