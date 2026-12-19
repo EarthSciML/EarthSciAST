@@ -1519,8 +1519,17 @@ end
 # A binding of an array parameter that is a whole-array reference (an
 # array-valued body read whole, or an aggregate one read through its view),
 # which the build passes through a buffer (frames.jl `_tpl_buffered_array_expr`).
-_tpl_buffered_call_binding(tt::_TplTable, v) =
-    v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v) && _tpl_buffered_array_expr(v, tt)
+function _tpl_buffered_call_binding(tt::_TplTable, v)
+    (v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v)) || return false
+    info = _tpl_call_info(tt, v.name)
+    info === nothing || return !isempty(info.outs)
+    sk = _tpl_skel(tt, v.name)
+    sk === nothing && return false
+    h = sk[1]
+    # A literal output slot binds no index and a positional read can omit
+    # it. Keep the caller-side view for those slots.
+    return !_is_faq_op(h.op) || all(o -> o isa AbstractString, h.output_idx)
+end
 
 # The call `e` with each whole-array reference bound to an array parameter
 # kept a call for buffering if it is independent of the enclosing loops.
@@ -1703,13 +1712,42 @@ end
 # Whether the body of template `name` is a reduction over a window of its own
 # indices (`max over i >= k`, `sum over j <= i`): its skeleton's header
 # contracts an index and keeps that window (`_tpl_skel_node!`).
-function _tpl_windowed_reduction(tt::_TplTable, name::AbstractString)
-    sk = _tpl_skel(tt, name)
+function _tpl_windowed_reduction(tt::_TplTable, call::OpExpr)
+    sk = _tpl_skel(tt, call.name)
     sk === nothing && return false
     h = sk[1]
     (h isa OpExpr && _is_faq_op(h.op) && h.ranges !== nothing && h.output_idx !== nothing) || return false
     _tpl_index_window(h) || return false
+    # An element call keeps the caller's bindings separate from its output
+    # loop names. Moving them into the header must not capture those names.
+    call.bindings === nothing ||
+        all(v -> isdisjoint(h.output_idx, _tpl_free_leaves(v)), values(call.bindings)) || return false
     return any(k -> !(k in h.output_idx), keys(h.ranges))
+end
+
+# In an elementwise FAQ whose entire term is a scalar prefix reduction,
+# present both sets of loops in one header and keep just the term as a part.
+# Keep this to inclusive forward windows: a scalar suffix folds ascending,
+# and a strict prefix can leave its last term entirely unevaluated.
+function _tpl_nested_prefix(e::OpExpr)
+    _tpl_elementwise_faq_form(e) && e.ranges !== nothing || return nothing
+    inner = e.expr_body
+    (inner isa OpExpr && _is_faq_op(inner.op) && isempty(something(inner.output_idx, ()))) || return nothing
+    (
+        inner.expr_body !== nothing && inner.ranges !== nothing && length(inner.ranges) == 1 &&
+            inner.join === nothing && inner.join_gates === nothing && inner.key === nothing &&
+            inner.values === nothing && inner.lower === nothing && inner.upper === nothing &&
+            all(a -> a isa VarExpr, inner.args)
+    ) || return nothing
+    j, range = only(inner.ranges)
+    j in e.output_idx && return nothing
+    (range isa IndexSetRef ? isempty(range.of) : range isa AbstractVector && _is_const_int_range(range)) || return nothing
+    f = inner.filter
+    (f isa OpExpr && length(f.args) == 2) || return nothing
+    low, high = f.op == "<=" ? f.args : f.op == ">=" ? (f.args[2], f.args[1]) : return nothing
+    (low isa VarExpr && low.name == j && high isa VarExpr && high.name in e.output_idx) || return nothing
+    high.name in _tpl_free_leaves(inner.expr_body) && return nothing
+    return reconstruct(inner; output_idx = e.output_idx, ranges = merge(e.ranges, inner.ranges))
 end
 
 function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
@@ -1725,6 +1763,9 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         ) || return nothing
         rx = _raw_get(raw, "expr")
         rx === nothing && return nothing
+        if (prefix = _tpl_nested_prefix(e)) !== nothing
+            return _tpl_skel_node!(tt, parts, prefix, rx)
+        end
         le = _tpl_leaf!(parts, rx)
         lf = nothing
         if _tpl_index_window(e)
@@ -2516,7 +2557,7 @@ function _hoist_array_arguments(model::Model, index_sets::AbstractDict, tt::_Tpl
         # that reduction and the build sees its window: a prefix reduction is
         # then a scan, O(N) per column (scan.jl), where the element call
         # would fold the whole window at every element, O(N²).
-        vv = if _tpl_is_call(v) && _tpl_call_info(tt, v.name) !== nothing && _tpl_windowed_reduction(tt, v.name)
+        vv = if _tpl_is_call(v) && _tpl_call_info(tt, v.name) !== nothing && _tpl_windowed_reduction(tt, v)
             pv = _tpl_keep_buffered_calls(tt, v, _tpl_view_memo(), Set{String}())
             av = _tpl_agg_view(tt, pv; elementwise = true)
             av === nothing ? _tpl_whole_views(tt, v) : av

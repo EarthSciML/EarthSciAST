@@ -525,18 +525,6 @@ function _sc_unit_sig!(S::_ScSigCtx, U::_ScUnit, rhs_list, prelude, ext::Set{Int
     return S
 end
 
-# The range of Float64 hole `h` over the members of class `C`, when every
-# member's value there is an integer (a member's subscript), else `nothing`.
-function _sc_fhole_span(C, h::Int)
-    lo, hi = typemax(Int), typemin(Int)
-    for m in eachindex(C.members)
-        v = C.fh[(m - 1) * C.nfh + h]
-        (isinteger(v) && abs(v) <= _CG_SPAN_MAX) || return nothing
-        lo = min(lo, Int(v)); hi = max(hi, Int(v))
-    end
-    return lo <= hi ? (lo, hi) : nothing
-end
-
 # ---- Classes ------------------------------------------------------------
 mutable struct _ScClass
     rep::Int                     # the representative unit
@@ -800,6 +788,7 @@ struct _ScLayout
     fcol::Vector{Int}
     nfcol::Int
     ftab::Vector{Float64}
+    fspans::Vector{Union{Nothing, Tuple{Int, Int}}} # integer span per varying float column
     obake::Vector{Bool}
     ocol::Vector{Int}
     otab::Vector{Vector{_ConstGatherArray}}   # per varying column, the members' arrays
@@ -853,6 +842,10 @@ function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{In
     end
     nfcol = length(fcols)
     ftab = Vector{Float64}(undef, M * nfcol)
+    fspans = Vector{Union{Nothing, Tuple{Int, Int}}}(undef, nfcol)
+    for (c, col) in fvals
+        fspans[c] = _cg_table_int_span(col)
+    end
     for (c, col) in fvals, m in 1:M
         ftab[(m - 1) * nfcol + c] = col[m]
     end
@@ -877,7 +870,7 @@ function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{In
         end
         ocol[h] = c
     end
-    return _ScLayout(ibake, icol, nicol, itab, fbake, fcol, nfcol, ftab, obake, ocol, otab)
+    return _ScLayout(ibake, icol, nicol, itab, fbake, fcol, nfcol, ftab, fspans, obake, ocol, otab)
 end
 
 # Emit one item: a `let` block looping over this chunk's share of the class's
@@ -935,7 +928,7 @@ function _sc_emit_item!(
     for (nd, h) in rec
         holes[nd] = h > 0 ? iexpr[h] : fexpr[-h]
         if h < 0 && !L.fbake[-h] && nd isa _Node && nd.kind === _NK_LITERAL
-            sp = _sc_fhole_span(C, -h)
+            sp = L.fspans[L.fcol[-h]]
             sp === nothing || (hspans[nd] = sp)
         end
     end

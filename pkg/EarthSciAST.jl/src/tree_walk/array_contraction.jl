@@ -1009,7 +1009,7 @@ _cg_span_arg(kc, nd::_Node) = nothing
 _cg_span_arg(kc::_CGCallCtx, nd::_Node) =
     1 <= nd.idx <= length(kc.argspans) ? kc.argspans[nd.idx] : nothing
 
-function _cg_int_span(kc, nd::_Node, inner = nothing)
+function _cg_int_span(kc, nd::_Node, inner = nothing, calls = nothing)
     k = nd.kind
     sp = if k === _NK_LITERAL
         v = _cg_span_literal(kc, nd)
@@ -1027,13 +1027,19 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
         # A call returning a subscript (a clamped neighbour index): its body's
         # range at the ranges of the arguments this site passes.
         site = nd.payload::_CallSite
-        spans = Any[_cg_int_span(kc, c, inner) for c in nd.children]
-        all(isnothing, spans) ? nothing :
-            _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body)
+        # A target's proof depends only on its argument spans. Share it
+        # across call sites in this query, including unsuccessful proofs.
+        memo = calls === nothing ? Dict{Tuple{_CallTarget, Tuple}, Union{Nothing, Tuple{Int, Int}}}() : calls
+        spans = Any[_cg_int_span(kc, c, inner, memo) for c in nd.children]
+        all(isnothing, spans) && return nothing
+        get!(memo, (site.target, Tuple(spans))) do
+            _count!(:cg_call_span)
+            _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body, nothing, memo)
+        end
     elseif k === _NK_CONTRACTION
         sd = (isinteger(nd.literal) && abs(nd.literal) <= _CG_SPAN_MAX) ?
             (Int(nd.literal), Int(nd.literal)) : nothing
-        (nd.op === :+ && sd !== nothing) ? _cg_span_sum(kc, sd, nd.children, inner) : nothing
+        (nd.op === :+ && sd !== nothing) ? _cg_span_sum(kc, sd, nd.children, inner, calls) : nothing
     elseif k === _NK_CONTRACTION_LOOP
         spec = nd.payload::_ContractLoop
         rng = spec.lo:spec.step:spec.hi
@@ -1041,7 +1047,7 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
         isempty(rng) && return (0, 0)
         env = inner === nothing ? IdDict{Any, Tuple{Int, Int}}() : copy(inner)
         env[spec.ref] = extrema((first(rng), last(rng)))
-        b = _cg_int_span(kc, nd.children[1], env)
+        b = _cg_int_span(kc, nd.children[1], env, calls)
         b === nothing && return nothing
         n = length(rng)
         max(abs(b[1]), abs(b[2])) <= div(_CG_SPAN_MAX, n) || return nothing
@@ -1049,27 +1055,27 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
     elseif k === _NK_OP
         op, ch = nd.op, nd.children
         if op === :ifelse && length(ch) == 3
-            y = _cg_int_span(kc, ch[2], inner)
+            y = _cg_int_span(kc, ch[2], inner, calls)
             y === nothing && return nothing
-            z = _cg_int_span(kc, ch[3], inner)
+            z = _cg_int_span(kc, ch[3], inner, calls)
             z === nothing ? nothing : (min(y[1], z[1]), max(y[2], z[2]))
         elseif op === :+ && !isempty(ch)
-            _cg_span_sum(kc, (0, 0), ch, inner)
+            _cg_span_sum(kc, (0, 0), ch, inner, calls)
         elseif (op === :- && length(ch) == 1) || (op === :neg && length(ch) == 1)
-            a = _cg_int_span(kc, ch[1], inner)
+            a = _cg_int_span(kc, ch[1], inner, calls)
             a === nothing ? nothing : (-a[2], -a[1])
         elseif op === :- && length(ch) >= 2
-            acc = _cg_int_span(kc, ch[1], inner)
+            acc = _cg_int_span(kc, ch[1], inner, calls)
             for c in @view ch[2:end]
                 acc === nothing && break
-                b = _cg_int_span(kc, c, inner)
+                b = _cg_int_span(kc, c, inner, calls)
                 acc = b === nothing ? nothing : (acc[1] - b[2], acc[2] - b[1])
             end
             acc
         elseif (op === :max || op === :min) && !isempty(ch)
             acc = nothing
             for c in ch
-                a = _cg_int_span(kc, c, inner)
+                a = _cg_int_span(kc, c, inner, calls)
                 a === nothing && return nothing
                 acc = acc === nothing ? a : op === :max ?
                     (max(acc[1], a[1]), max(acc[2], a[2])) :
@@ -1086,9 +1092,9 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
     return sp
 end
 
-function _cg_span_sum(kc, acc::Tuple{Int, Int}, ch, inner)
+function _cg_span_sum(kc, acc::Tuple{Int, Int}, ch, inner, calls)
     for c in ch
-        a = _cg_int_span(kc, c, inner)
+        a = _cg_int_span(kc, c, inner, calls)
         a === nothing && return nothing
         acc = (acc[1] + a[1], acc[2] + a[2])
         max(abs(acc[1]), abs(acc[2])) <= _CG_SPAN_MAX || return nothing
