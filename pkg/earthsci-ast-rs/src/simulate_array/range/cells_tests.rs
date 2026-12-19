@@ -110,7 +110,10 @@ fn a_block_the_lane_program_never_reads_is_not_gathered() {
                     .sum();
                 assert_eq!(gathered, 1, "smaller capacity {}", batch.lanes.capacity());
             }
-            cws.smaller[0].as_ref().expect("capacity-4 workspace")
+            let ws = cws.smaller[0].as_ref().expect("capacity-4 workspace");
+            let x = batches[0].lanes.layout().block("M.x").unwrap().offset * 4;
+            assert_eq!(ws.u[x + 3], ws.u[x], "padding must repeat the first lane");
+            ws
         } else {
             &cws.main
         };
