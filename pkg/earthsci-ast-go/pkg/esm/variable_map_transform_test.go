@@ -425,3 +425,45 @@ func TestFlatten_ExpressionTransformScoping(t *testing.T) {
 		t.Fatalf("transform without from: got %v, want %s", err, CodeVariableMapTransformMissingFrom)
 	}
 }
+
+// TestFlatten_CoupleConnectorExpressionScoping pins esm-spec §10.3: a `couple`
+// connector expression follows the §10.4 transform name rule, so flatten
+// refuses a bare name (`k` meaning `A.k`) with undefined_variable at the
+// expression's pointer instead of emitting a name that resolves to nothing,
+// while the independent variable stays exempt.
+func TestFlatten_CoupleConnectorExpressionScoping(t *testing.T) {
+	flattenWith := func(expression ExprNode) error {
+		wrt := "t"
+		file := &ESMFile{
+			Models: map[string]Model{
+				"A": {
+					Variables: map[string]ModelVariable{"u": {Type: "unknown"}, "k": {Type: "parameter"}},
+					Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"u"}, Wrt: &wrt}, RHS: 0.0}},
+				},
+				"B": {
+					Variables: map[string]ModelVariable{"v": {Type: "unknown"}},
+					Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"v"}, Wrt: &wrt}, RHS: 0.0}},
+				},
+			},
+			Coupling: []CouplingEntry{CouplingCouple{
+				Type: "couple", Systems: [2]string{"A", "B"},
+				Connector: Connector{Equations: []ConnectorEquation{{
+					From: "A.u", To: "B.v", Transform: "additive", Expression: expression,
+				}}},
+			}},
+		}
+		_, err := Flatten(file)
+		return err
+	}
+	sinT := ExprNode{Op: "*", Args: []any{"A.u", ExprNode{Op: "sin", Args: []any{"t"}}}}
+	if err := flattenWith(sinT); err != nil {
+		t.Fatalf("a connector expression may read the independent variable bare: %v", err)
+	}
+	bare := ExprNode{Op: "*", Args: []any{"A.u", "k"}}
+	err := flattenWith(bare)
+	var de DiagnosticError
+	if !errors.As(err, &de) || de.DiagnosticCode() != ErrorUndefinedVariable ||
+		!strings.Contains(err.Error(), "/coupling/0/connector/equations/0/expression") {
+		t.Fatalf("bare name: got %v, want undefined_variable at /coupling/0/connector/equations/0/expression", err)
+	}
+}

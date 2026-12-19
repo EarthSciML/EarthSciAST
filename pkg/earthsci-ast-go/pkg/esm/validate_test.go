@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -1037,6 +1038,73 @@ func TestReservedDeclarationNameCoversSubsystems(t *testing.T) {
 			"/models/Column/subsystems/Fuel/variables/t"),
 		"want reserved_variable_name @ /models/Column/subsystems/Fuel/variables/t, got %+v",
 		result.StructuralErrors)
+}
+
+// TestDottedDeclarationKeyIsRejected pins esm-spec §4.9.1.3: a component or
+// declaration key containing `.` is unreachable by a scoped reference, so it is
+// `dotted_declaration_key` at the key's pointer. The schema refuses the same
+// keys, so a document read from text never loads; ValidateText reports the
+// structural finding alongside the schema refusal, and Validate reports it for
+// a document built in code.
+func TestDottedDeclarationKeyIsRejected(t *testing.T) {
+	for fixture, path := range map[string]string{
+		"dotted_declaration_key_model.esm":    "/models/A.B",
+		"dotted_declaration_key_variable.esm": "/models/M/variables/x.y",
+	} {
+		raw, err := os.ReadFile("../../../../tests/invalid/" + fixture)
+		require.NoError(t, err)
+		result := ValidateText(string(raw))
+		assert.False(t, result.IsValid, fixture)
+		assert.NotEmpty(t, result.SchemaErrors, fixture)
+		assert.True(t, hasReservedError(result.StructuralErrors, ErrorDottedDeclarationKey, path),
+			"%s: want dotted_declaration_key @ %s, got %+v", fixture, path, result.StructuralErrors)
+	}
+
+	file := &ESMFile{
+		Models: map[string]Model{
+			"A.B": {Variables: map[string]ModelVariable{"c": {Type: "unknown"}}},
+			"M": {
+				Variables: map[string]ModelVariable{"x.y": {Type: "unknown"}},
+				Subsystems: map[string]any{
+					"S": map[string]any{"variables": map[string]any{"a.b": map[string]any{"type": "unknown"}}},
+				},
+			},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"R": {Species: map[string]Species{"x.y": {}}, Parameters: map[string]Parameter{"k.1": {}}},
+		},
+	}
+	errs := Validate(file).StructuralErrors
+	for _, path := range []string{
+		"/models/A.B", "/models/M/variables/x.y", "/models/M/subsystems/S/variables/a.b",
+		"/reaction_systems/R/species/x.y", "/reaction_systems/R/parameters/k.1",
+	} {
+		assert.True(t, hasReservedError(errs, ErrorDottedDeclarationKey, path),
+			"want dotted_declaration_key @ %s, got %+v", path, errs)
+	}
+}
+
+// TestCoordinateInInitializationEquation pins esm-spec §4.9.1 clause (iii): a
+// coordinate is in scope in any equation that mentions `ic`, on either side,
+// not only in an explicit `ic(u) ~ …`. The operand of `ic` still has to name a
+// declared variable.
+func TestCoordinateInInitializationEquation(t *testing.T) {
+	doc := func(eq string) string {
+		return `{"esm": "2.6.0", "metadata": {"name": "M", "authors": ["a"]},
+			"models": {"M": {"variables": {"u": {"type": "unknown", "units": "1"}},
+			"equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}, ` + eq + `]}}}`
+	}
+	for _, eq := range []string{
+		`{"lhs": {"op": "ic", "args": ["u"]}, "rhs": {"op": "*", "args": [2, "lon"]}}`,
+		`{"lhs": {"op": "*", "args": [{"op": "ic", "args": ["u"]}, 2]}, "rhs": {"op": "*", "args": [2, "lon"]}}`,
+		`{"lhs": {"op": "+", "args": [{"op": "ic", "args": ["u"]}, "lon"]}, "rhs": 0.0}`,
+	} {
+		result := ValidateText(doc(eq))
+		assert.True(t, result.IsValid, "%s: %+v", eq, result.StructuralErrors)
+	}
+	undeclared := ValidateText(doc(`{"lhs": {"op": "ic", "args": ["nope"]}, "rhs": "lon"}`))
+	assert.True(t, hasReservedError(undeclared.StructuralErrors, ErrorUndefinedVariable,
+		"/models/M/equations/1/lhs"), "%+v", undeclared.StructuralErrors)
 }
 
 // TestArrayDefaultWithoutShapeIsRejected pins esm-spec §6.3: inline array data

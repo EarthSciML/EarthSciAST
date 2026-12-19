@@ -140,10 +140,14 @@ func Validate(file *ESMFile) *ValidationResult {
 	// judged in an operator-library file too, so before the library return.
 	result.Warnings = append(result.Warnings, operatorParamUnread(file)...)
 
+	// A key containing `.` is unreachable by any scoped reference (esm-spec
+	// §4.9.1.3), in a library document as much as in an assembly.
+	result.StructuralErrors = append(result.StructuralErrors, dottedFileKeyErrors(file)...)
+
 	// A coupling library names declared roles at every §10.10.2 occurrence
 	// site and must use every declared role (esm-spec §10.9).
 	if file.CouplingRoles != nil {
-		result.StructuralErrors = validateCouplingRoleRefs(file)
+		result.StructuralErrors = append(result.StructuralErrors, validateCouplingRoleRefs(file)...)
 		result.IsValid = countStructuralErrorLevel(result.StructuralErrors) == 0
 		return result
 	}
@@ -154,11 +158,12 @@ func Validate(file *ESMFile) *ValidationResult {
 	// outright. Its well-formedness was already settled by the schema's root
 	// `anyOf` at load.
 	if isLibraryDocument(file) {
+		result.IsValid = countStructuralErrorLevel(result.StructuralErrors) == 0
 		return result
 	}
 
 	structural := ValidateStructuralWithCodes(file)
-	result.StructuralErrors = structural.StructuralErrors
+	result.StructuralErrors = append(result.StructuralErrors, structural.StructuralErrors...)
 	result.UnitWarnings = structural.UnitWarnings
 	// An unspecified variable used directly as an equality or join key
 	// (esm-spec §11.3.3 P8): advisory.
@@ -194,10 +199,19 @@ func ValidateText(jsonStr string, opts ...LoadOption) *ValidationResult {
 		}
 	}
 	if !schemaResult.IsValid {
+		// The one structural rule reported alongside a schema refusal: the
+		// schema's `ComponentKey` pattern refuses a dotted key too, but the
+		// finding pinned for it is `dotted_declaration_key` at the key's
+		// pointer (esm-spec §4.9.1.3), which the pattern cannot carry.
+		structural := []StructuralError{}
+		var view map[string]any
+		if json.Unmarshal([]byte(jsonStr), &view) == nil {
+			structural = append(structural, dottedTopLevelKeyErrors(view)...)
+		}
 		return &ValidationResult{
 			IsValid:          false,
 			SchemaErrors:     schemaResult.SchemaErrors,
-			StructuralErrors: []StructuralError{},
+			StructuralErrors: structural,
 			UnitWarnings:     []UnitWarning{},
 		}
 	}
@@ -2619,6 +2633,110 @@ func validateReservedSubsystemNames(s *structuralScan, subsystems map[string]any
 			validateReservedSubsystemNames(s, nested, subPath+"/subsystems")
 		}
 	}
+}
+
+// dottedKeyErrors emits `dotted_declaration_key` for every key of one
+// declaration map that contains `.` (esm-spec §4.9.1.3), at the key's pointer.
+// kind names the map's entries in the message ("Model", "Variable", ...).
+//
+// The sibling of validateReservedDeclarationNames, and a free function for the
+// same reason: Go methods cannot take type parameters, and the maps it is
+// handed hold typed declarations or raw decoded JSON.
+func dottedKeyErrors[V any](decls map[string]V, containerPath, kind string) []StructuralError {
+	var errs []StructuralError
+	for _, name := range sortedKeys(decls) {
+		if !strings.Contains(name, ".") {
+			continue
+		}
+		errs = append(errs, StructuralError{
+			Path: containerPath + "/" + jsonPointerToken(name),
+			Code: ErrorDottedDeclarationKey,
+			Message: fmt.Sprintf("%s key '%s' contains '.', which a scoped reference cannot reach",
+				kind, name),
+			Details: map[string]any{"name": name},
+		})
+	}
+	return errs
+}
+
+// dottedComponentKeyErrors applies the §4.9.1.3 rule to one component held as
+// raw decoded JSON — a model or a reaction system, top-level or an inline
+// subsystem — and to its inline subsystems at any depth. An unresolved
+// `{"ref": …}` subsystem carries none of these maps and contributes nothing.
+func dottedComponentKeyErrors(comp map[string]any, path string) []StructuralError {
+	var errs []StructuralError
+	for _, field := range []struct{ key, kind string }{
+		{"variables", "Variable"}, {"species", "Species"}, {"parameters", "Parameter"},
+	} {
+		if decls, ok := comp[field.key].(map[string]any); ok {
+			errs = append(errs, dottedKeyErrors(decls, path+"/"+field.key, field.kind)...)
+		}
+	}
+	if subs, ok := comp["subsystems"].(map[string]any); ok {
+		errs = append(errs, dottedSubsystemKeyErrors(subs, path+"/subsystems")...)
+	}
+	return errs
+}
+
+// dottedSubsystemKeyErrors checks a `subsystems` map's keys and walks each
+// inline entry (dottedComponentKeyErrors).
+func dottedSubsystemKeyErrors(subs map[string]any, path string) []StructuralError {
+	errs := dottedKeyErrors(subs, path, "Subsystem")
+	for _, name := range sortedKeys(subs) {
+		if sub, ok := subs[name].(map[string]any); ok {
+			errs = append(errs, dottedComponentKeyErrors(sub, path+"/"+jsonPointerToken(name))...)
+		}
+	}
+	return errs
+}
+
+// dottedTopLevelKeyErrors applies the §4.9.1.3 rule to a document held as raw
+// decoded JSON. It is what ValidateText reports for a document the schema
+// refuses: the schema's `ComponentKey` pattern catches the same keys, but the
+// pinned finding is this structural one at the key's pointer.
+func dottedTopLevelKeyErrors(view map[string]any) []StructuralError {
+	var errs []StructuralError
+	for _, section := range []struct{ key, kind string }{
+		{"models", "Model"}, {"reaction_systems", "Reaction system"},
+	} {
+		comps, ok := view[section.key].(map[string]any)
+		if !ok {
+			continue
+		}
+		errs = append(errs, dottedKeyErrors(comps, "/"+section.key, section.kind)...)
+		for _, name := range sortedKeys(comps) {
+			if comp, ok := comps[name].(map[string]any); ok {
+				errs = append(errs, dottedComponentKeyErrors(comp, "/"+section.key+"/"+jsonPointerToken(name))...)
+			}
+		}
+	}
+	if roles, ok := view["coupling_roles"].(map[string]any); ok {
+		errs = append(errs, dottedKeyErrors(roles, "/coupling_roles", "Coupling role")...)
+	}
+	return errs
+}
+
+// dottedFileKeyErrors is dottedTopLevelKeyErrors over a parsed document. A
+// document loaded from text never has such a key (the schema refuses it), so
+// this guards one built or edited in code. Subsystems are held as raw JSON and
+// go through the same walk.
+func dottedFileKeyErrors(file *ESMFile) []StructuralError {
+	errs := dottedKeyErrors(file.Models, "/models", "Model")
+	for _, name := range sortedKeys(file.Models) {
+		model := file.Models[name]
+		path := "/models/" + jsonPointerToken(name)
+		errs = append(errs, dottedKeyErrors(model.Variables, path+"/variables", "Variable")...)
+		errs = append(errs, dottedSubsystemKeyErrors(model.Subsystems, path+"/subsystems")...)
+	}
+	errs = append(errs, dottedKeyErrors(file.ReactionSystems, "/reaction_systems", "Reaction system")...)
+	for _, name := range sortedKeys(file.ReactionSystems) {
+		system := file.ReactionSystems[name]
+		path := "/reaction_systems/" + jsonPointerToken(name)
+		errs = append(errs, dottedKeyErrors(system.Species, path+"/species", "Species")...)
+		errs = append(errs, dottedKeyErrors(system.Parameters, path+"/parameters", "Parameter")...)
+		errs = append(errs, dottedSubsystemKeyErrors(system.Subsystems, path+"/subsystems")...)
+	}
+	return append(errs, dottedKeyErrors(file.CouplingRoles, "/coupling_roles", "Coupling role")...)
 }
 
 // validateArrayDefaults checks every variable of a model whose `default` is
