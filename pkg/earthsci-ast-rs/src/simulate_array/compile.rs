@@ -657,14 +657,18 @@ fn require_one_model(file: &EsmFile) -> Result<(), CompileError> {
 
 impl ArrayCompiled {
     pub fn from_file(file: &EsmFile) -> Result<Self, CompileError> {
-        Self::from_file_with(file, false, crate::Compiler::Native)
+        Self::from_file_with(
+            file,
+            crate::RuntimeArrayParameters::None,
+            crate::Compiler::Native,
+        )
     }
 
     /// [`Self::from_file`], with `runtime_array_parameters` as
     /// [`Self::from_flattened_with`] takes it, serving `compiler`.
     pub(crate) fn from_file_with(
         file: &EsmFile,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         compiler: crate::Compiler,
     ) -> Result<Self, CompileError> {
         require_one_model(file)?;
@@ -684,14 +688,18 @@ impl ArrayCompiled {
     /// is flattened. Both build the document's one model alone: a reaction
     /// system and the coupling beside it are not part of the build.
     pub fn from_file_owned(file: EsmFile) -> Result<Self, CompileError> {
-        Self::from_file_owned_with(file, false, crate::Compiler::Native)
+        Self::from_file_owned_with(
+            file,
+            crate::RuntimeArrayParameters::None,
+            crate::Compiler::Native,
+        )
     }
 
     /// [`Self::from_file_owned`], with `runtime_array_parameters` as
     /// [`Self::from_flattened_with`] takes it, serving `compiler`.
     pub(crate) fn from_file_owned_with(
         file: EsmFile,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         compiler: crate::Compiler,
     ) -> Result<Self, CompileError> {
         require_one_model(&file)?;
@@ -724,7 +732,7 @@ impl ArrayCompiled {
         file: std::borrow::Cow<'_, EsmFile>,
         flattened: Option<&Arc<FlattenedSystem>>,
         invented: Option<InventedSets<'_>>,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         compiler: crate::Compiler,
         problem_build: bool,
     ) -> Result<(Self, Arc<FlattenedSystem>), CompileError> {
@@ -765,7 +773,11 @@ impl ArrayCompiled {
     /// the build compiles the system's variables, merged back into one
     /// registry ([`model_from_flattened`]), under those names.
     pub fn from_flattened(flat: &FlattenedSystem) -> Result<Self, CompileError> {
-        Self::from_flattened_with(flat, false, crate::Compiler::Native)
+        Self::from_flattened_with(
+            flat,
+            crate::RuntimeArrayParameters::None,
+            crate::Compiler::Native,
+        )
     }
 
     /// [`Self::from_flattened`], with every shaped parameter that has a value
@@ -774,7 +786,7 @@ impl ArrayCompiled {
     /// into build-time data, serving `compiler`.
     pub(crate) fn from_flattened_with(
         flat: &FlattenedSystem,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         compiler: crate::Compiler,
     ) -> Result<Self, CompileError> {
         Self::from_flattened_shaped(flat, runtime_array_parameters, None, compiler)
@@ -786,7 +798,7 @@ impl ArrayCompiled {
     /// §4.3.4, [`apply_shape_rewrites`]).
     pub(crate) fn from_flattened_shaped(
         flat: &FlattenedSystem,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         inherited: Option<&ShapeTable>,
         compiler: crate::Compiler,
     ) -> Result<Self, CompileError> {
@@ -803,7 +815,7 @@ impl ArrayCompiled {
     /// the system ([`BuildTimeData`]).
     fn compile_flattened(
         flat: &FlattenedSystem,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         inherited: Option<&ShapeTable>,
         supplied: BuildTimeData<'_>,
         compiler: crate::Compiler,
@@ -971,9 +983,14 @@ impl ArrayCompiled {
             vi_arrays: vi_arrays.as_ref(),
             invented: None,
         };
-        let mut compiled =
-            Self::compile_flattened(&flat, false, None, supplied, crate::Compiler::Native)
-                .map_err(show)?;
+        let mut compiled = Self::compile_flattened(
+            &flat,
+            crate::RuntimeArrayParameters::None,
+            None,
+            supplied,
+            crate::Compiler::Native,
+        )
+        .map_err(show)?;
         compiled.namespace = Some(NAME.to_string());
         Ok(compiled)
     }
@@ -987,7 +1004,7 @@ impl ArrayCompiled {
         flat_ics: &[(String, Expr)],
         outside_reads: &HashSet<String>,
         supplied: BuildTimeData<'_>,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
     ) -> Result<Self, CompileError> {
         let NormalizedModel {
             model,
@@ -1218,7 +1235,7 @@ fn resolve_for_compile(
     shapes: &ShapeTable,
     outside_reads: &HashSet<String>,
     supplied: BuildTimeData<'_>,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
     operators: crate::operator_refs::OperatorRegistry,
 ) -> Result<ResolvedModel, CompileError> {
     // Lower every SHAPED parameter whose value the document supplies —
@@ -1234,7 +1251,7 @@ fn resolve_for_compile(
         &mut model,
         &index_sets,
         supplied.vi_arrays,
-        runtime_array_parameters,
+        &runtime_array_parameters,
         outside_reads,
     )?;
     apply_ragged_factor_scope(&mut index_sets, &model.variables)?;
@@ -2397,7 +2414,7 @@ fn lower_inline_array_parameters(
     model: &mut Model,
     index_sets: &HashMap<String, IndexSet>,
     external: Option<&HashMap<String, ArrayD<f64>>>,
-    keep_at_runtime: bool,
+    keep_at_runtime: &crate::RuntimeArrayParameters,
     outside_reads: &HashSet<String>,
 ) -> Result<
     (
@@ -2439,7 +2456,7 @@ fn lower_inline_array_parameters(
         // `update` stays a parameter, read at run time from the forcing buffer
         // (its value seeds the buffer), instead of becoming build-time data.
         // A caller's array counts: `esm_problem` binds it onto `default`.
-        if keep_at_runtime && var.shape.as_deref().is_some_and(|s| !s.is_empty()) {
+        if keep_at_runtime.keeps(name) && var.shape.as_deref().is_some_and(|s| !s.is_empty()) {
             kept.insert(name.clone());
             continue;
         }
@@ -2496,6 +2513,30 @@ fn lower_inline_array_parameters(
         var.var_type = VariableType::Unknown;
         var.default = None;
         lowered.push((name.clone(), crate::ConstValue::from_dense(&shape, values)));
+    }
+    // A named run-time input must be one this rule would keep: a name that
+    // is not a shaped parameter with a value and no `update` is refused, so
+    // a misspelled or stale name never leaves its parameter baked unnoticed.
+    if let crate::RuntimeArrayParameters::Named(names) = keep_at_runtime {
+        let unknown: Vec<&str> = names
+            .iter()
+            .filter(|n| !kept.contains(*n))
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            return Err(CompileError::InterpreterBuildError {
+                details: format!(
+                    "runtime_array_parameters names {}, which {} not a shaped parameter with \
+                     a value and no `update` in this model (API_SPEC §5.8)",
+                    unknown
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if unknown.len() == 1 { "is" } else { "are" }
+                ),
+            });
+        }
     }
     for u in &unread {
         model.variables.shift_remove(&u.name);
@@ -7159,7 +7200,7 @@ mod subsystem_ragged_and_inspection_tests {
             &ShapeTable::default(),
             &HashSet::new(),
             BuildTimeData::default(),
-            false,
+            crate::RuntimeArrayParameters::None,
             flat.operators(),
         )
         .unwrap();
@@ -8020,7 +8061,14 @@ mod updated_array_default_tests {
                 "rhs": faq(json!({"op": "index", "args": ["p", "i"]}))
             }]),
         );
-        lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
+        lower_inline_array_parameters(
+            &mut model,
+            &sets,
+            None,
+            &crate::RuntimeArrayParameters::None,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert!(!model.variables.contains_key("unread"));
         assert!(
             !model
@@ -8160,8 +8208,14 @@ mod updated_array_default_tests {
             }))
             .expect("ragged set deserializes"),
         );
-        let (_, unread, _) =
-            lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
+        let (_, unread, _) = lower_inline_array_parameters(
+            &mut model,
+            &sets,
+            None,
+            &crate::RuntimeArrayParameters::None,
+            &HashSet::new(),
+        )
+        .unwrap();
         let names: Vec<&str> = unread.iter().map(|u| u.name.as_str()).collect();
         assert_eq!(names, vec!["unread"]);
         assert_eq!(
@@ -8185,8 +8239,14 @@ mod updated_array_default_tests {
         )]
         .into_iter()
         .collect();
-        lower_inline_array_parameters(&mut model, &sets, Some(&external), false, &HashSet::new())
-            .unwrap();
+        lower_inline_array_parameters(
+            &mut model,
+            &sets,
+            Some(&external),
+            &crate::RuntimeArrayParameters::None,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(model.variables["p"].var_type, VariableType::Parameter);
         assert!(model.variables["p"].default.is_some());
         assert!(
@@ -8198,7 +8258,14 @@ mod updated_array_default_tests {
 
         // Without the caller's array the default is lowered, its data held
         // dense on the `const` node.
-        lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
+        lower_inline_array_parameters(
+            &mut model,
+            &sets,
+            None,
+            &crate::RuntimeArrayParameters::None,
+            &HashSet::new(),
+        )
+        .unwrap();
         let lowered = model
             .equations
             .iter()
