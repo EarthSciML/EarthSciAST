@@ -35,18 +35,28 @@ crate-type = ["cdylib", "rlib"]
 # The shared suite checks the feature on the package that owns the test target.
 default = ["wasm"]
 wasm = ["earthsci-ast/wasm"]
+# Keep plan/run out of the default browser build until the planner and runner
+# both resolve to the browser API's earthsci-ast package.
+integrator = [
+    "dep:earthsci-integrator",
+    "dep:earthsci-integrator-planner",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:wasm-bindgen",
+    "dep:serde-wasm-bindgen",
+]
 
 [dependencies]
 # Keep the browser API available even with --no-default-features.
 earthsci-ast = { path = "..", version = "=0.22.0", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
-earthsci-integrator = { version = "0.9.0", default-features = false }
-earthsci-integrator-planner = "0.9.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
-wasm-bindgen = "0.2"
-serde-wasm-bindgen = "0.6"
+earthsci-integrator = { version = "0.9.0", default-features = false, optional = true }
+earthsci-integrator-planner = { version = "0.9.0", optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"], optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Not used directly: selects getrandom's wasm backend for the dependencies
@@ -55,6 +65,8 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 js-sys = "0.3"
+serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
+wasm-bindgen = "0.2"
 wasm-bindgen-test = "0.3"
 
 # Run the binding's WASM suite against the same build as the browser
@@ -62,3 +74,7 @@ wasm-bindgen-test = "0.3"
 [[test]]
 name = "wasm_suite"
 path = "../tests/wasm_suite.rs"
+
+[[test]]
+name = "integrator"
+required-features = ["integrator"]

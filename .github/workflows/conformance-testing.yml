@@ -531,7 +531,6 @@ jobs:
       # standard conformance job builds and runs the adapter binaries.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
-      # Plus `earthsci-ast-cli/integrator` unless the step below drops it.
       FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio
     defaults:
       run:
@@ -584,26 +583,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
-      - name: Check browser WASM lockfile
+      - name: Check browser WASM dependency resolution
         if: matrix.rust == 'stable'
-        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
-
-      # EarthSciIntegrator depends on the published `earthsci-ast`. After a
-      # minor bump it cannot accept this checkout until this version is itself
-      # on crates.io, and the release that publishes it is gated on this job:
-      # the script drops the `esm` tool's integrator feature, with a warning,
-      # in that window only (see its header). The MSRV leg never builds it.
-      - name: Check EarthSciIntegrator compatibility
-        if: matrix.rust != '1.89.0'
         working-directory: .
-        run: |
-          # Assigned first so a failing check fails the step (`eval "$(...)"`
-          # would not).
-          compat=$(scripts/integrator-compat-rust.sh)
-          eval "$compat"
-          extra=""
-          [ "$integrator" = true ] && extra=",earthsci-ast-cli/integrator"
-          echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO$extra" >> "$GITHUB_ENV"
+        run: scripts/check-browser-wasm-deps.sh
+
+      - name: Enable EarthSciIO on newer Rust toolchains
+        if: matrix.rust != '1.89.0'
+        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO" >> "$GITHUB_ENV"
 
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
@@ -640,9 +627,8 @@ jobs:
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
         run: |
-          # The binding and integrator suites run against one build of the
-          # binding with its default solver and WASM features.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator \
+          # Run all browser integration targets enabled by the shipped features.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests \
             --config 'profile.test.package."*".opt-level=2' \
             --config 'profile.test.package.earthsci-ast.opt-level=1'
 
@@ -671,9 +657,7 @@ jobs:
         # for both: a second `cargo test -p earthsci-ast-cli` resolved the
         # library differently and recompiled it, which pushed this job past
         # its time limit. Each feature is qualified by its package. Off the
-        # MSRV leg the tool has both backends (the integrator one unless the
-        # compatibility step dropped it); the integrator pulls earthsciio
-        # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
+        # MSRV leg also exercises the EarthSciIO bridge.
         run: |
           # Use cheaper code generation for the native correctness suites.
           cargo test --verbose --timings --workspace \
