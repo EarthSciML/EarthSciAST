@@ -243,6 +243,7 @@ end
     # Same-structure entries with the SAME literal exponent group; a DIFFERENT
     # exponent gets a different key and stays in `rest`. That pinning is what
     # keeps a group from blending the power rule under a Dual walk.
+    # Use exponents outside the document pass's power-lowering range.
     @testset "a differing pow exponent is not taken into the group" begin
         doc = Dict{String, Any}(
             "esm" => "2.0.0", "metadata" => Dict("name" => "sb_pow"),
@@ -258,15 +259,15 @@ end
                         Dict("lhs" => Dict("op" => "D", "args" => Any["y"], "wrt" => "t"), "rhs" => 0.0),
                         Dict(
                             "lhs" => Dict("op" => "D", "args" => Any["a"], "wrt" => "t"),
-                            "rhs" => Dict("op" => "^", "args" => Any["x", 2.0])
+                            "rhs" => Dict("op" => "^", "args" => Any["x", 5.0])
                         ),
                         Dict(
                             "lhs" => Dict("op" => "D", "args" => Any["b"], "wrt" => "t"),
-                            "rhs" => Dict("op" => "^", "args" => Any["y", 2.0])
+                            "rhs" => Dict("op" => "^", "args" => Any["y", 5.0])
                         ),
                         Dict(
                             "lhs" => Dict("op" => "D", "args" => Any["c"], "wrt" => "t"),
-                            "rhs" => Dict("op" => "^", "args" => Any["x", 3.0])
+                            "rhs" => Dict("op" => "^", "args" => Any["x", 6.0])
                         ),
                     ]
                 )
@@ -279,13 +280,13 @@ end
             g for g in rb.groups if g.root.kind == _SB_ESS._NK_OP &&
                 (g.root.op === :^ || g.root.op === :pow)
         ]
-        @test length(pow) == 1                 # the two `^2` entries, and only those
+        @test length(pow) == 1                 # the two `^5` entries, and only those
         @test sort(pow[1].slots) == sort([vm["P.a"], vm["P.b"]])
         # The exponent is PINNED in the lowered tree: a shared literal, not a
-        # per-lane column, so the group cannot have blended 2 with 3.
+        # per-lane column, so the group cannot have blended 5 with 6.
         e = pow[1].root.children[2]
-        @test e.kind == _SB_ESS._NK_LITERAL && isempty(e.lanes_f) && e.literal == 2.0
-        # …and `^3` is in `rest`, not in any group.
+        @test e.kind == _SB_ESS._NK_LITERAL && isempty(e.lanes_f) && e.literal == 5.0
+        # …and `^6` is in `rest`, not in any group.
         @test vm["P.c"] in first.(rb.rest)
         @test !any(g -> vm["P.c"] in g.slots, rb.groups)
     end
