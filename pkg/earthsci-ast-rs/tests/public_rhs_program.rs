@@ -811,12 +811,14 @@ fn named_array_parameters_are_the_only_run_time_slots() {
         for i in 0..5 {
             assert_eq!(du[i], w[i] * u[i] + w[0] + v[i], "{compiler} cell {i}");
         }
-        // Every name is checked: a scalar parameter and an unknown name.
+        // Every name is checked: a scalar parameter and an unknown name. A
+        // one-model document's errors show its names model-locally.
         for bad in ["M.k", "M.nope"] {
             let err = build(compiler, RuntimeArrayParameters::named(["M.w", bad]))
                 .expect_err("refused")
                 .to_string();
-            assert!(err.contains(&format!("'{bad}'")), "{compiler}: {err}");
+            let local = bad.trim_start_matches("M.");
+            assert!(err.contains(&format!("'{local}'")), "{compiler}: {err}");
         }
     }
 }
