@@ -70,7 +70,8 @@ Julia 2. A sweep that trips the one-step bound without breaking the spec's
 two would show up as a disagreement to look at, not a conformance failure.
 
 Go's `math.Pow`, `math.Sin`, `math.Cos` and `math.Tan` are exempt from these
-bounds (CONFORMANCE §5.5.8, Q-123, open): `math.Pow` is up to 128 steps off,
+bounds (CONFORMANCE §5.5.8, Q-123: the Go binding validates documents and is
+not meant to run models): `math.Pow` is up to 128 steps off,
 and the circular functions reduce their argument too imprecisely (`sin(π)` is
 7 steps off, `tan(1e22)` 2). A document that uses `^`, `sin`, `cos` or `tan`
 is not sent to a participant named `go` (`EXEMPT` in `scalar.py`), in a

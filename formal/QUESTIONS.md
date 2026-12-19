@@ -207,7 +207,7 @@ with a pending question among its own clauses.
 - Provisional: Go is exempt from the `^` bound (CONFORMANCE §5.5.8), and the differential driver does not send documents containing `^` to a participant named `go`.
 - Ruled 2026-12-18 (still provisional on the main question): the exemption is extended to `sin`, `cos` and `tan`. DONE: CONFORMANCE §5.5.8 "Exemption: Go's `^`, `sin`, `cos` and `tan`"; the driver does not send a document using `^`, `sin`, `cos` or `tan` to a participant named `go`, in sweeps and replays alike (`EXEMPT` in `scripts/difftest/scalar.py`), so `tests/differential/scalar/tan_large_argument.esm` passes with Go held out of it.
 - Options: port musl's `pow` (MIT licensed), and musl's or fdlibm's `sin`/`cos`/`tan` with their argument reduction, into the Go binding, or keep the exemption and widen it to the circular functions. The speed cost of a port is unmeasured.
-- Pending ruling.
+- Ruling: Ruled 2026-12-19: Go keeps its exemption for `^`, `sin`, `cos` and `tan`, with no port, because the Go binding is a parsing and validation binding and is not meant to run models at this point. DONE: the CONFORMANCE §5.5.8 exemption paragraph now gives that reason instead of "until Q-123 is settled", and `scripts/difftest/README.md` no longer calls the question open; the driver's `EXEMPT` list is unchanged.
 
 ## Q-24 esm-spec.md §4.2: structural d unary
 - Clauses: `spec.4.2.structural-d-unary`

@@ -1725,10 +1725,10 @@ with the standard library's `math.Pow`, which can be far outside the 10-ulp
 bound (more than a hundred ulps for a non-integer exponent at a very large or
 very small base), and `sin`, `cos` and `tan` with `math.Sin`, `math.Cos` and
 `math.Tan`, whose argument reduction is too imprecise for the one-ulp bound
-(7 ulps at `sin(π)`, thousands above about `1e5`). Until formal/QUESTIONS.md
-Q-123 is settled, the Go binding is exempt from the bounds for these four
-functions, and cross-binding comparisons that include Go leave its results for
-them out.
+(7 ulps at `sin(π)`, thousands above about `1e5`). The Go binding is a
+parsing and validation binding and is not meant to run models, so it is exempt
+from the bounds for these four functions (formal/QUESTIONS.md Q-123), and
+cross-binding comparisons that include Go leave its results for them out.
 
 **Exemption: Rust XLA CPU power with subnormals.** The `^` accuracy bound
 does not apply on the Rust XLA CPU backend when an operand or the correctly
