@@ -141,10 +141,20 @@ function _build_lower_and_classify(
     # body pays the whole body per output cell), so making it mandatory for one
     # form would make large models impossible to build in it.
     skipped = Dict{String, String}()
+    include_initialization = _range_initial_state(_range_spec_now())
+    root_equations = _array_obs_root_equations(model, equations, include_initialization)
+    # Sweeps and hoisted argument fills also run as RHS sections.
+    arg_array_vars = filter(_is_argarr_name, array_inline_vars)
+    call_array_vars = _whole_array_call_observeds(
+        root_equations, graph, union(recur_vars, arg_array_vars),
+        union(array_inline_vars, geom_inline_vars)
+    )
+    setdiff!(geom_inline_vars, call_array_vars)
+    union!(array_inline_vars, call_array_vars)
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
-        include_initialization = _range_initial_state(_range_spec_now())
+        array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
+        include_initialization
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by

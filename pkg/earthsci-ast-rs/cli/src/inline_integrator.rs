@@ -407,7 +407,7 @@ impl InlineRuns {
             loaded: None,
             _copy: sibling,
         };
-        let loaded = entry.load(req, false)?;
+        let loaded = entry.load(req, &BTreeMap::new())?;
         entry.param_names = loaded.problem.param_names.clone();
         entry.loaded = Some(loaded);
         Ok(entry)
@@ -537,12 +537,11 @@ fn schedule_tolerances(
 }
 
 impl RunPlan {
-    /// The plan loaded for running; with `arrays`, every document reads its
-    /// array parameters from run-time slots.
+    /// The plan loaded for running, with run-time slots for the array overrides.
     fn load(
         &self,
         req: &ExternalSolveRequest<'_>,
-        arrays: bool,
+        arrays: &BTreeMap<String, Vec<f64>>,
     ) -> Result<LoadedPlan<f64>, String> {
         let data = DataOptions {
             model: Some(self.model_path.clone()),
@@ -551,8 +550,8 @@ impl RunPlan {
             ..Default::default()
         };
         let dir = self.dir.path().join("plan");
-        if arrays {
-            load_plan_with_array_inputs::<f64>(&dir, &data)
+        if !arrays.is_empty() {
+            load_plan_with_array_inputs::<f64, _>(&dir, &data, arrays.keys())
         } else {
             load_plan_with::<f64>(&dir, &data)
         }
@@ -576,10 +575,10 @@ impl RunPlan {
         let lp = if shared {
             match self.loaded.take() {
                 Some(lp) => lp,
-                None => self.load(req, false).map_err(refused)?,
+                None => self.load(req, &BTreeMap::new()).map_err(refused)?,
             }
         } else {
-            let lp = self.load(req, true).map_err(refused)?;
+            let lp = self.load(req, &overrides.arrays).map_err(refused)?;
             for (name, values) in &overrides.arrays {
                 lp.timeline
                     .set_array_parameter(name, values)
