@@ -1106,8 +1106,15 @@ function _affine_cut_points(eq::_AffineEq; strong::Bool = false)
         full[d] && union!(region_cands[d], (first(ranges[d]) + 1):last(ranges[d]))
     end
     for d in 1:D
-        starts = _scan_dim_cuts(eq, region_cands, d, strong, probe_extra)
-        if strong && length(starts) > _AFFINE_MAX_DELTA_SEGS
+        starts = try
+            _scan_dim_cuts(eq, region_cands, d, strong, probe_extra)
+        catch err
+            # Strong probes evaluate indirect subscripts outside their guards.
+            # The weak scan leaves those reads to the box's guarded lowering.
+            (strong && _is_const_oob(err)) || rethrow()
+            nothing
+        end
+        if starts === nothing || (strong && length(starts) > _AFFINE_MAX_DELTA_SEGS)
             starts = _scan_dim_cuts(eq, region_cands, d, false, probe_extra)
         end
         cuts[d] = sort!(collect(starts))

@@ -786,3 +786,81 @@ end
         end
     end
 end
+
+@testset "cell_program: boundary and guard on an operator array read" begin
+    range = Dict("k" => Dict("from" => "lev"))
+    array(set, data) = Dict("type" => "parameter", "units" => "1", "shape" => [set], "default" => data)
+    call(j) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "at",
+        "bindings" => Dict("a" => "dz", "j" => j)
+    )
+    doc(rhs) = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "operator_read", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 4),
+            "wet" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("at" => Dict("params" => ["a", "j"], "body" => _cp_ix("a", "j"))),
+                "variables" => Dict(
+                    "x" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"], "default" => 0.0),
+                    "dz" => array("lev", [10.0, 20.0, 30.0, 40.0]),
+                    "wet_map" => array("wet", [4, 3])
+                ),
+                "equations" => [_cp_deq("x", ["k"], range, rhs)]
+            )
+        )
+    )
+    function check(prog, p, whole, cells, expected)
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        fs = default_forcing_set(prog)
+        cp = cell_program(prog, ["lev"]; chunk = 4)
+        du = fill(NaN, L.n_u)
+        rhs!(du, cp, rhs_workspace(cp), u, aux, p, 0.0, fs, reshape(Int32.(cells), 1, :))
+        block = only(L.u)
+        slots = [block.base + (k - first(only(block.storage))) * only(block.strides) for k in cells]
+        @test whole[slots] == expected
+        @test du[slots] == whole[slots]
+    end
+
+    @testset "periodic seam" begin
+        ESA = EarthSciAST
+        # Boundary policies enter through the internal build seam. Capture its
+        # front door and use it to re-lower the same document over lanes.
+        front = Ref{Any}(nothing)
+        memo = ESA._ProgramMemo()
+        built = ESA._with_range_spec(ESA._CaptureSpec(front, memo)) do
+            ESA.Internal.build(
+                doc(call(Dict("op" => "+", "args" => Any["k", 1])));
+                const_array_boundaries = Dict("M.dz" => [:periodic]), tspan = (0.0, 1.0)
+            )
+        end
+        base = rhs_program(esm_problem(doc(call("k")), (0.0, 1.0)))
+        prog = ESA.RhsProgram(
+            base.seed, base.compiler, base.writes, base.aux_names, base.flat,
+            front[], built.f!, base.internal, base.shapes, base.layout, base.maps,
+            base.shared, memo, base.passes
+        )
+        whole = similar(built.u0)
+        built.f!(whole, built.u0, built.p, 0.0)
+        check(prog, built.p, whole, [4, 2], [10.0, 30.0])
+    end
+
+    @testset "wet and dry levels in one batch" begin
+        rhs = Dict(
+            "op" => "ifelse", "args" => Any[
+                Dict("op" => "<=", "args" => Any["k", 2]),
+                call(_cp_ix("wet_map", "k")), 0.0,
+            ]
+        )
+        prob = esm_problem(doc(rhs), (0.0, 1.0))
+        prog = rhs_program(prob)
+        L = tile_layout(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), zeros(L.n_u), zeros(L.n_aux), prob.p, 0.0, default_forcing_set(prog))
+        check(prog, prob.p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
+    end
+end
