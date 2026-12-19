@@ -1739,7 +1739,8 @@ end
         livein = Set(["a", "p"]), variables = Dict("p" => (; shape = String[])),
         live = Dict{String, Any}(),
     )
-    shared = _op("*", _n(2.0), _v("a"))
+    # Rewriting the lane coordinate in the base operand rebuilds the chain.
+    shared = _op("*", _n(2.0), _v("a"), _v("l"))
     for _ in 1:8
         shared = _op("+", shared, shared)
     end
@@ -1749,6 +1750,24 @@ end
     @test cell.args[1].args[1] === cell.args[1].args[2]
     @test cell.args[2] == _v("q")
     @test cell.args[3] == _v("p")
+
+    # Positional broadcasting keeps the outer index and reads at the global
+    # coordinate. Rewriting its target must still preserve the shared chain.
+    literal = _const([1.0, 2.0, 3.0])
+    read = _op("index", _op("+", shared, literal), _v("l"))
+    cell = RRT._lane_rewrite(spec, ctx, read, scope, "rule")
+    coord = RRT.serialize_expression(_idx("__lane_x", _v("l")))
+    @test cell.op == "index"
+    @test RRT.serialize_expression(cell.args[2]) == coord
+    @test cell.args[1].args[2] === literal
+    branch = cell.args[1].args[1]
+    for _ in 1:8
+        @test branch.args[1] === branch.args[2]
+        branch = branch.args[1]
+    end
+    @test branch.args[2] == _v("a")
+    @test RRT.serialize_expression(branch.args[3]) == coord
+    @test length(spec.gathers) == 1
 end
 
 @testset "cell_program reads a folded observation in a template binding" begin

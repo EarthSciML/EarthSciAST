@@ -787,7 +787,7 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         end
     end
     if _index_target_kind(target) === _IT_ELEMENTWISE
-        cell = _lane_index_elementwise(spec, ctx, target::OpExpr, subs, sc, rule)
+        cell = _lane_index_elementwise(spec, ctx, o, subs, sc, rule)
         cell === nothing || return cell
     end
     if _index_target_kind(target) === _IT_MAKEARRAY
@@ -873,14 +873,14 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
     return reconstruct(o; args = ASTExpr[_lane_rewrite(spec, ctx, a, sc, rule) for a in o.args])
 end
 
-# Push a folded elementwise observation's index down to its array operands
-# before rewriting their reads. Each cache is scoped to this index and lane
-# scope, so shared operands also share the resulting pre-gather.
-function _lane_index_elementwise(spec, ctx, target, subs, sc, rule)
+# Rewrite a folded elementwise observation once per operand identity in
+# this index and lane scope, so shared operands also share any pre-gather.
+function _lane_index_elementwise(spec, ctx, o, subs, sc, rule)
+    target = o.args[1]::OpExpr
     # Positional broadcasting needs the whole-domain resolver's extents.
-    # The ordinary lane rewrite supplies global coordinates and still refuses
-    # any bare lane-local array in the combination.
-    _mentions_anonymous_array(target, IdDict{OpExpr, Bool}()) && return nothing
+    # Keep the index in that case and rewrite its subscripts to global
+    # coordinates. A bare lane-local array still triggers the usual refusal.
+    positional = _mentions_anonymous_array(target, IdDict{OpExpr, Bool}())
     function leaf(n)
         _lane_array_root(spec, n, sc) !== nothing && return true
         (haskey(sc.lanevars, n) || haskey(sc.ranges, n) || spec.frame !== nothing) && return false
@@ -895,18 +895,21 @@ function _lane_index_elementwise(spec, ctx, target, subs, sc, rule)
     end
     classified = IdDict{OpExpr, Bool}()
     arrayish(a) = _index_pushdown_arrayish(a, leaf, classified)
-    _anyof(arrayish, target.args) || return nothing
+    positional || _anyof(arrayish, target.args) || return nothing
+    rewrite(a) = _lane_rewrite(spec, ctx, a, sc, rule)
     rewritten = IdDict{ASTExpr, ASTExpr}()
     function read(a)
         return get!(rewritten, a) do
             if _index_target_kind(a) === _IT_ELEMENTWISE
-                return _map_children_scoped(read, x -> _lane_rewrite(spec, ctx, x, sc, rule), a, (:args,))
+                positional && return map_children(read, a)
+                return _map_children_scoped(read, rewrite, a, (:args,))
             end
-            expr = arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a
-            return _lane_rewrite(spec, ctx, expr, sc, rule)
+            expr = !positional && arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a
+            return rewrite(expr)
         end
     end
-    return read(target)
+    cell = read(target)
+    return positional ? reconstruct(o; args = ASTExpr[cell, (rewrite(s) for s in subs)...]) : cell
 end
 
 _lane_array_faq(o::OpExpr) = o.output_idx !== nothing && !isempty(o.output_idx) &&
