@@ -41,8 +41,9 @@ class StaticAssertions(unittest.TestCase):
             return json.loads(result.stdout)
 
         self.assertEqual(evaluate(), {"values": [str(0x4000000000000000)]})
+        # §6.6.2 (Q-70): the exact hit M.theta wins over the bare alias.
         test["parameter_overrides"]["theta"] = 3
-        self.assertIn("duplicate parameter override", evaluate()["error"])
+        self.assertEqual(evaluate(), {"values": [str(0x4000000000000000)]})
         test["parameter_overrides"] = {"Other.theta": 2}
         self.assertIn("unknown parameter override Other.theta", evaluate()["error"])
         test["parameter_overrides"] = {"theta": 2}

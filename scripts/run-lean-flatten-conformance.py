@@ -38,6 +38,78 @@ def expect_failure(adapter, fixture, code, *names):
     assert all(name in error["detail"] for name in names), error
 
 
+# Invalid documents inside the scalar flattener's scope, each refused with a
+# code `tests/invalid/expected_errors.json` pins for it.
+INVALID_DOCUMENTS = (
+    "circular_coupling.esm",
+    "circular_coupling_subsystem.esm",
+    "data_source_undefined_reference.esm",
+    "data_source_url_env_var.esm",
+    "enum_duplicate_value.esm",
+    "enum_duplicate_zero_value.esm",
+    "equation_defines_parameter.esm",
+    "ic_in_reaction_system.esm",
+    "observed_cycle_op_named_variable.esm",
+    "reserved_variable_name_observed.esm",
+    "reserved_variable_name_parameter.esm",
+    "reserved_variable_name_renamed_independent.esm",
+    "reserved_variable_name_species.esm",
+    "reserved_variable_name_subsystem.esm",
+    "subsystem_ref_ambiguous.esm",
+    "template_imports/mount_forwarded_axis_size_conflict.esm",
+    "template_imports/toplevel_ref_index_set_conflict.esm",
+    "subsystem_ref_not_found.esm",
+    "undefined_variable_in_nested_expr.esm",
+    "undefined_variable_in_observed_expression.esm",
+    "undefined_variable_in_reaction_system_constraint_equation.esm",
+    "undefined_variable_in_rhs.esm",
+    "undefined_variable_in_template.esm",
+    "undefined_variable_in_template_bindings.esm",
+    "undefined_variable_in_unit_conversion.esm",
+    "undefined_variable_named_like_op.esm",
+    "unknown_variable_ref.esm",
+    "unresolved_scoped_ref.esm",
+    "unresolved_scoped_ref_in_variable_map_transform.esm",
+    "unresolved_scoped_ref_missing_system.esm",
+    "unresolved_scoped_ref_missing_variable.esm",
+    "variable_bound_unresolved.esm",
+    "variable_map_transform_unscoped_reference.esm",
+)
+
+
+def check_invalid_documents(adapter):
+    expected = json.loads((TESTS / "invalid/expected_errors.json").read_bytes())
+    for name in INVALID_DOCUMENTS:
+        entry = expected[Path(name).name]
+        codes = {error["code"] for error in entry["structural_errors"]}
+        codes.add(entry.get("resolver_error_code"))
+        result = run(adapter, "flatten", TESTS / "invalid" / name)
+        assert result.returncode == 1, (name, result.stdout[:200])
+        code = json.loads(result.stderr)["code"]
+        assert code in codes, (name, code, codes)
+
+
+def check_scoped_refusals(adapter):
+    # §10.4: a transform that never reads its source.
+    expect_failure(
+        adapter,
+        TESTS / "coupling/variable_map_transform_missing_from.esm",
+        "variable_map_transform_missing_from",
+        "Src.F",
+    )
+    # CONFORMANCE §5.52: an unknown defined twice names itself and both equations.
+    directory = TESTS / "conformance/doubly_defined_state/fixtures"
+    expect_failure(
+        adapter,
+        directory / "scalar_differing_right_hand_sides.esm",
+        "equation_count_mismatch",
+        "ScalarDoublyDefinedState.x",
+        '"op":"D"',
+        '"op":"*"',
+    )
+    flatten(adapter, directory / "control_scalar_derivative_only.esm")
+
+
 def check_reaction_mount(adapter):
     directory = "conformance/toplevel_reaction_system_ref"
     mounted = flatten(adapter, f"{directory}/basic.esm")
@@ -317,14 +389,23 @@ def main():
     check_reaction_forms(args.adapter)
     check_expanded_transform_provenance(args.adapter)
     check_coupled_mount(args.adapter)
+    check_invalid_documents(args.adapter)
+    check_scoped_refusals(args.adapter)
     for case in (
         "autocatalytic_reaction",
+        "basic_partition",
+        "coupling_transform_time_dependent",
+        "expression_templates_arrhenius",
+        "flatten_registry_merge",
+        "full_model_specification",
+        "ic_tendency",
+        "ornstein_uhlenbeck",
+        "tendency_resolution",
         "term_provenance_variable_map",
+        "variable_bounds",
+        "variable_bounds_coupled",
         "variable_map_named_targets",
         "variable_map_subsystem_endpoints",
-        "variable_bounds_coupled",
-        "tendency_resolution",
-        "ic_tendency",
     ):
         check_shared_case(args.adapter, case)
     print("Lean scalar flattening conformance passed")

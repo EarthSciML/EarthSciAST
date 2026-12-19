@@ -115,11 +115,16 @@ INVALID_LOAD = (
     "makearray_region_out_of_range.esm",
     "metaparameter_inexact_division.esm",
     "metaparameter_unbound.esm",
+    "metaparameter_unbound_at_mount.esm",
+    "mount_rename_unknown_index_set.esm",
+    "mount_rename_unknown_index_set_toplevel.esm",
     "rebind_unknown_free_name.esm",
     "rename_collision.esm",
     "rename_invalid_identifier.esm",
     "rename_unknown_name.esm",
     "root_templates_with_models.esm",
+    "subsystem_index_set_conflict.esm",
+    "subsystem_ref_is_library.esm",
 )
 COLLECTIONS = ("equations", "initialization_equations", "reactions", "constraint_equations")
 
