@@ -141,12 +141,17 @@ function _build_lower_and_classify(
     # body pays the whole body per output cell), so making it mandatory for one
     # form would make large models impossible to build in it.
     skipped = Dict{String, String}()
-    call_array_vars = _whole_array_call_observeds(equations, union(array_inline_vars, geom_inline_vars))
-    setdiff!(geom_inline_vars, call_array_vars)
-    union!(array_inline_vars, call_array_vars)
+    if !_array_obs_inline_forced()
+        # Compiled calls can pass reachable geometry producers by buffer.
+        # The interpreter substitutes the producer at the template's reads,
+        # where any guard still controls which cells are evaluated.
+        call_array_vars = _whole_array_call_observeds(equations, geom_inline_vars)
+        setdiff!(geom_inline_vars, call_array_vars)
+        union!(array_inline_vars, call_array_vars)
+    end
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
+        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
         include_initialization = _range_initial_state(_range_spec_now())
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))

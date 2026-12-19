@@ -413,7 +413,8 @@ function _recur_unconditional_reach(defs, roots)
     return live
 end
 
-# A call that receives a whole array needs its producer to have a buffer.
+# Geometry producers eligible for buffering when a call receives them whole.
+# The materialization pass separately checks which producers are live.
 function _whole_array_call_observeds(equations, candidates)
     required = Set{String}()
     calls = _call_table()

@@ -71,6 +71,57 @@ _ta_op(op, args...) = Dict("op" => op, "args" => Any[args...])
     @test du[vm["M.out"]] == c_total + 2 * (n - 1)
 end
 
+@testset "whole-array template arguments follow RHS liveness and guards" begin
+    n = 4
+    grid(expr) = Dict(
+        "op" => "faq", "args" => [], "output_idx" => ["i"],
+        "ranges" => Dict("i" => [1, n]), "expr" => expr
+    )
+    call = _ta_ref("sample", Dict("a" => "a", "j" => "i"))
+    rate = Dict("lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"), "rhs" => grid(0.0))
+    model = Dict(
+        "operators" => Dict(
+            "sample" => Dict(
+                "params" => ["a", "j"],
+                "body" => _ta_op("ifelse", _ta_op("<=", "j", 2), _ta_op("index", "a", "j"), 0.0)
+            )
+        ),
+        "variables" => Dict(
+            "u" => Dict("type" => "unknown", "shape" => ["x"], "default" => 1.0),
+            "a" => Dict("type" => "unknown", "shape" => ["x"]),
+            "diagnostic" => Dict("type" => "unknown", "shape" => ["x"]),
+            "wet_table" => Dict("type" => "parameter", "shape" => ["wet"], "default" => [2.0, 3.0])
+        ),
+        "equations" => [
+            rate,
+            Dict("lhs" => "a", "rhs" => grid(_ta_op("*", _ta_op("index", "u", "i"), _ta_op("index", "wet_table", "i")))),
+            Dict("lhs" => "diagnostic", "rhs" => grid(call)),
+        ]
+    )
+    doc = Dict(
+        "esm" => EarthSciAST.SCHEMA_VERSION, "metadata" => Dict("name" => "GuardedArrayCall"),
+        "index_sets" => Dict(
+            "x" => Dict("kind" => "interval", "size" => n),
+            "wet" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict("M" => model)
+    )
+    @testset "output-only call needs no RHS fill" begin
+        flat = flatten(EarthSciAST.load_string(JSON3.write(doc)))
+        _, _, _, _, _, rep = EarthSciAST.Internal.build(flat; compiler = :native)
+        @test rep.stats.n_mat_array_obs == 0
+        @test rep.stats.n_mat_levels == 0
+    end
+
+    @testset "the interpreter reads only wet cells" begin
+        rate["rhs"] = grid(call)
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [2.0, 3.0, 0.0, 0.0]
+    end
+end
+
 function _ta_templates()
     lib = JSON3.read(
         read(joinpath(pkgdir(EarthSciAST), "data", "lib", "interp.esm"), String), Dict{String, Any}
