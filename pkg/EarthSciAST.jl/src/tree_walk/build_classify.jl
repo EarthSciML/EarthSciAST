@@ -413,6 +413,27 @@ function _recur_unconditional_reach(defs, roots)
     return live
 end
 
+# A call that receives a whole array needs its producer to have a buffer.
+function _whole_array_call_observeds(equations, candidates)
+    required = Set{String}()
+    calls = _call_table()
+    (calls === nothing || isempty(candidates)) && return required
+    seen = IdDict{OpExpr, Nothing}()
+    for eq in equations
+        _foreach_subexpr_once(eq.rhs, seen) do e
+            _tpl_is_call(e) && e.bindings !== nothing || return
+            slots = _call_array_slots(calls.tt, e)
+            slots === nothing && return
+            for (k, v) in e.bindings
+                if v isa VarExpr && v.name in candidates && _tpl_binding_sentinel(k) in slots
+                    push!(required, v.name)
+                end
+            end
+        end
+    end
+    return required
+end
+
 # Candidate set: the promoted array observeds (post cadence cut) that are not
 # read by a discrete-cadence fill. `discrete_defs_refs` is the set of names
 # reachable from the discrete fills through the observed definitions.
