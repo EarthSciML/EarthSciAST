@@ -350,7 +350,7 @@ pub(super) fn run_range(
                     .map(|o| subscript_of(resolve_scalar(o, env, slab)))
                     .collect();
                 let cur = sweep.as_ref().map_or(&[][..], |(_, c)| &c[..]);
-                let v = match sp.resolve(&raw, &sv.shape, &prog.tables.sweeps, cur) {
+                let v = match sp.resolve(&raw, sv.shape, &prog.tables.sweeps, cur) {
                     ScalarReadAt::Elem(ix) => {
                         let off: i64 = ix
                             .iter()
@@ -1930,7 +1930,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                     Rv::V { ptr, strides } => unsafe {
                         copy_strided(
                             slab.at(off),
-                            &rm_strides(&desc.shape),
+                            &env.prep.slot_rm[*out as usize],
                             ptr,
                             &strides,
                             &desc.shape,
@@ -1958,7 +1958,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 }
             }
             // Overwrite the region sub-block.
-            let out_rm = rm_strides(&desc.shape);
+            let out_rm = &env.prep.slot_rm[*out as usize];
             let mut dbase = 0i64;
             for d in 0..desc.shape.len() {
                 dbase += out_rm[d] * spec.dest_lo[d] as i64;
@@ -1966,9 +1966,9 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let sub_dst = unsafe { slab.at(off).offset(dbase as isize) };
             let sv = resolve_rv(src, &spec.shape, env, slab);
             match sv {
-                Rv::S(v) => unsafe { fill_strided(sub_dst, &out_rm, &spec.shape, v) },
+                Rv::S(v) => unsafe { fill_strided(sub_dst, out_rm, &spec.shape, v) },
                 Rv::V { ptr, strides } => unsafe {
-                    copy_strided(sub_dst, &out_rm, ptr, &strides, &spec.shape);
+                    copy_strided(sub_dst, out_rm, ptr, &strides, &spec.shape);
                 },
             }
         }
@@ -1978,7 +1978,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let dst = slab.at(off);
             let parts = &prog.tables.assemblies[*table as usize].parts;
             let covered = env.prep.asm_covered[*table as usize];
-            let out_rm = rm_strides(&desc.shape);
+            let out_rm = &env.prep.slot_rm[*out as usize];
             if !covered {
                 unsafe { std::slice::from_raw_parts_mut(dst, desc.elems()).fill(0.0) };
             }
@@ -1990,9 +1990,9 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 }
                 let sub_dst = unsafe { dst.offset(dbase as isize) };
                 match resolve_rv(src, &spec.shape, env, slab) {
-                    Rv::S(v) => unsafe { fill_strided(sub_dst, &out_rm, &spec.shape, v) },
+                    Rv::S(v) => unsafe { fill_strided(sub_dst, out_rm, &spec.shape, v) },
                     Rv::V { ptr, strides } => unsafe {
-                        copy_strided(sub_dst, &out_rm, ptr, &strides, &spec.shape);
+                        copy_strided(sub_dst, out_rm, ptr, &strides, &spec.shape);
                     },
                 }
             }
@@ -2051,7 +2051,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             out,
         } => {
             let sv = resolve_src(src, env, slab);
-            debug_assert_eq!(&sv.shape[..], &src_shape[..], "Reduce source box");
+            debug_assert_eq!(sv.shape, &src_shape[..], "Reduce source box");
             let desc = &prog.tables.slots[*out as usize];
             let ooff = slab.off(*out);
             let dst = slab.at(ooff);
@@ -2066,7 +2066,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             // contraction box) is one contiguous row per leading position,
             // in the same row-major visiting order.
             if axes.iter().enumerate().all(|(k, &a)| a as usize == k)
-                && sv.strides[..] == rm_strides(&sv.shape)[..]
+                && sv.strides[..] == rm_strides(sv.shape)[..]
             {
                 let src = sv.ptr;
                 let rows: usize = sv.shape[..axes.len()].iter().product();
@@ -2086,7 +2086,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 return;
             }
             // Any other fold: the row-major walk, a row at a time.
-            let (src, shape, strides) = (sv.ptr, &sv.shape[..], &sv.strides[..]);
+            let (src, shape, strides) = (sv.ptr, sv.shape, sv.strides);
             macro_rules! fold_any {
                 ($f:expr) => {
                     unsafe { reduce_strided(dst, src, shape, strides, axes, *reverse, $f) }
@@ -2105,7 +2105,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             out,
         } => {
             let sv = resolve_src(src, env, slab);
-            debug_assert_eq!(&sv.shape[..], &src_shape[..], "Scan source box");
+            debug_assert_eq!(sv.shape, &src_shape[..], "Scan source box");
             let dst = slab.slot(*out);
             let (a, init, inclusive, reverse) = (*axis as usize, *init, *inclusive, *reverse);
             macro_rules! scan {
@@ -2171,7 +2171,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
         Instr::TableGather { src, table, out } => {
             let sv = resolve_src(src, env, slab);
             let tbl = &prog.tables.gather_tables[*table as usize];
-            debug_assert_eq!(&sv.shape[..], &tbl.src_shape[..], "TableGather source box");
+            debug_assert_eq!(sv.shape, &tbl.src_shape[..], "TableGather source box");
             let dst = slab.slot(*out);
             unsafe { table_gather(dst, &sv, &tbl.pos) };
         }
@@ -2208,7 +2208,9 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             // The source walked in its own row-major order, written
             // contiguously: `out`'s row-major layout over its own box.
             let dst = slab.slot(*out);
-            unsafe { copy_strided(dst, &rm_strides(&sv.shape), sv.ptr, &sv.strides, &sv.shape) };
+            // `resolve_src` gives the source's own row-major strides, which
+            // are also what a contiguous write over the source's box walks.
+            unsafe { copy_strided(dst, sv.strides, sv.ptr, sv.strides, sv.shape) };
         }
         Instr::Fused { spec } => unsafe { exec_fused(*spec as usize, cx, fregs, fscratch) },
         Instr::DyWrite { write } => {
@@ -2236,7 +2238,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                     // A column-major program's slot has the state block's
                     // own layout, so a whole-box write is one copy.
                     let sv = &prog.state_vars[w.var as usize];
-                    let cm = dy_strides(prog, &sv.shape);
+                    let cm = env.prep.dy_strides(prog, w.var as usize);
                     let mut dbase = sv.flat_offset as i64;
                     for d in 0..sv.shape.len() {
                         dbase += w.dest_lo[d] as i64 * cm[d];
@@ -2247,9 +2249,9 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                     unsafe {
                         copy_strided(
                             dy.offset(dbase as isize),
-                            &cm,
+                            cm,
                             slab.at(off) as *const f64,
-                            &rm_strides(&desc.shape),
+                            &env.prep.slot_rm[w.slot as usize],
                             &desc.shape,
                         );
                     }
@@ -2361,7 +2363,7 @@ enum SplitOp<'a> {
     },
     Gather {
         plan: &'a GatherPlan,
-        src: super::resolve::SrcView,
+        src: super::resolve::SrcView<'a>,
         out: *mut f64,
         full: bool,
     },
@@ -2467,7 +2469,7 @@ unsafe fn resolve_split<'a>(
             ..
         } => {
             let sv = resolve_src(src, env, slab);
-            if sv.strides[..] != rm_strides(&sv.shape)[..] {
+            if sv.strides[..] != rm_strides(sv.shape)[..] {
                 return None;
             }
             SplitOp::Reduce {
@@ -2491,7 +2493,7 @@ unsafe fn resolve_split<'a>(
             out,
         } => {
             let sv = resolve_src(src, env, slab);
-            if sv.strides[..] != rm_strides(&sv.shape)[..] || src_shape.is_empty() {
+            if sv.strides[..] != rm_strides(sv.shape)[..] || src_shape.is_empty() {
                 return None;
             }
             SplitOp::Scan {

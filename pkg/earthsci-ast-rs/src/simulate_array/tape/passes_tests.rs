@@ -149,7 +149,9 @@ fn every_backend_pass_fires_on_some_fixture() {
             *fired.entry(r.name).or_default() += r.fired;
         }
     }
-    for name in backend_passes() {
+    // `smaller_batches` acts at a cell program's batches, not in a tape:
+    // `tests/cell_program.rs` checks it fires and keeps the bits.
+    for name in backend_passes().filter(|&n| n != "smaller_batches") {
         assert!(
             fired.get(name).copied().unwrap_or(0) > 0,
             "{name} fired on no fixture: {fired:?}"
