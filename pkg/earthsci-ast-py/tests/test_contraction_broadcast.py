@@ -309,12 +309,13 @@ def test_plain_extrema_fold_two_term_slabs_directly(monkeypatch, reducer) -> Non
     with use_policy(CompilerPolicy(compiler="native", strict=True)):
         result = eval_expr(node, _ctx({"a": values}))
     assert len(calls) == 1
-    np.testing.assert_array_equal(result, [-0.0, 0.0, np.nan, np.nan])
-    np.testing.assert_array_equal(np.signbit(result[:2]), [True, False])
+    np.testing.assert_array_equal(result, [0.0, 0.0, np.nan, np.nan])
+    # IEEE 754-2019 orders -0.0 below +0.0 (esm-spec §4.2), whatever the order.
+    np.testing.assert_array_equal(np.signbit(result[:2]), [reducer == "min"] * 2)
 
 
 @pytest.mark.parametrize("reducer", ["min", "max"])
-def test_plain_extrema_vectorize_and_keep_the_first_equal_term(monkeypatch, reducer) -> None:
+def test_plain_extrema_vectorize_and_order_signed_zeros(monkeypatch, reducer) -> None:
     node = ExprNode(
         op="faq",
         output_idx=[],
@@ -335,6 +336,6 @@ def test_plain_extrema_vectorize_and_keep_the_first_equal_term(monkeypatch, redu
     monkeypatch.setattr(NI, "_reduce_step_box", count_step)
     with use_policy(CompilerPolicy(compiler="native", strict=True)):
         result = eval_expr(node, _ctx({"a": values}))
-        assert result == 0.0 and np.signbit(result)
+        assert result == 0.0 and np.signbit(result) == (reducer == "min")
         values[-1] = np.nan
         assert np.isnan(eval_expr(node, _ctx({"a": values})))

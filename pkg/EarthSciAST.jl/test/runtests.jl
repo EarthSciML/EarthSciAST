@@ -170,6 +170,7 @@ const GROUPS = [
         "stencil_indexed_contraction_test.jl",
         "cross_eq_class_emission_test.jl",
         "scalar_ops_test.jl",
+        "ieee_math_test.jl",
         "gamma_loggamma_test.jl",
         "erf_erfc_test.jl",
         "special_function_namespace_test.jl",

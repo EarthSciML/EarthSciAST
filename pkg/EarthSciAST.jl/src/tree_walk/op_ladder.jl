@@ -33,9 +33,12 @@ function _op_arity_guard(op::Symbol, ar::UnitRange{Int}, nargs)
 end
 
 # The module-scope function a generated arm calls for a row with a scalar
-# function. Splicing the name reproduces the infix form exactly (`a < b` IS
-# `(<)(a, b)`); the check below makes a shadowed name a load-time error.
-_op_fnsym(s::_OpSpec) = nameof(s.scalar_fn::Function)
+# function: the IEEE form of `log`, `log10`, `sqrt`, `sin`, `cos`, `tan` and
+# `^` (tree_walk/ieee_math.jl), the registry's own function otherwise.
+# Splicing the name reproduces the infix form exactly (`a < b` IS `(<)(a, b)`);
+# the check below makes a shadowed name a load-time error.
+_op_base_fnsym(s::_OpSpec) = nameof(s.scalar_fn::Function)
+_op_fnsym(s::_OpSpec) = _ieee_fnsym(_op_base_fnsym(s))
 
 # The function the evaluators apply for a registry function: `_esm_max`,
 # `_esm_min` and `_esm_abs` (rhs_seams.jl) for `max`, `min` and `abs`, which
@@ -43,11 +46,18 @@ _op_fnsym(s::_OpSpec) = nameof(s.scalar_fn::Function)
 # a tie under a `Dual`; the function's own name otherwise.
 _ad_fnsym(f::Symbol) = f === :max ? :_esm_max : f === :min ? :_esm_min : f === :abs ? :_esm_abs : f
 
+# The IEEE switch only controls elementary functions. Primal-based extrema
+# and abs apply in either mode.
+_op_emit_fnsym(s::_OpSpec) = _ad_fnsym(_compiler_plan_now().ieee_math ? _op_fnsym(s) : _op_base_fnsym(s))
+
 for _r in _SHAPED_OPS
     _r.spec.scalar_fn === nothing && continue
-    getfield(@__MODULE__, _op_fnsym(_r.spec)) === _r.spec.scalar_fn || error(
+    getfield(@__MODULE__, _op_base_fnsym(_r.spec)) === _r.spec.scalar_fn || error(
         "op_ladder: op '$(_r.name)' does not resolve to its recorded scalar " *
             "function in module scope"
+    )
+    isdefined(@__MODULE__, _op_fnsym(_r.spec)) || error(
+        "op_ladder: op '$(_r.name)' has no IEEE form `$(_op_fnsym(_r.spec))`"
     )
 end
 

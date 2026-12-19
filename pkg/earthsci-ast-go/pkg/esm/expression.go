@@ -262,10 +262,11 @@ func simplifyExponentiation(node ExprNode) Expression {
 // (foldConstants), so the two can never again disagree on which ops exist,
 // their arity, or how they reduce. maxArgs < 0 means unbounded (n-ary).
 //
-// apply returns an error on a domain violation (log/sqrt of an out-of-domain
-// value). The evaluator surfaces that error; folding treats ANY apply error (or
-// an arity mismatch) as "cannot fold" and leaves the node untouched, so a
-// constant subexpression folds only when it would evaluate without error.
+// A pole, an overflow or an operand outside a function's domain gives the IEEE
+// 754 / C99 Annex F value (`1/0` is +Inf, `log(0)` is -Inf, `log(-1)` and
+// `sqrt(-1)` are NaN; esm-spec §4.2), never an error. apply returns an error
+// only for an operator-specific refusal; folding treats ANY apply error or an
+// arity mismatch as "cannot fold" and keeps a non-finite result unfolded.
 type arithOp struct {
 	minArgs, maxArgs int
 	apply            func(args []float64) (float64, error)
@@ -295,12 +296,7 @@ func unaryMath(fn func(float64) float64) arithOp {
 func powApply(a []float64) (float64, error) { return math.Pow(a[0], a[1]), nil }
 
 // logApply is the natural logarithm, shared by the `log` and `ln` spellings.
-func logApply(a []float64) (float64, error) {
-	if a[0] <= 0 {
-		return 0, fmt.Errorf("log of non-positive number: %g", a[0])
-	}
-	return math.Log(a[0]), nil
-}
+func logApply(a []float64) (float64, error) { return libmLog(a[0]), nil }
 
 // arithOpTable is the single source of truth for the scalar-evaluable /
 // foldable operator set (esm-spec §4.2) AND for the arity of every SCALAR
@@ -349,25 +345,15 @@ var arithOpTable = map[string]arithOp{
 		return d, nil
 	}},
 	// IEEE binary64 division: a zero denominator gives ±Inf or NaN, never an
-	// error (esm-spec §11.3.1, CONFORMANCE_SPEC §5.5).
-	"/":   {2, 2, func(a []float64) (float64, error) { return a[0] / a[1], nil }},
-	"^":   {2, 2, powApply},
-	"pow": {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
-	"**":  {2, 2, powApply}, // evaluator leniency for ^; not a format operator
-	"exp": unaryMath(math.Exp),
-	"log": {1, 1, logApply},
-	"log10": {1, 1, func(a []float64) (float64, error) {
-		if a[0] <= 0 {
-			return 0, fmt.Errorf("log10 of non-positive number: %g", a[0])
-		}
-		return math.Log10(a[0]), nil
-	}},
-	"sqrt": {1, 1, func(a []float64) (float64, error) {
-		if a[0] < 0 {
-			return 0, fmt.Errorf("sqrt of negative number: %g", a[0])
-		}
-		return math.Sqrt(a[0]), nil
-	}},
+	// error (esm-spec §4.2, §11.3.1, CONFORMANCE_SPEC §5.5).
+	"/":     {2, 2, func(a []float64) (float64, error) { return a[0] / a[1], nil }},
+	"^":     {2, 2, powApply},
+	"pow":   {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
+	"**":    {2, 2, powApply}, // evaluator leniency for ^; not a format operator
+	"exp":   unaryMath(libmExp),
+	"log":   {1, 1, logApply},
+	"log10": unaryMath(libmLog10),
+	"sqrt":  unaryMath(math.Sqrt),
 	"abs":   unaryMath(math.Abs),
 	"sin":   unaryMath(math.Sin),
 	"cos":   unaryMath(math.Cos),
@@ -375,7 +361,7 @@ var arithOpTable = map[string]arithOp{
 	"asin":  unaryMath(math.Asin),
 	"acos":  unaryMath(math.Acos),
 	"atan":  unaryMath(math.Atan),
-	"atan2": {2, 2, func(a []float64) (float64, error) { return math.Atan2(a[0], a[1]), nil }},
+	"atan2": {2, 2, func(a []float64) (float64, error) { return libmAtan2(a[0], a[1]), nil }},
 	"sinh":  unaryMath(math.Sinh),
 	"cosh":  unaryMath(math.Cosh),
 	"tanh":  unaryMath(math.Tanh),
@@ -401,7 +387,8 @@ var arithOpTable = map[string]arithOp{
 		case a[0] < 0:
 			return -1, nil
 		}
-		return 0, nil
+		// A zero keeps its sign and NaN stays NaN (esm-spec §4.2).
+		return a[0], nil
 	}},
 	"min": {2, -1, func(a []float64) (float64, error) {
 		r := a[0]

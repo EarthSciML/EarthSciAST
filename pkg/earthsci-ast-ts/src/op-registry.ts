@@ -24,6 +24,17 @@ import gammalnFn from '@stdlib/math-base-special-gammaln'
 import erfFn from '@stdlib/math-base-special-erf'
 import erfcFn from '@stdlib/math-base-special-erfc'
 
+/**
+ * `x ^ y` with the C99 Annex F special cases (esm-spec §4.2): `pow(+1, y)` is 1
+ * for every `y`, NaN included, and `pow(-1, ±∞)` is 1. `Math.pow` returns NaN
+ * for both. Every other operand pair is `Math.pow`'s value, which already
+ * follows IEEE 754 at poles, on overflow and outside the real domain.
+ */
+export function ieeePow(x: number, y: number): number {
+  if (x === 1 || (x === -1 && (y === Infinity || y === -Infinity))) return 1
+  return Math.pow(x, y)
+}
+
 /** Inclusive arity bounds; `max: null` means unbounded. */
 export interface OpArity {
   min: number
@@ -134,7 +145,7 @@ export const OPS: Record<string, OpInfo> = {
     arityName: 'Division',
     cost: 4,
     // IEEE binary64 division: a zero denominator gives ±Infinity or NaN,
-    // never an error (esm-spec §11.3.1, CONFORMANCE_SPEC §5.5).
+    // never an error (esm-spec §4.2, §11.3.1, CONFORMANCE_SPEC §5.5).
     evaluate: (args) => args[0] / args[1],
   },
   '^': {
@@ -142,7 +153,7 @@ export const OPS: Record<string, OpInfo> = {
     scalar: true,
     arityName: 'Exponentiation',
     cost: 8,
-    evaluate: (args) => Math.pow(args[0], args[1]),
+    evaluate: (args) => ieeePow(args[0], args[1]),
   },
   // DEPRECATED word spelling of `^` (esm-spec §4.2 "Deprecated ops"): the same
   // meaning and the same value. A loader rewrites it to `^`, so only an
@@ -154,7 +165,7 @@ export const OPS: Record<string, OpInfo> = {
     arity: { min: 2, max: 2 },
     arityName: 'Exponentiation',
     cost: 8,
-    evaluate: (args) => Math.pow(args[0], args[1]),
+    evaluate: (args) => ieeePow(args[0], args[1]),
   },
   // DEPRECATED word spelling of unary `-` (esm-spec §4.2 "Deprecated ops"). A
   // loader rewrites it to `-` (and a `broadcast` `fn: 'neg'` to `fn: '-'`), and
@@ -175,28 +186,19 @@ export const OPS: Record<string, OpInfo> = {
     arity: { min: 1, max: 1 },
     scalar: true,
     cost: 15,
-    evaluate: (args) => {
-      if (args[0] <= 0) throw new Error('log argument must be positive')
-      return Math.log(args[0])
-    },
+    evaluate: (args) => Math.log(args[0]),
   },
   log10: {
     arity: { min: 1, max: 1 },
     scalar: true,
     cost: 15,
-    evaluate: (args) => {
-      if (args[0] <= 0) throw new Error('log10 argument must be positive')
-      return Math.log10(args[0])
-    },
+    evaluate: (args) => Math.log10(args[0]),
   },
   sqrt: {
     arity: { min: 1, max: 1 },
     scalar: true,
     cost: 6,
-    evaluate: (args) => {
-      if (args[0] < 0) throw new Error('sqrt argument must be non-negative')
-      return Math.sqrt(args[0])
-    },
+    evaluate: (args) => Math.sqrt(args[0]),
   },
   abs: { arity: { min: 1, max: 1 }, scalar: true, cost: 1, evaluate: (args) => Math.abs(args[0]) },
 

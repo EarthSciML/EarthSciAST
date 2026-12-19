@@ -49,7 +49,11 @@ end
     # The native compiler with its conditionals evaluating both operands (the
     # pass `taken_branch` off) picks the operand the same way.
     eager = ESMD._plan_with(ESMD._compiler_plan(:native); taken_branch = false)
-    for (label, compiler) in (("native", :native), ("native, eager ifelse", eager), ("interpreter", :interpreter))
+    base_math = ESMD._plan_with(ESMD._compiler_plan(:native); ieee_math = false)
+    for (label, compiler) in (
+            ("native", :native), ("native, eager ifelse", eager),
+            ("native, Base elementary functions", base_math), ("interpreter", :interpreter),
+        )
         f!, u0, p, _, vmap, _ = ESMD.Internal.build(
             _dual_decisions_model(); initial_conditions = Dict("M.$k" => v for (k, v) in ics), compiler
         )
@@ -90,4 +94,20 @@ end
             @test ForwardDiff.partials(dd[at("x3")])[1] === 2.0
         end
     end
+end
+
+@testset "IEEE domain checks ignore tangents at zero, $compiler" for compiler in (:native, :interpreter)
+    vars = Dict("x$k" => ESMD.ModelVariable(ESMD.UnknownVariable; default = 0.0) for k in 1:4)
+    eqs = [
+        ESMD.Equation(_D("x1"), _op("log", _v("x1"))),
+        ESMD.Equation(_D("x2"), _op("log10", _v("x2"))),
+        ESMD.Equation(_D("x3"), _op("sqrt", _v("x3"))),
+        ESMD.Equation(_D("x4"), _op("^", _v("x4"), _n(0.5))),
+    ]
+    f!, u, p, _, _, _ = ESMD.Internal.build(ESMD.Model(vars, eqs); compiler)
+    dual_u = ForwardDiff.Dual{:dpd}.(u, -1.0)
+    du, dual_du = similar(u), similar(dual_u)
+    f!(du, u, p, 0.0)
+    f!(dual_du, dual_u, p, 0.0)
+    @test all(isequal.(ForwardDiff.value.(dual_du), du))
 end

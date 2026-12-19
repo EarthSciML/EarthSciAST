@@ -675,11 +675,10 @@ jobs:
         # compatibility step dropped it); the integrator pulls earthsciio
         # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
-          if [ "${{ matrix.rust }}" = "1.89.0" ]; then
-            cargo test --verbose --timings --workspace --features "$FEATURES"
-          else
-            cargo test --verbose --timings --workspace --features "$FEATURES_ALL"
-          fi
+          # Use cheaper code generation for the native correctness suites.
+          cargo test --verbose --timings --workspace \
+            --config 'profile.test.package.earthsci-ast.opt-level=0' \
+            --features "${FEATURES_ALL:-$FEATURES}"
 
       # The narrative crate (pkg/earthsci-narrative) prints its equations with
       # this library's document printers and runs its documents' tests with
@@ -723,7 +722,9 @@ jobs:
           if [ "${{ matrix.rust }}" = "stable" ]; then
             cargo check --bench benchmarks --workspace --features "$FEATURES_ALL"
           else
-            cargo test --locked --no-run --bench benchmarks --workspace --features "$FEATURES_ALL"
+            cargo test --locked --no-run --bench benchmarks --workspace \
+              --config 'profile.test.package.earthsci-ast.opt-level=0' \
+              --features "$FEATURES_ALL"
           fi
 
       - name: Generate Rust documentation
@@ -880,6 +881,7 @@ jobs:
         with:
           scope: adapters
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+          profile: dev-opt0
 
       # Formal restores the same Cargo downloads. This job builds the full
       # adapter set, so it populates the shared cache.
@@ -951,14 +953,16 @@ jobs:
       # Build the CLI and adapters in one workspace feature resolution. The
       # harness executes these binaries directly, so a package-specific
       # Cargo invocation cannot rebuild their shared dependencies.
-      # Match the binding's test optimization level for these small fixtures.
-      # The solver dependencies keep their dev-profile optimization.
+      # Match Formal's workspace resolution and binding optimization level
+      # so both jobs can reuse cached artifacts. Solver dependencies keep
+      # their dev-profile optimization.
       - name: Build Rust conformance binaries
         id: rust-build
         working-directory: pkg/earthsci-ast-rs
         run: |
-          cargo build --locked --workspace --features earthsci-ast/conformance-adapters \
-            --config 'profile.dev.package.earthsci-ast.opt-level=1' \
+          cargo build --locked --workspace \
+            --config 'profile.dev.package.earthsci-ast.opt-level=0' \
+            --features earthsci-ast/conformance-adapters \
             --bin esm \
             --bin earthsci-cadence-adapter-rust \
             --bin earthsci-property-corpus-adapter-rust \
