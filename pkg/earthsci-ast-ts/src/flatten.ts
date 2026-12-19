@@ -2157,7 +2157,7 @@ function applyCouple(
         continue
       }
       owner.equations.push({
-        lhs: { op: 'D', args: [target], wrt: 't' },
+        lhs: { op: 'D', args: [target], wrt: independent },
         rhs: expression,
         sourceSystem: owner.name,
         contributions: [authored],

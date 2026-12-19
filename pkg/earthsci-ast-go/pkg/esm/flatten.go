@@ -2504,7 +2504,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			if owner == nil || !owner.stateVars.has(ceq.To) || !additive {
 				continue
 			}
-			wrt := DefaultIndepVar
+			wrt := independent
 			owner.equations = append(owner.equations, FlattenedEquation{
 				LHS:           ExprNode{Op: OpDerivative, Args: []any{ceq.To}, Wrt: &wrt},
 				RHS:           expression,

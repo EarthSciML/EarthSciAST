@@ -876,19 +876,20 @@ func (s *structuralScan) documentWideScope() map[string]bool {
 }
 
 // couplingScope returns the scope a COUPLING expression is checked against: the
-// independent variable, the coordinates and the index sets — but NO variables.
+// independent variable alone. Loop symbols the expression binds are added by
+// validateExpressionVariables as it descends.
 //
-// Per esm-spec §4.6 a coupling names its operands with FULLY QUALIFIED scoped
-// references (`Src.F`, `Meteorology.Temperature.surface_temp`); it sits above the
-// components and owns no bare variable namespace of its own. Leaving the variable
-// namespace empty is what makes a dangling `TestModel.undefined_xyz` surface as
-// an `unresolved_scoped_ref` (validateExpressionVariables routes any dotted name
+// Per esm-spec §10.3 and §10.4 a coupling names its operands with FULLY
+// QUALIFIED scoped references (`Src.F`, `Meteorology.Temperature.surface_temp`);
+// it sits above the components and owns no bare namespace of its own, so a bare
+// coordinate or index-set name is `undefined_variable` here exactly as flatten's
+// checkCouplingExpressionNames refuses it. Leaving the variable namespace empty
+// is also what makes a dangling `TestModel.undefined_xyz` surface as an
+// `unresolved_scoped_ref` (validateExpressionVariables routes any dotted name
 // through resolveScopedReference).
 func (s *structuralScan) couplingScope() map[string]bool {
 	scope := map[string]bool{}
-	s.creditIndexSetNames(scope)
 	s.creditIndependentVariable(scope)
-	s.creditCoordinateNames(scope)
 	return scope
 }
 

@@ -2507,7 +2507,7 @@ def _apply_couple(
                 continue
             owner.equations.append(
                 FlattenedEquation(
-                    lhs=ExprNode(op="D", args=[target], wrt=TIME_VAR),
+                    lhs=ExprNode(op="D", args=[target], wrt=independent_variable),
                     rhs=expression,
                     source_system=owner.name,
                     contributions=[authored],

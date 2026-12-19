@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -1160,4 +1161,26 @@ func TestInlineArrayShapeMismatchNeedsLoadTimeExtents(t *testing.T) {
 	}
 	assert.Empty(t, mismatches(strings.Replace(document, "%s", source, 1)))
 	assert.Equal(t, []string{"/models/M/variables/w/default"}, mismatches(strings.Replace(document, "%s", "", 1)))
+}
+
+// TestCouplingExpressionBareCoordinateRefused pins esm-spec §10.3/§10.4 in
+// validate as flatten already applies it: a coupling expression may read the
+// independent variable bare, but a bare coordinate or index-set name is
+// `undefined_variable` at the expression's pointer.
+func TestCouplingExpressionBareCoordinateRefused(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/valid/coupling_transform_time_dependent.esm")
+	require.NoError(t, err)
+	assert.True(t, ValidateText(string(raw)).IsValid)
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(raw, &document))
+	sine := document["coupling"].([]any)[0].(map[string]any)["transform"].(map[string]any)["args"].([]any)[1].(map[string]any)
+	sine["args"] = []any{"lon"}
+	edited, err := json.Marshal(document)
+	require.NoError(t, err)
+	bare := string(edited)
+	require.NotEqual(t, string(raw), bare)
+	result := ValidateText(bare)
+	assert.False(t, result.IsValid)
+	assert.True(t, hasReservedError(result.StructuralErrors, ErrorUndefinedVariable, "/coupling/0/transform"),
+		"want undefined_variable @ /coupling/0/transform, got %+v", result.StructuralErrors)
 }
