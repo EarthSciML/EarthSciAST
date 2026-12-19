@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from earthsci_ast.esm_types import ExprNode
-from earthsci_ast.numpy_interpreter import _apply_pow
+from earthsci_ast.numpy_interpreter import _apply_pow, _require_real
 from earthsci_ast.numpy_interpreter import evaluate as numpy_evaluate
 
 INF, NAN = math.inf, math.nan
@@ -56,3 +56,9 @@ def test_array_power_matches_scalar(op, args, want):
     with np.errstate(all="ignore"):
         got = _apply_pow(np.array([args[0]]), args[1])
     assert _same(float(got[0]), want), (args, got)
+
+
+
+def test_complex_results_at_real_cast():
+    values = np.array([2 + 0j, 3 + 1j])
+    np.testing.assert_array_equal(_require_real(values, "aggregate body"), [2.0, np.nan])
