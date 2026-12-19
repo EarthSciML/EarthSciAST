@@ -13,13 +13,13 @@
       "theorem": "Esm.Scoping.resolve_iff_mem_paths"
     },
     {
-      "id": "P-scoped-ref-split-walk-equals-dotted-lookup",
+      "id": "P-scoped-ref-split-walk-equals-dotted-paths",
       "clauses": [
         "spec.4.6.scoped-ref-walk-every-segment",
         "spec.4.9.2.scoped-ref-arbitrary-depth",
         "conf.7.1.3.scoped-ref-arbitrary-depth"
       ],
-      "statement": "When no declared name or subsystem key contains a '.', splitting a reference on '.' and walking the segments finds it iff it is one of the dotted variable paths, the list the flatten adapter resolves references against.",
+      "statement": "When every subsystem map has distinct keys and no declared name or subsystem key contains a '.', splitting a reference on '.' and walking the segments finds it iff it is the dotted form of one of the tree's variable paths.",
       "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → Esm.Scoping.Avoids '.' system → ∀ (reference : String), Esm.Scoping.resolve system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths system).map Esm.Scoping.dotted",
       "status": "proven",
       "theorem": "Esm.Scoping.resolve_segments_iff_mem_dotted"
@@ -35,17 +35,18 @@
       "theorem": "Esm.Scoping.segments_dotted_inverse"
     },
     {
-      "id": "P-scoped-ref-valid-documents-walk-equals-dotted-lookup",
+      "id": "P-scoped-ref-valid-document-walk-equals-dotted-paths",
       "clauses": [
         "spec.4.6.scoped-ref-walk-every-segment",
         "spec.4.9.2.scoped-ref-arbitrary-depth",
         "spec.4.9.1.3.walked-maps",
-        "conf.7.1.3.scoped-ref-arbitrary-depth"
+        "conf.7.1.3.scoped-ref-arbitrary-depth",
+        "spec.4.9.1.4.duplicate-component-key"
       ],
-      "statement": "In every valid document, whose walked keys are distinct at each level and contain no '.' (§4.9.1.3), splitting a reference on '.' and walking the segments finds it iff it is one of the dotted variable paths the flatten adapter resolves references against.",
-      "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.ValidKeys system → ∀ (reference : String), Esm.Scoping.resolve system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths system).map Esm.Scoping.dotted",
+      "statement": "In every document whose `models` and `reaction_systems` maps and every component's `subsystems` map hold one value per key (JSON objects), whose `models` and `reaction_systems` share no key (§4.9.1.4, Q-131), and whose walked keys and declared names contain no '.' (§4.9.1.3, Q-124), splitting a reference on '.' and walking the segments finds it iff it is the dotted form of one of the document's variable paths.",
+      "lean_statement": "∀ (document : Esm.Scoping.Document), document.Valid → ∀ (reference : String), Esm.Scoping.resolve document.system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths document.system).map Esm.Scoping.dotted",
       "status": "proven",
-      "theorem": "Esm.Scoping.valid_resolve_segments_iff_mem_dotted"
+      "theorem": "Esm.Scoping.valid_document_resolve_segments_iff_mem_dotted"
     }
   ],
   "superseded_properties": [
@@ -55,14 +56,47 @@
         "spec.4.6.scoped-ref-walk-every-segment",
         "spec.4.9.2.scoped-ref-arbitrary-depth"
       ],
-      "statement": "Every dotted variable path of a well-keyed component tree is found by splitting it on '.' and walking, whatever the declared keys contain.",
+      "statement": "In every well-keyed component tree, whatever the declared keys contain, splitting a reference on '.' and walking the segments finds it iff it is the dotted form of one of the tree's variable paths: every listed dotted path is found by the walk, and every reference the walk finds is listed.",
       "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → ∀ reference : String, (Esm.Scoping.resolve system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths system).map Esm.Scoping.dotted)",
       "previous_status": "refuted",
       "previous_theorem": "Esm.Scoping.dotted_key_unreachable",
       "superseded_by": [
-        "P-scoped-ref-valid-documents-walk-equals-dotted-lookup"
+        "P-scoped-ref-valid-document-walk-equals-dotted-paths"
       ],
       "reason": "Q-124 ruled (2026-12-19) that a walked key MUST NOT contain '.' (esm-spec §4.9.1.3, dotted_declaration_key). The counterexample's model key `A.B` is no longer a valid document, so the agreement now holds for every valid document; the refutation theorem stays in Esm/Scoping/Paths.lean as the reason for the rule."
+    },
+    {
+      "id": "P-scoped-ref-split-walk-equals-dotted-lookup",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "When no declared name or subsystem key contains a '.', splitting a reference on '.' and walking the segments finds it iff it is one of the dotted variable paths, the list the flatten adapter resolves references against.",
+      "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → Esm.Scoping.Avoids '.' system → ∀ (reference : String), Esm.Scoping.resolve system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths system).map Esm.Scoping.dotted",
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Scoping.resolve_segments_iff_mem_dotted",
+      "superseded_by": [
+        "P-scoped-ref-split-walk-equals-dotted-paths"
+      ],
+      "reason": "The statement said the dotted paths are 'the list the flatten adapter resolves references against'. The theorem is about `Esm.Scoping.paths`; that the adapter's name list (built by `Flatten.readComponent` and `scopedName`) is the same list is not proved (proof review 2026-12-19). The replacement states only what the theorem proves."
+    },
+    {
+      "id": "P-scoped-ref-valid-documents-walk-equals-dotted-lookup",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "spec.4.9.1.3.walked-maps",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "In every valid document, whose walked keys are distinct at each level and contain no '.' (§4.9.1.3), splitting a reference on '.' and walking the segments finds it iff it is one of the dotted variable paths the flatten adapter resolves references against.",
+      "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.ValidKeys system → ∀ (reference : String), Esm.Scoping.resolve system (Esm.Scoping.segments reference) = true ↔ reference ∈ (Esm.Scoping.paths system).map Esm.Scoping.dotted",
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Scoping.valid_resolve_segments_iff_mem_dotted",
+      "superseded_by": [
+        "P-scoped-ref-valid-document-walk-equals-dotted-paths"
+      ],
+      "reason": "Its 'valid document' was `ValidKeys`, the theorem's own hypotheses bundled (distinct keys at each level, no '.'), not the rules a document must obey; it also claimed the dotted paths are the flatten adapter's list, which is not proved (proof review 2026-12-19). The replacement takes validity from the document's maps (`Esm.Scoping.Document.Valid`): JSON object keys, the Q-131 shared namespace and the Q-124 dot rule."
     }
   ]
 }

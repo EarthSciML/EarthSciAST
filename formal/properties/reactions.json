@@ -49,12 +49,28 @@
       "theorem": "Esm.Reactions.rhs_nonneg_at_zero"
     },
     {
-      "id": "P-reaction-lowered-rhs-evaluates-to-tendency",
+      "id": "P-reaction-exact-lowering-evaluates-to-tendency",
       "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
-      "statement": "For every reaction list and species, with each rate evaluating to a finite real and each substrate bound to a nonnegative concentration with a positive coefficient, the esm-libraries-spec §4.6.2 tree that `speciesRhs` builds (the code the flatten adapter runs) evaluates, with exact coefficients, to the sum over reactions of net stoichiometry times k times the product of substrate powers; when it builds no equation that sum is zero.",
+      "statement": "The lowering code (`speciesRhs`) instantiated with exact decimal coefficient arithmetic: for every reaction list and species, with each rate evaluating to a finite real and each substrate bound to a nonnegative concentration with a positive coefficient, the tree it builds evaluates to the sum over reactions of net stoichiometry times k times the product of substrate powers; when it builds no equation that sum is zero. The binary64 rounding of esm-libraries-spec §4.6.2 rule 2, which the flatten adapter runs, is not covered here (see P-reaction-binary64-lowering-equals-exact for when it makes no difference).",
       "lean_statement": "∀ (env : Esm.Expr.Env Esm.Closed.Num) (rate : Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast → ℝ) (state : String → ℝ) (name : String) (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast)), (∀ r ∈ reactions, Esm.Expr.eval r.rate env = .ok (.num (.fin (rate r)))) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, env.lookup e.species = some (.num (.fin (state e.species))) ∧ 0 ≤ state e.species) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, 0 < e.coefficient.value) → match Esm.Reactions.Lowering.speciesRhs Esm.Reactions.Lowering.Dec.ops Esm.Reactions.Lowering.astEmit reactions name with | none => Esm.Reactions.Lowering.tendency rate state name reactions = 0 | some rhs => Esm.Expr.eval rhs env = .ok (.num (.fin (Esm.Reactions.Lowering.tendency rate state name reactions)))",
       "status": "proven",
       "theorem": "Esm.Reactions.Lowering.speciesRhs_eval"
+    },
+    {
+      "id": "P-reaction-binary64-lowering-equals-exact",
+      "defined_by": "formal/Esm/Reactions/LoweringBinary64.lean",
+      "statement": "For every tree builder, reaction list and species, if every stoichiometric coefficient is an integer and each reaction's coefficients sum in magnitude to at most 2^53, the lowering run with the binary64 model of esm-libraries-spec §4.6.2 rule 2 (each side a left fold of round-to-nearest additions, then one rounded subtraction) builds the same tree as the lowering run with exact decimal arithmetic. Lean's opaque `Float`, which the adapter runs, and the adapter's parse of a JSON decimal into binary64 are not modelled.",
+      "lean_statement": "∀ {R T : Type} (emit : Esm.Reactions.Lowering.Emit ℝ R T) (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec R)) (name : String), (∀ reaction ∈ reactions, Esm.Reactions.Lowering.ExactInBinary64 reaction) → Esm.Reactions.Lowering.speciesRhs Esm.Reactions.Lowering.Dec.ops (emit.comap Esm.Reactions.Lowering.toReal) reactions name = Esm.Reactions.Lowering.speciesRhs Esm.Reactions.Lowering.binary64Ops emit (reactions.map (Esm.Reactions.Lowering.Reaction.mapCoeff Esm.Reactions.Lowering.toReal)) name",
+      "status": "proven",
+      "theorem": "Esm.Reactions.Lowering.speciesRhs_binary64_eq_exact"
+    },
+    {
+      "id": "P-reaction-exact-coefficient-arithmetic-caveated",
+      "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
+      "statement": "The exact decimal coefficient arithmetic the proofs instantiate the lowering with is exact: a side's coefficient sum is the sum of that species' entries, and the zero and one tests decide value 0 and value 1. This is not the binary64 arithmetic of esm-libraries-spec §4.6.2 rule 2 that the flatten adapter runs; binary64 rounding is not covered here.",
+      "lean_statement": "(∀ (name : String) (side : List (Esm.Reactions.Lowering.Entry Esm.Reactions.Lowering.Dec)), (Esm.Reactions.Lowering.sideSum Esm.Reactions.Lowering.Dec.ops name side).value = (side.map fun entry => if entry.species = name then entry.coefficient.value else 0).sum) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isZero d = true ↔ d.value = 0) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isOne d = true ↔ d.value = 1)",
+      "status": "proven",
+      "theorem": "Esm.Reactions.Lowering.exact_coefficient_ops"
     },
     {
       "id": "P-reaction-lowered-tendency-is-stoichiometric-product",
@@ -63,14 +79,33 @@
       "lean_statement": "∀ (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast)) (positive : ∀ r ∈ reactions, Esm.Reactions.Lowering.Positive r) (rate : Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast → ℝ) (state : String → ℝ) (name : String), Esm.Reactions.Lowering.tendency rate state name reactions = Esm.Reactions.rhs (fun j : Fin reactions.length => reactions[j.1].toModel (positive _ (List.getElem_mem j.2))) (fun _ => false) (fun j => rate reactions[j.1]) state name",
       "status": "proven",
       "theorem": "Esm.Reactions.Lowering.tendency_eq_rhs"
+    }
+  ],
+  "superseded_properties": [
+    {
+      "id": "P-reaction-lowered-rhs-evaluates-to-tendency",
+      "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
+      "statement": "For every reaction list and species, with each rate evaluating to a finite real and each substrate bound to a nonnegative concentration with a positive coefficient, the esm-libraries-spec §4.6.2 tree that `speciesRhs` builds (the code the flatten adapter runs) evaluates, with exact coefficients, to the sum over reactions of net stoichiometry times k times the product of substrate powers; when it builds no equation that sum is zero.",
+      "lean_statement": "∀ (env : Esm.Expr.Env Esm.Closed.Num) (rate : Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast → ℝ) (state : String → ℝ) (name : String) (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast)), (∀ r ∈ reactions, Esm.Expr.eval r.rate env = .ok (.num (.fin (rate r)))) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, env.lookup e.species = some (.num (.fin (state e.species))) ∧ 0 ≤ state e.species) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, 0 < e.coefficient.value) → match Esm.Reactions.Lowering.speciesRhs Esm.Reactions.Lowering.Dec.ops Esm.Reactions.Lowering.astEmit reactions name with | none => Esm.Reactions.Lowering.tendency rate state name reactions = 0 | some rhs => Esm.Expr.eval rhs env = .ok (.num (.fin (Esm.Reactions.Lowering.tendency rate state name reactions)))",
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Reactions.Lowering.speciesRhs_eval",
+      "superseded_by": [
+        "P-reaction-exact-lowering-evaluates-to-tendency",
+        "P-reaction-binary64-lowering-equals-exact"
+      ],
+      "reason": "Overclaimed binary64: it called `speciesRhs` 'the code the flatten adapter runs', but the adapter computes the net coefficient in binary64 (esm-libraries-spec §4.6.2 rule 2) while the proof runs it with exact decimal coefficients, and the two can differ (substrate 0.3 against products 0.1 + 0.2 nets exactly 0 and emits no term, but about 5.55e-17 in binary64 and emits one). Proof review 2026-12-19. The replacement states the exact-arithmetic instance only; `P-reaction-binary64-lowering-equals-exact` covers when the binary64 instance emits the same tree."
     },
     {
       "id": "P-reaction-exact-net-coefficient-arithmetic",
       "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
       "statement": "The exact decimal coefficient arithmetic the proofs run the lowering with is exact: a side's coefficient sum is the sum of that species' entries, and the zero and one tests decide value 0 and value 1.",
       "lean_statement": "(∀ (name : String) (side : List (Esm.Reactions.Lowering.Entry Esm.Reactions.Lowering.Dec)), (Esm.Reactions.Lowering.sideSum Esm.Reactions.Lowering.Dec.ops name side).value = (side.map fun entry => if entry.species = name then entry.coefficient.value else 0).sum) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isZero d = true ↔ d.value = 0) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isOne d = true ↔ d.value = 1)",
-      "status": "proven",
-      "theorem": "Esm.Reactions.Lowering.exact_coefficient_ops"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Reactions.Lowering.exact_coefficient_ops",
+      "superseded_by": [
+        "P-reaction-exact-coefficient-arithmetic-caveated"
+      ],
+      "reason": "Did not say that this exact arithmetic is not the binary64 arithmetic §4.6.2 rule 2 prescribes and the flatten adapter runs. Proof review 2026-12-19."
     }
   ]
 }
