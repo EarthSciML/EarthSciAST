@@ -2163,6 +2163,128 @@ fn a_subsystem_declaration_is_covered() {
 }
 
 // ---------------------------------------------------------------------------
+// esm-spec §4.9.1.3 — a declaration key MUST NOT contain `.`.
+//
+// A scoped reference is split on `.` and walked, so a model keyed `A.B` or a
+// variable keyed `x.y` is unreachable, and collides with the nested path
+// spelled the same way. The schema's `$defs/ComponentKey` pattern refuses the
+// key too, so a loaded document carries the findings on its load refusal; a
+// document built in code reaches the typed walk in `validate`.
+// ---------------------------------------------------------------------------
+
+/// Every `dotted_declaration_key` finding of a document as text, as
+/// `(path, name)`, sorted.
+fn dotted_key_findings(source: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = validate_text(source, None)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DottedDeclarationKey))
+        .map(|e| (e.path, e.details["name"].as_str().unwrap_or("").to_string()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_dotted_declaration_key_is_rejected_in_the_pinned_fixtures() {
+    assert_eq!(
+        dotted_key_findings(include_str!(
+            "../../../tests/invalid/dotted_declaration_key_model.esm"
+        )),
+        vec![("/models/A.B".to_string(), "A.B".to_string())]
+    );
+    assert_eq!(
+        dotted_key_findings(include_str!(
+            "../../../tests/invalid/dotted_declaration_key_variable.esm"
+        )),
+        vec![("/models/M/variables/x.y".to_string(), "x.y".to_string())]
+    );
+}
+
+/// Every declaration map the rule names, inline subsystems at any depth
+/// included; index sets and operators keep dotted names legitimately.
+#[test]
+fn every_declaration_map_is_checked_for_dotted_keys() {
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "dotted"},
+        "index_sets": {"coarse.x": {"kind": "interval", "size": 2}},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}],
+            "subsystems": {
+                "S.T": {"variables": {}, "equations": []},
+                "S": {
+                    "variables": {},
+                    "equations": [],
+                    "subsystems": {"Inner": {
+                        "variables": {"a.b": {"type": "parameter", "units": "1", "default": 1.0}},
+                        "equations": []
+                    }}
+                }
+            }
+        }},
+        "reaction_systems": {"R.Q": {
+            "species": {"x.y": {"units": "mol/mol", "default": 0.0}},
+            "parameters": {"k.1": {"units": "1/s", "default": 1.0}},
+            "reactions": []
+        }}
+    });
+    assert_eq!(
+        dotted_key_findings(&doc.to_string()),
+        vec![
+            ("/models/M/subsystems/S.T".to_string(), "S.T".to_string()),
+            (
+                "/models/M/subsystems/S/subsystems/Inner/variables/a.b".to_string(),
+                "a.b".to_string()
+            ),
+            ("/reaction_systems/R.Q".to_string(), "R.Q".to_string()),
+            (
+                "/reaction_systems/R.Q/parameters/k.1".to_string(),
+                "k.1".to_string()
+            ),
+            (
+                "/reaction_systems/R.Q/species/x.y".to_string(),
+                "x.y".to_string()
+            ),
+        ]
+    );
+}
+
+/// A document built in code never meets the schema, so the typed walk in
+/// `validate` reports the key, and a build refuses it with the same code.
+#[test]
+fn a_dotted_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
+    let source = include_str!("../../../tests/valid/minimal_chemistry.esm");
+    let mut file = load_string(source).expect("fixture loads");
+    let model = file
+        .models
+        .as_mut()
+        .and_then(|m| m.values_mut().next())
+        .expect("fixture has a model");
+    let (_, var) = model.variables.first().expect("model declares a variable");
+    let var = var.clone();
+    model.variables.insert("p.q".to_string(), var);
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DottedDeclarationKey))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with("/variables/p.q"), "{found:?}");
+
+    let raw = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../tests/invalid/dotted_declaration_key_model.esm"
+    ))
+    .unwrap();
+    let Err(err) = esm_problem(&raw, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a dotted declaration key must be refused at build");
+    };
+    assert!(err.to_string().contains("dotted_declaration_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
 // esm-spec §6.3 — inline array data is only a SHAPED variable's value.
 //
 // On a variable with no `shape` there is nothing for the array to fill and no
@@ -2377,10 +2499,10 @@ fn esm_problem_refuses_an_unbound_index_symbol_with_its_code() {
     assert!(err.to_string().contains("unbound_index_symbol"), "{err}");
 }
 
-/// esm-spec §4.9.1 (iii): a free symbol of an explicit initial condition's
-/// right-hand side that names no declared variable is a spatial coordinate,
-/// in either spelling (`ic(u) ~ e` and `e ~ ic(u)`), not an undefined
-/// variable.
+/// esm-spec §4.9.1 (iii): a free coordinate symbol on either side of an
+/// initialization equation — any equation that mentions `ic`, not only an
+/// explicit initial condition in either spelling (`ic(u) ~ e`, `e ~ ic(u)`) —
+/// is a spatial coordinate, not an undefined variable.
 #[test]
 fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
     for (lhs, rhs) in [
@@ -2391,6 +2513,16 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
         (
             serde_json::json!({"op": "*", "args": [2, "lat"]}),
             serde_json::json!({"op": "ic", "args": ["u"]}),
+        ),
+        // Any equation that mentions `ic` is an initialization equation, and
+        // its free coordinate symbols are in scope on either side (§11.4.3).
+        (
+            serde_json::json!({"op": "*", "args": [{"op": "ic", "args": ["u"]}, 2]}),
+            serde_json::json!({"op": "*", "args": [2, "lat"]}),
+        ),
+        (
+            serde_json::json!({"op": "+", "args": [{"op": "ic", "args": ["u"]}, "lat"]}),
+            serde_json::json!(0.0),
         ),
     ] {
         let doc = serde_json::json!({
@@ -2413,6 +2545,40 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
             r.structural_errors
         );
     }
+}
+
+/// The coordinate fixture, and the deprecated `initialization_equations`
+/// spelling the loader rewrites into `ic(u) ~ 2·lon`: both validate, the
+/// latter with only its `deprecated_field` warning.
+#[test]
+fn a_coordinate_in_any_initialization_equation_validates() {
+    let r = validate_text(
+        include_str!(
+            "../../../tests/valid/initial_conditions/coordinate_in_initialization_equation.esm"
+        ),
+        None,
+    );
+    assert!(
+        r.is_valid,
+        "{:?} {:?}",
+        r.schema_errors, r.structural_errors
+    );
+
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "deprecated_init"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "units": "1"}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}],
+            "initialization_equations": [{"lhs": "u", "rhs": {"op": "*", "args": [2, "lon"]}}]
+        }}
+    });
+    let r = validate_text(&doc.to_string(), None);
+    assert!(
+        r.is_valid,
+        "{:?} {:?}",
+        r.schema_errors, r.structural_errors
+    );
 }
 
 #[test]

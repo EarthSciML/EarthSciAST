@@ -1538,6 +1538,59 @@ fn couple_multiplicative_without_a_tendency_is_an_error() {
     }
 }
 
+/// esm-spec §10.3: a connector expression follows the §10.4 transform rule —
+/// a bare name other than a loop symbol it binds and the independent variable
+/// is `undefined_variable`, which `validate` reports at the expression and
+/// flatten refuses rather than emit a bare name into the coupled system.
+#[test]
+fn couple_connector_expression_with_a_bare_name_is_undefined_variable() {
+    let source =
+        include_str!("../../../tests/invalid/undefined_variable_in_connector_expression.esm");
+    let found: Vec<(String, String)> = earthsci_ast::validate_text(source, None)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, earthsci_ast::StructuralErrorCode::UndefinedVariable))
+        .map(|e| {
+            (
+                e.path,
+                e.details["variable"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![(
+            "/coupling/0/connector/equations/0/expression".to_string(),
+            "k".to_string()
+        )]
+    );
+
+    let file = earthsci_ast::load_string(source).expect("document loads");
+    let err = flatten(&file).expect_err("flatten must refuse a bare name in a connector");
+    assert_eq!(err.code(), Some("undefined_variable"));
+    match err {
+        FlattenError::ConnectorExpressionUnscopedReference { name, pointer, .. } => {
+            assert_eq!(name, "k");
+            assert_eq!(pointer, "/coupling/0/connector/equations/0/expression");
+        }
+        other => panic!("expected ConnectorExpressionUnscopedReference, got {other:?}"),
+    }
+}
+
+/// The independent variable stays bare in a connector expression (§10.3).
+#[test]
+fn couple_connector_expression_may_read_the_independent_variable() {
+    let source = include_str!("../../../tests/valid/coupling_connector_independent_variable.esm");
+    let r = earthsci_ast::validate_text(source, None);
+    assert!(
+        r.is_valid,
+        "{:?} {:?}",
+        r.schema_errors, r.structural_errors
+    );
+    let file = earthsci_ast::load_string(source).expect("document loads");
+    flatten(&file).expect("a connector expression may read `t` bare");
+}
+
 /// esm-libraries-spec §4.7.2: a multiplicative factor scales the target's ODE
 /// right-hand side — the last `D(to, t)` equation — even when a bare `to ~ …`
 /// equation comes after it in document order.

@@ -2921,6 +2921,8 @@ fn refuse_parameter_definitions(
 /// * a declaration spelled with the independent variable or `_var`
 ///   (`reserved_variable_name`, esm-spec §4.9.1.1): every reader of the name
 ///   gets the implicit symbol, never the declared quantity;
+/// * a declaration key containing `.` (`dotted_declaration_key`, esm-spec
+///   §4.9.1.3), which no scoped reference can reach;
 /// * an `ic` equation among a reaction system's `constraint_equations`
 ///   (`ic_in_reaction_system`, esm-spec §11.4.1), which no evaluator applies.
 ///
@@ -2936,6 +2938,9 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
     };
     if let Some(e) = crate::structural::reserved_declaration_errors(file).first() {
         return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.1"));
+    }
+    if let Some(e) = crate::structural::dotted_declaration_key_errors(file).first() {
+        return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.3"));
     }
     if let Some(systems) = &file.reaction_systems {
         for (rs_name, rs) in systems {

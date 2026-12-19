@@ -1737,9 +1737,9 @@ const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "
 ///    any free symbol that is (i) a key of `index_sets`, (ii) the `dim` field of
 ///    ANY node that carries one (resolved STRUCTURALLY, by field — no op name
 ///    carries a privileged status, so this is not keyed on an op-name
-///    list), or (iii) a free
-///    symbol in the RHS of an `ic` equation, which §11.4 *defines* to be a
-///    coordinate expression.
+///    list), or (iii) a free conventional axis name on either side of an
+///    initialization equation — any equation that mentions `ic` — which §11.4
+///    *defines* to be a coordinate expression.
 ///
 /// 3. **`_var`** — §6.4, the operator-model placeholder, legal wherever a state
 ///    variable is legal (equation LHS/RHS, a continuous event's
@@ -1788,16 +1788,19 @@ fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String> {
     if let Some(models) = &esm_file.models {
         for model in models.values() {
             for eq in &model.equations {
-                // An explicit initial condition's right-hand side (either
-                // spelling) is a COORDINATE EXPRESSION (§11.4, §4.9.1 (iii)):
-                // a free conventional axis name in it names a spatial
-                // coordinate, e.g. an ignition front at `x < x0`. Any other
-                // free name is an undefined variable, which a migrated
+                // An initialization equation — ANY equation that mentions
+                // `ic`, on either side, not only an explicit `ic(u) ~ …`
+                // (§11.4.3, §4.9.1 (iii)) — reads a COORDINATE EXPRESSION: a
+                // free conventional axis name on either side names a spatial
+                // coordinate, so `ic(u) ~ 2·lon`, `2·ic(u) ~ 2·lon` and
+                // `ic(u) + lon ~ 0` all read `lon` as one. Any other free
+                // name is an undefined variable, which a migrated
                 // `initialization_equations` entry must still report
                 // (esm-spec §11.4.4), as the Julia and Go checkers do.
-                if let Some((_, rhs)) = crate::initialization::explicit_form(eq) {
+                if crate::initialization::is_initialization_equation(eq) {
                     let mut bare = HashSet::new();
-                    collect_bare_symbols(rhs, &mut bare);
+                    collect_bare_symbols(&eq.lhs, &mut bare);
+                    collect_bare_symbols(&eq.rhs, &mut bare);
                     symbols.extend(
                         bare.into_iter()
                             .filter(|s| CONVENTIONAL_COORDINATE_NAMES.contains(&s.as_str())),
@@ -1955,6 +1958,197 @@ fn check_reserved_subsystem_names(
             errors,
         );
     }
+}
+
+/// One `dotted_declaration_key` finding per key of one declaration map that
+/// contains `.` (esm-spec §4.9.1.3), in sorted key order. A scoped reference
+/// is split on `.` and walked segment by segment, so such a key is unreachable
+/// and can collide with the nested path spelled the same way. Shared by the
+/// typed walk ([`dotted_declaration_key_errors`]) and the walk of the document
+/// as read ([`dotted_declaration_key_errors_json`]).
+fn check_dotted_declaration_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    container_path: &str,
+    kind: &str,
+    errors: &mut Vec<StructuralError>,
+) {
+    let mut found: Vec<&str> = keys.into_iter().filter(|k| k.contains('.')).collect();
+    found.sort_unstable();
+    errors.extend(found.into_iter().map(|name| StructuralError {
+        path: format!("{container_path}/{name}"),
+        code: StructuralErrorCode::DottedDeclarationKey,
+        message: format!(
+            "{kind} key '{name}' contains '.', which a scoped reference cannot reach \
+             (esm-spec §4.9.1.3)"
+        ),
+        details: serde_json::json!({ "name": name }),
+    }));
+}
+
+/// The declaration maps of one component a dotted key is refused in (esm-spec
+/// §4.9.1.3), with the noun each finding names its key by. `subsystems` is
+/// checked separately, as it is also descended into.
+const DOTTED_KEY_MAPS: [(&str, &str); 3] = [
+    ("variables", "Variable"),
+    ("species", "Species"),
+    ("parameters", "Parameter"),
+];
+
+/// Every `dotted_declaration_key` finding of `esm_file` (esm-spec §4.9.1.3):
+/// the keys of the top-level `models`, `reaction_systems` and
+/// `coupling_roles`, and of each component's `subsystems`, `variables`,
+/// `species` and `parameters`, inline subsystems at any depth included. The
+/// same findings `validate` reports; the build refuses on them too
+/// (`crate::problem`). A loaded document never reaches here with one — the
+/// schema refuses the key and the load reports these findings from the JSON
+/// ([`dotted_declaration_key_errors_json`]) — so this walk covers a document
+/// built in code.
+pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
+    fn component<C: HasSubsystems + DeclarationMaps>(
+        root: &C,
+        pointer: &str,
+        errors: &mut Vec<StructuralError>,
+    ) {
+        for visit in component_tree(root, "", pointer, TreeOrder::Sorted) {
+            for (field, kind, keys) in visit.component.declaration_maps() {
+                let at = format!("{}/{field}", visit.pointer);
+                check_dotted_declaration_keys(keys, &at, kind, errors);
+            }
+            if let Some(subs) = visit.component.subsystems() {
+                let at = format!("{}/subsystems", visit.pointer);
+                check_dotted_declaration_keys(
+                    subs.keys().map(String::as_str),
+                    &at,
+                    "Subsystem",
+                    errors,
+                );
+            }
+        }
+    }
+    /// The top-level map's own keys, then each component in sorted order.
+    fn top_level<C: HasSubsystems + DeclarationMaps>(
+        map: Option<&indexmap::IndexMap<String, C>>,
+        top: &str,
+        kind: &str,
+        errors: &mut Vec<StructuralError>,
+    ) {
+        let Some(map) = map else { return };
+        check_dotted_declaration_keys(
+            map.keys().map(String::as_str),
+            &format!("/{top}"),
+            kind,
+            errors,
+        );
+        let mut names: Vec<&String> = map.keys().collect();
+        names.sort();
+        for name in names {
+            component(&map[name], &format!("/{top}/{name}"), errors);
+        }
+    }
+    let mut errors = Vec::new();
+    top_level(esm_file.models.as_ref(), "models", "Model", &mut errors);
+    top_level(
+        esm_file.reaction_systems.as_ref(),
+        "reaction_systems",
+        "Reaction system",
+        &mut errors,
+    );
+    if let Some(roles) = &esm_file.coupling_roles {
+        check_dotted_declaration_keys(
+            roles.keys().map(String::as_str),
+            "/coupling_roles",
+            "Coupling role",
+            &mut errors,
+        );
+    }
+    errors
+}
+
+/// A component's declaration maps other than `subsystems`, as `(field, noun,
+/// keys)`, for [`dotted_declaration_key_errors`]; the typed counterpart of
+/// [`DOTTED_KEY_MAPS`].
+trait DeclarationMaps {
+    fn declaration_maps(&self) -> Vec<(&'static str, &'static str, Vec<&str>)>;
+}
+
+impl DeclarationMaps for crate::Model {
+    fn declaration_maps(&self) -> Vec<(&'static str, &'static str, Vec<&str>)> {
+        vec![(
+            "variables",
+            "Variable",
+            self.variables.keys().map(String::as_str).collect(),
+        )]
+    }
+}
+
+impl DeclarationMaps for crate::ReactionSystem {
+    fn declaration_maps(&self) -> Vec<(&'static str, &'static str, Vec<&str>)> {
+        vec![
+            (
+                "species",
+                "Species",
+                self.species.keys().map(String::as_str).collect(),
+            ),
+            (
+                "parameters",
+                "Parameter",
+                self.parameters.keys().map(String::as_str).collect(),
+            ),
+        ]
+    }
+}
+
+/// [`dotted_declaration_key_errors`] over the document as read, for a load
+/// the schema refuses: the schema's `$defs/ComponentKey` pattern refuses the
+/// same keys, so a dotted key never reaches the typed walk, and the load
+/// carries these findings on its refusal instead. Runs after mount
+/// resolution, so a mounted subsystem's keys are inline here.
+pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec<StructuralError> {
+    type Map = serde_json::Map<String, serde_json::Value>;
+    fn map<'a>(v: &'a serde_json::Value, field: &str) -> Option<&'a Map> {
+        v.get(field).and_then(serde_json::Value::as_object)
+    }
+    /// `map`'s own keys checked at `pointer`, then each entry, in sorted order.
+    fn entries<'a>(
+        map: &'a Map,
+        pointer: &str,
+        kind: &str,
+        errors: &mut Vec<StructuralError>,
+    ) -> Vec<(&'a String, &'a serde_json::Value)> {
+        check_dotted_declaration_keys(map.keys().map(String::as_str), pointer, kind, errors);
+        let mut sorted: Vec<_> = map.iter().collect();
+        sorted.sort_by_key(|(k, _)| *k);
+        sorted
+    }
+    fn component(c: &serde_json::Value, pointer: &str, errors: &mut Vec<StructuralError>) {
+        for (field, kind) in DOTTED_KEY_MAPS {
+            if let Some(m) = map(c, field) {
+                entries(m, &format!("{pointer}/{field}"), kind, errors);
+            }
+        }
+        if let Some(subs) = map(c, "subsystems") {
+            let at = format!("{pointer}/subsystems");
+            for (name, sub) in entries(subs, &at, "Subsystem", errors) {
+                component(sub, &format!("{at}/{name}"), errors);
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for (top, kind) in [
+        ("models", "Model"),
+        ("reaction_systems", "Reaction system"),
+        ("coupling_roles", "Coupling role"),
+    ] {
+        let Some(m) = map(doc, top) else { continue };
+        let at = format!("/{top}");
+        for (name, c) in entries(m, &at, kind, &mut errors) {
+            // A coupling role declares no maps of its own.
+            if top != "coupling_roles" {
+                component(c, &format!("{at}/{name}"), &mut errors);
+            }
+        }
+    }
+    errors
 }
 
 /// One `array_default_without_shape` finding, at the offending `default` field.

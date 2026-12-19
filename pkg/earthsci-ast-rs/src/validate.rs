@@ -234,6 +234,10 @@ pub(crate) enum ValidationScope {
 pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> ValidationResult {
     let schema_errors = Vec::new();
     let mut structural_errors = crate::coupling_imports::coupling_library_role_errors(esm_file);
+    if scope == ValidationScope::Full {
+        // esm-spec §4.9.1.3: a declaration key no scoped reference can reach.
+        structural_errors.extend(crate::structural::dotted_declaration_key_errors(esm_file));
+    }
     let mut unit_warnings = Vec::new();
 
     // First validate schema if we have access to JSON

@@ -667,6 +667,12 @@ diagnostic_code_registry! {
     /// the declaration maps, so the declaration is unreachable and every reader
     /// silently receives the implicit symbol instead (§4.9.1.1).
     RESERVED_VARIABLE_NAME = "reserved_variable_name" => ReservedVariableName;
+    /// A DECLARATION key — a top-level model, reaction system or coupling
+    /// role, or a component's subsystem, variable, species or parameter —
+    /// containing `.` (esm-spec §4.9.1.3). A scoped reference is split on `.`
+    /// and walked segment by segment, so no reference can reach the key, and
+    /// it can collide with a nested path spelled the same way.
+    DOTTED_DECLARATION_KEY = "dotted_declaration_key" => DottedDeclarationKey;
     /// An inline test's override key that matches no declared name (esm-spec §6.6.2).
     UNKNOWN_OVERRIDE_KEY = "unknown_override_key" => UnknownOverrideKey;
     /// An assertion whose form does not match its target's declared rank (esm-spec §6.6.5).
@@ -954,6 +960,7 @@ mod error_code_tests {
             "derived_index_set_unmaterialized",
             "dimensional_mismatch",
             "domain_unit_mismatch",
+            "dotted_declaration_key",
             "duplicate_node_id",
             "element_type_uncarried",
             "enum_duplicate_value",
