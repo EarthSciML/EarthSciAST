@@ -222,14 +222,16 @@ class VariableMapShapeConflictError(FlattenError):
 
 
 class VariableMapTransformError(FlattenError):
-    """A ``variable_map`` expression transform breaks an esm-spec §10.4 rule.
+    """A coupling-authored expression breaks an esm-spec §10.3/§10.4 rule.
 
-    ``code`` is ``variable_map_transform_missing_from`` (the transform does not
-    reference the entry's ``from`` variable) or ``undefined_variable`` (it reads
-    a bare name that is neither a loop symbol it binds nor the independent
-    variable, where every other name MUST be fully scoped). ``pointer`` is the
-    transform's: ``/coupling/<i>/transform``, ``i`` the entry's position in the
-    expanded coupling sequence.
+    ``code`` is ``variable_map_transform_missing_from`` (a ``variable_map``
+    transform does not reference the entry's ``from`` variable) or
+    ``undefined_variable`` (a transform or a ``couple`` connector expression
+    reads a bare name that is neither a loop symbol it binds nor the
+    independent variable, where every other name MUST be fully scoped).
+    ``pointer`` is the expression's: ``/coupling/<i>/transform`` or
+    ``/coupling/<i>/connector/equations/<j>/expression``, ``i`` the entry's
+    position in the expanded coupling sequence.
 
     Same export policy as :class:`VariableMapUnresolvedEndpointError`.
     """
@@ -2429,6 +2431,7 @@ def _apply_couple(
     components: OrderedDict[str, _ComponentSystem],
     entry: CouplingCouple,
     index: int,
+    independent_variable: str,
 ) -> None:
     """Resolve a ``couple`` connector by injecting source/sink terms.
 
@@ -2472,7 +2475,14 @@ def _apply_couple(
                 if dep is not None:
                     tendencies[dep] = (sys_name, i)
 
-    for ceq in entry.connector.equations:
+    for j, ceq in enumerate(entry.connector.equations):
+        if ceq.expression is not None:
+            _require_scoped_names(
+                ceq.expression,
+                f"/coupling/{index}/connector/equations/{j}/expression",
+                f"couple connector expression for '{ceq.to_var}'",
+                independent_variable,
+            )
         target = ceq.to_var
         if not target:
             continue
@@ -2793,6 +2803,27 @@ def _expr_references_var(expr: Expr, name: str) -> bool:
     return False
 
 
+def _require_scoped_names(expr: Expr, pointer: str, what: str, independent_variable: str) -> None:
+    """Refuse a bare name in a coupling-authored expression (esm-spec §10.3, §10.4).
+
+    A ``variable_map`` Expression transform and a ``couple`` connector
+    expression read the coupled systems by fully-scoped reference; only a loop
+    symbol the expression binds, the independent variable and the ``_var``
+    placeholder may be bare. Any other bare name would survive into the
+    flattened system naming nothing, so it is ``undefined_variable`` at the
+    expression's pointer -- the code and pointer validation reports.
+    """
+    for name in iter_free_names(expr):
+        if "." not in name and name not in (independent_variable, "_var"):
+            raise VariableMapTransformError(
+                pointer,
+                f"{what} reads '{name}', which is not fully scoped (`System.var`), "
+                f"not a loop symbol the expression binds, and not the independent "
+                f"variable '{independent_variable}' (esm-spec §10.3, §10.4)",
+                ErrorCode.UNDEFINED_VARIABLE.value,
+            )
+
+
 def _apply_variable_map_expression(
     components: OrderedDict[str, _ComponentSystem],
     entry: VariableMapCoupling,
@@ -2826,16 +2857,12 @@ def _apply_variable_map_expression(
             f"'{entry.from_var}' (esm-spec §10.4)",
             VARIABLE_MAP_TRANSFORM_MISSING_FROM,
         )
-    for name in iter_free_names(entry.transform):
-        if "." not in name and name != independent_variable:
-            raise VariableMapTransformError(
-                pointer,
-                f"variable_map expression transform mapping '{entry.from_var}' -> "
-                f"'{entry.to_var}' reads '{name}', which is not fully scoped "
-                f"(`System.var`), not a loop symbol the transform binds, and not "
-                f"the independent variable '{independent_variable}' (esm-spec §10.4)",
-                ErrorCode.UNDEFINED_VARIABLE.value,
-            )
+    _require_scoped_names(
+        entry.transform,
+        pointer,
+        f"variable_map expression transform mapping '{entry.from_var}' -> '{entry.to_var}'",
+        independent_variable,
+    )
 
     # Same removal/promotion mechanics as param_to_var: pop the target
     # parameter wherever it is declared; the (first) owning component receives
@@ -3022,12 +3049,12 @@ def _apply_couplings(
 
     metadata.merged_variable_renames.update(merged_renames)
 
+    independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
     for index, cp in couple_entries:
-        _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index)
+        _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index, independent)
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}
-    independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
     for index, vm in var_map_entries:
         resolved = _retarget_pending_entry(vm, merged_renames)
         _apply_variable_map(components, resolved, index, shapeless, replaced, independent)

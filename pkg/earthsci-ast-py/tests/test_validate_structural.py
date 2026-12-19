@@ -43,6 +43,40 @@ class TestStructuralValidation:
             ("undefined_variable", "/coupling/0/transform")
         ]
 
+    def test_connector_expression_follows_the_transform_rule(self):
+        """esm-spec §10.3: a connector expression reads the coupled systems by
+        scoped reference, exactly as a transform does (§10.4). A bare ``k``
+        meaning ``A.k`` is ``undefined_variable`` at the expression; the
+        independent variable and a loop symbol the expression binds stay bare."""
+        doc = json.loads(
+            (
+                FIXTURES_ROOT / "invalid" / "undefined_variable_in_connector_expression.esm"
+            ).read_text()
+        )
+        findings = validate_text(json.dumps(doc)).structural_errors
+        assert [(e.code, e.path, e.details) for e in findings] == [
+            (
+                "undefined_variable",
+                "/coupling/0/connector/equations/0/expression",
+                {"variable": "k"},
+            )
+        ]
+        aggregate = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"i": [1, 2]},
+            "semiring": "sum_product",
+            "expr": "i",
+        }
+        doc["esm"] = "2.4.0"
+        doc["coupling"][0]["connector"]["equations"][0]["expression"] = {
+            "op": "*",
+            "args": ["A.u", "A.k", {"op": "sin", "args": ["t"]}, aggregate],
+        }
+        result = validate_text(json.dumps(doc))
+        assert result.is_valid, [(e.code, e.path) for e in result.structural_errors]
+
     @pytest.fixture
     def fixtures_dir(self):
         """Get path to validation fixtures."""
@@ -1332,6 +1366,60 @@ class TestReservedDeclarationNames:
         assert not result.is_valid
         errors = self._reserved(result)
         assert [e.path for e in errors] == ["/models/Parent/subsystems/Child/variables/t"]
+
+
+class TestDottedDeclarationKeys:
+    """esm-spec §4.9.1.3 -- a key containing ``.`` in a map scoped references
+    walk is ``dotted_declaration_key`` at the key's pointer. The schema refuses
+    the key too; the coded finding is reported either way."""
+
+    @staticmethod
+    def _dotted(result):
+        return [
+            (e.path, e.details)
+            for e in result.structural_errors
+            if e.code == "dotted_declaration_key"
+        ]
+
+    @pytest.mark.parametrize(
+        ("name", "pointer", "key"),
+        [
+            ("dotted_declaration_key_model", "/models/A.B", "A.B"),
+            ("dotted_declaration_key_variable", "/models/M/variables/x.y", "x.y"),
+        ],
+    )
+    def test_fixtures(self, name, pointer, key):
+        result = validate_path(FIXTURES_ROOT / "invalid" / f"{name}.esm")
+        assert not result.is_valid
+        assert self._dotted(result) == [(pointer, {"name": key})]
+
+    def test_every_walked_map_at_any_depth(self):
+        from earthsci_ast.structural_checks import _check_dotted_declaration_keys
+
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {"ok": {}},
+                    "subsystems": {
+                        "S": {"variables": {"a.b": {}}, "subsystems": {"T.U": {}}},
+                    },
+                }
+            },
+            "reaction_systems": {"R": {"species": {"x.y": {}}, "parameters": {"k.1": {}}}},
+            "coupling_roles": {"Role.A": {}},
+            # Not walked by scoped references: an import prefix writes these.
+            "index_sets": {"coarse.x": {}},
+            "operators": {"coarse.op": {}},
+        }
+        found: list = []
+        _check_dotted_declaration_keys(doc, found)
+        assert sorted((path, details["name"]) for path, _msg, details in found) == [
+            ("/coupling_roles/Role.A", "Role.A"),
+            ("/models/M/subsystems/S/subsystems/T.U", "T.U"),
+            ("/models/M/subsystems/S/variables/a.b", "a.b"),
+            ("/reaction_systems/R/parameters/k.1", "k.1"),
+            ("/reaction_systems/R/species/x.y", "x.y"),
+        ]
 
 
 class TestReferenceIntegrityEveryExpressionBearingField:

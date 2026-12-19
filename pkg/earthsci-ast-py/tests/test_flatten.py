@@ -8,6 +8,7 @@ from conftest import FIXTURES_ROOT, canonical_expr
 from earthsci_ast import load_path, print_math
 from earthsci_ast.flatten import (
     ConflictingDerivativeError,
+    VariableMapTransformError,
     VariableMapUnresolvedEndpointError,
     _namespace_expr,
     flatten,
@@ -535,6 +536,19 @@ def test_flatten_variable_map_unresolved_to_endpoint_raises():
         flatten(_subsystem_map_file("Wrap.gain"))
     assert "'to'" in str(exc.value)
     assert "Wrap.gain" in str(exc.value)
+
+
+def test_flatten_refuses_bare_name_in_connector_expression():
+    """esm-spec §10.3: a bare ``k`` in a connector expression names nothing in
+    the flattened system, so flatten refuses it with the code and pointer
+    validate() reports, rather than emitting a bare name."""
+    file = load_path(FIXTURES_ROOT / "valid" / "coupling_connector_independent_variable.esm")
+    flatten(file)
+    file.coupling[0].connector.equations[0].expression.args[1] = "k"
+    with pytest.raises(VariableMapTransformError) as exc:
+        flatten(file)
+    assert exc.value.code == "undefined_variable"
+    assert exc.value.pointer == "/coupling/0/connector/equations/0/expression"
 
 
 def test_validate_inline_variable_map_target_after_loading():
