@@ -23,7 +23,9 @@ reduction), with a relative tolerance deciding "on the line".
 
 Nothing here is a statement about areas in real arithmetic: the reference is
 the algorithm, operation for operation, and the theorem is that the template
-computes it.
+computes it. esm-spec §9.8.4 makes the overlap formulas real-valued definitions
+(Q-126): this operation order, the shipped template's, is one admissible binary64
+realization of them, not the only conforming one.
 -/
 
 namespace Esm.Closed.GeometryAst

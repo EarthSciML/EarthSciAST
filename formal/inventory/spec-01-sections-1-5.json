@@ -1266,11 +1266,11 @@
     {
       "id": "spec.5.4.discrete-cadence-shape",
       "section": "5.4",
-      "quote": "This is why a `schedule`, `data`, or `remesh` parameter MUST declare its `shape`",
+      "quote": "This is why a `schedule` or `remesh` parameter MUST declare its `shape`",
       "class": "semantic",
       "phase": 5,
       "area": "events",
-      "note": "A parameter with any update rule of kind schedule, data or remesh and no shape is rejected."
+      "note": "A parameter with any update rule of kind schedule or remesh and no shape is rejected. A data-fed parameter may omit shape (Q-125 ruling 2026-12-19; §8.5.1 gives it its record shape)."
     }
   ]
 }

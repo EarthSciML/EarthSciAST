@@ -3216,19 +3216,20 @@ Three rules govern the array form:
   whole value; combining it with scheduled writes is incoherent, and a `wiener`
   entry inside an array is rejected.
 
-The `shape` requirement below reads through the array: a parameter is
-discrete-cadence, and so must declare `shape`, if **any** of its rules is
-`schedule`, `data`, or `remesh`.
+The `shape` requirement below reads through the array: a parameter must
+declare `shape` if **any** of its rules is `schedule` or `remesh`.
 
 #### Cadence
 
 An `update` is the sole seed of the **DISCRETE** cadence class in the
 dependency-partition pass (RFC semiring-faq-unified-ir §6.1). Without it such an
 input would be mis-seeded either as CONST (never refreshed) or as CONTINUOUS
-(recomputed every step). This is why a `schedule`, `data`, or `remesh` parameter
+(recomputed every step). This is why a `schedule` or `remesh` parameter
 MUST declare its `shape`: it is a buffer whose extent is fixed at setup and
 refilled on a discrete cadence, so the extent has to be known ahead of time. An
-empty array is a valid (scalar) shape.
+empty array is a valid (scalar) shape. A `data` parameter MAY leave `shape` out:
+§8.5.1 says what such a parameter receives, and its source fixes that extent at
+setup.
 
 `condition` and `crossing` parameters carry no such requirement — they are
 ordinary values that happen to change at events, which is exactly what
@@ -6750,6 +6751,16 @@ non-member would be inserted at, and `n + 1` for a NaN `x`.
 taken as planar coordinates), and polygon B likewise. `overlap_area_spherical` takes
 `[cells, nv, 3]` stacks of unit vectors. A ring closes implicitly (edge `nv -> 1`) and
 may run either way round.
+
+Unlike §9.8.1 and §9.8.2, the overlap formulas below are **real-valued definitions**:
+they say what is computed, not the binary64 order of the operations. The bodies of
+`lib/geometry.esm` are one admissible binary64 realization (its on-the-line tolerance,
+for example, multiplies by `1e-12` last), and a binding or compiler rewrite that
+evaluates the same formulas in another order still conforms. The overlap areas it
+produces are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (a
+relative plus absolute band with a sliver floor, §5.8.2), not to bit identity; the
+candidate overlap-pair set and the conservation and partition-of-unity invariants stay
+exact there. The padding clause below compares two rings under one realization.
 
 **[spec.9.8.4.overlap-convex-only]** The overlap definitions MUST be applied to convex
 polygons, and on the sphere to polygons that each lie within a hemisphere. A definition
