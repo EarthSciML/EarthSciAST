@@ -284,26 +284,28 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
-        # An unwritten array can be absent from the layout or have slots left unwritten.
         prob = esm_problem(p, (0.0, 1.0))
         ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
-        omitted_plan = (; plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))))
-        omitted_dofs = zeros(Int, length(prob.u0))
-        omitted_dofs[prob.var_map["Decay.x"]] = 1
-        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, omitted_plan, omitted_dofs)
-        dofs = collect(eachindex(prob.u0))
-        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, omitted_plan, dofs)
 
-        # A write to the array still requires a slot for each changing cell.
-        operators = Dict("advance" => Dict("writes" => ["Decay.x", "Decay.u"]))
-        partial_plan = (; plan = Dict("operators" => operators))
-        dofs[prob.var_map["Decay.u[2]"]] = 0
-        expected = EarthSciAST.SimulateError(
+        # A plan can hold both cells of u without advancing either one.
+        pp = (;
+            layout = (; names = ["Decay.x", "Decay.u[1]", "Decay.u[2]"]),
+            plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))),
+        )
+        dofs = ext._state_dofs(prob, pp)
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
+
+        # An operator can declare a write to u while the layout omits one cell.
+        pp = (;
+            layout = (; names = ["Decay.x", "Decay.u[1]"]),
+            plan = Dict("operators" => Dict("rhs" => Dict("writes" => ["Decay.x", "Decay.u"]))),
+        )
+        dofs = ext._state_dofs(prob, pp)
+        @test_throws EarthSciAST.SimulateError(
             "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
                 "Decay.u[2], which has an equation that may change it",
             EarthSciAST.ERROR_CODES.INVALID_ARGUMENT,
-        )
-        @test_throws expected ext._check_unwritten_states(prob, partial_plan, dofs)
+        ) ext._check_unwritten_states(prob, pp, dofs)
 
         # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
         doc["index_sets"]["cell"]["size"] = 1

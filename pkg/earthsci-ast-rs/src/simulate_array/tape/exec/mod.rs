@@ -92,6 +92,7 @@ pub(super) use fused::eval_micro_op;
 #[cfg(test)]
 pub(super) use fused::fold_fused_op;
 
+use super::kept_reach::RefreshTarget;
 use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
@@ -248,8 +249,8 @@ pub(crate) struct TapeExec {
     /// batched execution, [`FuncFrames`]); 0 otherwise.
     frame_off: usize,
     /// Per fused group: the resolved positions of its folded gathers whose
-    /// subscripts the CONST or SEGMENT section defines, refilled each time
-    /// those sections run.
+    /// subscripts the CONST or SEGMENT section defines, refilled when those
+    /// slots are written or restored.
     idx_tables: Vec<Vec<Option<fused::IndexTable>>>,
     /// The lane programs' chunk registers.
     lscratch: lanes::LaneScratch,
@@ -285,6 +286,9 @@ pub(crate) struct TapeExec {
     /// A measuring tool's select probe (see `probe`), set for one call and
     /// taken back after it; `None` on every ordinary call.
     pub(crate) probe: Option<Box<SelectProbe>>,
+    /// The instruction ranges of the kept sections this executor ran again,
+    /// by set of changed inputs (the pass `kept_reach`).
+    reach: super::kept_reach::ReachCache,
 }
 
 /// One thread's mutable scratch for straight-line instructions (see
@@ -471,6 +475,34 @@ impl TapeExec {
             .map(|f| f.n_regs as usize + f.n_load_regs as usize)
             .max()
             .unwrap_or(0);
+        let idx_tables = fused::index_tables_for(prog);
+        if let Some(reach) = &prog.kept_reach {
+            reach.refresh_by_slot.get_or_init(|| {
+                let mut by_slot = rustc_hash::FxHashMap::<_, Vec<_>>::default();
+                for (group, inputs) in idx_tables.iter().enumerate() {
+                    for (input, table) in inputs.iter().enumerate() {
+                        if let Some(table) = table {
+                            by_slot
+                                .entry(table.subscript)
+                                .or_default()
+                                .push(RefreshTarget::Index { group, input });
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                for ch in &prog.prepared().seg_chains {
+                    if let Some(plan) = ch.compact {
+                        for slot in std::iter::once(plan.mask).chain(plan.w) {
+                            by_slot
+                                .entry(slot)
+                                .or_default()
+                                .push(RefreshTarget::Chain(ch.id));
+                        }
+                    }
+                }
+                by_slot
+            });
+        }
         TapeExec {
             slab,
             slot_off: prog.prepared().slot_off.clone(),
@@ -482,6 +514,7 @@ impl TapeExec {
             layout: 0,
             primed_param_epoch: 0,
             primed_forcing_epoch: 0,
+            reach: Default::default(),
             scratch: Scratch {
                 fregs: vec![0.0f64; max_fregs * FCHUNK],
                 fscratch: fused::FusedScratch::for_program(prog),
@@ -490,7 +523,7 @@ impl TapeExec {
                 funcs: Vec::new(),
             },
             frame_off: 0,
-            idx_tables: fused::index_tables_for(prog),
+            idx_tables,
             lscratch: lanes::LaneScratch::for_program(prog),
             exports_active: false,
             n_taped: prog.rules.len(),
@@ -583,7 +616,12 @@ pub(in crate::simulate_array) struct TapeCtx {
     param_epoch: u64,
     forcing_epoch: u64,
     /// The params slice the last call ran with (`None` before the first).
+    /// With the pass `kept_reach`, only the parameters the kept sections
+    /// read ([`super::kept_reach::KeptReach::params`]), in that order.
     last_params: Option<Vec<f64>>,
+    /// The inputs of the kept sections that changed at this call (the pass
+    /// `kept_reach`): a bit set over its parameters and the forcing.
+    changed: Vec<u64>,
     /// The SEGMENT values of other forcing epochs primed under the current
     /// parameters, when the context keeps them ([`TapeCtx::keep_segments`]).
     segments: Option<SegmentStore>,
@@ -619,12 +657,16 @@ struct SegmentStore {
 }
 
 impl SegmentStore {
+    fn stores(st: &StorageDesc) -> bool {
+        st.dedicated && st.cadence == Cadence::Segment && st.elems > 0
+    }
+
     fn new(prog: &TapeProgram) -> Self {
         let mut spans: Vec<std::ops::Range<usize>> = prog
             .slab
             .storages
             .iter()
-            .filter(|s| s.dedicated && s.cadence == Cadence::Segment && s.elems > 0)
+            .filter(|s| Self::stores(s))
             .map(|s| s.offset..s.offset + s.elems)
             .collect();
         spans.sort_by_key(|r| r.start);
@@ -702,6 +744,7 @@ impl TapeCtx {
             param_epoch: 0,
             forcing_epoch: 1,
             last_params: None,
+            changed: Vec::new(),
             segments: None,
         }
     }
@@ -965,8 +1008,9 @@ thread_local! {
 }
 
 /// Test hook: how many times this thread's tape calls ran the CONST and
-/// SEGMENT sections together, and how many ran the SEGMENT section alone
-/// (a forcing-epoch bump).
+/// SEGMENT sections together, whole, and how many ran the SEGMENT section
+/// alone (a forcing-epoch bump; under the pass `kept_reach`, the parts of it
+/// the forcing reaches, which [`reach_runs`] counts as well).
 #[cfg(test)]
 pub(crate) fn section_primes() -> (u64, u64) {
     SECTION_PRIMES.with(std::cell::Cell::get)
@@ -982,25 +1026,116 @@ fn same_params(last: &[f64], params: &[f64]) -> bool {
             .all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
-/// Rebuild what the CONST and SEGMENT sections feed and later calls read
-/// from tables of their own (the folded gathers' positions, the compacted
-/// chains' tuples), after those sections ran.
-fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec) {
+/// Run again the parts of the kept sections the inputs in `changed` reach
+/// (the pass `kept_reach`), in program order.
+fn run_reached(
+    env: &Env,
+    reach: &super::kept_reach::KeptReach,
+    changed: &[u64],
+    exec: &mut TapeExec,
+    dy: &mut [f64],
+) {
+    let mut cache = std::mem::take(&mut exec.reach);
+    let replay = cache.replay(env.prog, reach, changed);
+    let ranges = &replay.ranges;
+    #[cfg(test)]
+    REACH_RUNS.with(|c| {
+        let n: usize = ranges.iter().map(|r| r.len()).sum();
+        c.set((c.get().0 + 1, c.get().1 + n as u64));
+    });
+    for r in ranges {
+        run_range(env, r.clone(), exec, dy);
+    }
+    refill_primed(env.prog, exec, PrimedRefresh::Replay(&replay.refresh));
+    exec.reach = cache;
+}
+
+#[cfg(test)]
+thread_local! {
+    static REACH_RUNS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Test hook: how many times this thread's tape calls ran parts of the kept
+/// sections again under the pass `kept_reach`, and how many instructions
+/// those runs covered in all.
+#[cfg(test)]
+pub(crate) fn reach_runs() -> (u64, u64) {
+    REACH_RUNS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) use fused::index_refills;
+
+#[cfg(test)]
+thread_local! {
+    static INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test hook: how many gather tables a full refresh or snapshot restore
+/// checked for affected inputs.
+#[cfg(test)]
+pub(super) fn index_checks() -> usize {
+    INDEX_CHECKS.with(std::cell::Cell::get)
+}
+
+enum PrimedRefresh<'a> {
+    All,
+    RestoredSegment,
+    Replay(&'a [RefreshTarget]),
+}
+
+/// Rebuild the folded gathers' positions and compacted chains' tuples after
+/// priming, replaying, or restoring the kept values they read.
+fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, refresh: PrimedRefresh<'_>) {
     exec.scratch.fscratch.sections_ran();
     let slab = resolve::Slab::new(&mut exec.slab, &exec.slot_off, &prog.tables.slots);
-    // SAFETY: the sections ran on this thread, and nothing else touches the
-    // slab between calls.
-    unsafe { fused::refill_index_tables(&mut exec.idx_tables, slab) };
-    #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: as above.
-    unsafe {
-        chain::refill_compact(
-            &prog.prepared().seg_chains,
-            &mut exec.chain_scratch,
-            prog,
-            slab,
-        )
+    if let PrimedRefresh::Replay(targets) = refresh {
+        for &target in targets {
+            // SAFETY: targets come from this program's tables, the kept
+            // sections have run, and nothing else is writing the slab.
+            unsafe {
+                match target {
+                    RefreshTarget::Index { group, input } => exec.idx_tables[group][input]
+                        .as_mut()
+                        .expect("an indexed gather table")
+                        .refill(slab),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    RefreshTarget::Chain(id) => {
+                        chain::refill_compact(id, &mut exec.chain_scratch, prog, slab)
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let wrote = |s: SlotId| {
+        if matches!(refresh, PrimedRefresh::All) {
+            return true;
+        }
+        // A snapshot exchanges only dedicated SEGMENT storages.
+        let storage = prog.tables.slots[s as usize].storage as usize;
+        prog.slab
+            .storages
+            .get(storage)
+            .is_some_and(SegmentStore::stores)
     };
+    for table in exec.idx_tables.iter_mut().flatten().flatten() {
+        #[cfg(test)]
+        INDEX_CHECKS.with(|c| c.set(c.get() + 1));
+        if wrote(table.subscript) {
+            // SAFETY: the kept sections have run and the slab is idle.
+            unsafe { table.refill(slab) };
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for ch in &prog.prepared().seg_chains {
+        if let Some(plan) = ch.compact
+            && (wrote(plan.mask) || plan.w.is_some_and(wrote))
+        {
+            // SAFETY: as above.
+            unsafe { chain::refill_compact(ch.id, &mut exec.chain_scratch, prog, slab) };
+        }
+    }
 }
 
 /// Execute one RHS call through the tape: prime the CONST + SEGMENT sections
@@ -1091,14 +1226,46 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     // one bumps it (the negative-control test in `tests/tape_exec.rs` guards
     // this: bypassing it serves stale CONST values). The kept copy only
     // reallocates when the slice grows.
-    match &mut ctx.last_params {
-        Some(last) if same_params(last, params) => {}
-        slot => {
-            let last = slot.get_or_insert_with(Vec::new);
-            last.clear();
-            last.extend_from_slice(params);
-            ctx.param_epoch += 1;
+    //
+    // With the pass `kept_reach`, only the parameters the kept sections read
+    // are kept and compared, and `ctx.changed` marks those that differ (all
+    // of them on the first call); the epoch moves when one does.
+    let reach = ctx.prog.kept_reach.as_ref();
+    match reach {
+        Some(r) => {
+            ctx.changed.clear();
+            ctx.changed.resize(r.words(), 0);
+            let fresh = ctx
+                .last_params
+                .as_ref()
+                .is_none_or(|l| l.len() != r.params.len());
+            let last = ctx.last_params.get_or_insert_with(Vec::new);
+            if fresh {
+                last.clear();
+                last.extend(r.params.iter().map(|&p| params[p as usize]));
+            }
+            let mut moved = fresh;
+            for (i, (&p, kept)) in r.params.iter().zip(last.iter_mut()).enumerate() {
+                let v = params[p as usize];
+                if fresh || v.to_bits() != kept.to_bits() {
+                    *kept = v;
+                    super::kept_reach::KeptReach::mark(&mut ctx.changed, i);
+                    moved = true;
+                }
+            }
+            if moved {
+                ctx.param_epoch += 1;
+            }
         }
+        None => match &mut ctx.last_params {
+            Some(last) if same_params(last, params) => {}
+            slot => {
+                let last = slot.get_or_insert_with(Vec::new);
+                last.clear();
+                last.extend_from_slice(params);
+                ctx.param_epoch += 1;
+            }
+        },
     }
     let (param_epoch, forcing_epoch) = (ctx.param_epoch, ctx.forcing_epoch);
     let TapeCtx {
@@ -1106,6 +1273,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         exec,
         mirror,
         segments,
+        changed,
         ..
     } = ctx;
     let prog = &**prog;
@@ -1187,17 +1355,36 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     // forcing epoch (a forcing refresh re-runs only the SEGMENT section).
     let const_end = prog.n_const as usize;
     let prime_end = (prog.n_const + prog.n_segment) as usize;
+    // With the pass `kept_reach`, a primed executor runs again only the
+    // parts of the kept sections a changed input reaches
+    // ([`super::kept_reach`]); with exports active it runs them whole, so
+    // that every `Export` of the sections publishes.
+    let reach = prog
+        .kept_reach
+        .as_ref()
+        .filter(|_| exec.primed_param_epoch != 0 && !exec.exports_active);
     if exec.primed_param_epoch != param_epoch {
+        let forcing_moved = exec.primed_forcing_epoch != forcing_epoch;
         exec.primed_param_epoch = param_epoch;
         exec.primed_forcing_epoch = forcing_epoch;
-        #[cfg(test)]
-        SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
         if let Some(store) = segments {
             store.param_epoch = param_epoch;
             store.kept.clear();
         }
-        run_range(&env, 0..prime_end, exec, dy);
-        refill_primed(prog, exec);
+        match reach {
+            Some(r) => {
+                if forcing_moved {
+                    super::kept_reach::KeptReach::mark(changed, r.params.len());
+                }
+                run_reached(&env, r, changed, exec, dy);
+            }
+            None => {
+                #[cfg(test)]
+                SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
+                run_range(&env, 0..prime_end, exec, dy);
+                refill_primed(prog, exec, PrimedRefresh::All);
+            }
+        }
     } else if exec.primed_forcing_epoch != forcing_epoch {
         let primed = std::mem::replace(&mut exec.primed_forcing_epoch, forcing_epoch);
         let swapped = match segments {
@@ -1210,12 +1397,23 @@ pub(in crate::simulate_array) fn run_tape_inputs(
             }
             None => false,
         };
-        if !swapped {
+        if swapped {
+            refill_primed(prog, exec, PrimedRefresh::RestoredSegment);
+        } else {
             #[cfg(test)]
             SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
-            run_range(&env, const_end..prime_end, exec, dy);
+            match reach {
+                Some(r) => {
+                    changed.iter_mut().for_each(|w| *w = 0);
+                    super::kept_reach::KeptReach::mark(changed, r.params.len());
+                    run_reached(&env, r, changed, exec, dy);
+                }
+                None => {
+                    run_range(&env, const_end..prime_end, exec, dy);
+                    refill_primed(prog, exec, PrimedRefresh::All);
+                }
+            }
         }
-        refill_primed(prog, exec);
     }
     // With nothing reading the published observeds, the output-only tail of
     // the section is not run.
