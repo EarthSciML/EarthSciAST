@@ -16,7 +16,7 @@
 //!   what `native` runs) and the XLA emitter (`"xla"`, which lowers a tape
 //!   built without the passes that only prepare the tape executor's fused
 //!   groups and lane programs). A pass may change what a backend does at run
-//!   time as well as what it builds, as long as every value keeps its bits;
+//!   time as well as what it builds, subject to its declared result effect;
 //!   its build-time decisions then live in the program it hands that backend's
 //!   executor (for the tape, in [`crate::simulate_array::tape`]'s program
 //!   tables). A backend a pass does not list never runs it, so a pass made for
@@ -66,7 +66,7 @@ pub enum PassEffect {
 }
 
 impl PassEffect {
-    /// `"nothing"` or `"last_bits"`.
+    /// `"nothing"`, `"last_bits"`, or `"nan_payload"`.
     pub fn as_str(self) -> &'static str {
         match self {
             PassEffect::Nothing => "nothing",
@@ -116,11 +116,12 @@ pub(crate) enum Pass {
     TakenBranch,
     CallBatching,
     SmallerBatches,
+    KeptReach,
 }
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 16] = [
+    pub(crate) const ALL: [Pass; 17] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::ValueNumbering,
@@ -137,6 +138,7 @@ impl Pass {
         Pass::TakenBranch,
         Pass::CallBatching,
         Pass::SmallerBatches,
+        Pass::KeptReach,
     ];
 
     pub(crate) fn info(self) -> &'static PassInfo {
@@ -161,7 +163,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 16] = [
+pub const PASSES: [PassInfo; 17] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -202,14 +204,12 @@ pub const PASSES: [PassInfo; 16] = [
     PassInfo {
         name: "static_select",
         level: PassLevel::Backend,
-        // An accelerator program would take the same pieces, but the XLA
-        // emitter's output is kept as it is until it is validated there.
         backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "a select whose condition is known when the program is built (indices, \
-                  literals, arrays the build knows) computes each operand only over the \
-                  elements that take it, and the pieces are assembled",
+                  literals, arrays the build knows) and uniform across its box lowers \
+                  only the selected operand",
     },
     PassInfo {
         name: "sparse_contraction",
@@ -320,6 +320,17 @@ pub const PASSES: [PassInfo; 16] = [
         summary: "a cell program is also built at a quarter of its capacity, a sixteenth, \
                   and so on down to one cell, and a batch of fewer cells runs at the smallest that \
                   holds it instead of computing padding lanes",
+    },
+    PassInfo {
+        name: "kept_reach",
+        level: PassLevel::Backend,
+        // A decision the executor makes between calls, outside the
+        // kernels; an accelerator program keeps its sections as they are.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "when parameters or the forcing change, the build-time and forcing \
+                  sections run again only as far as a changed input reaches",
     },
 ];
 

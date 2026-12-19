@@ -901,6 +901,7 @@ impl<'m> TapeBuilder<'m> {
             is_function: self.is_function,
             call_batches: Vec::new(),
             pass_counts: Default::default(),
+            kept_reach: None,
         }
     }
 
