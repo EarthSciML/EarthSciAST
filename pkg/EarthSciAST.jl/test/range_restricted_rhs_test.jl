@@ -1710,7 +1710,7 @@ end
 # binding as `index(2u, l)`, which the lane rewrite met with `u` bare and
 # refused ("it reads the whole array"; the chem column's tiny map). The index
 # pushes down to each array operand, as the whole-domain resolve pushes it;
-# an anonymous array, which broadcasts by position, is still refused.
+# a lane-local array cannot be mixed with positional broadcasting.
 @testset "lanes read an elementwise combination of arrays at their own cells" begin
     ESA, V, N = EarthSciAST, EarthSciAST.VarExpr, EarthSciAST.NumExpr
     op(o, a...) = ESA.OpExpr(o, ESA.ASTExpr[a...])
@@ -1727,6 +1727,81 @@ end
         ESA.serialize_expression(op("ifelse", op(">", at(V("u")), N(1.0)), at(V("u")), op("*", N(2.0), at(V("u")))))
     anonymous = ESA.OpExpr("const", ESA.ASTExpr[]; value = [1.0, 2.0, 3.0])
     @test _rrt_lane_refusal(() -> rewrite(at(op("+", V("u"), anonymous)))) === :refused
+end
+
+@testset "elementwise lane indexing shares gathers and preserves scalar data" begin
+    spec = _rrt_lane_spec()
+    scope = RRT._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (;
+        arrays = Dict("a" => [1.0, 2.0, 3.0], "q" => [3.5], "p" => [4.5]),
+        livein = Set(["a", "p"]), variables = Dict("p" => (; shape = String[])),
+        live = Dict{String, Any}(),
+    )
+    shared = _op("*", _n(2.0), _v("a"))
+    for _ in 1:8
+        shared = _op("+", shared, shared)
+    end
+    read = _op("index", _op("+", shared, _v("q"), _v("p")), _v("l"))
+    cell = RRT._lane_rewrite(spec, ctx, read, scope, "rule")
+    @test length(spec.gathers) == 1
+    @test cell.args[1].args[1] === cell.args[1].args[2]
+    @test cell.args[2] == _v("q")
+    @test cell.args[3] == _v("p")
+end
+
+@testset "cell_program reads a folded observation in a template binding" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    literal = merge(op("const"), Dict("value" => [2.0, 4.0, 6.0, 8.0]))
+    call = merge(
+        op("apply_operator"), Dict(
+            "name" => "scale",
+            "bindings" => Dict(
+                # A computed subscript keeps the gather from being replaced by a faq.
+                "a" => ix("s", "i", op("floor", "j")),
+                "b" => ix(op("+", literal, "p"), "i"),
+            ),
+        )
+    )
+    doc = Dict(
+        "esm" => "2.6.0",
+        "metadata" => Dict("name" => "folded_lane_binding"),
+        "index_sets" => Dict(
+            "x" => Dict("kind" => "interval", "size" => 4),
+            "y" => Dict("kind" => "interval", "size" => 3),
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("scale" => Dict("params" => ["a", "b"], "body" => op("*", "a", "b"))),
+                "variables" => Dict(
+                    "u" => _rrt_st(["x", "y"]),
+                    "s" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "y"]),
+                    "p" => Dict("type" => "parameter", "units" => "1", "shape" => [], "default" => 0.5),
+                    "q" => Dict("type" => "parameter", "units" => "1", "shape" => []),
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "s", "rhs" => op("+", op("*", 2.0, "u"), "q")),
+                    Dict(
+                        "lhs" => faq(["i", "j"], _rrt_xy(), jD(ix("u", "i", "j"))),
+                        "rhs" => faq(["i", "j"], _rrt_xy(), call)
+                    ),
+                ],
+            ),
+        ),
+    )
+    prob = esm_problem(doc, (0.0, 1.0); const_arrays = Dict("M.q" => [3.5]))
+    prog = rhs_program(prob)
+    cp = cell_program(prog, ["x"]; chunk = 2)
+    u = collect(1.0:12.0)
+    whole, du = similar(u), fill(NaN, length(u))
+    fs = default_forcing_set(prog)
+    rhs!(whole, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.0, fs)
+    rhs!(du, cp, rhs_workspace(cp), u, Float64[], prob.p, 0.0, fs, Int32[4 1 3])
+    for j in 1:3, i in 1:4
+        slot = prob.var_map["M.u[$i,$j]"]
+        @test i == 2 ? isnan(du[slot]) : _rrt_bits(du[slot]) == _rrt_bits(whole[slot])
+    end
 end
 
 # The renaming of an array faq's output indices to the subscripts it is read

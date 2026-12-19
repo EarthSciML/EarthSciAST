@@ -787,24 +787,8 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         end
     end
     if _index_target_kind(target) === _IT_ELEMENTWISE
-        # An elementwise combination of arrays read at the cell (an elementwise
-        # array observed the build folds into its reader): the index pushes
-        # down to each array operand, as the whole-domain build's resolve
-        # pushes it (`_resolve_index_of_elementwise`), and each read is then
-        # rewritten as any other. Anonymous arrays broadcast by position, which
-        # the whole-domain resolve does against the result's extents.
-        fa = target::OpExpr
-        memo = IdDict{OpExpr, Bool}()
-        leaf(n) = _lane_array_root(spec, n, sc) !== nothing || haskey(ctx.arrays, n) ||
-            haskey(spec.shapes, n) || haskey(spec.obs_shapes, n) || n in spec.whole
-        arrayish(a) = _index_pushdown_arrayish(a, leaf, memo)
-        if _anyof(arrayish, fa.args)
-            _mentions_anonymous_array(fa) && _lane_refuse(
-                rule, "it reads, at a cell, an elementwise combination with an anonymous array, which broadcasts by position"
-            )
-            pushed = ASTExpr[arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a for a in fa.args]
-            return _lane_rewrite(spec, ctx, reconstruct(fa; args = pushed), sc, rule)
-        end
+        cell = _lane_index_elementwise(spec, ctx, target::OpExpr, subs, sc, rule)
+        cell === nothing || return cell
     end
     if _index_target_kind(target) === _IT_MAKEARRAY
         # An empty region holds no lane's element and its value is never read
@@ -887,6 +871,42 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         _lane_refuse(rule, "an array producer is indexed inside the lane scope")
     end
     return reconstruct(o; args = ASTExpr[_lane_rewrite(spec, ctx, a, sc, rule) for a in o.args])
+end
+
+# Push a folded elementwise observation's index down to its array operands
+# before rewriting their reads. Each cache is scoped to this index and lane
+# scope, so shared operands also share the resulting pre-gather.
+function _lane_index_elementwise(spec, ctx, target, subs, sc, rule)
+    # Positional broadcasting needs the whole-domain resolver's extents.
+    # The ordinary lane rewrite supplies global coordinates and still refuses
+    # any bare lane-local array in the combination.
+    _mentions_anonymous_array(target, IdDict{OpExpr, Bool}()) && return nothing
+    function leaf(n)
+        _lane_array_root(spec, n, sc) !== nothing && return true
+        (haskey(sc.lanevars, n) || haskey(sc.ranges, n) || spec.frame !== nothing) && return false
+        if haskey(ctx.arrays, n)
+            _is_scalar_const_field(ctx.arrays[n]) || return true
+            n in ctx.livein || return false
+            # A one-cell live buffer can still back a declared array.
+            v = get(ctx.variables, n, nothing)
+            return v === nothing || _is_array_shape(v.shape)
+        end
+        return n in spec.whole
+    end
+    classified = IdDict{OpExpr, Bool}()
+    arrayish(a) = _index_pushdown_arrayish(a, leaf, classified)
+    _anyof(arrayish, target.args) || return nothing
+    rewritten = IdDict{ASTExpr, ASTExpr}()
+    function read(a)
+        return get!(rewritten, a) do
+            if _index_target_kind(a) === _IT_ELEMENTWISE
+                return _map_children_scoped(read, x -> _lane_rewrite(spec, ctx, x, sc, rule), a, (:args,))
+            end
+            expr = arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a
+            return _lane_rewrite(spec, ctx, expr, sc, rule)
+        end
+    end
+    return read(target)
 end
 
 _lane_array_faq(o::OpExpr) = o.output_idx !== nothing && !isempty(o.output_idx) &&
@@ -1362,7 +1382,7 @@ function _range_restrict_parts(
         Set{String}(), Dict{String, Vector{_Bind}}(), String[], Set{String}()
     )
     livein = Set{String}(String(k) for k in keys(param_arrays))
-    ctx = (; arrays, live, livein, need = needctx)
+    ctx = (; arrays, live, livein, variables = model.variables, need = needctx)
     eqs = Equation[]
     for eq in parts.equations
         tgt = _d_target(eq.lhs)

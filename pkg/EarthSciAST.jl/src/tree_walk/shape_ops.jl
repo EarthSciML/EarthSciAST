@@ -237,10 +237,15 @@ function _index_through_shape_op(o::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveC
 end
 
 # Anonymous arrays use positional broadcasting, through nested elementwise ops.
-_mentions_anonymous_array(e::ASTExpr) = e isa OpExpr && (
-    _constant_array_operand(e) !== nothing || (e::OpExpr).op in _SHAPE_REMAP_OPS ||
-        (_is_scalar_op((e::OpExpr).op) && _anyof(_mentions_anonymous_array, (e::OpExpr).args))
-)
+function _mentions_anonymous_array(e::ASTExpr, memo = nothing)
+    e isa OpExpr || return false
+    cached = memo === nothing ? nothing : get(memo, e, nothing)
+    cached === nothing || return cached
+    found = _constant_array_operand(e) !== nothing || e.op in _SHAPE_REMAP_OPS ||
+        (_is_scalar_op(e.op) && _anyof(a -> _mentions_anonymous_array(a, memo), e.args))
+    memo === nothing || (memo[e] = found)
+    return found
+end
 
 # The subscripts one operand of an elementwise combination is gathered at, under
 # the §4.3.4 positional rule: an operand of lower rank reads the leading
