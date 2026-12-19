@@ -1721,15 +1721,15 @@ function _tpl_windowed_reduction(tt::_TplTable, call::OpExpr)
     # An element call keeps the caller's bindings separate from its output
     # loop names. Moving them into the header must not capture those names.
     call.bindings === nothing ||
-        all(v -> isdisjoint(h.output_idx, _tpl_free_leaves(v)), values(call.bindings)) || return false
+        all(v -> isdisjoint(keys(h.ranges), _tpl_free_leaves(v)), values(call.bindings)) || return false
     return any(k -> !(k in h.output_idx), keys(h.ranges))
 end
 
 # In an elementwise FAQ whose entire term is a scalar prefix reduction,
 # present both sets of loops in one header and keep just the term as a part.
-# Keep this to inclusive forward windows: a scalar suffix folds ascending,
-# and a strict prefix can leave its last term entirely unevaluated.
-function _tpl_nested_prefix(e::OpExpr)
+# A scalar suffix folds ascending. A strict prefix is safe to expose only
+# on a staggered axis, where the scan never evaluates a term at the last node.
+function _tpl_nested_prefix(tt::_TplTable, e::OpExpr)
     _tpl_elementwise_faq_form(e) && e.ranges !== nothing || return nothing
     inner = e.expr_body
     (inner isa OpExpr && _is_faq_op(inner.op) && isempty(something(inner.output_idx, ()))) || return nothing
@@ -1744,9 +1744,15 @@ function _tpl_nested_prefix(e::OpExpr)
     (range isa IndexSetRef ? isempty(range.of) : range isa AbstractVector && _is_const_int_range(range)) || return nothing
     f = inner.filter
     (f isa OpExpr && length(f.args) == 2) || return nothing
-    low, high = f.op == "<=" ? f.args : f.op == ">=" ? (f.args[2], f.args[1]) : return nothing
+    low, high = f.op in ("<=", "<") ? f.args :
+        f.op in (">=", ">") ? (f.args[2], f.args[1]) : return nothing
     (low isa VarExpr && low.name == j && high isa VarExpr && high.name in e.output_idx) || return nothing
     high.name in _tpl_free_leaves(inner.expr_body) && return nothing
+    if f.op in ("<", ">")
+        nout = _argarr_axis_extent(tt, get(e.ranges, high.name, nothing))
+        nterm = _argarr_axis_extent(tt, range)
+        (nout !== nothing && nterm !== nothing && 0 < nterm == nout - 1) || return nothing
+    end
     return reconstruct(inner; output_idx = e.output_idx, ranges = merge(e.ranges, inner.ranges))
 end
 
@@ -1763,7 +1769,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         ) || return nothing
         rx = _raw_get(raw, "expr")
         rx === nothing && return nothing
-        if (prefix = _tpl_nested_prefix(e)) !== nothing
+        if (prefix = _tpl_nested_prefix(tt, e)) !== nothing
             return _tpl_skel_node!(tt, parts, prefix, rx)
         end
         le = _tpl_leaf!(parts, rx)

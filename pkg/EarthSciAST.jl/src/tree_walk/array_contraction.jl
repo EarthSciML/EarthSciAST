@@ -961,6 +961,8 @@ end
 # the nest's scalar spine always, under the scalar tier's class emission only
 # when every member of the class agrees on it.
 const _CG_SPAN_MAX = 1 << 40
+const _CG_CALL_SPAN_LIMIT = 256
+const _CGCallSpanMemo = Dict{Tuple{_CallTarget, Tuple}, Union{Nothing, Tuple{Int, Int}}}
 
 _cg_span_literal(kc, nd::_Node) = nothing
 _cg_span_literal(kc::_CGScalarCtx, nd::_Node) = nd.literal
@@ -1009,7 +1011,7 @@ _cg_span_arg(kc, nd::_Node) = nothing
 _cg_span_arg(kc::_CGCallCtx, nd::_Node) =
     1 <= nd.idx <= length(kc.argspans) ? kc.argspans[nd.idx] : nothing
 
-function _cg_int_span(kc, nd::_Node, inner = nothing, calls = nothing)
+function _cg_int_span(kc, nd::_Node, inner = nothing, calls = Ref{Union{Nothing, _CGCallSpanMemo}}(nothing))
     k = nd.kind
     sp = if k === _NK_LITERAL
         v = _cg_span_literal(kc, nd)
@@ -1029,13 +1031,19 @@ function _cg_int_span(kc, nd::_Node, inner = nothing, calls = nothing)
         site = nd.payload::_CallSite
         # A target's proof depends only on its argument spans. Share it
         # across call sites in this query, including unsuccessful proofs.
-        memo = calls === nothing ? Dict{Tuple{_CallTarget, Tuple}, Union{Nothing, Tuple{Int, Int}}}() : calls
-        spans = Any[_cg_int_span(kc, c, inner, memo) for c in nd.children]
+        memo = calls[]
+        memo === nothing && (calls[] = memo = _CGCallSpanMemo())
+        spans = Any[_cg_int_span(kc, c, inner, calls) for c in nd.children]
         all(isnothing, spans) && return nothing
-        get!(memo, (site.target, Tuple(spans))) do
-            _count!(:cg_call_span)
-            _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body, nothing, memo)
-        end
+        key = (site.target, Tuple(spans))
+        cached = get(memo, key, missing)
+        cached === missing || return cached
+        # Reserve the entry before descending so active proofs also count.
+        # A query past the limit leaves the gather's runtime checks in place.
+        length(memo) < _CG_CALL_SPAN_LIMIT || return nothing
+        memo[key] = nothing
+        _count!(:cg_call_span)
+        memo[key] = _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body, nothing, calls)
     elseif k === _NK_CONTRACTION
         sd = (isinteger(nd.literal) && abs(nd.literal) <= _CG_SPAN_MAX) ?
             (Int(nd.literal), Int(nd.literal)) : nothing
