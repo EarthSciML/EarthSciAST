@@ -201,21 +201,6 @@ class NumpyInterpreterError(EarthSciAstError):
     """Raised when an expression cannot be evaluated by the NumPy interpreter."""
 
 
-class ComplexValueError(EarthSciAstError):
-    """An expression left the reals where the evaluable core requires a real
-    value (esm-spec §4.3.4) — see :func:`_require_real`.
-
-    Deliberately NOT a :class:`NumpyInterpreterError`. Half the interpreter is
-    built out of fast paths that ``except NumpyInterpreterError`` in order to
-    DECLINE to a slower path, and the tolerant build-time observed hoist catches
-    the same class in order to SKIP an observed whose inputs are not yet bound.
-    Neither reaction is right for a value that left the reals: there is no
-    slower path that would produce a real answer, and the observed is not
-    unresolved — it is wrong. Raising outside that hierarchy makes the
-    diagnostic propagate to the caller intact.
-    """
-
-
 class DocumentFaultError(NumpyInterpreterError):
     """A fault in the document itself, never an observed that is merely not
     evaluable yet, so a tolerant build pass must not skip it."""
@@ -381,6 +366,12 @@ def _resolve_symbol(name: str, ctx: EvalContext) -> float | np.ndarray:
         raise NumpyInterpreterError(f"Unresolved symbol: {name!r}") from exc
 
 
+def _sign(x: Any) -> Any:
+    """``sign`` with a zero returning itself (esm-spec §4.2): ``np.sign`` gives
+    ``+0.0`` for ``-0.0``. ``np.sign`` already maps NaN to NaN."""
+    return np.copysign(np.sign(x), x)
+
+
 # Unary elementary op -> numpy ufunc. VALUES local (op_registry is a numpy-free
 # leaf); the KEY SET is DERIVED from the registry's unary-elementary ops just
 # below, so it cannot drift. Building the live dict by iterating that key set
@@ -411,7 +402,7 @@ _SCALAR_FUNCS_IMPL: dict[str, Callable] = {
     "erfc": special_functions.erfc,
     "floor": np.floor,
     "ceil": np.ceil,
-    "sign": np.sign,
+    "sign": _sign,
 }
 
 _SCALAR_FUNCS: dict[str, Callable] = {
@@ -733,53 +724,45 @@ def _apply_div(a: Any, b: Any) -> Any:
 
 
 def _apply_pow(a: Any, b: Any) -> Any:
-    """Use NumPy's signed infinity when a scalar zero has a negative exponent."""
+    """``a ^ b`` with the IEEE 754 / C99 Annex F value wherever Python's ``**``
+    would not give one (esm-spec §4.2): ``0 ** -1`` raises
+    ``ZeroDivisionError``, an overflowing power raises ``OverflowError``, and a
+    negative base with a fractional exponent gives a ``complex``. Each of those
+    takes NumPy's ``float64`` power, which is C's ``pow``. NumPy's array power
+    with the scalar exponent ``0.5`` is ``sqrt``, which differs from ``pow`` at
+    ``-0`` (``-0`` for ``+0``) and ``-inf`` (NaN for ``+inf``), so those two are
+    put right. The common case pays one ``try`` and two type tests."""
     try:
-        return a**b
-    except ZeroDivisionError:
-        with np.errstate(divide="ignore"):
-            return float(np.float64(a) ** np.float64(b))
+        r = a**b
+    except (ZeroDivisionError, OverflowError):
+        return _c_pow(a, b)
+    if type(r) is complex:
+        return _c_pow(a, b)
+    if type(r) is np.ndarray and np.ndim(b) == 0 and b == 0.5:
+        return np.where(np.isneginf(a), np.inf, r + 0.0)
+    return r
+
+
+def _c_pow(a: Any, b: Any) -> float:
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return float(np.power(np.float64(a), np.float64(b)))
 
 
 def _require_real(value: Any, where: str) -> Any:
-    """Reject a COMPLEX evaluation result at the point where it would otherwise
-    be cast to a real (esm-spec §4.3.4 — the evaluable core is real-valued).
+    """Project an evaluation result onto the reals where it is cast to a real
+    (esm-spec §4.3.4: the evaluable core is real-valued).
 
-    ``^`` with a NEGATIVE base and a FRACTIONAL exponent leaves the reals. On a
-    numpy array operand numpy already answers ``nan``, matching the Rust
-    binding; but on a PYTHON scalar operand Python's own ``**`` answers a
-    ``complex``, and casting that to a float either raises an unnamed
-    ``TypeError`` or — on a numpy scalar, under ``astype``/``np.asarray`` —
-    silently DISCARDS the imaginary part behind a ``ComplexWarning`` nothing
-    escalates, yielding a plausible wrong number. Measured on
-    ``x^0.333333333`` with ``x = -2.5``: Julia raises ``DomainError``, Rust
-    gives ``NaN``, and the discarded-imaginary cast gives 0.6786044051723126 —
-    the worst of the three outcomes, because it looks like an answer.
-
-    Checked HERE, at the cast, rather than inside :func:`_apply_pow`, so an
-    ``ifelse`` branch that is evaluated but not SELECTED (the interpreter's
-    ``ifelse`` is eager) cannot fail a model whose taken branch is perfectly
-    real — the complex value has to actually escape as a result.
+    A complex result with a zero imaginary part can be projected back without
+    losing information. An eager ``ifelse`` can produce such a result by
+    promoting both branches to a common complex dtype when the taken branch
+    is real. A nonzero imaginary part maps to NaN (esm-spec §4.2).
+    ``where`` is kept for the callers' symmetry with the other casts.
     """
-    # A complex DTYPE with an all-zero imaginary part discards NOTHING, and is
-    # routinely how an EAGER `ifelse` returns: both branches are evaluated and
-    # promoted to a common dtype, so an untaken complex branch leaves the taken
-    # real one spelled `1+0j`. Only a NONZERO imaginary part is the bug; a zero
-    # one is projected back onto the reals, which is what keeps a model whose
-    # TAKEN branch is perfectly real from failing on a branch it never selects.
+    del where
     if not np.iscomplexobj(value):
         return value
-    if not bool(np.any(np.imag(value) != 0)):
-        real = np.real(value)
-        return real if isinstance(value, np.ndarray) else float(real)
-    raise ComplexValueError(
-        f"{where}: expression evaluated to a COMPLEX value ({value!r}); the "
-        f"evaluable core is real-valued (esm-spec §4.3.4). This is what '^' "
-        f"with a negative base and a fractional exponent produces on a scalar "
-        f"operand — casting it to a real would silently discard the imaginary "
-        f"part and return a plausible wrong number"
-    )
-    return value
+    real = np.where(np.imag(value) != 0, np.nan, np.real(value))
+    return real if isinstance(value, np.ndarray) else float(real)
 
 
 def _apply_atan2(a: Any, b: Any) -> Any:
@@ -812,7 +795,8 @@ def _apply_minmax(vals: list[Any], uf: Callable) -> Any:
     acc = vals[0]
     for val in vals[1:]:
         result = uf(acc, val)
-        if isinstance(result, np.floating) and result == 0.0 and acc == val == 0.0:
+        tie = (np.asarray(acc) == 0.0) & (np.asarray(val) == 0.0)
+        if np.any(tie):
             left_negative = np.signbit(acc)
             right_negative = np.signbit(val)
             negative = (
@@ -820,9 +804,38 @@ def _apply_minmax(vals: list[Any], uf: Callable) -> Any:
                 if uf is np.minimum
                 else left_negative & right_negative
             )
-            result = type(result)(-0.0 if negative else 0.0)
+            zero = np.where(negative, -0.0, 0.0)
+            if np.ndim(result) == 0:
+                result = type(result)(zero)
+            else:
+                result = np.where(tie, zero, result)
         acc = result
     return acc
+
+
+def _signed_zero_extremum(
+    op: str,
+    extreme: np.ndarray,
+    terms: np.ndarray,
+    admitted: np.ndarray | None = None,
+    *,
+    running: bool = False,
+) -> np.ndarray:
+    """Give each zero ``max`` / ``min`` of ``terms`` its IEEE 754-2019 sign.
+
+    ``extreme`` reduces ``terms`` (or, with ``running``, accumulates them) along
+    the last axis. IEEE 754-2019 ``minimum`` and ``maximum`` (esm-spec §4.2)
+    order ``-0.0`` below ``+0.0``, so a zero ``min`` is ``-0.0`` when any
+    admitted zero term is negative and a zero ``max`` is ``+0.0`` when any is
+    positive.
+    """
+    zeros = terms == 0.0
+    if admitted is not None:
+        zeros &= admitted
+    wanted = zeros & (np.signbit(terms) if op == "min" else ~np.signbit(terms))
+    seen = np.logical_or.accumulate(wanted, axis=-1) if running else wanted.any(axis=-1)
+    negative = seen if op == "min" else ~seen
+    return np.where(extreme == 0.0, np.where(negative, -0.0, 0.0), extreme)
 
 
 def _apply_ifelse(cond: Any, a: Any, b: Any) -> np.ndarray:
@@ -2296,11 +2309,9 @@ def _fold_faq_box(
     if reducer == "or":
         result = (rows != 0.0).any(axis=1).astype(float)
     else:
-        # The reduction gives the extreme value (or NaN). Select the first
-        # original term equal to it to keep the sign of an earlier zero.
+        # NumPy's reduction propagates NaN. Resolve zero ties in IEEE order.
         extreme = _REDUCE_UFUNCS[reducer].reduce(rows, axis=1)
-        first = np.argmax(rows == extreme[:, None], axis=1)
-        result = np.where(np.isnan(extreme), extreme, rows[np.arange(n_out), first])
+        result = _signed_zero_extremum(reducer, extreme, rows)
     return _reduce_step_box(reducer, acc, result.reshape(out_shape))
 
 
@@ -3409,6 +3420,7 @@ def _masked_row_fold(
     )
     at = np.argmax(admit2d & (term2d == extreme[:, None]), axis=1)
     res = np.where(has_nan, np.nan, term2d[rows, at])
+    res = _signed_zero_extremum(reducer, res, term2d, admit2d)
     out[live] = res[live]
     return out
 
@@ -3882,6 +3894,11 @@ def _cartesian(lists: list[list[int]]) -> list[tuple[int, ...]]:
     return result
 
 
+def _zero_beats(low: Any, high: Any) -> Any:
+    """``low`` is ``-0.0`` and ``high`` is ``+0.0``: equal, but ordered."""
+    return (low == 0.0) & (high == 0.0) & np.signbit(low) & ~np.signbit(high)
+
+
 def _reduce_step(op: str, acc: float | None, val: float) -> float:
     if op == "or":
         # bool_and_or ⊕ (logical OR over 0.0/1.0-valued terms, RFC §5.1).
@@ -3895,12 +3912,12 @@ def _reduce_step(op: str, acc: float | None, val: float) -> float:
     if op == "*":
         return acc * val
     # max / min: a NaN term, wherever it is, makes the reduction NaN (esm-spec
-    # §4.2); otherwise the accumulator is replaced only by a term that strictly
-    # beats it, so a tie keeps the earlier term.
+    # §4.2); otherwise the accumulator is replaced by a term that beats it in
+    # the IEEE 754-2019 order, where -0.0 is below +0.0.
     if op == "max":
-        return val if (val > acc or val != val) else acc
+        return val if (val > acc or val != val or _zero_beats(acc, val)) else acc
     if op == "min":
-        return val if (val < acc or val != val) else acc
+        return val if (val < acc or val != val or _zero_beats(val, acc)) else acc
     raise NumpyInterpreterError(f"Unsupported reduce: {op}")
 
 
@@ -3922,9 +3939,9 @@ def _reduce_step_box(op: str, acc: np.ndarray | None, val: np.ndarray) -> np.nda
     if op == "*":
         return acc * val
     if op == "max":
-        return np.where((val > acc) | np.isnan(val), val, acc)
+        return np.where((val > acc) | np.isnan(val) | _zero_beats(acc, val), val, acc)
     if op == "min":
-        return np.where((val < acc) | np.isnan(val), val, acc)
+        return np.where((val < acc) | np.isnan(val) | _zero_beats(val, acc), val, acc)
     raise NumpyInterpreterError(f"Unsupported reduce: {op}")
 
 
@@ -5101,8 +5118,8 @@ def _folds_descending(
 def _running_extremum(reducer: str, seq: np.ndarray) -> np.ndarray:
     """Running ``max`` / ``min`` along the last axis, bit for bit the per-cell
     :func:`_reduce_step` chain seeded from the first term: the accumulator is
-    replaced only by a term that strictly beats it, so a tie keeps the earlier
-    term (the sign of a zero is the first zero's), and from the first NaN on
+    replaced only by a term that strictly beats it, a zero result takes its
+    IEEE 754-2019 sign (:func:`_signed_zero_extremum`), and from the first NaN on
     every cell is NaN (esm-spec §4.2). ``np.maximum.accumulate`` keeps the later
     of two equal zeros, so it is not used for the values.
 
@@ -5115,6 +5132,7 @@ def _running_extremum(reducer: str, seq: np.ndarray) -> np.ndarray:
     replaced[..., 1:] = beats(running[..., 1:], running[..., :-1])
     pos = np.where(replaced, np.arange(seq.shape[-1]), 0)
     acc = np.take_along_axis(seq, np.maximum.accumulate(pos, axis=-1), axis=-1)
+    acc = _signed_zero_extremum(reducer, acc, seq, running=True)
     seen_nan = np.logical_or.accumulate(np.isnan(seq), axis=-1)
     return np.where(seen_nan, np.nan, acc)
 

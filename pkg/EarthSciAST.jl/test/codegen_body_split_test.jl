@@ -536,9 +536,15 @@ end
     # Unannotated reads each emit a bounds error call (ijl_bounds_error_* on LTS).
     @test count(r"throw_boundserror|ijl_bounds_error", ir) < 10
     """
-    # Pkg.test on Julia LTS forces bounds checks, including inside @inbounds.
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --check-bounds=auto -e $probe`
-    @test success(pipeline(cmd; stdout, stderr))
+    if Base.JLOptions().check_bounds == 0
+        include_string(Module(), probe)
+    else
+        # Pkg.test on Julia LTS forces bounds checks, including inside @inbounds.
+        # The changed bounds mode requires different package images. Load the
+        # sources for this small probe to avoid rerunning the precompile workloads.
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --check-bounds=auto --compiled-modules=no --compile=min -e $probe`
+        @test success(pipeline(cmd; stdout, stderr))
+    end
 end
 
 @testset "row fission canonicalizes geometry locals" begin

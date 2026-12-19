@@ -1737,7 +1737,7 @@ end
     ctx = (;
         arrays = Dict("a" => [1.0, 2.0, 3.0], "q" => [3.5], "p" => [4.5]),
         livein = Set(["a", "p"]), variables = Dict("p" => (; shape = String[])),
-        live = Dict{String, Any}(),
+        live = Dict{String, Any}(), pregather = true,
     )
     # Rewriting the lane coordinate in the base operand rebuilds the chain.
     shared = _op("*", _n(2.0), _v("a"), _v("l"))
@@ -1783,6 +1783,32 @@ end
     end
     node = RRT._compile(resolved, slots, Set{Symbol}(), memo)
     @test RRT._eval_node(node, [1.0], NamedTuple(), 0.0) == 2^8 * (2 * 2 * 2) + 2
+end
+
+@testset "elementwise lane indexing preserves guards on hoisted reads" begin
+    spec = _rrt_lane_spec()
+    scope = RRT._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (;
+        arrays = Dict("a" => [1.0, 2.0, 3.0]), livein = Set{String}(),
+        live = Dict{String, Any}(), pregather = true,
+    )
+    build = RRT._new_build_ctx(RRT._compiler_plan(:native), nothing)
+    build.state.calls = RRT._CallTable(Dict("read" => Dict("params" => String[], "body" => 1.0)))
+    lane = RRT._TPL_LANE * "1"
+    offset = _op("+", _v("l"), _i(1))
+    call = _op("apply_operator"; name = "read", bindings = Dict{String, RRT.ASTExpr}(lane => _idx("a", offset)))
+    cond = _op("<", _v("u"), _n(3.0))
+    target = _op("+", call, _op("ifelse", cond, call, _n(0.0)))
+    cell = RRT._with_build_ctx(build) do
+        RRT._lane_rewrite(spec, ctx, _op("index", target, _v("l")), scope, "rule")
+    end
+    @test length(spec.gathers) == 1
+    @test cell.args[1].bindings[lane].args[1] == _v("__lane_in_1")
+    guarded = cell.args[2].args[2].bindings[lane]
+    @test RRT.serialize_expression(guarded) ==
+        RRT.serialize_expression(_idx("a", _op("+", _idx("__lane_x", _v("l")), _i(1))))
 end
 
 @testset "cell_program reads a folded observation in a template binding" begin
@@ -2482,7 +2508,8 @@ end
         "i" => Dict("from" => "x"), "j" => Dict("from" => "z"), "k" => [nz, -1, 1]
     )
     weight = Dict("op" => "const", "args" => Any[], "value" => [ones(nz) for _ in 1:nz])
-    term = op("sqrt", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k"))))
+    # A stale padding lane would call acosh(-1) and throw before scattering.
+    term = op("+", 1.0, op("acosh", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k")))))
     prob = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
         _rrt_doc_of(
             "lane_padding", Dict("x" => 2, "z" => nz),

@@ -237,6 +237,8 @@ def _build_scalar_rhs(
     initial_conditions: dict[str, float],
     cse: bool = True,
     t0: float = 0.0,
+    *,
+    compile_cache_owner: FlattenedSystem | None = None,
 ) -> _ScalarRhsBuild:
     """Lower a scalar flattened system to a lambdified NumPy right-hand side.
 
@@ -245,7 +247,7 @@ def _build_scalar_rhs(
     the stepping integrator. Pure code motion: the values it produces are the
     ones the inline version produced.
     """
-    compiled = _compile_flat_rhs(flat, cse=cse)
+    compiled = _compile_flat_rhs(flat, cse=cse, cache_owner=compile_cache_owner)
     state_names = compiled.state_names
     param_values = _resolve_parameter_values(flat, compiled.parameter_names, parameters)
 

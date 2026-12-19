@@ -286,6 +286,11 @@ events, mass matrix and observed equations are all in force. The
 [`observed_field`](@ref) all work, and streaming-output sinks compose with the
 compiled system's own event callbacks rather than replacing them.
 
+ModelingToolkit uses Julia's native operators for symbolic lowering. At poles,
+on overflow, and outside the real domain, the IEEE special-value guarantees
+in esm-spec §4.2 exclude this runner. For example, a runtime `sqrt(-1)` may
+raise `DomainError`.
+
 **What it refuses, by name.** "Only some documents" is a statement about
 refusals, not about coverage that drifts. `compiler_refused_rule` names the rule
 and the reason for:

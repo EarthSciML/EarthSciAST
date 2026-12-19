@@ -1713,10 +1713,30 @@ identity, §5.6.1) and must simply match no row of the other side.
 every binding when its arithmetic is built only from integer operations,
 gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
 `min`/`max`, `floor`/`ceil`). A key computed through any other elementary
-function (`exp`, `log`, `sin`, …) may differ in the last ulp from one binding to
-another (§5.18.1), so `round(1e6 * sin(x))` or `exp(log(k))` can match a row in
-one binding and miss it in another. Each binding still compares its own values
-exactly; which rows such a key matches is outside the cross-binding contract.
+function (`exp`, `log`, `sin`, …) may differ from one binding to another by up
+to the sum of the two bindings' bounds for it (one ulp each, and 10 ulps each
+for `^`; esm-spec §4.2 "Accuracy", §5.18.1), so
+`round(1e6 * sin(x))` or `exp(log(k))` can match a row in one binding and miss
+it in another. Each binding still compares its own values exactly; which rows
+such a key matches is outside the cross-binding contract.
+
+**Exemption: Go's `^`, `sin`, `cos` and `tan`.** The Go binding evaluates `^`
+with the standard library's `math.Pow`, which can be far outside the 10-ulp
+bound (more than a hundred ulps for a non-integer exponent at a very large or
+very small base), and `sin`, `cos` and `tan` with `math.Sin`, `math.Cos` and
+`math.Tan`, whose argument reduction is too imprecise for the one-ulp bound
+(7 ulps at `sin(π)`, thousands above about `1e5`). Until formal/QUESTIONS.md
+Q-123 is settled, the Go binding is exempt from the bounds for these four
+functions, and cross-binding comparisons that include Go leave its results for
+them out.
+
+**Exemption: Rust XLA CPU power with subnormals.** The `^` accuracy bound
+does not apply on the Rust XLA CPU backend when an operand or the correctly
+rounded result is subnormal. For example, a runtime base of `2^-520`
+squared may flush the result `2^-1040` to zero. For the IEEE special-value rules
+in esm-spec §4.2, this backend may treat subnormal operands of `^` as signed
+zeros. For example, `(-2^-1023)^0.5` may yield `+0` when the base is flushed
+to `-0`, or NaN when the negative base is preserved.
 
 ### 5.6 Closed Semiring Registry (normative)
 
@@ -2123,8 +2143,9 @@ Byte identity in (c) applies to a fold built only from integer operations,
 gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
 `min`/`max`, `floor`/`ceil`), whose result is the same bits in every binding. A
 fold that passes through any other elementary function (`exp`, `log`, `sin`, …)
-is compared under the §5.9 numeric tolerance instead, because a binding's libm
-may round it differently in the last ulp (§5.18.1); its manifest entry carries
+is compared under the §5.9 numeric tolerance instead, because two bindings'
+results may differ by the sum of their bounds (one ulp each, 10 for `^`;
+esm-spec §4.2 "Accuracy", §5.18.1); its manifest entry carries
 that tolerance (`tolerance`, with `rtol` and `atol`). (a) and (b) stay exact for
 every node.
 
@@ -3108,9 +3129,11 @@ has every extent far below `2^24` and is refused (its range reaches
 Elementary functions (`exp`, `log`, `sqrt`, `sin`, …) are evaluated by the
 **binary32** entry points, not by the binary64 function rounded afterwards. The
 two differ in the last ulp, and the binary32 form is what a `real*4` reference
-implementation does. This is the one clause where a binding's platform libm can
-legitimately differ from another's by one ulp; `+ - * /` and `sqrt` are
-correctly rounded and therefore bit-identical everywhere.
+implementation does. As in binary64 (esm-spec §4.2 "Accuracy"), each binary32
+result MUST be within one binary32 ulp of the correctly rounded result, so two
+bindings' results can differ by two, and `^` MUST be within 10 binary32 ulps of
+the correctly rounded result; `+ - * /` and `sqrt` are correctly rounded and
+therefore bit-identical everywhere.
 
 #### 5.18.2 No silent fallback
 

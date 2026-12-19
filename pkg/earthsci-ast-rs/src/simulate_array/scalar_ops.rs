@@ -183,7 +183,8 @@ pub(crate) fn sqrt<F: Elem>(x: F) -> F {
 pub(crate) fn abs<F: Elem>(x: F) -> F {
     x.abs()
 }
-/// -1, 0 or +1; `+0.0` for a zero of either sign and for NaN.
+/// -1 or +1, and a zero or NaN unchanged: `sign(-0.0)` is `-0.0` and
+/// `sign(NaN)` is NaN (esm-spec §4.2).
 #[inline(always)]
 pub(crate) fn sign<F: Elem>(x: F) -> F {
     if x > F::zero() {
@@ -191,7 +192,7 @@ pub(crate) fn sign<F: Elem>(x: F) -> F {
     } else if x < F::zero() {
         -F::one()
     } else {
-        F::zero()
+        x
     }
 }
 #[inline(always)]
@@ -459,5 +460,16 @@ mod pow_tests {
         let nan = f64::from_bits(0x7ff4_0000_0000_0001);
         assert_eq!(pow(nan, 0.0).to_bits(), nan.powf(0.0).to_bits());
         assert_eq!(pow(nan, 1.0).to_bits(), nan.powf(1.0).to_bits());
+    }
+
+    #[test]
+    fn sign_keeps_a_zero_and_nan() {
+        assert_eq!(sign(-0.0_f64).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(sign(0.0_f64).to_bits(), 0.0_f64.to_bits());
+        assert!(sign(f64::NAN).is_nan());
+        assert_eq!(sign(-2.5_f64), -1.0);
+        assert_eq!(sign(f64::INFINITY), 1.0);
+        assert_eq!(sign(-0.0_f32).to_bits(), (-0.0_f32).to_bits());
+        assert!(sign(f32::NAN).is_nan());
     }
 }

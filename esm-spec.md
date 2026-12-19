@@ -1222,6 +1222,52 @@ The same holds for the `max`/`min` ⊕ of a `faq` reduction (§4.3, CONFORMANCE
 encoding of clamp / clip / limiter primitives — `clamp(x, lo, hi)` is
 `{"op": "min", "args": [hi, {"op": "max", "args": [lo, "x"]}]}`.
 
+**Accuracy (normative).** In binary64, `+ - * /` and `sqrt` are correctly
+rounded, as IEEE 754 requires, and `abs`, `sign`, `floor`, `ceil`, `min` and
+`max` are exact. Every other function in the list above MUST be within one
+ulp of the correctly rounded result: where the result is finite and the
+function is defined at its operands, a binding MUST return the correctly
+rounded result or one of the binary64 values one step (one ulp) above or below
+it. Two conforming bindings' results for these functions can therefore differ
+by up to two ulps, the sum of their bounds.
+
+`^` MUST be within 10 ulps of the correctly rounded result, a looser bound
+that admits exponents spelled as products, reciprocals and square roots
+(for example `x^-2` as `(1/x)*(1/x)`). Between two implementations of `^`, as
+for the other functions, the allowed difference is the sum of their own
+bounds, measured in binary64 steps.
+The Rust XLA CPU backend is exempt from the `^` accuracy bound for subnormal
+operands or correctly rounded subnormal results, since that backend can
+flush subnormals to zero (CONFORMANCE_SPEC.md §5.5.8).
+A cross-binding comparison of these results allows exactly these differences
+(CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
+binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
+operands are outside this rule; their values are fixed by the next paragraph.
+
+**Poles, overflow and the domain (normative).** At a pole, on overflow and
+outside its real domain, `/`, `exp`, `log`, `log10`, `sqrt`, `sin`, `cos`,
+`tan` and `^` MUST return the IEEE 754 value, as C99 Annex F gives it, and MUST
+NOT raise an error: `1/0` is `+∞` and `0/0` NaN, `log(0)` is `−∞` and `log(−1)`
+NaN, `sqrt(−1)` is NaN and `sqrt(−0)` is `−0`, `sin(∞)` is NaN, `exp(1000)` is
+`+∞`. For `^` that includes `0^−1 = +∞`, `(−0)^−1 = −∞`, `(−0)^3 = −0`,
+`(−1)^0.5 = NaN`, `(−∞)^0.5 = +∞`, `(−1)^±∞ = 1`, `1^y = 1` and `x^±0 = 1` for
+every `y` and `x`, NaN included. A binding MAY offer a non-default switch that
+trades these values for speed (the Julia binding's `ieee_math = false`); a
+build with it is not conformant where the values differ.
+The Julia ModelingToolkit runner (`compiler = :mtk`) is exempt from this
+special-value requirement. Its symbolic lowering uses Julia's native
+operators, so it may raise a domain error for an expression such as
+`sqrt(-1)`.
+The Rust XLA CPU backend may also treat subnormal `^` operands as signed zeros
+when applying these special-value rules (CONFORMANCE_SPEC.md §5.5.8).
+The power-lowering pass may return NaN for a base of `−∞` and a literal
+exponent of the form `n + 1/2` with integer `n`, as specified in
+esm-libraries-spec §2.5.14.
+
+**`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
+`sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,
+`sign(+0.0)` is `+0.0` and `sign(NaN)` is NaN.
+
 The hyperbolic family `sinh`, `cosh`, `tanh` and their inverses `asinh`,
 `acosh`, `atanh` are unary, elementwise transcendentals evaluated exactly like
 the trigonometric family — no new control primitive. They map to each binding's
