@@ -2080,7 +2080,7 @@ function _value_operands(e::OpExpr)
     return ASTExpr[
         b[k] for k in sort!(collect(keys(b)))
             if startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) ||
-                _tpl_binding_sentinel(k) in info.scalars || _tpl_binding_sentinel(k) in info.fixed
+            _tpl_binding_sentinel(k) in info.scalars || _tpl_binding_sentinel(k) in info.fixed
     ]
 end
 

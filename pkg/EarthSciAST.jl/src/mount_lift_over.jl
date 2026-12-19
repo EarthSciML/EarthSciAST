@@ -1443,4 +1443,5 @@ function _lift_prune_twins!(lifted, refs::_LiftRefs)
             _visit_json(prune, get(system, "equations", Any[]))
         end
     end
+    return
 end
