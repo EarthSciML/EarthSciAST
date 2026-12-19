@@ -30,6 +30,7 @@ on:
       - 'scripts/test_run_closed_functions_lean.py'
       - 'scripts/run-inline-tests-conformance.py'
       - 'scripts/run-lean-inline-tests.py'
+      - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
@@ -89,6 +90,7 @@ on:
       - 'scripts/test_run_closed_functions_lean.py'
       - 'scripts/run-inline-tests-conformance.py'
       - 'scripts/run-lean-inline-tests.py'
+      - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
@@ -365,26 +367,7 @@ jobs:
     # Julia 1.10 validates precompile inputs by mtime, including files tracked
     # with include_dependency. Fresh checkouts need the same times for the same bytes.
     - name: Set stable mtimes for Julia precompile inputs
-      shell: bash
-      run: |
-        python3 - <<'PY'
-        import hashlib
-        import os
-        import subprocess
-        from pathlib import Path
-
-        package = Path("pkg/EarthSciAST.jl")
-        files = subprocess.check_output([
-            "git", "ls-files", "-z", "--",
-            *(package / name for name in ("Project.toml", "src", "ext", "data")),
-        ])
-        for name in files.split(b"\0")[:-1]:
-            path = Path(os.fsdecode(name))
-            # Use 48 hash bits as an offset in microseconds from 10^9 epoch seconds.
-            offset = int.from_bytes(hashlib.sha256(path.read_bytes()).digest()[:6], "big")
-            mtime_ns = 10**18 + offset * 1_000
-            os.utime(path, ns=(path.stat().st_atime_ns, mtime_ns))
-        PY
+      run: python3 scripts/set-julia-precompile-mtimes.py
 
     - name: Instantiate Julia differential environment
       run: |
