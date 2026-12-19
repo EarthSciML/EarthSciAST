@@ -1734,18 +1734,32 @@ impl Rewriter<'_> {
         if !lane_faq_fields_ok(f) {
             return self.refuse(format!("reads an array faq that {LANE_FAQ_FIELDS_REFUSAL}"));
         }
-        if faq_reverse_window_axis(f).is_some() {
-            return self.refuse("scalarizes a reverse-window filter");
-        }
         let Some(body) = f.expr.as_deref() else {
             return self.refuse("reads an array faq with no body");
         };
         let ranges = f.ranges.clone().unwrap_or_default();
         let outs: Vec<&String> = binds.iter().map(|(o, _)| o).collect();
-        let contracted: HashMap<String, crate::types::RangeSpec> = ranges
+        let mut contracted: HashMap<String, crate::types::RangeSpec> = ranges
             .into_iter()
             .filter(|(k, _)| !outs.contains(&k))
             .collect();
+        // A reverse window (esm-spec §4.3.1) folds from the top of its one
+        // contracted range, which a scalar fold, ascending, would not
+        // reproduce the bits of. Read along the reflected index instead,
+        // `c = lo + hi - c'`, it folds the same terms from the top.
+        let reflected = if faq_reverse_window_axis(f).is_some() {
+            let Some(r) = self.reflect_window(f, body, &contracted, &outs) else {
+                return self.refuse("scalarizes a reverse-window filter");
+            };
+            contracted = r.2;
+            Some((r.0, r.1))
+        } else {
+            None
+        };
+        let (body, filter) = match &reflected {
+            Some((b, flt)) => (b, Some(flt)),
+            None => (body, f.filter.as_deref()),
+        };
         for r in contracted.values() {
             let parents = match r {
                 crate::types::RangeSpec::IndexSetRef { of: Some(of), .. }
@@ -1787,7 +1801,7 @@ impl Rewriter<'_> {
         inner.inner.extend(keys.into_iter().cloned());
         let new_body = self.expr(body, &inner)?;
         if contracted.is_empty() {
-            let Some(flt) = f.filter.as_deref() else {
+            let Some(flt) = filter else {
                 return Ok(new_body);
             };
             // The element where the filter holds, else the reduction's
@@ -1808,10 +1822,57 @@ impl Rewriter<'_> {
         n.output_idx = Some(Vec::new());
         n.ranges = Some(contracted);
         n.expr = Some(Box::new(new_body));
-        if let Some(flt) = f.filter.as_deref() {
+        if let Some(flt) = filter {
             n.filter = Some(Box::new(self.expr(flt, &inner)?));
         }
         Ok(Expr::operator(n))
+    }
+
+    /// The reverse-window array `faq` `f` (body `body`, contracted ranges
+    /// `contracted`, output names `outs`) read along its reflected
+    /// contracted index: its one contracted name `c` over `[lo, hi]`
+    /// becomes a fresh `c'` over the same range, read as `lo + hi - c'` in
+    /// the body and the filter, so an ascending fold over `c'` visits the
+    /// terms from the top, as the whole-domain program's reverse scan folds
+    /// them. `None` when the range has no bounds or `c` is bound again
+    /// inside the body or the filter.
+    fn reflect_window(
+        &self,
+        f: &ExpressionNode,
+        body: &Expr,
+        contracted: &HashMap<String, crate::types::RangeSpec>,
+        outs: &[&String],
+    ) -> Option<(Expr, Expr, HashMap<String, crate::types::RangeSpec>)> {
+        let [(c, r)] = contracted.iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let (lo, hi) = self.range_bounds(r)?;
+        let filter = f.filter.as_deref()?;
+        let mut bound = HashSet::new();
+        collect_binders(body, Binders::SCOPE, &mut bound);
+        collect_binders(filter, Binders::SCOPE, &mut bound);
+        if bound.contains(c) {
+            return None;
+        }
+        let mut names: HashSet<String> = free_names(body, Binders::SCOPE);
+        names.extend(free_names(filter, Binders::SCOPE));
+        names.extend(bound);
+        let mut fresh = format!("{c}__desc");
+        while names.contains(&fresh) || outs.iter().any(|o| **o == fresh) {
+            fresh.push('_');
+        }
+        let at = op_node(
+            "-",
+            vec![Expr::Integer(lo + hi), Expr::Variable(fresh.clone())],
+        );
+        let sub: HashMap<String, Expr> = [(c.clone(), at)].into_iter().collect();
+        let mut ranges = HashMap::new();
+        ranges.insert(fresh, r.clone());
+        Some((
+            crate::substitute::substitute(body, &sub),
+            crate::substitute::substitute(filter, &sub),
+            ranges,
+        ))
     }
 
     /// The `[lo, hi]` an output or contraction range runs over, when it is
