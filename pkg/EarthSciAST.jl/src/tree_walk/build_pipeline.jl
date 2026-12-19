@@ -1351,7 +1351,7 @@ function _build_evaluator_impl_inner(
         # shaped parameter whose value the document supplies is
         # registered as a live `param_arrays` buffer (added to the
         # caller's dictionary) instead of const data.
-        _runtime_array_parameters::Bool = false,
+        _runtime_array_parameters::Union{Bool, Set{String}} = false,
         # Internal: a program build (src/rhs_program.jl). Every
         # externally fed shaped parameter is registered the same way,
         # whatever data the Problem bound to it.

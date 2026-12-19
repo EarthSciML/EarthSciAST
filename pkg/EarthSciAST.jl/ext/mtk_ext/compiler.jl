@@ -126,10 +126,10 @@ function _mtk_refuse_unsupported_inputs(req::EarthSciAST._ProblemRequest)
                 "the call would never be read. $_MTK_TRY_INSTEAD"
         )
     end
-    req.runtime_array_parameters && _mtk_refuse(
+    EarthSciAST._any_runtime_arrays(req.runtime_array_parameters) && _mtk_refuse(
         "(the document)",
-        "`runtime_array_parameters = true` asks for every shaped parameter to be a " *
-            "live forcing buffer, and this compiler carries every parameter as a " *
+        "`runtime_array_parameters` asks for shaped parameters to be " *
+            "live forcing buffers, and this compiler carries every parameter as a " *
             "ModelingToolkit symbol, with no buffer to hold one. $_MTK_TRY_INSTEAD"
     )
     req.pushdown_rewrite && _mtk_refuse(

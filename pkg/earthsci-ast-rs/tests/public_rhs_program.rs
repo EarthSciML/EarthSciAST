@@ -19,9 +19,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use earthsci_ast::{
-    AxisCut, Compiler, Decomposition, ForcingSet, LaneProgram, ProblemOptions, RhsError,
-    RhsProgram, RhsSelection, RhsWorkspace, SlotKind, TileBox, TileProgram, esm_problem,
-    rhs_program,
+    AxisCut, Compiler, Decomposition, ForcingSet, LaneProgram, ProblemOptions, Rhs, RhsError,
+    RhsProgram, RhsSelection, RhsWorkspace, RuntimeArrayParameters, SlotKind, TileBox, TileProgram,
+    esm_problem, rhs_program,
 };
 use serde_json::json;
 
@@ -187,7 +187,7 @@ fn problem(doc: &serde_json::Value, compiler: Compiler, runtime: bool) -> earths
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(compiler),
-            runtime_array_parameters: runtime,
+            runtime_array_parameters: runtime.into(),
             ..Default::default()
         },
     )
@@ -749,6 +749,126 @@ fn array_parameters_are_run_time_slots_on_request() {
     }
 }
 
+/// `weighted(n)` with a second shaped parameter `v`: `D(u[i]) = w[i] u[i] +
+/// w[k] + v[i]`.
+fn weighted_two(n: i64) -> serde_json::Value {
+    let mut doc = weighted(n);
+    let v: Vec<f64> = (1..=n).map(|i| 0.25 - 0.0625 * i as f64).collect();
+    doc["models"]["M"]["variables"]["v"] =
+        json!({"type": "parameter", "units": "1", "shape": ["x"], "default": v});
+    let rhs = &mut doc["models"]["M"]["equations"][0]["rhs"]["expr"];
+    let old = rhs.clone();
+    *rhs = json!({"op": "+", "args": [old, idx1("v", json!("i"))]});
+    doc
+}
+
+/// `runtime_array_parameters` given names: those array parameters are
+/// `ArrayParameter` slots and every other one is baked as with the option
+/// off; at its default forcing the program gives the baked program's bits,
+/// and a name that is not a shaped parameter with a value is refused by name.
+#[test]
+fn named_array_parameters_are_the_only_run_time_slots() {
+    let doc = weighted_two(5);
+    let build = |compiler: Compiler, rap: RuntimeArrayParameters| {
+        esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(compiler),
+                runtime_array_parameters: rap,
+                ..Default::default()
+            },
+        )
+    };
+    let u: Vec<f64> = (0..5).map(|i| 1.0 + f64::from(i)).collect();
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let baked = rhs_program(&build(compiler, RuntimeArrayParameters::None).unwrap()).unwrap();
+        assert!(baked.forcing_slots().is_empty());
+        let pb = baked.parameter_vector(&HashMap::new()).unwrap();
+        let off = eval(&baked, &u, &pb, 0.0, &baked.default_forcing());
+        let prog =
+            rhs_program(&build(compiler, RuntimeArrayParameters::named(["M.w"])).expect("builds"))
+                .unwrap();
+        let names: Vec<_> = prog
+            .forcing_slots()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(names.len(), 1, "{compiler}: only w is a slot: {names:?}");
+        let k = slot(&prog, "w");
+        assert_eq!(prog.forcing_slots()[k].kind, SlotKind::ArrayParameter);
+        let p = prog.parameter_vector(&HashMap::new()).unwrap();
+        let fs = prog.default_forcing();
+        assert_eq!(
+            bits(&eval(&prog, &u, &p, 0.0, &fs)),
+            bits(&off),
+            "{compiler}"
+        );
+        // A new buffer is read; `v` stays as baked.
+        let w: Arc<[f64]> = vec![2.0, 3.0, 5.0, 7.0, 11.0].into();
+        let du = eval(&prog, &u, &p, 0.0, &fs.replace(k, Arc::clone(&w)).unwrap());
+        let v: Vec<f64> = (1..=5).map(|i| 0.25 - 0.0625 * f64::from(i)).collect();
+        for i in 0..5 {
+            assert_eq!(du[i], w[i] * u[i] + w[0] + v[i], "{compiler} cell {i}");
+        }
+        // Every name is checked: a scalar parameter and an unknown name. A
+        // one-model document's errors show its names model-locally.
+        for bad in ["M.k", "M.nope"] {
+            let err = build(compiler, RuntimeArrayParameters::named(["M.w", bad]))
+                .expect_err("refused")
+                .to_string();
+            let local = bad.trim_start_matches("M.");
+            assert!(err.contains(&format!("'{local}'")), "{compiler}: {err}");
+        }
+    }
+}
+
+#[test]
+fn static_problems_refuse_named_array_parameters() {
+    let dynamic = weighted(5);
+    let mut observed = dynamic.clone();
+    let eq = &mut observed["models"]["M"]["equations"][0];
+    eq["lhs"]["expr"] = idx1("u", json!("i"));
+    eq["rhs"]["expr"] = idx1("w", json!("i"));
+
+    for (doc, rhs) in [(&observed, Rhs::Auto), (&dynamic, Rhs::Never)] {
+        let build = |runtime_array_parameters| {
+            esm_problem(
+                doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    rhs,
+                    runtime_array_parameters,
+                    ..Default::default()
+                },
+            )
+        };
+        build(RuntimeArrayParameters::Named(Default::default())).expect("empty selection");
+        for name in ["M.missing", "M.w"] {
+            let err = build(RuntimeArrayParameters::named([name]))
+                .expect_err("static problems cannot expose slots")
+                .to_string();
+            assert!(err.contains(&format!("'{name}'")), "{rhs:?}: {err}");
+            assert!(err.contains("static problem"), "{rhs:?}: {err}");
+        }
+    }
+}
+
+#[test]
+fn named_array_parameters_refuse_handler_updates() {
+    let err = esm_problem(
+        &forced_1d(5),
+        (0.0, 1.0),
+        ProblemOptions {
+            runtime_array_parameters: RuntimeArrayParameters::named(["M.F"]),
+            ..Default::default()
+        },
+    )
+    .expect_err("handler-fed parameter is already a forcing slot")
+    .to_string();
+    assert!(err.contains("runtime_array_parameters names 'F'"), "{err}");
+}
+
 /// `weighted(n)` with `w` given no value by the document.
 fn weighted_without_w(n: i64) -> serde_json::Value {
     let mut doc = weighted(n);
@@ -773,7 +893,7 @@ fn caller_arrays_are_run_time_slots_on_request() {
             (0.0, 1.0),
             ProblemOptions {
                 compiler: Some(compiler),
-                runtime_array_parameters: runtime,
+                runtime_array_parameters: runtime.into(),
                 const_arrays: HashMap::from([("M.w".to_string(), arr)]),
                 ..Default::default()
             },

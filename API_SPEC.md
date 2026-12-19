@@ -1359,7 +1359,7 @@ here except where that section says otherwise.
 | evaluate | `rhs!(du, x, ws, u, aux, p, t, fs) -> du` | `eval_into(&self, u, aux, p, t, forcing: &ForcingSet, du, ws) -> Result<(), RhsError>` on `RhsProgram` and `TileProgram` | — |
 | evaluate lanes | `rhs!(du, lanes, ws, u, aux, p, t, fs, cells, n)` | `LaneProgram::eval_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, n, du, ws) -> Result<(), RhsError>` | — |
 | pre-gathered lanes | `gather_lane_inputs!(li, lanes, p, t, fs, cells, n)`, then `rhs!(du, lanes, ws, u, aux, p, t, li, cells, n)` | `LaneProgram::gather_lane_inputs(&self, &mut LaneInputs, p, t, forcing: &ForcingSet, cells, n) -> Result<(), RhsError>`, then `eval_gathered_into(&self, u, aux, &LaneInputs, p, t, cells, n, du, ws) -> Result<(), RhsError>` | — |
-| array parameters | `esm_problem(…; runtime_array_parameters = false)` | `ProblemOptions::runtime_array_parameters: bool` (default `false`) | — |
+| array parameters | `esm_problem(…; runtime_array_parameters = false)`: `true`, `false`, or a collection of names | `ProblemOptions::runtime_array_parameters: RuntimeArrayParameters` (`None`, the default; `All`; `Named(BTreeSet<String>)`; `From<bool>`) | — |
 
 The entry point is the free function `rhs_program(prob)`: the Problem stays
 between the document and the program, so construction (§2.5.2 of
@@ -1534,8 +1534,9 @@ precision on the calling thread for the duration of the evaluation.
   name, every input the program reads that is not state and not a scalar
   parameter: every externally fed parameter (`kind = Forcing`; a parameter
   whose `update` takes its value from a data source or a handler) and, when
-  `runtime_array_parameters` is on, every shaped parameter with a value
-  (`kind = ArrayParameter`). `shape` is the variable's declared shape, resolved.
+  `runtime_array_parameters` is on, every shaped parameter with a value it
+  keeps as a run-time input (all of them, or the named ones; `kind =
+  ArrayParameter`). `shape` is the variable's declared shape, resolved.
   The kind follows the parameter, not how its value arrived: `Forcing` when
   the parameter is externally fed (or the buffer is a provider's that no
   parameter declares), `ArrayParameter` otherwise, including a shaped
@@ -1613,16 +1614,26 @@ precision on the calling thread for the duration of the evaluation.
 
 ##### Run-time array parameters (normative)
 
-`runtime_array_parameters` is a construction option, off by default. Off, a
+`runtime_array_parameters` is a construction option, off by default. It takes
+`false`, `true`, or a set of flattened parameter names. Off (`false`), a
 shaped parameter with a value is baked into the compiled program exactly as
-today, bit for bit, `remake` refuses to change it, and it is no slot. On, every
-shaped parameter with a value (its default, or a construction-time array the
-caller supplied) becomes an `ArrayParameter` forcing slot: the build does not
-fold it into constant observeds, `default_forcing` carries its value, and a new
-value takes a new forcing set, never a rebuild. A run-time array parameter is
-read like forcing, through the segment section. Under `runtime_array_parameters
-= true` the program evaluated with its default forcing set equals the program
-built with the option off, bitwise.
+today, bit for bit, `remake` refuses to change it, and it is no slot. On
+(`true`), every shaped parameter with a value and no `update` (its default, or
+a construction-time array the caller supplied) becomes an `ArrayParameter`
+forcing slot: the build does not fold it into constant observeds,
+`default_forcing` carries its value, and a new value takes a new forcing set,
+never a rebuild. Given a set of names, exactly the named parameters become
+`ArrayParameter` slots and every other shaped parameter with a value is baked
+exactly as with the option off; a name that is not a shaped parameter with a
+value and no `update` is refused at construction with an error that names it.
+A run-time array parameter is read like forcing, through the segment section.
+Whichever form is given, the program evaluated with its default forcing set
+equals the program built with the option off, bitwise.
+
+A host that sets some array parameters per run and leaves the rest at their
+values names the ones it sets: the others are then build-time data, which the
+build folds and specializes on (a program whose tables are baked is measurably
+faster than one that reads them from slots).
 
 ##### Compilers
 
