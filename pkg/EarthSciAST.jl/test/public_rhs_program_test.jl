@@ -596,17 +596,25 @@ end
         )
         @test du ≈ -K2 .* u .+ [0.25 - 0.0625 * i for i in 1:n]
         # Every name is checked, and refused by name.
-        for bad in ("M.nope", "M.u")
+        external = _prt_ap_two_doc(n)
+        external["models"]["M"]["variables"]["V"]["update"] = Dict(
+            "kind" => "schedule", "interval" => 60.0,
+            "handler" => Dict("handler_id" => "reload")
+        )
+        for (doc, bad) in (
+                (_prt_ap_two_doc(n), "M.nope"), (_prt_ap_two_doc(n), "M.u"), (external, "M.V"),
+            )
             err = try
                 esm_problem(
-                    _prt_ap_two_doc(n), (0.0, 1.0); compiler,
+                    doc, (0.0, 1.0); compiler,
                     runtime_array_parameters = ["M.K", bad]
                 )
                 nothing
             catch e
                 e
             end
-            @test err !== nothing && occursin("'$bad'", sprint(showerror, err))
+            @test err isa ArgumentError &&
+                occursin("runtime_array_parameters names '$bad'", sprint(showerror, err))
         end
     end
 end

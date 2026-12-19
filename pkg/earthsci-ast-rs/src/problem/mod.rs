@@ -733,6 +733,7 @@ pub struct ProblemOptions {
     /// [`RuntimeArrayParameters::None`], the default, none. The value is the
     /// document's (inline array data, or one scalar broadcast over its grid)
     /// or the caller's [`Self::const_arrays`] entry, which takes precedence.
+    /// A nonempty named selection requires an array backend.
     /// The Problem itself reads it from its forcing buffer, where construction
     /// serves that value, so `solve` integrates the same numbers either way.
     pub runtime_array_parameters: RuntimeArrayParameters,
@@ -2752,11 +2753,26 @@ fn compile_backend(
     // every compiler and every `Rhs` mode: the build used to drop it, answering
     // with the parameter's default.
     refuse_parameter_definitions(file, flat)?;
+    let static_backend = |reason: &str| {
+        if let crate::RuntimeArrayParameters::Named(names) = &runtime_array_parameters
+            && !names.is_empty()
+        {
+            let names = names
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(SimulateError::Compile(
+                crate::compile_error::CompileError::build_err(format!(
+                    "runtime_array_parameters names {names}, but a static problem cannot expose \
+                     run-time array slots: {reason}"
+                )),
+            ));
+        }
+        Ok((Backend::Static(reason.into()), None))
+    };
     if mode == Rhs::Never {
-        return Ok((
-            Backend::Static("the caller asked for Rhs::Never".into()),
-            None,
-        ));
+        return static_backend("the caller asked for Rhs::Never");
     }
     if let Some(flat) = flat {
         // Same rule the typed-document branch applies below, on the input that
@@ -2765,10 +2781,7 @@ fn compile_backend(
         // failing inside the solver, and `observed_field` sees the static
         // fields.
         if mode == Rhs::Auto && flat.state_variables.is_empty() {
-            return Ok((
-                Backend::Static("the flattened system declares no state variables".into()),
-                None,
-            ));
+            return static_backend("the flattened system declares no state variables");
         }
         let mut compiled = crate::simulate_array::ArrayCompiled::from_flattened_with(
             flat,
@@ -2789,10 +2802,7 @@ fn compile_backend(
                 crate::compile_error::CompileError::build_err("no typed document to compile"),
             ));
         }
-        return Ok((
-            Backend::Static("the prepared document has no typed form to compile".into()),
-            None,
-        ));
+        return static_backend("the prepared document has no typed form to compile");
     };
 
     // A document with no component at all — a template or coupling library, a
@@ -2822,10 +2832,7 @@ fn compile_backend(
         // the static evaluation below honours none of them. The array route
         // refuses each by name, and so does this one.
         refuse_static_unsupported_construct(file, model_name)?;
-        return Ok((
-            Backend::Static("the document declares no differential equations".into()),
-            None,
-        ));
+        return static_backend("the document declares no differential equations");
     }
 
     // §2.5.10: "A binding MUST NOT switch strategy inside `native` on document

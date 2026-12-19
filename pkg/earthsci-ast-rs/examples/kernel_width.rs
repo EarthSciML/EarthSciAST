@@ -46,6 +46,8 @@
 //! (`forcing`, including the runtime array parameters), and optionally the
 //! cell sets (`cell_sets`) when `--sets` is not given. Omitted states use
 //! initialized values and omitted parameters and forcing use defaults.
+//! With `--runtime-array-parameters`, every captured forcing entry must
+//! still have a slot in the selected program.
 //! The program lists missing blocks. A width above the number of cells of the cell sets
 //! lists the cells again from the first (the column repeated): a lane's
 //! value depends only on its own cell, and a cell listed twice is evaluated
@@ -166,6 +168,18 @@ fn build(
         match esm_problem(ProblemInput::Path(path), (0.0, 1.0), opts) {
             Ok(prob) => {
                 let prog = rhs_program(&prob).map_err(|e| format!("rhs_program: {e}"))?;
+                if matches!(runtime_array_parameters, RuntimeArrayParameters::Named(_))
+                    && let Some(forcing) = state["forcing"].as_object()
+                {
+                    for name in forcing.keys() {
+                        if !prog.forcing_slots().iter().any(|slot| slot.name == *name) {
+                            return Err(format!(
+                                "snapshot forcing '{name}' has no slot with the selected \
+                                 --runtime-array-parameters"
+                            ));
+                        }
+                    }
+                }
                 return Ok((prob, prog));
             }
             Err(
@@ -1332,6 +1346,33 @@ mod tests {
     }
 
     #[test]
+    fn named_array_parameters_refuse_to_drop_snapshot_forcing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        d["index_sets"] = json!({"x": {"kind": "interval", "size": 2}});
+        let model = &mut d["models"]["Decay"];
+        for name in ["driver", "table"] {
+            model["variables"][name] =
+                json!({"type": "parameter", "shape": ["x"], "default": [1.0, 2.0]});
+        }
+        let rhs = &mut model["equations"][0]["rhs"];
+        *rhs = json!({"op": "*", "args": [
+            rhs.clone(),
+            {"op": "index", "args": ["driver", 1]},
+            {"op": "index", "args": ["table", 1]}
+        ]});
+        let doc = write(&dir, "decay.esm", &d);
+        let state = json!({"forcing": {"Decay.driver": [3.0, 4.0], "Decay.table": [5.0, 6.0]}});
+        let build = |selection| build(&doc, selection, &state, PassSwitches::DEFAULT);
+        let (prob, prog) = build(&RuntimeArrayParameters::All).unwrap();
+        inputs(&prob, &prog, &state).expect("all captured forcing fits");
+        let err = build(&RuntimeArrayParameters::named(["Decay.driver"]))
+            .err()
+            .expect("the captured table has no slot");
+        assert!(err.contains("snapshot forcing 'Decay.table'"), "{err}");
+    }
+
+    #[test]
     fn snapshot_binds_a_required_parameter() {
         let dir = tempfile::tempdir().unwrap();
         let mut d = decay();
@@ -1341,7 +1382,13 @@ mod tests {
             .remove("default");
         let doc = write(&dir, "decay.esm", &d);
         let state = json!({"parameters": {"Decay.lambda": 0.2, "Other.parameter": 9.0}});
-        let (prob, prog) = build(&doc, true, &state, PassSwitches::DEFAULT).unwrap();
+        let (prob, prog) = build(
+            &doc,
+            &RuntimeArrayParameters::All,
+            &state,
+            PassSwitches::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(inputs(&prob, &prog, &state).unwrap().p, [0.2]);
     }
 
@@ -1361,7 +1408,13 @@ mod tests {
             json!({"lhs": {"op": "D", "args": ["unseeded"], "wrt": "t"}, "rhs": 0.0}),
         ]);
         let doc = write(&dir, "decay.esm", &d);
-        let (prob, prog) = build(&doc, true, &json!({}), PassSwitches::DEFAULT).unwrap();
+        let (prob, prog) = build(
+            &doc,
+            &RuntimeArrayParameters::All,
+            &json!({}),
+            PassSwitches::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(inputs(&prob, &prog, &json!({})).unwrap().u, [42.0, 0.0]);
         let state = json!({"u": {"Decay.N": [7.0]}});
         assert_eq!(inputs(&prob, &prog, &state).unwrap().u, [7.0, 0.0]);
@@ -1393,7 +1446,13 @@ mod tests {
         let doc = write(&dir, "partial.esm", &d);
         let mut state =
             json!({"parameters": {"Decay.p": 3.0}, "u": {"Decay.N": [7.0], "Decay.z": [9.0]}});
-        let (prob, prog) = build(&doc, true, &state, PassSwitches::DEFAULT).unwrap();
+        let (prob, prog) = build(
+            &doc,
+            &RuntimeArrayParameters::All,
+            &state,
+            PassSwitches::DEFAULT,
+        )
+        .unwrap();
         let inp = inputs(&prob, &prog, &state).unwrap();
         for (name, want) in [
             ("Decay.N", 7.0),

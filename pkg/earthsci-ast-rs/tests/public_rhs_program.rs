@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use earthsci_ast::{
-    AxisCut, Compiler, Decomposition, ForcingSet, LaneProgram, ProblemOptions, RhsError,
+    AxisCut, Compiler, Decomposition, ForcingSet, LaneProgram, ProblemOptions, Rhs, RhsError,
     RhsProgram, RhsSelection, RhsWorkspace, RuntimeArrayParameters, SlotKind, TileBox, TileProgram,
     esm_problem, rhs_program,
 };
@@ -821,6 +821,52 @@ fn named_array_parameters_are_the_only_run_time_slots() {
             assert!(err.contains(&format!("'{local}'")), "{compiler}: {err}");
         }
     }
+}
+
+#[test]
+fn static_problems_refuse_named_array_parameters() {
+    let dynamic = weighted(5);
+    let mut observed = dynamic.clone();
+    let eq = &mut observed["models"]["M"]["equations"][0];
+    eq["lhs"]["expr"] = idx1("u", json!("i"));
+    eq["rhs"]["expr"] = idx1("w", json!("i"));
+
+    for (doc, rhs) in [(&observed, Rhs::Auto), (&dynamic, Rhs::Never)] {
+        let build = |runtime_array_parameters| {
+            esm_problem(
+                doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    rhs,
+                    runtime_array_parameters,
+                    ..Default::default()
+                },
+            )
+        };
+        build(RuntimeArrayParameters::Named(Default::default())).expect("empty selection");
+        for name in ["M.missing", "M.w"] {
+            let err = build(RuntimeArrayParameters::named([name]))
+                .expect_err("static problems cannot expose slots")
+                .to_string();
+            assert!(err.contains(&format!("'{name}'")), "{rhs:?}: {err}");
+            assert!(err.contains("static problem"), "{rhs:?}: {err}");
+        }
+    }
+}
+
+#[test]
+fn named_array_parameters_refuse_handler_updates() {
+    let err = esm_problem(
+        &forced_1d(5),
+        (0.0, 1.0),
+        ProblemOptions {
+            runtime_array_parameters: RuntimeArrayParameters::named(["M.F"]),
+            ..Default::default()
+        },
+    )
+    .expect_err("handler-fed parameter is already a forcing slot")
+    .to_string();
+    assert!(err.contains("runtime_array_parameters names 'F'"), "{err}");
 }
 
 /// `weighted(n)` with `w` given no value by the document.
