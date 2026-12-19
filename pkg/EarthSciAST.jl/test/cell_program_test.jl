@@ -786,3 +786,76 @@ end
         end
     end
 end
+
+# The same read through a definition (`takev(vv, kk, bb) = vv[kk, bb]`), of an
+# array that is data-fed (a parameter updated from a data source, read from a
+# forcing slot) or constant, with cell sets `[lev]` and `[lev, bin]` and
+# chunks below and above the number of levels. Before, the lanes read the
+# array at their positions, and a chunk above the extent did not build
+# (E_TREEWALK_PGATHER_OOB for the data-fed array, E_TREEWALK_CONSTARRAY_OOB
+# for the constant one).
+@testset "cell_program: a data-fed or constant array bound to a definition is read at the cell" begin
+    nl, nb = 4, 2
+    vals = Float64[100 * l + b for l in 1:nl, b in 1:nb]
+    ranges = Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin"))
+    q(e) = _cp_faq(["i", "j"], ranges, e)
+    for fed in (true, false)
+        v = Dict{String, Any}("type" => "parameter", "shape" => ["lev", "bin"])
+        if fed
+            v["default"] = 0.0
+            v["update"] = Dict("from" => Dict("file_variable" => "Box.v"), "kind" => "data", "source" => "stub")
+        else
+            v["default"] = [vals[l, :] for l in 1:nl]
+        end
+        takev = Dict(
+            "op" => "apply_operator", "name" => "takev", "args" => Any[],
+            "bindings" => Dict("vv" => "Box.v", "kk" => "i", "bb" => "j")
+        )
+        doc = Dict{String, Any}(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "box"),
+            "index_sets" => Dict(
+                "lev" => Dict("kind" => "interval", "size" => nl),
+                "bin" => Dict("kind" => "interval", "size" => nb)
+            ),
+            "models" => Dict(
+                "Box" => Dict(
+                    "operators" => Dict(
+                        "takev" => Dict("defines" => "takev", "params" => ["vv", "kk", "bb"], "body" => _cp_ix("vv", "kk", "bb"))
+                    ),
+                    "variables" => Dict(
+                        "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.0),
+                        "y" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.0),
+                        "v" => v
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => q(Dict("op" => "D", "args" => Any[_cp_ix("x", "i", "j")], "wrt" => "t")), "rhs" => q(takev)),
+                        Dict("lhs" => q(Dict("op" => "D", "args" => Any[_cp_ix("y", "i", "j")], "wrt" => "t")), "rhs" => q(_cp_ix("v", "i", "j"))),
+                    ]
+                )
+            )
+        )
+        fed && (doc["data_sources"] = Dict("stub" => Dict("kind" => "static", "source" => Dict("url_template" => "{stub}"))))
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :native, program_build = true)
+        prog = rhs_program(prob)
+        fs = default_forcing_set(prog)
+        if fed
+            k = findfirst(s -> s.name == "Box.v", forcing_slots(prog))
+            fs = replace_forcing(fs, k, vec(vals))
+        end
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        P = parameter_vector(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), u, aux, P, 0.0, fs)
+        @test whole == vcat(vec(vals), vec(vals))
+        for (sets, cells) in ((["lev"], Int32[3 4]), (["lev", "bin"], Int32[3 4 2; 2 1 2])), chunk in (64, 4, 2)
+            cp = cell_program(prog, sets; chunk = chunk)
+            du = fill(NaN, L.n_u)
+            rhs!(du, cp, rhs_workspace(cp), u, aux, P, 0.0, fs, cells)
+            written = findall(!isnan, du)
+            @test !isempty(written)
+            @test all(i -> _cp_bits(du[i]) == _cp_bits(whole[i]), written)
+        end
+    end
+end
