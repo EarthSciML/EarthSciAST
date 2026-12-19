@@ -425,6 +425,19 @@ function _range_lane_prefix(spec::_LaneSpec, outs::AbstractVector{Int})
     return q
 end
 
+function _range_lane_inner(spec::_LaneSpec, outs::AbstractVector{Int})
+    C = _range_lane_count(spec)
+    C <= 1 && return false
+    n = length(outs)
+    (n == 0 || n % C != 0) && return false
+    lane = _lane_slot_map(spec)
+    @inbounds for c in 1:n
+        s = outs[c]
+        (1 <= s <= length(lane) && lane[s] == (c - 1) % C + 1) || return false
+    end
+    return true
+end
+
 _lane_box_dim(spec::_LaneSpec, shape::Vector{String}, d::Int) =
     shape[d] in spec.sets ?
     (d == findfirst(s -> s in spec.sets, shape) ? (1:spec.C) : (1:1)) : nothing
