@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-wasm"
-version = "0.21.1"
+version = "0.22.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -38,7 +38,7 @@ wasm = ["earthsci-ast/wasm"]
 
 [dependencies]
 # Keep the browser API available even with --no-default-features.
-earthsci-ast = { path = "..", version = "=0.21.1", features = ["wasm"] }
+earthsci-ast = { path = "..", version = "=0.22.0", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
 earthsci-integrator = { version = "0.9.0", default-features = false }
