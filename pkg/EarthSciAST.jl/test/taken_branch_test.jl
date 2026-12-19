@@ -202,7 +202,7 @@ const _TB_SCALAR_STATES = (
         )
         lazy, eager = emit(true), emit(false)
         @test !calls(lazy, :ifelse)
-        @test calls(eager, :ifelse) && calls(eager, :log) && calls(eager, :^)
+        @test calls(eager, :ifelse) && calls(eager, :_ieee_log) && calls(eager, :_ieee_pow)
         flazy = Core.eval(_TB, :(_cga1 -> $lazy))
         feager = Core.eval(_TB, :(_cga1 -> $eager))
         for x in (2.0, 0.5, 0.0, -0.0, -1.0, -Inf, Inf, NaN)
@@ -257,17 +257,24 @@ const _TB_SCALAR_STATES = (
         @test _tb_same(con, won)
     end
 
-    @testset "a selected domain error survives a comparison" begin
+    @testset "a selected comparison respects the math mode" begin
         doc = _tb_scalar_doc()
         doc["models"]["M"]["equations"][1]["rhs"] = jop(
             "ifelse", jop(">", "b", 0.0), jop(">", jop("log", "a"), 0.0), 0.0
         )
-        for passes in ("taken_branch=on", "taken_branch=off")
-            prob = esm_problem(doc, (0.0, 1.0); passes)
+        for taken_branch in (true, false), ieee_math in (true, false)
+            passes = taken_branch ? "taken_branch=on" : "taken_branch=off"
+            prob = esm_problem(doc, (0.0, 1.0); passes, ieee_math)
+            @test _tb_record(prob).ran == taken_branch
+            idx = prob.var_map["M.a"]
             bad = _tb_state(prob, Dict("a" => -0.5, "b" => 1.0))
-            @test_throws DomainError _tb_du(prob, bad, 0.0)
+            if ieee_math
+                @test _tb_du(prob, bad, 0.0)[idx] == 0.0
+            else
+                @test_throws DomainError _tb_du(prob, bad, 0.0)
+            end
             inactive = _tb_state(prob, Dict("a" => -0.5, "b" => -1.0))
-            @test _tb_du(prob, inactive, 0.0)[prob.var_map["M.a"]] == 0.0
+            @test _tb_du(prob, inactive, 0.0)[idx] == 0.0
         end
     end
 

@@ -285,10 +285,9 @@ function evalExprNode(expr: Expr, bindings: Pick<Map<string, number>, 'get'>): n
     //
     // `ifelse`, `and` and `or` short-circuit: an operand that the semantics say
     // is not reached must not be evaluated. Running them eagerly breaks the
-    // canonical guard idiom, because the *untaken* branch's domain error still
+    // canonical guard idiom, because the *untaken* branch's error still
     // propagates:
     //
-    //     ifelse(x > 0, log(x), 0)   at x = -1   ->  threw "log argument must be positive"
     //     or(1, <unbound>)                       ->  threw "Unbound variable"
     //
     // all of which must instead yield the guarded value. (Julia's `_eval_node_op`

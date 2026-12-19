@@ -658,8 +658,8 @@ _check_recurrence_form(::_OutOfPlace, name::String) = _refuse_rule(
         "(CONFORMANCE_SPEC §5.19.2)"
 )
 
-# Phase 4 (`_build_compile_evaluator`): the observed split, the const-array
-# registry, the live forcing buffers and the two compile scopes, the discrete
+# Phase 4 (`_build_compile_evaluator`): the observed split, the live forcing
+# buffers and the two compile scopes, the discrete
 # caches, the initialization-equation seed, the materialized-observed fill
 # levels, the state equations, the scalar prelude, and the assembled
 # right-hand side. Fills `products` (when given) and returns
@@ -673,8 +673,8 @@ _check_recurrence_form(::_OutOfPlace, name::String) = _refuse_rule(
 # reference is appended and before the prelude's cadence tiers.
 function _build_compile_evaluator(
         model::Model, cls::_VariableClasses, parts::_EquationPartition, layout::_StatePlan;
-        index_sets::AbstractDict = Dict{String, Any}(), const_arrays::AbstractDict,
-        const_array_boundaries::AbstractDict, param_arrays::AbstractDict,
+        index_sets::AbstractDict = Dict{String, Any}(), const_registry::AbstractDict,
+        param_arrays::AbstractDict,
         initial_conditions::AbstractDict, tspan,
         products::Union{Nothing, BuildProducts}, materialize_out::Union{Nothing, DiscreteMaterializer},
         form::_BuildForm,
@@ -693,10 +693,6 @@ function _build_compile_evaluator(
     split = _split_observed_and_derivatives(
         parts.equations, parts.observed_names, cls, mat_vars,
         Set{String}(n for (n, v) in model.variables if _is_array_shape(v.shape))
-    )
-    const_registry = _register_const_arrays(
-        const_arrays, const_array_boundaries,
-        parts.geom_setup_arrays, cls.const_obs_arrays
     )
     products === nothing ||
         _publish_build_time!(products, parts, const_registry, split, mat_vars)
@@ -1584,11 +1580,16 @@ function _build_evaluator_impl_inner(
         ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
         ic_sample = _ic_sample
     )
+    # Lane pre-gathers and the RHS compiler read the same boundary-aware arrays.
+    const_registry = _register_const_arrays(
+        const_arrays, const_array_boundaries,
+        parts.geom_setup_arrays, cls.const_obs_arrays
+    )
     # A range-restricted program (src/range/tile.jl) clips the equation
     # stream to the cells its owned box needs, before any cell is laid out.
     parts = _range_restrict_parts(
         _range_spec_now(), model, cls, parts, index_sets,
-        const_arrays, param_arrays
+        const_arrays, param_arrays, const_registry
     )
 
     # ---- Phase 3: array-cell discovery + flat state layout + u0/p ----
@@ -1650,14 +1651,13 @@ function _build_evaluator_impl_inner(
         end
     end
 
-    # ---- Phase 4: registry + forcing buffers + derivative compile + closure ----
+    # ---- Phase 4: forcing buffers + derivative compile + closure ----
     # The sections a call runs every time follow a lane program's active
     # lanes (range_hooks.jl).
     return _range_lanes_per_call(_range_spec_now(), layout.var_map_ext) do
         _build_compile_evaluator(
             model, cls, parts, layout;
-            index_sets = index_sets, const_arrays = const_arrays,
-            const_array_boundaries = const_array_boundaries, param_arrays = param_arrays,
+            index_sets = index_sets, const_registry = const_registry, param_arrays = param_arrays,
             initial_conditions = initial_conditions, tspan = tspan, products = products,
             materialize_out = materialize_out, form = build_form,
             caller_u0 = _caller_u0,

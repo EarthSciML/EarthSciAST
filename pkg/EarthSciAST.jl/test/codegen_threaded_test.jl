@@ -366,7 +366,9 @@ if get(ENV, "ESS_CGT_CHILD", "") == "1"
 
         @testset "an error in a chunk reaches the caller" begin
             Ns = 8192
-            body = _op("sqrt", _idx("u", _v("i")))
+            # `acosh` below 1 throws in Julia (binding-defined, esm-spec §4.2);
+            # `sqrt` of a negative would be NaN.
+            body = _op("acosh", _idx("u", _v("i")))
             vars = Dict{String, ESM.ModelVariable}("u" => ESM.ModelVariable(ESM.UnknownVariable))
             m = ESM.Model(
                 vars, [
@@ -384,7 +386,7 @@ if get(ENV, "ESS_CGT_CHILD", "") == "1"
             bad = copy(uE); bad[end] = -1.0          # a cell in the last chunk
             @test_throws DomainError fE(du, bad, pE, 0.0)
             fE(du, uE, pE, 0.0)                      # the pool is usable again
-            @test du[1] === sqrt(uE[1])
+            @test du[1] === acosh(uE[1])
         end
 
         @testset "scan folds: lanes run in parallel, each lane in order" begin

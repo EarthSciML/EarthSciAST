@@ -256,7 +256,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         test = Dict{String, Any}(
             "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
-            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
         doc = _it_decay_doc([test])
         doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
@@ -268,18 +268,21 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
-        result = only(run_inline_tests(p; alg = _IT_ALG))
-        @test result.status == FAIL
-        @test result.actual ≈ 0.5
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
-        # The default planner advances both cells. Exercise the guard with
-        # a plan layout that is missing the second cell of the written array.
+        # Exercise the guard when the plan omits the entire array and when
+        # it declares a write to the array but leaves out its second cell.
         prob = esm_problem(p, (0.0, 1.0))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        omitted_plan = (; plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))))
+        omitted_dofs = zeros(Int, length(prob.u0))
+        omitted_dofs[prob.var_map["Decay.x"]] = 1
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, omitted_plan, omitted_dofs)
+
         operators = Dict("advance" => Dict("writes" => ["Decay.x", "Decay.u"]))
         partial_plan = (; plan = Dict("operators" => operators))
         dofs = collect(eachindex(prob.u0))
         dofs[prob.var_map["Decay.u[2]"]] = 0
-        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
         expected = EarthSciAST.SimulateError(
             "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
                 "Decay.u[2], which has an equation that may change it",

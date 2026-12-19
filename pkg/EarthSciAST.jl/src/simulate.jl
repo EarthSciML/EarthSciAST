@@ -1341,6 +1341,13 @@ Keywords (API_SPEC §5.8):
   program of the problem takes it as a [`ForcingSlot`](@ref) of kind
   `:array_parameter`. A shaped parameter bound through `param_arrays` is a live
   buffer either way.
+* `ieee_math::Bool = true` — the compiled right-hand side evaluates `log`,
+  `log10`, `sqrt`, `sin`, `cos`, `tan` and `^` with IEEE 754 values at poles and
+  outside the real domain (`log(-1)` is NaN, `0^-1` is `Inf`; esm-spec §4.2).
+  `false` emits Base's functions instead, which throw `DomainError` there: a
+  little faster on a kernel dominated by these calls, and NOT conformant.
+  `:native` only; the interpreter, [`rhs_program`](@ref) and the build-time
+  folds always use the IEEE forms, so it refuses `program_build = true`.
 * `pushdown_rewrite::Bool = false` — apply [`desugar_pushdown`](@ref) to the
   authored document before flattening; a provider routed onto a rewritten array
   is then fetched pre-sliced to its support set. The same switch as the
@@ -1395,6 +1402,7 @@ function esm_problem(
         compiler::Symbol = :native,
         sample_time::Union{Nothing, Real} = nothing,
         runtime_array_parameters::Bool = false,
+        ieee_math::Bool = true,
         strip = (),
         # ---- Julia extension seam (§2.5.2) ----
         const_arrays::AbstractDict = Dict{String, Any}(),
@@ -1427,7 +1435,8 @@ function esm_problem(
         sample_time === nothing ? span[1] : Float64(sample_time),
         runtime_array_parameters, const_arrays, param_arrays, inspect, materialize_out,
         pushdown_rewrite, program_build, seed_ic!, sinks, snapshot, pre_write,
-        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches, select_flat
+        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches, ieee_math,
+        select_flat
     )
     # Every build this call starts applies the pass switches to its plan.
     return _with_pass_switches(switches) do
@@ -1493,11 +1502,26 @@ struct _ProblemRequest
     terminate_on_checkpoint::Bool
     # The optimization-pass switches (passes.jl), validated.
     passes::Dict{String, Bool}
+    ieee_math::Bool
     # The caller's selection of the flattened system (`select_flat`), or nothing.
     select_flat::Any
 end
 
 function _refuse_program_build_request(req::_ProblemRequest)
+    req.ieee_math || req.compiler === :native || throw(
+        SimulateError(
+            "esm_problem: ieee_math = false switches the compiled kernels of compiler = :native " *
+                "to Base's elementary functions; this call names :$(req.compiler)",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
+    req.ieee_math || !req.program_build || throw(
+        SimulateError(
+            "esm_problem: ieee_math = false does not apply to a program build, which always " *
+                "uses the IEEE elementary functions (esm-spec §4.2)",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
     req.program_build || return nothing
     (req.compiler === :native || req.compiler === :interpreter) || throw(
         SimulateError(
@@ -1855,7 +1879,8 @@ function _esm_problem(
         else
             f!, u0_built, p_built, _tspan, var_map = _problem_build_run(
                 file;
-                compiler = compiler,
+                compiler = req.ieee_math ? compiler :
+                    _plan_with(_plan_for(compiler); ieee_math = false),
                 form = compiler === :xla ? :oop : :inplace,
                 parameter_overrides = overrides,
                 const_arrays = merged_const,
