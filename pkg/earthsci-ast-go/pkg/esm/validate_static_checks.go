@@ -33,8 +33,8 @@ const (
 	// RFC semiring-faq-unified-ir §5.3 / §5.7 rule 1; CONFORMANCE_SPEC §5.5.1.
 	CodeJoinKeyInvalidType = "join_key_invalid_type"
 
-	// CodeJoinKeyKind: an `on` key read at a range over a ragged or derived
-	// index set, which has no agreed key value per position
+	// CodeJoinKeyKind: an `on` key naming a ragged or derived range directly
+	// (loop symbol or index-set name), which has no agreed key value per position
 	// (CONFORMANCE_SPEC §5.5.8).
 	CodeJoinKeyKind = "join_key_kind"
 
@@ -135,7 +135,7 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 			}
 			s.checkAggregateJoinKeys(node, fieldPath, modelName, seen)
 			s.checkAggregateJoinSides(node, varShapes, fieldPath, modelName, seen)
-			s.checkAggregateJoinKeyKinds(node, varShapes, fieldPath, modelName, seen)
+			s.checkAggregateJoinKeyKinds(node, fieldPath, modelName, seen)
 			s.checkAggregateUndefinedIndexSet(node, fieldPath, modelName, seen)
 			s.checkAggregateRaggedValuesGathered(node, model, aliases, fieldPath, modelName, seen)
 			s.checkAggregateRelationalInContinuous(node, stateVars, fieldPath, modelName, seen)
@@ -708,13 +708,13 @@ func (s *structuralScan) checkAggregateJoinSides(node ExprNode, varShapes map[st
 }
 
 // checkAggregateJoinKeyKinds reports join_key_kind (CONFORMANCE_SPEC §5.5.8):
-// an `on` key read at a range that draws a RAGGED or DERIVED index set, whether
-// the key names the range symbol, the index set, or a declared 1-D column over
-// it (such as a derived set's `member_factor`). A ragged position repeats across
-// parent rows and a derived position is not its member, so neither has one
-// agreed key value per position; the author writes the explicit filter
-// (`index(member_factor, d) == j`) instead. Checked with or without `syms`.
-func (s *structuralScan) checkAggregateJoinKeyKinds(node ExprNode, varShapes map[string][]string, fieldPath, modelName string, seen map[string]bool) {
+// an `on` key that names DIRECTLY a range drawing a RAGGED or DERIVED index set,
+// by its loop symbol or by the index set's name. A ragged position repeats
+// across parent rows and a derived position is not its member, so neither
+// spelling has one agreed key value per position. A declared data column over
+// such a range (a derived set's `member_factor`) compares its stored values and
+// is not refused. Checked with or without `syms`.
+func (s *structuralScan) checkAggregateJoinKeyKinds(node ExprNode, fieldPath, modelName string, seen map[string]bool) {
 	if s.file == nil || len(node.Join) == 0 || len(node.Ranges) == 0 {
 		return
 	}
@@ -745,8 +745,6 @@ func (s *structuralScan) checkAggregateJoinKeyKinds(node ExprNode, varShapes map
 					setName = rangeFromName(spec)
 				} else if drawn[key] {
 					setName = key
-				} else if shape, has := varShapes[key]; has && len(shape) == 1 && drawn[shape[0]] {
-					setName = shape[0]
 				}
 				iset, declared := s.file.IndexSets[setName]
 				if setName == "" || !declared || (iset.Kind != "ragged" && iset.Kind != "derived") {
@@ -767,7 +765,7 @@ func (s *structuralScan) checkAggregateJoinKeyKinds(node ExprNode, varShapes map
 					Message: fmt.Sprintf(
 						"Aggregate join key '%s' is read at a range over %s index set '%s', which has no agreed "+
 							"key value per position; write the equality as a filter "+
-							"(`index(<member factor>, <symbol>) == <other symbol>`) or key on a column over an interval",
+							"(`index(<member factor>, <symbol>) == <other symbol>`) or key on a declared data column",
 						key, iset.Kind, setName),
 					Details: map[string]any{
 						"join_key":       key,

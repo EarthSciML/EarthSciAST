@@ -823,7 +823,6 @@ fn resolve_side(
                     ),
                 }
             })?;
-        refuse_unkeyed_range(key, &sym, ranges, index_sets)?;
         return Ok(Some(ResolvedSide {
             sym,
             col: KeyColumn::Column(key.to_string()),
@@ -832,12 +831,12 @@ fn resolve_side(
     Ok(None)
 }
 
-/// Refuse (`join_key_kind`, CONFORMANCE_SPEC §5.5.8) a key read at range `sym`
-/// when that range draws a RAGGED or DERIVED index set — whichever way the key
-/// was spelled: the range symbol, the index set, or a 1-D column over it such
-/// as a derived set's `member_factor`. A ragged position repeats across parent
-/// rows and a derived position is not its member, so neither has one agreed key
-/// value per position. `validate()` reports the same code at load
+/// Refuse (`join_key_kind`, CONFORMANCE_SPEC §5.5.8) a DIRECT key — the range
+/// symbol `sym` or the index set it draws — when that range draws a RAGGED or
+/// DERIVED index set. A ragged position repeats across parent rows and a
+/// derived position is not its member, so neither has one agreed key value per
+/// position. A data column over such a range (a derived set's `member_factor`)
+/// is not refused: it compares its stored values. `validate()` reports the same code at load
 /// (`structural::check_join_key_kinds`); this is the build's copy of it.
 fn refuse_unkeyed_range(
     key: &str,
@@ -859,7 +858,10 @@ fn refuse_unkeyed_range(
     Err(CompileError::coded_build_err(
         crate::diagnostic::codes::JOIN_KEY_KIND,
         format!(
-            "join_key_kind: join key '{key}' is read at range '{sym}' over {kind} index set              '{set_name}', which has no agreed key value per position; write the equality as a              filter (`index(<member factor>, {sym}) == <other symbol>`) or key on a column over              an interval (CONFORMANCE_SPEC §5.5.8)"
+            "join_key_kind: join key '{key}' is read at range '{sym}' over {kind} index set \
+             '{set_name}', which has no agreed key value per position; write the equality as a \
+             filter (`index(<member factor>, {sym}) == <other symbol>`) or key on a declared \
+             data column (CONFORMANCE_SPEC §5.5.8)"
         ),
     ))
 }

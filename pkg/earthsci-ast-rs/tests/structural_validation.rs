@@ -1784,18 +1784,9 @@ fn test_self_join_syms_unknown_symbol() {
 }
 
 // The join key KIND refusal (CONFORMANCE_SPEC §5.5.8 `join_key_kind`, ruling
-// formal/QUESTIONS.md Q-116): a key read at a range over a ragged or derived
-// index set, in each of its spellings.
-
-/// The `member_factor` column of a derived set, read at the range over it.
-#[test]
-fn test_join_key_kind_derived_column() {
-    assert_structural(
-        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_derived_column.esm"),
-        StructuralErrorCode::JoinKeyKind,
-        "/models/JoinKeyKind/equations/7/rhs",
-    );
-}
+// formal/QUESTIONS.md Q-116): a key naming a range over a ragged or derived
+// index set directly, in each of its two spellings. A declared data column over
+// such a range is not refused (tests/join_keys_conformance.rs).
 
 /// The name of a derived set that one of the node's ranges draws.
 #[test]

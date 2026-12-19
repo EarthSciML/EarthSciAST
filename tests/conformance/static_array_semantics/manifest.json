@@ -692,6 +692,34 @@
    },
    "named_exclusions": [],
    "golden": "golden/overlap_distinct_point_rect.json"
+  },
+  {
+   "id": "member_factor_join_key",
+   "path": "fixtures/member_factor_join_key.esm",
+   "model": "Probe",
+   "note": "A derived set's member_factor column used as a join.on key over the derived range compares its stored values, the members 1, 2, 4, 9: the matched IDs sum to 16 (positions would give 10), as the explicit filter does (CONFORMANCE_SPEC §5.5.8, ruling Q-116).",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "derived"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "golden": "golden/member_factor_join_key.json"
   }
  ]
 }

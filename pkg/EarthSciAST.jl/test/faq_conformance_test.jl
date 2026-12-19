@@ -348,7 +348,6 @@ end
                 "self_join_three_ranges_ambiguous.esm",
                 "self_join_index_set_key_ambiguous.esm",
                 "self_join_syms_unknown_symbol.esm",
-                "join_key_kind_derived_column.esm",
                 "join_key_kind_derived_index_set.esm",
                 "join_key_kind_ragged_symbol.esm",
             )
@@ -371,31 +370,24 @@ end
     end
 end
 
-# A key read at a ragged or derived range is refused at build with the code
-# `validate` reports (CONFORMANCE_SPEC §5.5.8 `join_key_kind`, ruling Q-116),
-# and the explicit filter on the gathered member compares members.
+# A key naming a derived range directly (its loop symbol or the index set) is
+# refused at build with the code `validate` reports (CONFORMANCE_SPEC §5.5.8
+# `join_key_kind`, ruling Q-116). The set's `member_factor` data column keyed
+# over the same range compares its stored values, the members, as the explicit
+# filter does.
 @testset "join key at a derived range (join_key_kind)" begin
     path = joinpath(
-        _AGG_REPO_ROOT, "tests", "invalid", "faq", "build_time",
-        "join_key_kind_derived_column.esm"
+        _AGG_REPO_ROOT, "tests", "conformance", "static_array_semantics",
+        "fixtures", "member_factor_join_key.esm"
     )
     function derived_doc(key)
         doc = JSON3.read(read(path, String), Dict{String, Any})
-        rhs = doc["models"]["JoinKeyKind"]["equations"][end]["rhs"]
-        if key === nothing
-            delete!(rhs, "join")
-            rhs["filter"] = Dict(
-                "op" => "==", "args" => Any[
-                    Dict("op" => "index", "args" => Any["src_cell_of_ppl", "d"]), "j",
-                ]
-            )
-        else
-            rhs["join"] = Any[Dict("on" => Any[Any[key, "j"]])]
-        end
+        eqs = doc["models"]["Probe"]["equations"]
+        eqs[end - 1]["rhs"]["join"] = Any[Dict("on" => Any[Any[key, "j"]])]
         return doc
     end
     for compiler in (:native, :interpreter)
-        for key in ("src_cell_of_ppl", "emis_src_cells", "d")
+        for key in ("emis_src_cells", "d")
             err = try
                 EarthSciAST.esm_problem(derived_doc(key), (0.0, 1.0); compiler)
                 nothing
@@ -406,8 +398,9 @@ end
             @test occursin("join_key_kind", sprint(showerror, err))
         end
         # Members [1, 2, 4, 9]: the matched IDs sum to 16 (positions give 10).
-        prob = EarthSciAST.esm_problem(derived_doc(nothing), (0.0, 1.0); compiler)
-        @test EarthSciAST.observed_field(prob, "JoinKeyKind.matched") == 16
+        prob = EarthSciAST.esm_problem(derived_doc("src_cell_of_ppl"), (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.matched") == 16
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == 16
     end
 end
 

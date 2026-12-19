@@ -577,8 +577,9 @@ diagnostic_code_registry! {
     INVALID_BROADCAST_FN = "invalid_broadcast_fn" => InvalidBroadcastFn;
     /// A `join.on` key of a type the join cannot compare.
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type" => JoinKeyInvalidType;
-    /// A `join.on` key read at a range over a ragged or derived index set,
-    /// which has no agreed key value per position (CONFORMANCE_SPEC §5.5.8).
+    /// A `join.on` key naming a ragged or derived range directly (its loop
+    /// symbol or the index set), which has no agreed key value per position
+    /// (CONFORMANCE_SPEC §5.5.8).
     JOIN_KEY_KIND = "join_key_kind" => JoinKeyKind;
     /// A `join.on` key whose range symbol the document does not determine —
     /// its index set is drawn by more than one of the node's ranges and the

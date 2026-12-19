@@ -683,47 +683,46 @@ def test_bool_and_or_normalizes_its_single_admitted_term() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A key read at a derived range (CONFORMANCE_SPEC §5.5.8 `join_key_kind`)
+# Keys at a derived range (CONFORMANCE_SPEC §5.5.8 `join_key_kind`)
 # ---------------------------------------------------------------------------
 
-_JOIN_KEY_KIND_FIXTURE = (
-    VALID_DIR.parent / "invalid" / "faq" / "build_time" / "join_key_kind_derived_column.esm"
+_MEMBER_FACTOR_KEY_FIXTURE = (
+    VALID_DIR.parent
+    / "conformance"
+    / "static_array_semantics"
+    / "fixtures"
+    / "member_factor_join_key.esm"
 )
 
 
-def _derived_key_document(key: str | None) -> dict:
-    """The pinned fixture with its `on` key replaced by `key`, or, for `None`,
-    by the explicit filter `index(src_cell_of_ppl, d) == j` that §5.5.8 names
-    as the admitted spelling."""
-    doc = json.loads(_JOIN_KEY_KIND_FIXTURE.read_text())
-    rhs = doc["models"]["JoinKeyKind"]["equations"][-1]["rhs"]
-    if key is None:
-        del rhs["join"]
-        rhs["filter"] = {
-            "op": "==",
-            "args": [{"op": "index", "args": ["src_cell_of_ppl", "d"]}, "j"],
-        }
-    else:
-        rhs["join"] = [{"on": [[key, "j"]]}]
+def _derived_key_document(key: str) -> dict:
+    """The member_factor key fixture with its `on` key replaced by `key`."""
+    doc = json.loads(_MEMBER_FACTOR_KEY_FIXTURE.read_text())
+    doc["models"]["Probe"]["equations"][-2]["rhs"]["join"] = [{"on": [[key, "j"]]}]
     return doc
 
 
 @pytest.mark.parametrize("compiler", [None, "interpreter"])
-def test_explicit_filter_over_derived_members_compares_members(compiler) -> None:
-    """The admitted spelling compares the derived set's MEMBERS [1, 2, 4, 9]:
-    the matched IDs sum to 16 (positions would give 10)."""
+def test_member_factor_key_compares_members(compiler) -> None:
+    """The derived set's `member_factor` data column, keyed over the derived
+    range, compares its stored values, the members [1, 2, 4, 9]: the matched IDs
+    sum to 16 (positions would give 10), as the explicit filter does."""
     from earthsci_ast.problem import observed_field
 
-    prob = esm_problem(load_document(_derived_key_document(None)), (0.0, 1.0), compiler=compiler)
+    doc = json.loads(_MEMBER_FACTOR_KEY_FIXTURE.read_text())
+    prob = esm_problem(load_document(doc), (0.0, 1.0), compiler=compiler)
     assert observed_field(prob, "matched") == 16.0
+    assert observed_field(prob, "filtered") == 16.0
 
 
-@pytest.mark.parametrize("key", ["src_cell_of_ppl", "emis_src_cells", "d"])
+@pytest.mark.parametrize("key", ["emis_src_cells", "d"])
 @pytest.mark.parametrize("compiler", [None, "interpreter"])
-def test_build_refuses_key_at_derived_range(monkeypatch, key, compiler) -> None:
-    """With the load-time check switched off, the build refuses the same
-    document under the same code: `validate()` is where the code is reported,
-    and the build is the backstop for a caller that reaches it another way."""
+def test_build_refuses_direct_key_at_derived_range(monkeypatch, key, compiler) -> None:
+    """A key naming the derived range directly (its loop symbol or the index
+    set) is refused. With the load-time check switched off, the build refuses
+    the same document under the same code: `validate()` is where the code is
+    reported, and the build is the backstop for a caller that reaches it
+    another way."""
     from earthsci_ast import structural_checks
     from earthsci_ast.numpy_interpreter import JoinKeyKindError
 

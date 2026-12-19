@@ -352,11 +352,12 @@ function _join_key_sym_pos_vals(
     )
     if haskey(ranges, key) || any(==(key), values(sym_to_set))
         sym = _join_sym_for_key(key, ranges, sym_to_set, pick, order)
+        _refuse_direct_key_kind(key, sym, ranges, index_sets)
         positions = _join_key_positions(sym, ranges, index_sets)
         return (sym, positions, _key_member_values(sym, ranges, positions, index_sets))
     end
     sym = _join_key_column_sym(key, ranges, sym_to_set, var_shapes, vi_maps, pick, order)
-    positions = _join_key_positions(sym, ranges, index_sets)
+    positions = _join_key_positions(sym, ranges, index_sets, const_arrays)
     raw = _join_key_column_values(
         key, positions, vi_maps, const_arrays, obs_defs,
         index_sets, var_shapes

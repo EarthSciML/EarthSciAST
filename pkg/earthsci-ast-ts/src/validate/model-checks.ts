@@ -1010,13 +1010,13 @@ export function validateAggregateJoinKeys(
  *   the index set can already say which side it means by naming the range
  *   symbol instead, so that spelling is ambiguous at two as well.
  *
- * - `join_key_kind` — an `on` key read at a range that draws a RAGGED or
- *   DERIVED index set, whether the key names the range symbol, the index set,
- *   or a declared 1-D column over it (such as a derived set's
- *   `member_factor`). A ragged position repeats across parent rows and a
- *   derived position is not its member, so neither has one agreed key value
- *   per position; the author writes the explicit filter
- *   (`index(member_factor, d) == j`) instead. Checked with or without `syms`.
+ * - `join_key_kind` — an `on` key that names DIRECTLY a range drawing a RAGGED
+ *   or DERIVED index set, by its loop symbol or by the index set's name. A
+ *   ragged position repeats across parent rows and a derived position is not
+ *   its member, so neither spelling has one agreed key value per position. A
+ *   declared data column over such a range (a derived set's `member_factor`)
+ *   compares its stored values and is not refused. Checked with or without
+ *   `syms`.
  *
  * One finding per aggregate for each code.
  */
@@ -1053,7 +1053,7 @@ export function validateAggregateJoinSides(
         for (const list of setToSyms.values()) list.sort()
         const declared = Object.keys(ranges).sort()
 
-        const kindFinding = joinKeyKindFinding(clauses, ranges, setToSyms, varShapes, indexSets)
+        const kindFinding = joinKeyKindFinding(clauses, ranges, setToSyms, indexSets)
         if (kindFinding) errors.push({ path: site.path, ...kindFinding })
 
         let done = false
@@ -1127,7 +1127,6 @@ function joinKeyKindFinding(
   clauses: unknown[],
   ranges: Record<string, unknown>,
   setToSyms: Map<string, string[]>,
-  varShapes: Map<string, string[]>,
   indexSets: Record<string, { kind?: string }>,
 ): Omit<StructuralError, 'path'> | undefined {
   for (const clause of clauses) {
@@ -1141,15 +1140,11 @@ function joinKeyKindFinding(
         let setName: string | undefined
         if (key in ranges) setName = rangeIndexSetName(ranges[key])
         else if (setToSyms.has(key)) setName = key
-        else {
-          const shape = varShapes.get(key)
-          if (shape && setToSyms.has(shape[0])) setName = shape[0]
-        }
         const kind = setName === undefined ? undefined : indexSets[setName]?.kind
         if (kind !== 'ragged' && kind !== 'derived') continue
         return {
           code: ERROR_CODES.JOIN_KEY_KIND,
-          message: `aggregate join key "${key}" is read at a range over ${kind} index set "${setName}", which has no agreed key value per position; write the equality as a filter (\`index(<member factor>, <symbol>) == <other symbol>\`) or key on a column over an interval`,
+          message: `aggregate join key "${key}" is read at a range over ${kind} index set "${setName}", which has no agreed key value per position; write the equality as a filter (\`index(<member factor>, <symbol>) == <other symbol>\`) or key on a declared data column`,
           details: {
             join_key: key,
             side: i === 0 ? 'left' : 'right',

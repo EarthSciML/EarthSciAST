@@ -225,9 +225,9 @@ class FloatJoinKeyError(DocumentFaultError):
 
 
 class JoinKeyKindError(DocumentFaultError):
-    """``join_key_kind``: a ``join.on`` key read at a range over a ragged or
-    derived index set, which has no agreed key value per position
-    (CONFORMANCE_SPEC §5.5.8). ``validate()`` reports it at load."""
+    """``join_key_kind``: a ``join.on`` key naming a ragged or derived range
+    directly (its loop symbol or the index set), which has no agreed key value
+    per position (CONFORMANCE_SPEC §5.5.8). ``validate()`` reports it at load."""
 
     code = JOIN_KEY_KIND
 
@@ -4498,7 +4498,6 @@ def _resolve_join_key_column(
         sym = _join_sym_for_key(
             ctx.var_index_sets[set_key], raw_ranges, sym_to_set, pick, order, "column_axis"
         )
-        _refuse_unkeyed_range(key, sym, raw_ranges, ctx)
         if sym not in sym_positions:
             raise NumpyInterpreterError(
                 f"join key column {key!r} resolves to range symbol {sym!r}, which is "
@@ -4538,10 +4537,11 @@ def _resolve_join_key_column(
 
 
 def _refuse_unkeyed_range(key: str, sym: str, raw_ranges: dict[str, Any], ctx: EvalContext) -> None:
-    """Refuse (``join_key_kind``, CONFORMANCE_SPEC §5.5.8) a key read at range
-    ``sym`` when that range draws a RAGGED or DERIVED index set, however the key
-    was spelled: the range symbol, the index set, or a 1-D column over it such as
-    a derived set's ``member_factor``. ``validate()`` reports the same code."""
+    """Refuse (``join_key_kind``, CONFORMANCE_SPEC §5.5.8) a DIRECT key — the
+    range symbol ``sym`` or the index set it draws — when that range draws a
+    RAGGED or DERIVED index set. A data column over such a range (a derived
+    set's ``member_factor``) is not refused: it compares its stored values.
+    ``validate()`` reports the same code."""
     spec = raw_ranges.get(sym)
     set_name = spec.get("from") if isinstance(spec, dict) else None
     entry = ctx.index_sets.get(set_name) if isinstance(set_name, str) else None
@@ -4551,7 +4551,7 @@ def _refuse_unkeyed_range(key: str, sym: str, raw_ranges: dict[str, Any], ctx: E
             f"join_key_kind: join key {key!r} is read at range {sym!r} over {kind} "
             f"index set {set_name!r}, which has no agreed key value per position; "
             f"write the equality as a filter (`index(<member factor>, {sym}) == "
-            f"<other symbol>`) or key on a column over an interval "
+            f"<other symbol>`) or key on a declared data column "
             f"(CONFORMANCE_SPEC §5.5.8)"
         )
 

@@ -242,11 +242,41 @@ function _validated_key_datum(v, col_name::String, pos = nothing)
     end
 end
 
+# `join_key_kind` (CONFORMANCE_SPEC §5.5.8): a DIRECT key — the loop symbol
+# `sym` or the index set it draws — over a RAGGED or DERIVED set has no agreed
+# key value per position (a ragged position repeats across parent rows, and a
+# derived position is not its member), so it is refused. A data column over such
+# a range (a derived set's `member_factor`) compares its stored values and is
+# not refused. `validate()` reports the same code at load
+# (`_check_join_key_kind!`).
+function _refuse_direct_key_kind(
+        key::String, sym::String, ranges::AbstractDict, index_sets::AbstractDict
+    )
+    spec = get(ranges, sym, nothing)
+    spec isa IndexSetRef || return nothing
+    is = get(index_sets, spec.from, nothing)
+    (is !== nothing && is.kind in ("ragged", "derived")) || return nothing
+    throw(
+        TreeWalkError(
+            ERROR_CODES.JOIN_KEY_KIND,
+            "join key '$key' is read at range '$sym' over $(is.kind) index set " *
+                "'$(spec.from)', which has no agreed key value per position; " *
+                "write the equality as a filter " *
+                "(`index(<member factor>, $sym) == <other symbol>`) or key on a declared " *
+                "data column (CONFORMANCE_SPEC §5.5.8)"
+        )
+    )
+end
+
 # The 1-based range positions iterated for a join-key symbol — the loop-variable
 # values the expansion will see (categorical / interval `{from}` resolve to
-# `1:size`; a dense `[lo,hi]` tuple expands to `lo:hi`). Runs on the ORIGINAL
+# `1:size`; a derived set to one position per entry of its `member_factor`; a
+# dense `[lo,hi]` tuple expands to `lo:hi`). Runs on the ORIGINAL
 # (pre-index-set-resolution) ranges so the `{from}` reference is still present.
-function _join_key_positions(sym::String, ranges::AbstractDict, index_sets::AbstractDict)
+function _join_key_positions(
+        sym::String, ranges::AbstractDict, index_sets::AbstractDict,
+        const_arrays::AbstractDict = Dict{String, Any}()
+    )
     spec = get(ranges, sym, nothing)
     spec === nothing && throw(
         TreeWalkError(
@@ -273,18 +303,12 @@ function _join_key_positions(sym::String, ranges::AbstractDict, index_sets::Abst
                 )
             )
             return collect(1:Int(is.size))
-        elseif is.kind in ("ragged", "derived")
-            # `validate()` reports the same code at load (`_check_join_key_kind!`).
-            throw(
-                TreeWalkError(
-                    ERROR_CODES.JOIN_KEY_KIND,
-                    "join key '$sym' is read at a range over $(is.kind) index set " *
-                        "'$(spec.from)', which has no agreed key value per position; " *
-                        "write the equality as a filter " *
-                        "(`index(<member factor>, $sym) == <other symbol>`) or key on a " *
-                        "column over an interval (CONFORMANCE_SPEC §5.5.8)"
-                )
-            )
+        elseif is.kind == "derived" && is.member_factor !== nothing &&
+                haskey(const_arrays, is.member_factor)
+            # Only a DATA COLUMN key reaches here (a direct key was refused by
+            # `_refuse_direct_key_kind`); its range runs over the set's members,
+            # one per entry of the `member_factor` the front door surfaced.
+            return collect(1:length(const_arrays[is.member_factor]))
         else
             throw(
                 TreeWalkError(

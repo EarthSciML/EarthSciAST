@@ -500,44 +500,35 @@ fn same_row_join_checks_fixed_provider_keys_in_a_solved_initialization_equation(
     assert_fractional_provider_key_refused(&doc, "solved initialization equation");
 }
 
-/// The `join_key_kind` fixture with its `on` key replaced by `key`, or, for
-/// `None`, by the explicit filter `index(src_cell_of_ppl, d) == j` that
-/// CONFORMANCE_SPEC §5.5.8 names as the admitted spelling.
+/// The member_factor key fixture with its `on` key replaced by `key` (`None`
+/// keeps the fixture's own `member_factor` column key). Two states read the
+/// keyed sum and the explicit-filter sum, so the build runs value invention and
+/// both nodes as part of an ordinary right-hand side.
 fn derived_key_document(key: Option<&str>) -> Value {
     let mut doc: Value = serde_json::from_str(include_str!(
-        "../../../tests/invalid/faq/build_time/join_key_kind_derived_column.esm"
+        "../../../tests/conformance/static_array_semantics/fixtures/member_factor_join_key.esm"
     ))
     .unwrap();
-    let model = &mut doc["models"]["JoinKeyKind"];
-    // A state reading the result, so the build runs value invention and the
-    // node as part of an ordinary right-hand side.
+    let model = &mut doc["models"]["Probe"];
     model["variables"]["u"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
+    model["variables"]["w"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
     let equations = model["equations"].as_array_mut().unwrap();
-    equations.push(json!({
-        "lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "matched"
-    }));
     let node = equations.len() - 2;
-    let rhs = &mut equations[node]["rhs"];
-    match key {
-        Some(key) => rhs["join"] = json!([{"on": [[key, "j"]]}]),
-        None => {
-            rhs.as_object_mut().unwrap().remove("join");
-            rhs["filter"] = json!({"op": "==", "args": [
-                {"op": "index", "args": ["src_cell_of_ppl", "d"]}, "j"
-            ]});
-        }
+    if let Some(key) = key {
+        equations[node]["rhs"]["join"] = json!([{"on": [[key, "j"]]}]);
     }
+    equations.push(json!({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "matched"}));
+    equations.push(json!({"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": "filtered"}));
     doc
 }
 
-/// A key read at a range over a DERIVED index set is refused at build with
-/// `join_key_kind`, however it is spelled — the set's `member_factor` column,
-/// the set's name, or the loop symbol. Before the ruling (formal/QUESTIONS.md
-/// Q-116) the column spelling built here and compared members.
+/// A key naming a range over a DERIVED index set directly — the set's name or
+/// the loop symbol — is refused at build with `join_key_kind` (ruling
+/// formal/QUESTIONS.md Q-116).
 #[test]
-fn key_at_derived_range_is_refused_with_join_key_kind() {
+fn direct_key_at_derived_range_is_refused_with_join_key_kind() {
     for compiler in [Compiler::Interpreter, Compiler::Native] {
-        for key in ["src_cell_of_ppl", "emis_src_cells", "d"] {
+        for key in ["emis_src_cells", "d"] {
             let err = esm_problem(
                 &derived_key_document(Some(key)),
                 (0.0, 1.0),
@@ -557,10 +548,11 @@ fn key_at_derived_range_is_refused_with_join_key_kind() {
     }
 }
 
-/// The admitted spelling compares the derived set's MEMBERS [1, 2, 4, 9]: the
-/// matched IDs sum to 16 (positions would give 10).
+/// The derived set's `member_factor` data column, keyed over the derived range,
+/// compares its stored values, the members [1, 2, 4, 9]: the matched IDs sum
+/// to 16 (positions would give 10), as the explicit filter does.
 #[test]
-fn explicit_filter_over_derived_members_compares_members() {
+fn member_factor_key_over_derived_range_compares_members() {
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         let prob = esm_problem(
             &derived_key_document(None),
@@ -570,8 +562,8 @@ fn explicit_filter_over_derived_members_compares_members() {
                 ..Default::default()
             },
         )
-        .unwrap_or_else(|e| panic!("{compiler:?}: the filter spelling must build: {e}"));
-        // `D(u) = matched`, so the right-hand side is the matched sum.
+        .unwrap_or_else(|e| panic!("{compiler:?}: the member_factor key must build: {e}"));
+        // `D(u) = matched` and `D(w) = filtered`.
         let prog = earthsci_ast::rhs_program(&prob).expect("program");
         let p = prog
             .parameter_vector(&Default::default())
@@ -579,7 +571,7 @@ fn explicit_filter_over_derived_members_compares_members() {
         let mut du = vec![f64::NAN; prog.layout().u_len];
         let mut ws = prog.new_workspace();
         prog.eval_into(
-            &[0.0],
+            &[0.0, 0.0],
             &[],
             &p,
             0.0,
@@ -588,6 +580,6 @@ fn explicit_filter_over_derived_members_compares_members() {
             &mut ws,
         )
         .expect("evaluates");
-        assert_eq!(du, vec![16.0], "{compiler:?}");
+        assert_eq!(du, vec![16.0, 16.0], "{compiler:?}");
     }
 }

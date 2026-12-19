@@ -147,8 +147,8 @@ const ERROR_CODES = (
     INVALID_REFERENCE_SYNTAX = "invalid_reference_syntax",
     INVALID_STOICHIOMETRY = "invalid_stoichiometry",
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type",
-    # CONFORMANCE_SPEC §5.5.8: an `on` key read at a range over a ragged or
-    # derived index set, which has no agreed key value per position.
+    # CONFORMANCE_SPEC §5.5.8: an `on` key naming a ragged or derived range
+    # directly (loop symbol or index-set name); no agreed key value per position.
     JOIN_KEY_KIND = "join_key_kind",
     # CONFORMANCE_SPEC §5.5.8: a declared data key column holds a value that is
     # not a finite integer; refused at build.
