@@ -299,15 +299,21 @@ impl TapeBuilder<'_> {
             return None;
         }
         // Each guard's once-per-call list (module docs).
-        let mut guards = Vec::with_capacity(positions.len());
+        let mut exprs = Vec::with_capacity(positions.len());
+        let mut reads_of = Vec::with_capacity(positions.len());
         for &p in &positions {
             let guard = guard_expr(&an.factors, p as usize);
             let mut reads = Vec::new();
             free_names(&guard, &mut reads);
-            let all_read: Vec<bool> = syms.iter().map(|c| reads.contains(c)).collect();
-            let any_list = listed_once(&ebx, |k| an.fates[k] == Fate::Guarded(p), &all_read);
-            guards.push((guard, any_list));
+            reads_of.push(
+                syms.iter()
+                    .map(|c| reads.contains(c))
+                    .collect::<Vec<bool>>(),
+            );
+            exprs.push(guard);
         }
+        let lists = listed_once(&ebx, &an.fates, &positions, &reads_of);
+        let mut guards: Vec<(Expr, TupleList)> = exprs.into_iter().zip(lists).collect();
         let r = self.attempt(|b| {
             let ranges: Vec<(i64, i64)> = lo
                 .iter()
@@ -434,7 +440,7 @@ impl TapeBuilder<'_> {
                     .map(|(step, expr)| Factor {
                         step,
                         expr,
-                        known: self.known_over_box(expr, ebx),
+                        known: self.known_over_box(expr, ebx).map(|v| v.dense(n)),
                     })
                     .collect();
                 if factors.iter().any(|f| f.known.is_some()) {
@@ -576,40 +582,59 @@ fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) 
     TupleList { rows, cols }
 }
 
-/// One run of the tuples `keep` admits over `ebx`, each distinct value of the
-/// symbols `read` marks once, in the box's order: a rank-0 tuple list whose
-/// columns are every symbol of `ebx`.
-fn listed_once(ebx: &LBox, keep: impl Fn(usize) -> bool, read: &[bool]) -> TupleList {
+/// Per guard position of `positions`, one run of the tuples of `ebx` whose
+/// fate is that position's guard, each distinct value of the symbols its
+/// `reads` marks once, in the box's order: a rank-0 tuple list whose columns
+/// are every symbol of `ebx`. One pass over the box, counting its position
+/// rather than dividing at every element.
+fn listed_once(
+    ebx: &LBox,
+    fates: &[Fate],
+    positions: &[u16],
+    reads: &[Vec<bool>],
+) -> Vec<TupleList> {
     let rank = ebx.shape.len();
-    let n: usize = ebx.shape.iter().product();
-    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); rank];
-    let mut seen = vec![
-        false;
-        (0..rank)
-            .filter(|&d| read[d])
-            .map(|d| ebx.shape[d])
-            .product()
-    ];
-    let mut idx = vec![0i64; rank];
-    for k in (0..n).filter(|&k| keep(k)) {
-        let mut r = k;
-        let mut key = 0usize;
-        for d in (0..rank).rev() {
-            idx[d] = ebx.lo[d] + (r % ebx.shape[d]) as i64;
-            r /= ebx.shape[d];
-        }
-        for d in (0..rank).filter(|&d| read[d]) {
-            key = key * ebx.shape[d] + (idx[d] - ebx.lo[d]) as usize;
-        }
-        if !std::mem::replace(&mut seen[key], true) {
-            for d in 0..rank {
-                cols[d].push(idx[d] as f64);
+    let mut seen: Vec<Vec<bool>> = reads
+        .iter()
+        .map(|read| {
+            let n: usize = (0..rank)
+                .filter(|&d| read[d])
+                .map(|d| ebx.shape[d])
+                .product();
+            vec![false; n]
+        })
+        .collect();
+    let mut cols: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); rank]; positions.len()];
+    let mut idx = vec![0usize; rank];
+    for f in fates {
+        if let Fate::Guarded(p) = f {
+            let g = positions.binary_search(p).expect("a listed position");
+            let mut key = 0usize;
+            for d in (0..rank).filter(|&d| reads[g][d]) {
+                key = key * ebx.shape[d] + idx[d];
+            }
+            if !std::mem::replace(&mut seen[g][key], true) {
+                for d in 0..rank {
+                    cols[g][d].push((ebx.lo[d] + idx[d] as i64) as f64);
+                }
             }
         }
+        // The next position of the box, row-major.
+        for d in (0..rank).rev() {
+            idx[d] += 1;
+            if idx[d] < ebx.shape[d] {
+                break;
+            }
+            idx[d] = 0;
+        }
     }
-    let m = cols[0].len() as u32;
-    TupleList {
-        rows: vec![0, m],
-        cols,
-    }
+    cols.into_iter()
+        .map(|cols| {
+            let m = cols[0].len() as u32;
+            TupleList {
+                rows: vec![0, m],
+                cols,
+            }
+        })
+        .collect()
 }

@@ -70,6 +70,50 @@ impl KnownBox {
     }
 }
 
+impl KnownBox {
+    /// Every element of a box of `n` elements, as a flat array: what is read
+    /// many times per element is laid out once, by counting through the
+    /// box's axes rather than dividing at every element.
+    pub(super) fn dense(&self, n: usize) -> KnownBox {
+        let axis = |lo: i64, inner: usize, len: usize| -> Vec<i64> {
+            let mut v = Vec::with_capacity(n);
+            if len == 0 || inner == 0 {
+                v.resize(n, lo);
+                return v;
+            }
+            'fill: loop {
+                for i in 0..len {
+                    for _ in 0..inner {
+                        if v.len() == n {
+                            break 'fill;
+                        }
+                        v.push(lo + i as i64);
+                    }
+                }
+            }
+            v
+        };
+        match self {
+            KnownBox::One(_) | KnownBox::Each(_) => self.clone(),
+            KnownBox::Axis { lo, inner, len } => KnownBox::Each(Arc::new(
+                axis(*lo, *inner, *len)
+                    .into_iter()
+                    .map(|x| x as f64)
+                    .collect(),
+            )),
+            KnownBox::Gather(g) => {
+                let mut at = vec![0usize; n];
+                for &(stride, inner, len, at0) in &g.dims {
+                    for (a, i) in at.iter_mut().zip(axis(at0, inner, len)) {
+                        *a += i as usize * stride;
+                    }
+                }
+                KnownBox::Each(Arc::new(at.into_iter().map(|p| g.vals[p]).collect()))
+            }
+        }
+    }
+}
+
 impl TapeBuilder<'_> {
     /// The value of `e` over `bx` when the build knows it (module docs).
     pub(super) fn known_over_box(&self, e: &Expr, bx: &LBox) -> Option<KnownBox> {
@@ -520,5 +564,44 @@ fn map2(a: &KnownBox, b: &KnownBox, n: usize, f: fn(f64, f64) -> f64) -> KnownBo
     match (a, b) {
         (KnownBox::One(x), KnownBox::One(y)) => KnownBox::One(f(*x, *y)),
         _ => KnownBox::Each(Arc::new((0..n).map(|k| f(a.at(k), b.at(k))).collect())),
+    }
+}
+
+#[cfg(test)]
+mod dense_tests {
+    use super::*;
+
+    /// The flat layout gives every element `at` gives, for each lazy form.
+    #[test]
+    fn dense_matches_at() {
+        let n = 2 * 3 * 4;
+        let vals: Arc<Vec<f64>> = Arc::new((0..20).map(|i| i as f64 * 0.5 - 3.0).collect());
+        let forms = [
+            KnownBox::One(2.5),
+            KnownBox::Axis {
+                lo: -1,
+                inner: 4,
+                len: 3,
+            },
+            KnownBox::Axis {
+                lo: 7,
+                inner: 1,
+                len: 4,
+            },
+            KnownBox::Gather(Arc::new(Gather {
+                vals: vals.clone(),
+                dims: vec![(1, 1, 4, 1), (5, 12, 2, 2)],
+            })),
+            KnownBox::Gather(Arc::new(Gather {
+                vals,
+                dims: vec![(1, 4, 3, 0), (4, 1, 1, 3)],
+            })),
+        ];
+        for f in &forms {
+            let d = f.dense(n);
+            for k in 0..n {
+                assert_eq!(d.at(k).to_bits(), f.at(k).to_bits(), "{f:?} at {k}");
+            }
+        }
     }
 }

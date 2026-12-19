@@ -395,9 +395,15 @@ results; the pass is listed only for `tape`.
 
 The fallback was first a per-cell sum of the guards over a second list. That
 list held, in the electrolyte sums of the MESA documents, twelve times as many
-tuples as the kept terms, and made most of the pass's build time and memory;
-folding the whole box behind the jump needs no list and is what the program
-does without the pass.
+tuples as the kept terms, and made most of the pass's build time; folding the
+whole box behind the jump needs no list and is what the program does without
+the pass. For the electrolyte formation document it took the build from 1.06
+to 0.70 s (0.19 s without the pass); the process's peak memory went from 97 to
+116 MB (69 MB without the pass), as the program now holds the whole fold as
+well as the kept terms. Measured again with this fallback at 3%, the MESA
+Jacobian at the whole column is 1% faster than with the pass off with the
+array parameters at run time and 3% faster with them baked, within the
+repeat spread.
 
 **Where they find work in the chemistry column.** With run-time array
 parameters on, as the integrator builds its documents, the stoichiometric and
