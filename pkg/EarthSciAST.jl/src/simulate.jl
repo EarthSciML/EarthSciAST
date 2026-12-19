@@ -1675,7 +1675,6 @@ function _esm_problem(
     # here puts the provenance record in hand BEFORE the provider
     # classification below needs it.
     pd_coupling = Pair{String, String}[]
-    pd_gates = nothing
     # What each document pass did (esm-libraries-spec §2.5.14).
     document_passes = Dict{String, Int}()
     if req.pushdown_rewrite
@@ -1706,11 +1705,32 @@ function _esm_problem(
         string(k) for d in (req.const_arrays, req.param_arrays, providers)
             if d !== nothing for k in keys(d)
     )
+    pruned_providers = Set{String}()
+    select_flat = req.select_flat
+    if select_flat !== nothing && any(t -> t.gate !== nothing, values(traits))
+        select_flat = function (flat)
+            # Compare before and after selection so a gate publishing directly
+            # to the const registry can still supply fields without declarations.
+            targets_parameter(gate, params) = any(
+                name -> any(k -> _matches_const_factor(k, name), keys(params)),
+                gate.applies_to
+            )
+            targeted = [
+                k for (k, t) in traits
+                    if t.gate !== nothing && targets_parameter(t.gate, flat.parameters)
+            ]
+            selected = _select_flat_hook(req.select_flat, flat)
+            for k in targeted
+                targets_parameter(traits[k].gate, selected.parameters) || push!(pruned_providers, k)
+            end
+            return selected
+        end
+    end
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = req.base_path,
         supplied_names = supplied, strip_taken = strip_taken,
         model_name = req.pushdown_rewrite ? nothing : req.model_name,
-        select_flat = req.select_flat
+        select_flat
     )
     prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
     # The state spellings an `operator_compose` renaming match DELETED (issue
@@ -1726,11 +1746,7 @@ function _esm_problem(
             prep, _routable_provider_keys(traits);
             model_name = req.model_name
         )
-    # A selection can remove a compacted parameter and its support producer.
-    # Skip its provider entirely so it cannot fall through to a whole fetch.
-    if req.select_flat !== nothing && pd_gates !== nothing
-        union!(provider_shadowed, (k for k in keys(pd_gates) if !haskey(prep.flat.parameters, k)))
-    end
+    union!(provider_shadowed, pruned_providers)
     _refuse_provider_registry_overlap(
         provider_targets, prep,
         "const_arrays" => req.const_arrays, "param_arrays" => req.param_arrays;
@@ -1941,7 +1957,7 @@ function _sample_providers(
     )
     for (rawk, prov) in req.providers
         k = String(rawk)
-        # Skip pruned rewrite targets and keys that lost to an exact key
+        # Skip pruned gates and keys that lost to an exact key
         # (esm-spec §6.6.2, as for `parameter_overrides`).
         k in provider_shadowed && continue
         tk = get(provider_targets, k, k)

@@ -989,6 +989,9 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
     sort!(diags; by = d -> (d["variable"], d["consumer"], d["array"]))
     unique!(d -> (d["variable"], d["consumer"], d["array"]), diags)
     isempty(conc_specs) && return (nothing, diags)
+    # The forward observeds also change shape. Keep the whole plan on the
+    # original grid if any of their defaults would still span that grid.
+    any(b -> is_inline_array(vars[b.name].default), forward) && return (nothing, diags)
     # Deterministic plan order (cross-language goldens): `vars` is a
     # hash-ordered Dict, so the collection order of `A_names` above is a Julia
     # implementation detail. It leaks into the emitted document only through

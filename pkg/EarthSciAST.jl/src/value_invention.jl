@@ -1319,17 +1319,15 @@ end
 # index-set fields (`member_factor`) and gate `applies_to` stay bare, so a bare
 # authored name is published under the bare key AND every model-variable key
 # whose final dotted segment matches it, which is the name a gather reads.
+_matches_const_factor(key::AbstractString, name::AbstractString) =
+    key == name || (!occursin('.', name) && endswith(key, "." * name))
+
 function _const_factor_aliases(model, bare::AbstractString)
     keys_out = Set{String}([String(bare)])
     if model !== nothing
         for k in keys(model.variables)
             ks = String(k)
-            (
-                ks == bare || (
-                    occursin('.', ks) &&
-                        String(split(ks, '.')[end]) == bare
-                )
-            ) && push!(keys_out, ks)
+            _matches_const_factor(ks, bare) && push!(keys_out, ks)
         end
     end
     return keys_out
