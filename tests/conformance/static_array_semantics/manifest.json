@@ -720,6 +720,34 @@
    },
    "named_exclusions": [],
    "golden": "golden/member_factor_join_key.json"
+  },
+  {
+   "id": "ragged_column_join_key",
+   "path": "valid/faq/ragged_column_join_key.esm",
+   "model": "Probe",
+   "note": "A data column over a ragged range, one stored key per slot position, used as a join.on key: each parent visits only its active slots, giving [20, 12, 0], as the explicit filter does (CONFORMANCE_SPEC §5.5.8, ruling Q-116).",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "ragged"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "golden": "golden/ragged_column_join_key.json"
   }
  ]
 }

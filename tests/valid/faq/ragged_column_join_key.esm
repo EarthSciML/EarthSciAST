@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "RaggedColumnJoinKey",
-    "description": "A stored key column over ragged slots is shared across rows. The weighted join visits only active slots and agrees with an explicit filter."
+    "description": "A stored key column over ragged slots is shared across rows. The weighted join visits only active slots and agrees with an explicit filter. Scored in tests/conformance/static_array_semantics (CONFORMANCE_SPEC.md §5.5.8 case 2, ruling formal/QUESTIONS.md Q-116)."
   },
   "index_sets": {
     "parents": { "kind": "interval", "size": 3 },
@@ -54,6 +54,20 @@
             "filter": { "op": "==", "args": [{ "op": "index", "args": ["slot_keys", "k"] }, "j"] },
             "expr": { "op": "*", "args": [{ "op": "index", "args": ["values", "i", "k"] }, "j"] }
           }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": { "start": 0, "end": 0 },
+          "assertions": [
+            { "variable": "weighted", "time": 0, "expected": 20, "coords": { "parents": 1 } },
+            { "variable": "weighted", "time": 0, "expected": 12, "coords": { "parents": 2 } },
+            { "variable": "weighted", "time": 0, "expected": 0, "coords": { "parents": 3 } },
+            { "variable": "filtered", "time": 0, "expected": 20, "coords": { "parents": 1 } },
+            { "variable": "filtered", "time": 0, "expected": 12, "coords": { "parents": 2 } },
+            { "variable": "filtered", "time": 0, "expected": 0, "coords": { "parents": 3 } }
+          ]
         }
       ]
     }
