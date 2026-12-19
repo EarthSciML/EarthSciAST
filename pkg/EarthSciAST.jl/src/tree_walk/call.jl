@@ -1748,9 +1748,20 @@ function _tpl_nested_prefix(tt::_TplTable, e::OpExpr)
         f.op in (">=", ">") ? (f.args[2], f.args[1]) : return nothing
     (low isa VarExpr && low.name == j && high isa VarExpr && high.name in e.output_idx) || return nothing
     high.name in _tpl_free_leaves(inner.expr_body) && return nothing
+    # Scalar Boolean reductions cannot become array-producing FAQs.
+    oplus = if inner.semiring === nothing
+        something(inner.reduce, "+")
+    else
+        sr = get(_SEMIRING_REGISTRY, inner.semiring, nothing)
+        sr === nothing && return nothing
+        sr.oplus
+    end
+    _is_numeric_reducer(oplus) || return nothing
     if f.op in ("<", ">")
         nout = _argarr_axis_extent(tt, get(e.ranges, high.name, nothing))
-        nterm = _argarr_axis_extent(tt, range)
+        # The scan sees the same iterator for [1, n] and [1, 1, n].
+        nterm = range isa AbstractVector && length(range) == 3 && range[1] == range[2] == 1 ?
+            Int(range[3]) : _argarr_axis_extent(tt, range)
         (nout !== nothing && nterm !== nothing && 0 < nterm == nout - 1) || return nothing
     end
     return reconstruct(inner; output_idx = e.output_idx, ranges = merge(e.ranges, inner.ranges))

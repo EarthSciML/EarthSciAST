@@ -215,8 +215,11 @@ end
     )
     eqs = [_tc_d("lhs" => _tc_D("u"), "rhs" => 0.0), _tc_d("lhs" => _tc_D("p"), "rhs" => rhs)]
     doc = _tc_doc(vars, eqs, T, Dict("centres" => 3, "nodes" => 4))
-    for (cmp, a, b) in (("<", "j", "i"), (">", "i", "j"))
-        T["prefix"]["body"]["expr"]["filter"] = _tc_op(cmp, a, b)
+    inner = T["prefix"]["body"]["expr"]
+    for (cmp, a, b) in (("<", "j", "i"), (">", "i", "j")),
+            centres in (_tc_d("from" => "centres"), [1, 1, 3])
+        inner["filter"] = _tc_op(cmp, a, b)
+        inner["ranges"]["j"] = centres
         build = _TC.Internal.build(_TC.load_document(doc))
         u = copy(build.u0)
         u[[build.var_map["M.u[$j]"] for j in 1:3]] .= [1.0e16, -1.0e16, 1.0]
@@ -224,6 +227,60 @@ end
         build.f!(du, u, build.p, 0.0)
         @test [du[build.var_map["M.p[$i]"]] for i in 1:4] == [0.0, 1.0e16, 0.0, 1.0]
         @test build.report.stats.n_scan_folds == 1
+    end
+    @testset "scalar Boolean prefix" begin
+        inner["filter"] = _tc_op("<", "j", "i")
+        inner["ranges"]["j"] = _tc_d("from" => "centres")
+        delete!(inner, "reduce")
+        inner["semiring"] = "bool_and_or"
+        for compiler in (:native, :interpreter)
+            build = _TC.Internal.build(_TC.load_document(doc); compiler)
+            u = copy(build.u0)
+            u[[build.var_map["M.u[$j]"] for j in 1:3]] .= [0.0, -2.0, 0.0]
+            du = similar(u)
+            build.f!(du, u, build.p, 0.0)
+            @test [du[build.var_map["M.p[$i]"]] for i in 1:4] == [0.0, 0.0, 1.0, 1.0]
+            @test build.report.stats.n_scan_folds == 0
+        end
+    end
+end
+
+@testset "whole-array call buffers follow RHS reachability" begin
+    T = _tc_d(
+        "total" => _tc_tpl(
+            ["a"], _tc_op(
+                "faq", "a"; output_idx = [], ranges = _tc_d("j" => [1, 3]),
+                expr = _tc_ix("a", "j"), reduce = "+"
+            )
+        ),
+    )
+    vars = _tc_d(
+        "u" => _tc_d("type" => "unknown", "shape" => ["x"], "default" => 1.0),
+        "a" => _tc_d("type" => "unknown", "shape" => ["x"]),
+        "diagnostic" => _tc_d("type" => "unknown"),
+    )
+    density = _tc_op(
+        "faq", "u"; output_idx = ["i"],
+        ranges = _tc_d("i" => [1, 3], "j" => [1, 3]), reduce = "+",
+        expr = _tc_op("exp", _tc_op("-", _tc_op("^", _tc_op("-", _tc_ix("u", "i"), _tc_ix("u", "j")), 2)))
+    )
+    eqs = [
+        _tc_d("lhs" => "a", "rhs" => density),
+        _tc_d("lhs" => "diagnostic", "rhs" => _tc_ref("total"; a = "a")),
+        _tc_d("lhs" => _tc_D("u"), "rhs" => _tc_op("-", "u")),
+    ]
+    doc = _tc_doc(vars, eqs, T, Dict("x" => 3))
+    for (rhs, fills, expected) in ((_tc_op("-", "u"), 0, -1.0), ("diagnostic", 1, 9.0))
+        eqs[3]["rhs"] = rhs
+        path = _tc_path(doc)
+        for compiler in (:native, :interpreter)
+            prob = _TC.esm_problem(path, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            @test du == fill(expected, 3)
+            @test prob.build.products.stats.n_mat_array_obs == fills
+            @test _TC.observed_field(prob, "diagnostic"; u = prob.u0, t = 0.0) == 9.0
+        end
     end
 end
 
