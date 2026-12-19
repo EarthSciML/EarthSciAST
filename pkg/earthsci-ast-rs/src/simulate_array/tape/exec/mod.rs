@@ -285,6 +285,9 @@ pub(crate) struct TapeExec {
     /// A measuring tool's select probe (see `probe`), set for one call and
     /// taken back after it; `None` on every ordinary call.
     pub(crate) probe: Option<Box<SelectProbe>>,
+    /// The instruction ranges of the kept sections this executor ran again,
+    /// by set of changed inputs (the pass `kept_reach`).
+    reach: super::kept_reach::ReachCache,
 }
 
 /// One thread's mutable scratch for straight-line instructions (see
@@ -482,6 +485,7 @@ impl TapeExec {
             layout: 0,
             primed_param_epoch: 0,
             primed_forcing_epoch: 0,
+            reach: Default::default(),
             scratch: Scratch {
                 fregs: vec![0.0f64; max_fregs * FCHUNK],
                 fscratch: fused::FusedScratch::for_program(prog),
@@ -583,7 +587,12 @@ pub(in crate::simulate_array) struct TapeCtx {
     param_epoch: u64,
     forcing_epoch: u64,
     /// The params slice the last call ran with (`None` before the first).
+    /// With the pass `kept_reach`, only the parameters the kept sections
+    /// read ([`super::kept_reach::KeptReach::params`]), in that order.
     last_params: Option<Vec<f64>>,
+    /// The inputs of the kept sections that changed at this call (the pass
+    /// `kept_reach`): a bit set over its parameters and the forcing.
+    changed: Vec<u64>,
     /// The SEGMENT values of other forcing epochs primed under the current
     /// parameters, when the context keeps them ([`TapeCtx::keep_segments`]).
     segments: Option<SegmentStore>,
@@ -702,6 +711,7 @@ impl TapeCtx {
             param_epoch: 0,
             forcing_epoch: 1,
             last_params: None,
+            changed: Vec::new(),
             segments: None,
         }
     }
@@ -965,8 +975,9 @@ thread_local! {
 }
 
 /// Test hook: how many times this thread's tape calls ran the CONST and
-/// SEGMENT sections together, and how many ran the SEGMENT section alone
-/// (a forcing-epoch bump).
+/// SEGMENT sections together, whole, and how many ran the SEGMENT section
+/// alone (a forcing-epoch bump; under the pass `kept_reach`, the parts of it
+/// the forcing reaches, which [`reach_runs`] counts as well).
 #[cfg(test)]
 pub(crate) fn section_primes() -> (u64, u64) {
     SECTION_PRIMES.with(std::cell::Cell::get)
@@ -980,6 +991,41 @@ fn same_params(last: &[f64], params: &[f64]) -> bool {
             .iter()
             .zip(params)
             .all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+/// Run again the parts of the kept sections the inputs in `changed` reach
+/// (the pass `kept_reach`), in program order.
+fn run_reached(
+    env: &Env,
+    reach: &super::kept_reach::KeptReach,
+    changed: &[u64],
+    exec: &mut TapeExec,
+    dy: &mut [f64],
+) {
+    let mut cache = std::mem::take(&mut exec.reach);
+    let ranges = cache.ranges(reach, changed);
+    #[cfg(test)]
+    REACH_RUNS.with(|c| {
+        let n: usize = ranges.iter().map(|r| r.len()).sum();
+        c.set((c.get().0 + 1, c.get().1 + n as u64));
+    });
+    for r in ranges {
+        run_range(env, r.clone(), exec, dy);
+    }
+    exec.reach = cache;
+}
+
+#[cfg(test)]
+thread_local! {
+    static REACH_RUNS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Test hook: how many times this thread's tape calls ran parts of the kept
+/// sections again under the pass `kept_reach`, and how many instructions
+/// those runs covered in all.
+#[cfg(test)]
+pub(crate) fn reach_runs() -> (u64, u64) {
+    REACH_RUNS.with(std::cell::Cell::get)
 }
 
 /// Rebuild what the CONST and SEGMENT sections feed and later calls read
@@ -1090,14 +1136,46 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     // one bumps it (the negative-control test in `tests/tape_exec.rs` guards
     // this: bypassing it serves stale CONST values). The kept copy only
     // reallocates when the slice grows.
-    match &mut ctx.last_params {
-        Some(last) if same_params(last, params) => {}
-        slot => {
-            let last = slot.get_or_insert_with(Vec::new);
-            last.clear();
-            last.extend_from_slice(params);
-            ctx.param_epoch += 1;
+    //
+    // With the pass `kept_reach`, only the parameters the kept sections read
+    // are kept and compared, and `ctx.changed` marks those that differ (all
+    // of them on the first call); the epoch moves when one does.
+    let reach = ctx.prog.kept_reach.as_ref();
+    match reach {
+        Some(r) => {
+            ctx.changed.clear();
+            ctx.changed.resize(r.words(), 0);
+            let fresh = ctx
+                .last_params
+                .as_ref()
+                .is_none_or(|l| l.len() != r.params.len());
+            let last = ctx.last_params.get_or_insert_with(Vec::new);
+            if fresh {
+                last.clear();
+                last.extend(r.params.iter().map(|&p| params[p as usize]));
+            }
+            let mut moved = fresh;
+            for (i, (&p, kept)) in r.params.iter().zip(last.iter_mut()).enumerate() {
+                let v = params[p as usize];
+                if fresh || v.to_bits() != kept.to_bits() {
+                    *kept = v;
+                    super::kept_reach::KeptReach::mark(&mut ctx.changed, i);
+                    moved = true;
+                }
+            }
+            if moved {
+                ctx.param_epoch += 1;
+            }
         }
+        None => match &mut ctx.last_params {
+            Some(last) if same_params(last, params) => {}
+            slot => {
+                let last = slot.get_or_insert_with(Vec::new);
+                last.clear();
+                last.extend_from_slice(params);
+                ctx.param_epoch += 1;
+            }
+        },
     }
     let (param_epoch, forcing_epoch) = (ctx.param_epoch, ctx.forcing_epoch);
     let TapeCtx {
@@ -1105,6 +1183,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         exec,
         mirror,
         segments,
+        changed,
         ..
     } = ctx;
     let prog = &**prog;
@@ -1186,16 +1265,35 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     // forcing epoch (a forcing refresh re-runs only the SEGMENT section).
     let const_end = prog.n_const as usize;
     let prime_end = (prog.n_const + prog.n_segment) as usize;
+    // With the pass `kept_reach`, a primed executor runs again only the
+    // parts of the kept sections a changed input reaches
+    // ([`super::kept_reach`]); with exports active it runs them whole, so
+    // that every `Export` of the sections publishes.
+    let reach = prog
+        .kept_reach
+        .as_ref()
+        .filter(|_| exec.primed_param_epoch != 0 && !exec.exports_active);
     if exec.primed_param_epoch != param_epoch {
+        let forcing_moved = exec.primed_forcing_epoch != forcing_epoch;
         exec.primed_param_epoch = param_epoch;
         exec.primed_forcing_epoch = forcing_epoch;
-        #[cfg(test)]
-        SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
         if let Some(store) = segments {
             store.param_epoch = param_epoch;
             store.kept.clear();
         }
-        run_range(&env, 0..prime_end, exec, dy);
+        match reach {
+            Some(r) => {
+                if forcing_moved {
+                    super::kept_reach::KeptReach::mark(changed, r.params.len());
+                }
+                run_reached(&env, r, changed, exec, dy);
+            }
+            None => {
+                #[cfg(test)]
+                SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
+                run_range(&env, 0..prime_end, exec, dy);
+            }
+        }
         refill_primed(prog, exec);
     } else if exec.primed_forcing_epoch != forcing_epoch {
         let primed = std::mem::replace(&mut exec.primed_forcing_epoch, forcing_epoch);
@@ -1212,7 +1310,14 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         if !swapped {
             #[cfg(test)]
             SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
-            run_range(&env, const_end..prime_end, exec, dy);
+            match reach {
+                Some(r) => {
+                    changed.iter_mut().for_each(|w| *w = 0);
+                    super::kept_reach::KeptReach::mark(changed, r.params.len());
+                    run_reached(&env, r, changed, exec, dy);
+                }
+                None => run_range(&env, const_end..prime_end, exec, dy),
+            }
         }
         refill_primed(prog, exec);
     }

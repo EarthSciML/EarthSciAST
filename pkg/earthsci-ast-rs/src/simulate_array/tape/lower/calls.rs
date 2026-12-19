@@ -399,6 +399,13 @@ pub(super) fn finish_program(
         prog.call_batches.clear();
     }
     super::super::slab::color_slab(prog);
+    // After the slab is colored: the pass reads which values keep their
+    // storage across sections.
+    if passes.on(Pass::KeptReach) {
+        prog.kept_reach = super::super::kept_reach::KeptReach::build(prog);
+        let parts = prog.kept_reach.as_ref().map_or(0, |r| r.n_parts());
+        counts.note(Pass::KeptReach, parts);
+    }
     Ok(())
 }
 

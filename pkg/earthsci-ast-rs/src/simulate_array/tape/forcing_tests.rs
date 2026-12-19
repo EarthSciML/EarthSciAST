@@ -451,3 +451,48 @@ fn a_scalar_forcing_is_shared_by_readers_of_two_precisions() {
         );
     }
 }
+
+/// Under the pass `kept_reach` a refresh of the DISCRETE forcing runs again
+/// only the parts of the kept sections the forcing reaches (none of the
+/// CONST section's), and the call is the interpreter's bit for bit, as with
+/// the pass off.
+#[test]
+fn a_forcing_refresh_runs_again_only_what_the_forcing_reaches() {
+    let n = 6usize;
+    for passes in ["", "kept_reach=off"] {
+        let mut compiled = compile(forced_doc(n as i64));
+        compiled.passes = passes.parse().unwrap();
+        feed(&compiled, n, 1.0, 0.7);
+        let params = HashMap::new();
+        let param_vec = compiled.debug_resolve_params(&params);
+        let discrete: HashSet<String> = ["M.bc".to_string()].into();
+        let cfg = Some(super::fuse::SuperopCfg::from_env());
+        let (prog, report) = taped(compiled.build_tape_opts(&discrete, cfg));
+        assert!(report.fallbacks.is_empty(), "{report}");
+        let n_segment = prog.n_segment as u64;
+        assert!(n_segment > 0 && prog.n_const > 0);
+        let reach = prog.kept_reach.is_some();
+        assert_eq!(reach, passes.is_empty());
+        let mut scratch = scratch_with(&compiled, prog);
+        let state = state_of(n, 2);
+        fast_dy(&compiled, &mut scratch, &state, 2.0, &param_vec);
+        feed(&compiled, n, 3.0, 0.7);
+        scratch.bump_forcing_epoch();
+        let (p0, r0) = (super::section_primes(), super::reach_runs());
+        let got = fast_dy(&compiled, &mut scratch, &state, 2.0, &param_vec);
+        let (p1, r1) = (super::section_primes(), super::reach_runs());
+        assert_bits_eq(
+            &got,
+            &compiled.debug_eval_rhs(&state, 2.0, &params).0,
+            &format!("{passes}: after the refresh"),
+        );
+        assert_eq!((p1.0 - p0.0, p1.1 - p0.1), (0, 1), "{passes}");
+        if reach {
+            assert_eq!(r1.0 - r0.0, 1);
+            let ran = r1.1 - r0.1;
+            assert!(ran > 0 && ran <= n_segment, "{ran} of {n_segment}");
+        } else {
+            assert_eq!(r1, r0);
+        }
+    }
+}
