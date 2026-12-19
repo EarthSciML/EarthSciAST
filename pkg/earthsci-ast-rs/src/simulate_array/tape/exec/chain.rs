@@ -224,58 +224,53 @@ struct Compacted {
     w: Vec<f64>,
 }
 
-/// Rebuild each affected compacted chain's admitted tuples from the mask and weights
+/// Rebuild one compacted chain's admitted tuples from the mask and weights
 /// the CONST and SEGMENT sections just wrote. Allocates only the first time.
 ///
 /// # Safety
 /// The CONST and SEGMENT sections of this program must have run, and
 /// nothing may be writing the slab.
 pub(super) unsafe fn refill_compact(
-    chains: &[SegChain],
+    id: usize,
     scratch: &mut ChainScratch,
     prog: &TapeProgram,
     slab: Slab,
-    wrote: &impl Fn(SlotId) -> bool,
 ) {
+    let chains = &prog.prepared().seg_chains;
+    let ch = &chains[id];
+    let plan = ch.compact.expect("a compacted chain");
     if scratch.compact.len() != chains.len() {
-        scratch.compact.clear();
         scratch.compact.resize_with(chains.len(), || None);
     }
-    for ch in chains {
-        let Some(plan) = ch.compact else { continue };
-        if !wrote(plan.mask) && !plan.w.is_some_and(wrote) {
-            continue;
-        }
-        let Instr::SegReduce { table, .. } = &prog.instrs[ch.seg] else {
-            unreachable!("a chain's reduction is a SegReduce")
-        };
-        let rows = &prog.tables.seg_tables[*table as usize].rows;
-        let n_pairs = *rows.last().expect("a planned chain has cells") as usize;
-        let read = |s: SlotId| unsafe { std::slice::from_raw_parts(slab.slot(s), n_pairs) };
-        let mask = read(plan.mask);
-        let w = plan.w.map(read);
-        let pos = &prog.tables.gather_tables[plan.table as usize].pos;
-        let c = scratch.compact[ch.id].get_or_insert_with(|| Compacted {
-            rows: Vec::with_capacity(rows.len()),
-            pos: Vec::with_capacity(n_pairs),
-            w: Vec::with_capacity(if w.is_some() { n_pairs } else { 0 }),
-        });
-        c.rows.clear();
-        c.pos.clear();
-        c.w.clear();
-        c.rows.push(0);
-        for r in rows.windows(2) {
-            for k in r[0] as usize..r[1] as usize {
-                // The predicate the masked fold applies.
-                if mask[k] != 0.0 {
-                    c.pos.push(pos[k]);
-                    if let Some(w) = w {
-                        c.w.push(w[k]);
-                    }
+    let Instr::SegReduce { table, .. } = &prog.instrs[ch.seg] else {
+        unreachable!("a chain's reduction is a SegReduce")
+    };
+    let rows = &prog.tables.seg_tables[*table as usize].rows;
+    let n_pairs = *rows.last().expect("a planned chain has cells") as usize;
+    let read = |s: SlotId| unsafe { std::slice::from_raw_parts(slab.slot(s), n_pairs) };
+    let mask = read(plan.mask);
+    let w = plan.w.map(read);
+    let pos = &prog.tables.gather_tables[plan.table as usize].pos;
+    let c = scratch.compact[ch.id].get_or_insert_with(|| Compacted {
+        rows: Vec::with_capacity(rows.len()),
+        pos: Vec::with_capacity(n_pairs),
+        w: Vec::with_capacity(if w.is_some() { n_pairs } else { 0 }),
+    });
+    c.rows.clear();
+    c.pos.clear();
+    c.w.clear();
+    c.rows.push(0);
+    for r in rows.windows(2) {
+        for k in r[0] as usize..r[1] as usize {
+            // The predicate the masked fold applies.
+            if mask[k] != 0.0 {
+                c.pos.push(pos[k]);
+                if let Some(w) = w {
+                    c.w.push(w[k]);
                 }
             }
-            c.rows.push(c.pos.len() as u32);
         }
+        c.rows.push(c.pos.len() as u32);
     }
 }
 

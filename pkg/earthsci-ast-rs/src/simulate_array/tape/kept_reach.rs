@@ -36,8 +36,20 @@
 //! kernels, and is kept by the executor ([`ReachCache`]).
 
 use super::ir::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
+use std::sync::OnceLock;
+
+/// A table derived from values that the kept sections write.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum RefreshTarget {
+    Index {
+        group: usize,
+        input: usize,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    Chain(usize),
+}
 
 /// What the pass records for a program ([`TapeProgram::kept_reach`]).
 #[derive(Clone, Debug)]
@@ -51,6 +63,8 @@ pub(crate) struct KeptReach {
     parts: Vec<Part>,
     /// The parts that directly read each input.
     readers: Vec<Vec<u32>>,
+    /// Tables that read a given slot, indexed when the first executor is built.
+    pub(super) refresh_by_slot: OnceLock<FxHashMap<SlotId, Vec<RefreshTarget>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +186,7 @@ impl KeptReach {
             params,
             parts,
             readers,
+            refresh_by_slot: OnceLock::new(),
         })
     }
 
@@ -231,7 +246,19 @@ impl KeptReach {
                     .filter(|&d| on.insert(d)),
             );
         }
-        work.sort_unstable();
+        // Keep sparse replays proportional to the parts they reach. Once the
+        // sort's k log k bound reaches the tape size, scan in tape order.
+        let sort_work = work
+            .len()
+            .saturating_mul((usize::BITS - work.len().leading_zeros()) as usize);
+        if sort_work < self.parts.len() {
+            #[cfg(test)]
+            REPLAY_SORTS.with(|c| c.set(c.get() + 1));
+            work.sort_unstable();
+        } else if !work.is_sorted() {
+            work.clear();
+            work.extend((0..self.parts.len() as u32).filter(|k| on.contains(k)));
+        }
         let mut out: Vec<Range<usize>> = Vec::new();
         for k in work {
             let part = &self.parts[k as usize];
@@ -245,24 +272,39 @@ impl KeptReach {
     }
 }
 
-/// The instructions selected for a partial replay and the slots they may write.
+#[cfg(test)]
+thread_local! {
+    static REPLAY_SORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The instructions selected for a partial replay and the tables they affect.
 pub(super) struct Replay {
     pub(super) ranges: Vec<Range<usize>>,
-    pub(super) writes: Vec<SlotId>,
+    pub(super) refresh: Vec<RefreshTarget>,
 }
 
 impl Replay {
-    fn new(prog: &TapeProgram, ranges: Vec<Range<usize>>) -> Self {
-        let tables = prog.slot_tables();
-        let mut writes = Vec::new();
-        for r in &ranges {
-            for ins in &prog.instrs[r.clone()] {
-                ins.for_each_def(&tables, |s| writes.push(s));
+    fn new(prog: &TapeProgram, reach: &KeptReach, ranges: Vec<Range<usize>>) -> Self {
+        let by_slot = reach
+            .refresh_by_slot
+            .get()
+            .expect("indexed by the executor");
+        let mut refresh = Vec::new();
+        if !by_slot.is_empty() {
+            let tables = prog.slot_tables();
+            let mut slots = FxHashSet::default();
+            let mut targets = FxHashSet::default();
+            for pc in ranges.iter().cloned().flatten() {
+                prog.instrs[pc].for_each_def(&tables, |s| {
+                    if let Some(readers) = by_slot.get(&s)
+                        && slots.insert(s)
+                    {
+                        refresh.extend(readers.iter().copied().filter(|&r| targets.insert(r)));
+                    }
+                });
             }
         }
-        writes.sort_unstable();
-        writes.dedup();
-        Self { ranges, writes }
+        Self { ranges, refresh }
     }
 }
 
@@ -295,7 +337,7 @@ impl ReachCache {
                 if self.sets.len() >= CACHED_SETS {
                     self.sets.remove(0);
                 }
-                let replay = Replay::new(prog, reach.ranges(changed));
+                let replay = Replay::new(prog, reach, reach.ranges(changed));
                 self.sets.push((changed.to_vec(), replay));
             }
         }
@@ -309,6 +351,40 @@ mod tests {
     use crate::simulate_array::tape::test_support::{compile, superop_cfg};
     use serde_json::{Map, json};
     use std::collections::HashSet;
+
+    #[test]
+    fn broad_replay_merges_reached_parts_in_tape_order() {
+        let n = 128;
+        let reach = KeptReach {
+            params: (0..n).collect(),
+            parts: (0..n)
+                .map(|pc| Part {
+                    instrs: pc..pc + 1,
+                    consumers: Vec::new(),
+                    with: Vec::new(),
+                })
+                .collect(),
+            // Parameter order is a permutation of tape order.
+            readers: (0..n).map(|i| vec![(37 * i) % n]).chain([vec![]]).collect(),
+            refresh_by_slot: OnceLock::new(),
+        };
+        let mut changed = vec![0; reach.words()];
+        for i in 0..n as usize {
+            if i % 4 != 3 {
+                KeptReach::mark(&mut changed, i);
+            }
+        }
+        let expected: Vec<_> = (0..n as usize).step_by(4).map(|pc| pc..pc + 3).collect();
+        let before = REPLAY_SORTS.with(std::cell::Cell::get);
+        assert_eq!(reach.ranges(&changed), expected);
+        assert_eq!(REPLAY_SORTS.with(std::cell::Cell::get), before);
+
+        changed.fill(0);
+        KeptReach::mark(&mut changed, 3);
+        KeptReach::mark(&mut changed, 4);
+        assert_eq!(reach.ranges(&changed), [20..21, 111..112]);
+        assert_eq!(REPLAY_SORTS.with(std::cell::Cell::get), before + 1);
+    }
 
     #[test]
     fn independent_scalar_boxes_store_only_direct_dependencies() {

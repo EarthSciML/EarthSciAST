@@ -826,7 +826,7 @@ impl RunCursor {
 /// rounding and range-checking an `f64` subscript.
 pub(super) struct IndexTable {
     /// The subscript array's slot (defined in the CONST or SEGMENT section).
-    subscript: SlotId,
+    pub(super) subscript: SlotId,
     /// How a data position becomes a source offset.
     fi: FoldedIndex,
     /// One position per element of the group box, or [`GATHER_GHOST`].
@@ -838,7 +838,7 @@ pub(super) struct IndexTable {
 /// Per fused group, per input: the [`IndexTable`] of every folded
 /// data-subscript gather in a CONTINUOUS-section group whose subscript is a
 /// slot the CONST or SEGMENT section defines (an empty list for a group with
-/// none). Sized here, once; [`refill_index_tables`] only overwrites.
+/// none). Sized here, once; [`IndexTable::refill`] only overwrites.
 pub(super) fn index_tables_for(prog: &TapeProgram) -> Vec<Vec<Option<IndexTable>>> {
     let prime_end = (prog.n_const + prog.n_segment) as usize;
     let tables = prog.slot_tables();
@@ -884,38 +884,27 @@ pub(in crate::simulate_array::tape) fn index_refills() -> usize {
     INDEX_REFILLS.with(std::cell::Cell::get)
 }
 
-/// Re-resolve each affected [`IndexTable`] from its subscript slot, after the
-/// sections that define the subscripts ran. The positions are
-/// [`data_subscript`]'s, so the gather reads the same elements it would
-/// resolve per call.
-///
-/// # Safety
-/// Every table's subscript slot must hold the table's element count, and
-/// nothing may be writing it.
-pub(super) unsafe fn refill_index_tables(
-    tables: &mut [Vec<Option<IndexTable>>],
-    slab: Slab,
-    wrote: &impl Fn(SlotId) -> bool,
-) {
-    for t in tables.iter_mut().flatten().flatten() {
-        if !wrote(t.subscript) {
-            continue;
-        }
-        // SAFETY: the caller's contract.
-        let sub = unsafe { slab.slot_slice(t.subscript, t.pos.len()) };
+impl IndexTable {
+    /// Resolve the same positions that `data_subscript` would read per call.
+    ///
+    /// # Safety
+    /// The subscript slot must hold the table's element count, and nothing
+    /// may be writing it.
+    pub(super) unsafe fn refill(&mut self, slab: Slab) {
+        let sub = unsafe { slab.slot_slice(self.subscript, self.pos.len()) };
         #[cfg(test)]
         INDEX_REFILLS.with(|c| c.set(c.get() + 1));
         let mut all_in = true;
-        for (k, (p, &v)) in t.pos.iter_mut().zip(sub).enumerate() {
-            *p = match data_subscript(v, t.fi.n) {
-                Some(i) => t.fi.at(i, k) as u32,
+        for (k, (p, &v)) in self.pos.iter_mut().zip(sub).enumerate() {
+            *p = match data_subscript(v, self.fi.n) {
+                Some(i) => self.fi.at(i, k) as u32,
                 None => {
                     all_in = false;
                     GATHER_GHOST
                 }
             };
         }
-        t.all_in = all_in;
+        self.all_in = all_in;
     }
 }
 

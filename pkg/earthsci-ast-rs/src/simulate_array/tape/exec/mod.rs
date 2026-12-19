@@ -92,6 +92,7 @@ pub(super) use fused::eval_micro_op;
 #[cfg(test)]
 pub(super) use fused::fold_fused_op;
 
+use super::kept_reach::RefreshTarget;
 use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
@@ -474,6 +475,34 @@ impl TapeExec {
             .map(|f| f.n_regs as usize + f.n_load_regs as usize)
             .max()
             .unwrap_or(0);
+        let idx_tables = fused::index_tables_for(prog);
+        if let Some(reach) = &prog.kept_reach {
+            reach.refresh_by_slot.get_or_init(|| {
+                let mut by_slot = rustc_hash::FxHashMap::<_, Vec<_>>::default();
+                for (group, inputs) in idx_tables.iter().enumerate() {
+                    for (input, table) in inputs.iter().enumerate() {
+                        if let Some(table) = table {
+                            by_slot
+                                .entry(table.subscript)
+                                .or_default()
+                                .push(RefreshTarget::Index { group, input });
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                for ch in &prog.prepared().seg_chains {
+                    if let Some(plan) = ch.compact {
+                        for slot in std::iter::once(plan.mask).chain(plan.w) {
+                            by_slot
+                                .entry(slot)
+                                .or_default()
+                                .push(RefreshTarget::Chain(ch.id));
+                        }
+                    }
+                }
+                by_slot
+            });
+        }
         TapeExec {
             slab,
             slot_off: prog.prepared().slot_off.clone(),
@@ -494,7 +523,7 @@ impl TapeExec {
                 funcs: Vec::new(),
             },
             frame_off: 0,
-            idx_tables: fused::index_tables_for(prog),
+            idx_tables,
             lscratch: lanes::LaneScratch::for_program(prog),
             exports_active: false,
             n_taped: prog.rules.len(),
@@ -1017,7 +1046,7 @@ fn run_reached(
     for r in ranges {
         run_range(env, r.clone(), exec, dy);
     }
-    refill_primed(env.prog, exec, |s| replay.writes.binary_search(&s).is_ok());
+    refill_primed(env.prog, exec, PrimedRefresh::Replay(&replay.refresh));
     exec.reach = cache;
 }
 
@@ -1037,25 +1066,75 @@ pub(crate) fn reach_runs() -> (u64, u64) {
 #[cfg(test)]
 pub(super) use fused::index_refills;
 
-/// Rebuild what the CONST and SEGMENT sections feed and later calls read
-/// from tables of their own (the folded gathers' positions, the compacted
-/// chains' tuples), for slots selected by `wrote`.
-fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, wrote: impl Fn(SlotId) -> bool) {
+#[cfg(test)]
+thread_local! {
+    static INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test hook: how many gather tables a full refresh or snapshot restore
+/// checked for affected inputs.
+#[cfg(test)]
+pub(super) fn index_checks() -> usize {
+    INDEX_CHECKS.with(std::cell::Cell::get)
+}
+
+enum PrimedRefresh<'a> {
+    All,
+    RestoredSegment,
+    Replay(&'a [RefreshTarget]),
+}
+
+/// Rebuild the folded gathers' positions and compacted chains' tuples after
+/// priming, replaying, or restoring the kept values they read.
+fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, refresh: PrimedRefresh<'_>) {
     let slab = resolve::Slab::new(&mut exec.slab, &exec.slot_off, &prog.tables.slots);
-    // SAFETY: the sections ran on this thread, and nothing else touches the
-    // slab between calls.
-    unsafe { fused::refill_index_tables(&mut exec.idx_tables, slab, &wrote) };
-    #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: as above.
-    unsafe {
-        chain::refill_compact(
-            &prog.prepared().seg_chains,
-            &mut exec.chain_scratch,
-            prog,
-            slab,
-            &wrote,
-        )
+    if let PrimedRefresh::Replay(targets) = refresh {
+        for &target in targets {
+            // SAFETY: targets come from this program's tables, the kept
+            // sections have run, and nothing else is writing the slab.
+            unsafe {
+                match target {
+                    RefreshTarget::Index { group, input } => exec.idx_tables[group][input]
+                        .as_mut()
+                        .expect("an indexed gather table")
+                        .refill(slab),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    RefreshTarget::Chain(id) => {
+                        chain::refill_compact(id, &mut exec.chain_scratch, prog, slab)
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let wrote = |s: SlotId| {
+        if matches!(refresh, PrimedRefresh::All) {
+            return true;
+        }
+        // A snapshot exchanges only dedicated SEGMENT storages.
+        let storage = prog.tables.slots[s as usize].storage as usize;
+        prog.slab
+            .storages
+            .get(storage)
+            .is_some_and(SegmentStore::stores)
     };
+    for table in exec.idx_tables.iter_mut().flatten().flatten() {
+        #[cfg(test)]
+        INDEX_CHECKS.with(|c| c.set(c.get() + 1));
+        if wrote(table.subscript) {
+            // SAFETY: the kept sections have run and the slab is idle.
+            unsafe { table.refill(slab) };
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for ch in &prog.prepared().seg_chains {
+        if let Some(plan) = ch.compact
+            && (wrote(plan.mask) || plan.w.is_some_and(wrote))
+        {
+            // SAFETY: as above.
+            unsafe { chain::refill_compact(ch.id, &mut exec.chain_scratch, prog, slab) };
+        }
+    }
 }
 
 /// Execute one RHS call through the tape: prime the CONST + SEGMENT sections
@@ -1302,7 +1381,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
                 #[cfg(test)]
                 SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 run_range(&env, 0..prime_end, exec, dy);
-                refill_primed(prog, exec, |_| true);
+                refill_primed(prog, exec, PrimedRefresh::All);
             }
         }
     } else if exec.primed_forcing_epoch != forcing_epoch {
@@ -1318,14 +1397,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
             None => false,
         };
         if swapped {
-            // The snapshot exchanges only dedicated SEGMENT storages.
-            refill_primed(prog, exec, |s| {
-                let storage = prog.tables.slots[s as usize].storage as usize;
-                prog.slab
-                    .storages
-                    .get(storage)
-                    .is_some_and(SegmentStore::stores)
-            });
+            refill_primed(prog, exec, PrimedRefresh::RestoredSegment);
         } else {
             #[cfg(test)]
             SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
@@ -1337,7 +1409,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
                 }
                 None => {
                     run_range(&env, const_end..prime_end, exec, dy);
-                    refill_primed(prog, exec, |_| true);
+                    refill_primed(prog, exec, PrimedRefresh::All);
                 }
             }
         }

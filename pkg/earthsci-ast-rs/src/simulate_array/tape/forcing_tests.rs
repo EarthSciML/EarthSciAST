@@ -554,7 +554,9 @@ fn simultaneous_parameter_and_forcing_changes_replay_both() {
 
 #[test]
 fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
-    use super::exec::{CallInputs, ForcingView, TapeCtx, ZeroDy, index_refills, run_tape_inputs};
+    use super::exec::{
+        CallInputs, ForcingView, TapeCtx, ZeroDy, index_checks, index_refills, run_tape_inputs,
+    };
     use super::test_support::{d_eq_over, faq, ix, op};
 
     let n = 64;
@@ -590,7 +592,7 @@ fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
         forcing
             .borrow_mut()
             .insert("M.bc".into(), ArrayD::from_elem(IxDyn(&[n as usize]), sub));
-        let before = (index_refills(), super::reach_runs().0);
+        let before = (index_refills(), super::reach_runs().0, index_checks());
         run_tape_inputs(
             &mut ctx,
             &CallInputs {
@@ -610,6 +612,11 @@ fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
             replays,
             "epoch {epoch}, r {r}"
         );
+        assert_eq!(
+            index_checks() - before.2,
+            usize::from(replays == 0),
+            "epoch {epoch}, r {r}"
+        );
         assert_bits_eq(
             &dy,
             &compiled.debug_eval_rhs(&state, 0.0, &params).0,
@@ -620,4 +627,9 @@ fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
     call(4.0, 1, 1.0, 0, 1);
     call(4.0, 2, 2.0, 1, 1);
     call(4.0, 1, 1.0, 1, 0);
+    // The same parameter-only and forcing-only selections hit the replay
+    // cache. The former still leaves the table alone and the latter must
+    // refill it from the new epoch's values.
+    call(9.0, 1, 1.0, 0, 1);
+    call(9.0, 3, 3.0, 1, 1);
 }

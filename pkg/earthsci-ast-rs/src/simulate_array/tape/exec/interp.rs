@@ -1458,7 +1458,7 @@ pub(super) unsafe fn run_frames(
     if !*primed {
         exec.frame_off = 0;
         run_range(&envs.get(0), 0..prime_end, exec, &mut no_dy);
-        super::refill_primed(prog, exec, |_| true);
+        super::refill_primed(prog, exec, super::PrimedRefresh::All);
         *primed = true;
     }
     if *cap < n {
