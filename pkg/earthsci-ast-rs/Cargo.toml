@@ -18,6 +18,9 @@ exclude = ["wasm"]
 # crate is not at), and a crate published from the workspace never carries it.
 [patch.crates-io]
 earthsci-ast = { path = "." }
+# Remove when a published integrator supports RuntimeArrayParameters.
+earthsci-integrator = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "2af2266701320c8197b3a283e4e50bad039b2b02" }
+earthsci-integrator-planner = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "2af2266701320c8197b3a283e4e50bad039b2b02" }
 
 [package]
 name = "earthsci-ast"
