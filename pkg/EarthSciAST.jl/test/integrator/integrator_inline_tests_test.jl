@@ -284,6 +284,13 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
+        # A state can also have a slot in the layout but no operator writing it.
+        prob = esm_problem(p, (0.0, 1.0))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        pp = (; plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))))
+        dofs = collect(eachindex(prob.u0))
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
+
         # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
         doc["index_sets"]["cell"]["size"] = 1
         empty!(model["tests"])

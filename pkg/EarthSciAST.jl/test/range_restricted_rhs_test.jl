@@ -2349,7 +2349,8 @@ end
         "i" => Dict("from" => "x"), "j" => Dict("from" => "z"), "k" => [nz, -1, 1]
     )
     weight = Dict("op" => "const", "args" => Any[], "value" => [ones(nz) for _ in 1:nz])
-    term = op("sqrt", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k"))))
+    # A stale padding lane would call acosh(-1) and throw before scattering.
+    term = op("+", 1.0, op("acosh", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k")))))
     prob = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
         _rrt_doc_of(
             "lane_padding", Dict("x" => 2, "z" => nz),

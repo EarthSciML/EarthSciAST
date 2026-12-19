@@ -864,6 +864,24 @@
       "note": "An index expression (an index subscript or any of its subexpressions) evaluated in binary32, under Float32 or inside a binary32-declared variable's equation in a binary64 document (precision as esm-spec 11.3.1 infers it), whose range, by interval arithmetic over the loop ranges known at build, exceeds 2^24 in magnitude is refused with float32_unsupported naming the expression; under Float32 a declared index-set extent above 2^24 is the simplest case."
     },
     {
+      "id": "conf.5.18.1.binary32-one-ulp",
+      "section": "5.18.1",
+      "quote": "result MUST be within one binary32 ulp of the correctly rounded result, so two",
+      "class": "semantic",
+      "phase": 7,
+      "area": "precision",
+      "note": "Binary32 elementary-function results are within one binary32 step of the correctly rounded result, as in binary64 (esm-spec §4.2 Accuracy)."
+    },
+    {
+      "id": "conf.5.18.1.binary32-pow-ten-ulps",
+      "section": "5.18.1",
+      "quote": "bindings' results can differ by two, and `^` MUST be within 10 binary32 ulps of",
+      "class": "semantic",
+      "phase": 7,
+      "area": "precision",
+      "note": "Binary32 `^` is within 10 binary32 steps of the correctly rounded result, as in binary64."
+    },
+    {
       "id": "conf.5.18.2.refuse-unhonoured-clause",
       "section": "5.18.2",
       "quote": "A binding that cannot honour a clause MUST refuse it.",

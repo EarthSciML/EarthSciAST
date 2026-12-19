@@ -220,8 +220,9 @@ end
 # call) while the scalar walkers are LAZY: `ifelse` walks only the taken branch and
 # `and`/`or` short-circuit. So a subexpression that occurs ONLY under a guard must
 # never become a cache slot — hoisting it evaluates it when no guard fires, which
-# turned `ifelse(a >= 0, sqrt(a), 0)` at `a = -1` into a `DomainError` *as soon as a
-# second occurrence appeared elsewhere in the model*. Whether a guard protected its
+# turned `ifelse(a >= 0, sqrt(a), 0)` at `a = -1` (when `sqrt` of a negative still
+# threw) into a `DomainError` *as soon as a second occurrence appeared elsewhere in
+# the model*. Whether a guard protected its
 # operand depended on how many times that operand happened to be written.
 #
 # The rule (`_cse_count!` / `_cse_compile_scalar`): hoist a key iff
@@ -244,16 +245,18 @@ end
     end
 
     # ----------------------------------------------------------------
-    # A guarded `sqrt(a)` at a NEGATIVE `a`, written twice.
-    #   D(a) =     ifelse(a >= 0, sqrt(a), 0)
-    #   D(b) = 2 * ifelse(a >= 0, sqrt(a), 0)     ← the second occurrence
+    # A guarded `acosh(a)` at `a` below 1, written twice. (`acosh` outside its
+    # domain still throws, esm-spec §4.2 leaving it binding-defined; `sqrt` and
+    # `log` of a negative are NaN.)
+    #   D(a) =     ifelse(a >= 1, acosh(a), 0)
+    #   D(b) = 2 * ifelse(a >= 1, acosh(a), 0)     ← the second occurrence
     # Two occurrences must not hoist it into the prelude, where it would throw
     # `DomainError with -1.0`.
     # ----------------------------------------------------------------
-    @testset "a guarded sqrt is not hoisted out of its ifelse" begin
+    @testset "a guarded acosh is not hoisted out of its ifelse" begin
         guarded() = _cse_op(
-            "ifelse", _cse_op(">=", _cse_v("a"), _cse_n(0)),
-            _cse_op("sqrt", _cse_v("a")), _cse_n(0)
+            "ifelse", _cse_op(">=", _cse_v("a"), _cse_n(1)),
+            _cse_op("acosh", _cse_v("a")), _cse_n(0)
         )
         model(a0) = ESM.Model(
             Dict{String, ModelVariable}(
@@ -266,31 +269,31 @@ end
             ]
         )
 
-        # Guard NOT taken (a < 0): `sqrt(a)` must never be evaluated.
+        # Guard NOT taken (a < 1): `acosh(a)` must never be evaluated.
         du, vm, rep = _guard_rhs(model(-1.0))
         @test du[vm["M.a"]] === 0.0
         @test du[vm["M.b"]] === 0.0
-        # The guarded `sqrt(a)` is left inline (behind its guard), but the whole
+        # The guarded `acosh(a)` is left inline (behind its guard), but the whole
         # `ifelse` — which IS unconditional, twice — is still shared.
         @test rep.stats.n_cse_slots >= 1
         @test !isnan(du[vm["M.a"]])
 
-        # Guard TAKEN (a >= 0): the shared branch still computes, and shares.
+        # Guard TAKEN (a >= 1): the shared branch still computes, and shares.
         du4, vm4, _ = _guard_rhs(model(4.0))
-        @test du4[vm4["M.a"]] === sqrt(4.0)
-        @test du4[vm4["M.b"]] === 2.0 * sqrt(4.0)
+        @test du4[vm4["M.a"]] === acosh(4.0)
+        @test du4[vm4["M.b"]] === 2.0 * acosh(4.0)
     end
 
     # ----------------------------------------------------------------
-    # Same story for a short-circuiting `or`: `log(a)` sits in arg 2, which is only
-    # evaluated when arg 1 is false. Two occurrences must not hoist it into the
-    # prelude, where it would throw at `a = -1`.
-    #   D(a) = D(b) = or(a < 0, log(a) > 1)
+    # Same story for a short-circuiting `or`: `acosh(a)` sits in arg 2, which is
+    # only evaluated when arg 1 is false. Two occurrences must not hoist it into
+    # the prelude, where it would throw at `a = -1`.
+    #   D(a) = D(b) = or(a < 1, acosh(a) > 1)
     # ----------------------------------------------------------------
-    @testset "a short-circuited log is not hoisted out of its `or`" begin
+    @testset "a short-circuited acosh is not hoisted out of its `or`" begin
         disj() = _cse_op(
-            "or", _cse_op("<", _cse_v("a"), _cse_n(0)),
-            _cse_op(">", _cse_op("log", _cse_v("a")), _cse_n(1))
+            "or", _cse_op("<", _cse_v("a"), _cse_n(1)),
+            _cse_op(">", _cse_op("acosh", _cse_v("a")), _cse_n(1))
         )
         m = ESM.Model(
             Dict{String, ModelVariable}(
@@ -304,18 +307,18 @@ end
         )
 
         du, vm, _rep = _guard_rhs(m)
-        # `a < 0` is true, so the disjunction short-circuits to 1.0 without ever
-        # touching `log(-1.0)`.
+        # `a < 1` is true, so the disjunction short-circuits to 1.0 without ever
+        # touching `acosh(-1.0)`.
         @test du[vm["M.a"]] === 1.0
         @test du[vm["M.b"]] === 1.0
     end
 
     # `and` is the mirror image: arg 2 runs only when arg 1 is TRUE.
-    #   D(a) = D(b) = and(a >= 0, sqrt(a) > 1)      at a = -1 → 0.0, no sqrt(-1)
-    @testset "a short-circuited sqrt is not hoisted out of an `and`" begin
+    #   D(a) = D(b) = and(a >= 1, acosh(a) > 1)      at a = -1 → 0.0, no acosh(-1)
+    @testset "a short-circuited acosh is not hoisted out of an `and`" begin
         conj() = _cse_op(
-            "and", _cse_op(">=", _cse_v("a"), _cse_n(0)),
-            _cse_op(">", _cse_op("sqrt", _cse_v("a")), _cse_n(1))
+            "and", _cse_op(">=", _cse_v("a"), _cse_n(1)),
+            _cse_op(">", _cse_op("acosh", _cse_v("a")), _cse_n(1))
         )
         m = ESM.Model(
             Dict{String, ModelVariable}(

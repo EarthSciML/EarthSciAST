@@ -511,7 +511,7 @@ end
 
 function _range_restrict_parts(
         spec::_TileSpec, model, cls, parts, index_sets,
-        const_arrays, param_arrays
+        const_arrays, param_arrays, const_registry
     )
     ctx = _need_context(spec, model, cls, parts, index_sets, const_arrays, param_arrays)
     spec.ctx = ctx

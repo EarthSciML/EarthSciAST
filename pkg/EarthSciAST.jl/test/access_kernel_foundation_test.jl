@@ -290,17 +290,22 @@ end
             @test cgv == ref                                # (b) bit-identical
         end
 
-        # An UNGUARDED domain violation still throws on the compiled tier
-        # (contract intact — lazy emission does not swallow real throws).
-        Kbad = mkK(E._aop(:log, E._acc(1)))
+        # An UNGUARDED `log`/`sqrt` of a negative is NaN on the compiled tier
+        # (esm-spec §4.2), and an unguarded `asin` outside [-1, 1], which the
+        # spec leaves binding-defined, still throws (lazy emission does not
+        # swallow real throws).
+        for op in (:log, :sqrt)
+            cgbad = E._build_codegen_rhs(E._AccKernel[mkK(E._aop(op, E._acc(1)))])
+            @test cgbad !== nothing
+            @test all(cgbad.covered)
+            out = zeros(N)
+            cgbad.f(out, u, nothing, 0.0, cgbad.tabs, 1, 1)
+            @test all(i -> isnan(out[i]) == (u[i] < 0), eachindex(u))
+        end
+        Kbad = mkK(E._aop(:asin, E._aop(:*, E._acc(1), E._alit(10.0))))
         cgbad = E._build_codegen_rhs(E._AccKernel[Kbad])
         @test cgbad !== nothing
         @test all(cgbad.covered)
         @test_throws DomainError cgbad.f(zeros(N), u, nothing, 0.0, cgbad.tabs, 1, 1)
-        Kbad2 = mkK(E._aop(:sqrt, E._acc(1)))
-        cgbad2 = E._build_codegen_rhs(E._AccKernel[Kbad2])
-        @test cgbad2 !== nothing
-        @test all(cgbad2.covered)
-        @test_throws DomainError cgbad2.f(zeros(N), u, nothing, 0.0, cgbad2.tabs, 1, 1)
     end
 end
