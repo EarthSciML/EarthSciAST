@@ -1946,13 +1946,6 @@ function _tpl_reads_any(e::ASTExpr, B::Set{String})
     return r
 end
 
-# The sentinels of `call`'s template read as arrays (`nothing` when the build
-# does not call it).
-function _tpl_array_slots(tt::_TplTable, name)
-    info = _tpl_call_info(tt, name)
-    return info === nothing ? nothing : info.arrays
-end
-
 """
     _operands(e::OpExpr) -> AbstractVector{ASTExpr}
 

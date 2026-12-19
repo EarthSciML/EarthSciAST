@@ -592,8 +592,9 @@ fn recurrence_group_prepare_shares_member_independent_terms() {
             ..Default::default()
         };
         let before = SWEEP_BODY_INSTRS.get();
-        let built =
-            crate::prepare::run_build_pipeline(&doc, 0.0, &mut opts, false).expect("prepares");
+        let built = crate::prepare::run_build_pipeline(&doc, 0.0, &mut opts, false)
+            .expect("prepares")
+            .expect("runs preparation");
         assert!(built.refused.is_none());
         assert!(built.products.fields.contains_key("b"));
         SWEEP_BODY_INSTRS.get() - before
