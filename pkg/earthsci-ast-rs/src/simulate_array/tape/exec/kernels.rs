@@ -708,7 +708,7 @@ pub(super) unsafe fn gather_with(
     copy: impl Fn(*mut f64, &[i64], *const f64, &[i64], &[usize]),
 ) {
     assert_eq!(
-        &src.shape[..],
+        src.shape,
         &plan.src_shape[..],
         "gather source shape mismatch"
     );
@@ -812,7 +812,7 @@ pub(super) unsafe fn scan_axis(
     let post: usize = shape[axis + 1..].iter().product();
     // Source offset of row-major flat position `k`, through the source's own
     // strides (every tape source is row-major, but an observed need not be).
-    let contig = is_contig(&src.strides, shape);
+    let contig = is_contig(src.strides, shape);
     let src_at = |k: usize| -> *const f64 {
         if contig {
             return unsafe { src.ptr.add(k) };
@@ -1122,11 +1122,7 @@ fn for_rows(dims: &[(usize, i64, i64)], mut row: impl FnMut(i64, i64)) {
 /// without aliasing either (the coloring treats the instruction as
 /// alias-unsafe).
 pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &SrcView, idx: &Rv) {
-    debug_assert_eq!(
-        &src.shape[..],
-        &spec.src_shape[..],
-        "IndexGather source box"
-    );
+    debug_assert_eq!(src.shape, &spec.src_shape[..], "IndexGather source box");
     let shape = &spec.shape[..];
     let nd = shape.len();
     let data_d = spec.data_axis();
@@ -1216,8 +1212,8 @@ pub(super) unsafe fn data_gather(
     src: &SrcView,
     subs: &[Rv],
 ) -> bool {
-    debug_assert_eq!(&src.shape[..], &spec.src_shape[..], "DataGather source box");
-    debug_assert!(src.strides[..] == rm_strides(&src.shape)[..]);
+    debug_assert_eq!(src.shape, &spec.src_shape[..], "DataGather source box");
+    debug_assert!(src.strides[..] == rm_strides(src.shape)[..]);
     let shape = &spec.shape[..];
     let nd = shape.len();
     let n = total(shape);
@@ -1379,7 +1375,7 @@ pub(super) unsafe fn data_gather_sub(sub: &Rv, shape: &[usize], k: usize) -> f64
 /// `src.shape`, which a source with other strides (a state array read in
 /// place, column-major) reaches by unravelling each one.
 pub(super) unsafe fn table_gather(dst: *mut f64, src: &SrcView, pos: &[u32]) {
-    let rm = rm_strides(&src.shape);
+    let rm = rm_strides(src.shape);
     unsafe {
         if src.strides[..] == rm[..] {
             for (k, &p) in pos.iter().enumerate() {
@@ -1638,6 +1634,7 @@ mod tests {
                 shape: shape.clone(),
                 whole: false,
                 offsets: None,
+                invariant: false,
             };
             let n: usize = shape.iter().product();
             let src: Vec<f64> = (0..4 * n).map(|k| k as f64 + 0.25).collect();

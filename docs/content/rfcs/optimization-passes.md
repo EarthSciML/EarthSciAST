@@ -87,9 +87,15 @@ in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
-finishes it. `kept_reach` (§4.3) was added later still; it runs last, after the
-slab is colored, because it reads which values keep their storage across
-sections.
+finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
+reads which values keep their storage across sections.
+
+The `smaller_batches` pass (EarthSciIntegrator#282) builds cell programs
+at the full capacity, a quarter of that capacity, a sixteenth, and so on
+down to one cell. Each batch runs on the smallest program that holds it,
+reducing the work spent on padding lanes. Each program keeps a fixed shape,
+so an accelerator build can leave the pass off and run every batch at the
+full capacity.
 
 ### 2.4 Switches
 
@@ -156,6 +162,7 @@ when it ran in any of them, with the firings summed.
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
+| `smaller_batches` | tape | new (EarthSciIntegrator#282); cell programs only |
 | `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.

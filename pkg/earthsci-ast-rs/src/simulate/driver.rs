@@ -48,7 +48,7 @@ pub(crate) fn build_array_compiled(
     file: &EsmFile,
     flattened: Option<&Arc<FlattenedSystem>>,
     invented: Option<crate::simulate_array::InventedSets<'_>>,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
     compiler: crate::Compiler,
 ) -> Result<(crate::simulate_array::ArrayCompiled, Arc<FlattenedSystem>), SimulateError> {
     build_array(
@@ -67,7 +67,7 @@ fn build_array(
     file: std::borrow::Cow<'_, EsmFile>,
     flattened: Option<&Arc<FlattenedSystem>>,
     invented: Option<crate::simulate_array::InventedSets<'_>>,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
     compiler: crate::Compiler,
     problem_build: bool,
 ) -> Result<(crate::simulate_array::ArrayCompiled, Arc<FlattenedSystem>), SimulateError> {
@@ -131,7 +131,7 @@ pub fn compile_array(file: EsmFile) -> Result<crate::simulate_array::ArrayCompil
         std::borrow::Cow::Owned(file),
         None,
         None,
-        false,
+        crate::RuntimeArrayParameters::None,
         crate::Compiler::Native,
         false,
     )

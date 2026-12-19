@@ -635,8 +635,21 @@ pub(super) struct FusedScratch {
     /// back to back, sized for the largest group's.
     whole: Vec<f64>,
     /// The sources of the current group's whole-read gathers, in input
-    /// order (their `bases` entries point into `whole`).
+    /// order (their `bases` entries point into `whole`); null for a box
+    /// kept in `kept`, which the group's chunks do not read again.
     whole_src: Vec<*const f64>,
+    /// Per fused group, the boxes of its whole reads of values the
+    /// build-time or segment section defines ([`ChunkGather::invariant`],
+    /// marked by fusion), back to back: read once after
+    /// those sections run, then from here at every execution. Empty until
+    /// the group first runs.
+    kept: Vec<Vec<f64>>,
+    /// Per fused group, the value of `sections` its `kept` boxes were read
+    /// at (0: never).
+    kept_at: Vec<u64>,
+    /// How many times the build-time or segment sections ran for this
+    /// scratch's context, counting from 1 ([`Self::sections_ran`]).
+    sections: u64,
     /// The register files and cursors of the workers a split group runs on
     /// (native targets only; see `par`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -652,6 +665,10 @@ unsafe impl Send for FusedScratch {}
 
 impl FusedScratch {
     pub(super) fn for_program(prog: &TapeProgram) -> Self {
+        Self::new(prog, true)
+    }
+
+    fn new(prog: &TapeProgram, keep_reads: bool) -> Self {
         let most = |f: fn(&FusedSpec) -> usize| prog.fused.iter().map(f).max().unwrap_or(0);
         FusedScratch {
             svals: Vec::with_capacity(most(|f| f.scalars.len())),
@@ -662,8 +679,15 @@ impl FusedScratch {
                 most(n_shifted),
                 most(n_scans),
             ),
-            whole: vec![0.0; most(whole_len)],
+            whole: if keep_reads {
+                vec![0.0; most(whole_len)]
+            } else {
+                Vec::new()
+            },
             whole_src: Vec::with_capacity(most(|f| f.inputs.len())),
+            kept: vec![Vec::new(); if keep_reads { prog.fused.len() } else { 0 }],
+            kept_at: vec![0; if keep_reads { prog.fused.len() } else { 0 }],
+            sections: 1,
             #[cfg(not(target_arch = "wasm32"))]
             workers: super::par::FusedWorkers::for_program(prog),
         }
@@ -671,13 +695,19 @@ impl FusedScratch {
 
     /// The scratch of a thread that runs groups beside the calling thread
     /// (see `plan`): its whole-read boxes start empty and grow the first
-    /// time a group needs them.
+    /// time a group needs them. Only the calling thread retains boxes
+    /// across calls, so a change in task placement cannot duplicate them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn for_peer(prog: &TapeProgram) -> Self {
-        FusedScratch {
-            whole: Vec::new(),
-            ..Self::for_program(prog)
-        }
+        Self::new(prog, false)
+    }
+}
+
+impl FusedScratch {
+    /// The build-time or segment sections ran again: every kept box
+    /// ([`Self::kept`]) is read again at its group's next execution.
+    pub(super) fn sections_ran(&mut self) {
+        self.sections += 1;
     }
 }
 
@@ -1063,6 +1093,7 @@ pub(super) unsafe fn resolve_fused<'a>(
     spec: usize,
     cx: &Cx<'a>,
     scratch: &'a mut FusedScratch,
+    keep_reads: bool,
 ) -> (Group<'a>, &'a mut RunCursor, &'a mut Workers) {
     let Cx {
         env,
@@ -1081,6 +1112,9 @@ pub(super) unsafe fn resolve_fused<'a>(
         cursor,
         whole,
         whole_src,
+        kept,
+        kept_at,
+        sections,
         #[cfg(not(target_arch = "wasm32"))]
         workers,
     } = scratch;
@@ -1115,12 +1149,47 @@ pub(super) unsafe fn resolve_fused<'a>(
         whole.resize(whole_len(fs), 0.0);
     }
     whole_src.clear();
-    for (inp, base) in fs.inputs.iter().zip(bases.iter_mut()) {
-        if inp.gather.as_deref().is_some_and(|g| g.whole) {
-            whole_src.push(*base);
-            *base = whole[next..next + n_elems].as_ptr();
-            next += n_elems;
+    let whole_base = whole.as_mut_ptr();
+    // Size the retained buffer before deriving its disjoint box pointers.
+    // Only whole tasks on the calling thread keep reads.
+    let mut fresh = false;
+    let mut kept_base = std::ptr::null_mut();
+    if keep_reads && let Some(epoch) = kept_at.get_mut(spec) {
+        fresh = *epoch == *sections;
+        if *epoch == 0 {
+            let n_kept = fs
+                .inputs
+                .iter()
+                .filter(|i| i.gather.as_deref().is_some_and(|g| g.invariant))
+                .count();
+            kept[spec] = vec![0.0; n_kept * n_elems];
         }
+        kept_base = kept[spec].as_mut_ptr();
+        *epoch = *sections;
+    }
+    let mut at = 0usize;
+    for (inp, base) in fs.inputs.iter().zip(bases.iter_mut()) {
+        let Some(g) = inp.gather.as_deref().filter(|g| g.whole) else {
+            continue;
+        };
+        if g.invariant && !kept_base.is_null() {
+            // SAFETY: each kept gather has one box of n_elems elements.
+            let dst = unsafe { kept_base.add(at) };
+            if !fresh {
+                // SAFETY: `base` is the source slot's live box, which the
+                // CONST or SEGMENT section defined and nothing writes during
+                // a call; `dst` holds the group's `n_elems` elements.
+                unsafe { g.fill(*base, 0, n_elems, dst) };
+            }
+            whole_src.push(std::ptr::null());
+            *base = dst as *const f64;
+            at += n_elems;
+            continue;
+        }
+        whole_src.push(*base);
+        // SAFETY: whole has room for every whole-read gather.
+        *base = unsafe { whole_base.add(next) };
+        next += n_elems;
     }
     // Output pointers: the slab, or `dy` for a slot homed there.
     outs.clear();
@@ -1146,7 +1215,7 @@ pub(super) unsafe fn resolve_fused<'a>(
     let pre = fs.pre.as_ref().and_then(|p| {
         let sv = super::resolve::resolve_src(&p.src, env, slab);
         let out = slab.slot(p.out);
-        if sv.strides[..] == super::resolve::rm_strides(&sv.shape)[..] {
+        if sv.strides[..] == super::resolve::rm_strides(sv.shape)[..] {
             return Some(PreTile { src: sv.ptr, out });
         }
         unsafe { pre_fold_strided(p, &sv, out) };
@@ -1224,7 +1293,7 @@ pub(super) unsafe fn exec_fused(
     fregs: &mut [f64],
     scratch: &mut FusedScratch,
 ) {
-    let (g, cursor, _workers) = unsafe { resolve_fused(spec, cx, scratch) };
+    let (g, cursor, _workers) = unsafe { resolve_fused(spec, cx, scratch, true) };
     let fs = g.fs;
     // A large group is split into windows across the caller's worker
     // threads (see `par`).
@@ -1279,7 +1348,7 @@ pub(super) unsafe fn exec_fused_share(
     w: usize,
     ways: usize,
 ) {
-    let (g, _cursor, workers) = unsafe { resolve_fused(spec, cx, scratch) };
+    let (g, _cursor, workers) = unsafe { resolve_fused(spec, cx, scratch, false) };
     unsafe { workers.run_own_share(&g, w, ways) };
 }
 
@@ -1311,6 +1380,10 @@ pub(super) unsafe fn fill_whole(
         };
         let (src, dst) = (whole_src[k], dst as *mut f64);
         k += 1;
+        // A kept box ([`FusedScratch::kept`]) was read when it was kept.
+        if src.is_null() {
+            continue;
+        }
         if period == 0 {
             let hi = hi.min(n);
             if lo < hi {
@@ -3151,4 +3224,58 @@ unsafe fn copy_short(src: *const f64, dst: *mut f64, n: usize) {
             std::ptr::copy_nonoverlapping(src, dst, n);
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn split_call_plan_does_not_keep_gather_boxes() {
+    use super::super::keep_reads_tests::{doc_with, fixtures};
+    use super::super::test_support::{assert_bits_eq, compile, superop_cfg};
+    use super::{CallInputs, ForcingView, TapeCtx, ZeroDy, force_split, run_tape_inputs};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let (_, rhs) = fixtures().pop().unwrap();
+    let compiled = compile(doc_with("split_keep_reads", rhs));
+    let prog = Arc::new(
+        compiled
+            .build_tape_opts(&HashSet::new(), Some(superop_cfg()))
+            .0
+            .unwrap(),
+    );
+    let state = vec![1.0; compiled.state_variable_names().len()];
+    let inputs = CallInputs {
+        state: &state,
+        params: &[1.0],
+        forcing: ForcingView::Map(&HashMap::new()),
+        forcing_epoch: None,
+        t: 0.0,
+        declared: &HashSet::new(),
+    };
+    let mut serial = TapeCtx::new(Arc::clone(&prog));
+    let mut want = vec![0.0; state.len()];
+    force_split(Some(1));
+    run_tape_inputs(&mut serial, &inputs, &mut want, ZeroDy::Unwritten);
+    assert!(
+        serial
+            .exec
+            .scratch
+            .fscratch
+            .kept
+            .iter()
+            .any(|b| !b.is_empty())
+    );
+
+    let mut split = TapeCtx::new(prog);
+    let mut got = vec![0.0; state.len()];
+    super::pool::with_test_pool(|| {
+        force_split(Some(3));
+        run_tape_inputs(&mut split, &inputs, &mut got, ZeroDy::Unwritten);
+        force_split(None);
+    });
+    assert!(!split.exec.peers.is_empty(), "expected a split call plan");
+    for scratch in std::iter::once(&split.exec.scratch).chain(&split.exec.peers) {
+        assert!(scratch.fscratch.kept.iter().all(Vec::is_empty));
+    }
+    assert_bits_eq(&got, &want, "split whole reads");
 }

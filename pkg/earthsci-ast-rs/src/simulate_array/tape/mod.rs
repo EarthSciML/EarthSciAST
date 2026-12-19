@@ -74,6 +74,8 @@ mod fuse;
 #[cfg(test)]
 mod interp_template_tests;
 mod ir;
+#[cfg(test)]
+mod keep_reads_tests;
 mod kept_reach;
 #[cfg(test)]
 mod kept_reach_tests;

@@ -436,7 +436,7 @@ pub(super) unsafe fn run_chain(
     let seg_dst = slab.slot(*out);
     let (group, workers) = match ch.fused {
         Some(spec) => {
-            let (g, _cursor, w) = unsafe { resolve_fused(spec as usize, cx, fscratch) };
+            let (g, _cursor, w) = unsafe { resolve_fused(spec as usize, cx, fscratch, true) };
             (Some(g), w)
         }
         None => (None, &mut fscratch.workers),
@@ -670,8 +670,8 @@ unsafe fn run_op(op: Op, lo: usize, len: usize) {
         Op::Table { dst, src, pos } => unsafe {
             let v = SrcView {
                 ptr: src,
-                shape: smallvec::smallvec![usize::MAX],
-                strides: smallvec::smallvec![1],
+                shape: &[usize::MAX],
+                strides: &[1],
             };
             table_gather(
                 dst.add(lo),

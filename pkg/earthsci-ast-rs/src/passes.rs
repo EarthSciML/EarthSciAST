@@ -109,12 +109,13 @@ pub(crate) enum Pass {
     Fuse,
     TakenBranch,
     CallBatching,
+    SmallerBatches,
     KeptReach,
 }
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 14] = [
+    pub(crate) const ALL: [Pass; 15] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::ValueNumbering,
@@ -128,6 +129,7 @@ impl Pass {
         Pass::Fuse,
         Pass::TakenBranch,
         Pass::CallBatching,
+        Pass::SmallerBatches,
         Pass::KeptReach,
     ];
 
@@ -153,7 +155,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 14] = [
+pub const PASSES: [PassInfo; 15] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -276,6 +278,19 @@ pub const PASSES: [PassInfo; 14] = [
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "independent calls of one operator definition run as one batched execution",
+    },
+    PassInfo {
+        name: "smaller_batches",
+        level: PassLevel::Backend,
+        // A choice of the central processor's executor among programs of
+        // fixed batches: an accelerator runs the full batch with its
+        // padding lanes (EarthSciIntegrator#264's rules).
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "a cell program is also built at a quarter of its capacity, a sixteenth, \
+                  and so on down to one cell, and a batch of fewer cells runs at the smallest that \
+                  holds it instead of computing padding lanes",
     },
     PassInfo {
         name: "kept_reach",

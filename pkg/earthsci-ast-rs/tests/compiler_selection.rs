@@ -444,7 +444,7 @@ fn a_makearray_region_reads_a_runtime_array_parameter() {
             ProblemOptions {
                 rhs: Rhs::Always,
                 compiler: Some(compiler),
-                runtime_array_parameters: true,
+                runtime_array_parameters: true.into(),
                 ..Default::default()
             },
         )

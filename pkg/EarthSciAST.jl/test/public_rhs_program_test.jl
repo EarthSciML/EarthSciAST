@@ -558,6 +558,69 @@ end
     @test du ≈ -K2 .* u
 end
 
+# `_prt_ap_doc(n)` with a second shaped parameter `V`: `D(u[i]) = -K[i] u[i] + V[i]`.
+function _prt_ap_two_doc(n::Int)
+    doc = _prt_ap_doc(n)
+    model = doc["models"]["M"]
+    model["variables"]["V"] = Dict(
+        "type" => "parameter", "shape" => ["x"], "default" => Any[0.25 - 0.0625 * i for i in 1:n]
+    )
+    eq = model["equations"][1]
+    eq["rhs"]["expr"] = jop("+", eq["rhs"]["expr"], jidx("V", "i"))
+    return doc
+end
+
+@testset "runtime_array_parameters by name" begin
+    n = 5
+    u = collect(1.0:n)
+    for compiler in (:native, :interpreter)
+        baked = rhs_program(esm_problem(_prt_ap_two_doc(n), (0.0, 1.0); compiler))
+        @test isempty(forcing_slots(baked))
+        G = fill(NaN, n)
+        rhs!(
+            G, baked, rhs_workspace(baked), u, Float64[], parameter_vector(baked), 0.0,
+            default_forcing_set(baked)
+        )
+        named = esm_problem(
+            _prt_ap_two_doc(n), (0.0, 1.0); compiler, runtime_array_parameters = ["M.K"]
+        )
+        prog = rhs_program(named)
+        # Only the named parameter is a slot; `V` is baked as with the option off.
+        @test forcing_slots(prog) == [ForcingSlot("M.K", [n], :array_parameter)]
+        du = fill(NaN, n)
+        fs = default_forcing_set(prog)
+        rhs!(du, prog, rhs_workspace(prog), u, Float64[], parameter_vector(prog), 0.0, fs)
+        @test reinterpret(UInt64, du) == reinterpret(UInt64, G)
+        K2 = collect(range(1.0, 2.0; length = n))
+        rhs!(
+            du, prog, rhs_workspace(prog), u, Float64[], parameter_vector(prog), 0.0,
+            replace_forcing(fs, 1, K2)
+        )
+        @test du ≈ -K2 .* u .+ [0.25 - 0.0625 * i for i in 1:n]
+        # Every name is checked, and refused by name.
+        external = _prt_ap_two_doc(n)
+        external["models"]["M"]["variables"]["V"]["update"] = Dict(
+            "kind" => "schedule", "interval" => 60.0,
+            "handler" => Dict("handler_id" => "reload")
+        )
+        for (doc, bad) in (
+                (_prt_ap_two_doc(n), "M.nope"), (_prt_ap_two_doc(n), "M.u"), (external, "M.V"),
+            )
+            err = try
+                esm_problem(
+                    doc, (0.0, 1.0); compiler,
+                    runtime_array_parameters = ["M.K", bad]
+                )
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError &&
+                occursin("runtime_array_parameters names '$bad'", sprint(showerror, err))
+        end
+    end
+end
+
 @testset "runtime_array_parameters with a caller's array" begin
     n = 6
     Kc = collect(range(0.3, 0.8; length = n))
