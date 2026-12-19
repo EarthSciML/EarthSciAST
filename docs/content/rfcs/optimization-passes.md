@@ -353,9 +353,11 @@ not compute it either. A condition that differs across the box leaves the
 select to the general lowering. The condition is looked at only over the axes
 it reads (it is the same along the others): first through bounds on what it
 reads (a loop index's range, the least and largest entry of a table it reads),
-which decide most conditions on indices without visiting an element; then at
-the corners and the middle, where a condition that differs is given up; and
-only then at every element. The pass does not change the program an accelerator runs: it is
+which decide most conditions on indices without visiting an element. The
+bounds step skips a table scan if its rectangle contains more entries than
+there are condition evaluations. Next the pass samples the corners and the
+middle and stops if they differ. It checks every element only if needed.
+The pass does not change the program an accelerator runs: it is
 listed only for `tape`, and the XLA emitter keeps the select.
 
 Cutting a non-uniform box into boxes on which the condition is uniform, each
@@ -377,8 +379,8 @@ is left out when:
   oracle skips a filtered tuple and does not evaluate an untaken operand;
 - it is a sum's product (`a * b / c …`, folded left as the oracle folds it)
   with a factor known to be zero that multiplies it (not a divisor);
-- it is a product's `x ^ e` with `e` known to be zero, which is exactly one for
-  every `x`, NaN included.
+- it is a product's `x ^ e` with `e` known to be zero and a base that cannot
+  fault. The power evaluates to one even when the base is NaN.
 
 A minimum or maximum is never listed (a NaN term decides it), nor a fold from
 the top of its window.
@@ -406,6 +408,10 @@ terms kept, the rest behind a guard) and small sums of products of two tables
 (3 to 40 terms kept, no guard). Taken one at a time, none changes the time of
 a call beyond the repeat spread; at 50% the sums that keep 20 to 45% of their
 terms are listed too, and those make it 24% slower.
+
+For a contraction that needs a guard, the pass also counts its distinct guard
+tuples. It keeps the dense fold if the guard tuples and one unit of work per
+output cell together reach the dense term count.
 
 The analysis costs build time, so it is bounded. Loop indices and reads of a
 known array at loop indices and constants are rules evaluated where needed,

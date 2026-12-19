@@ -12,8 +12,8 @@
 //! - a sum's term whose product (`a * b / c ...`, folded left as the oracle
 //!   folds it) has a factor known to be zero is zero, unless a factor the
 //!   build does not know is infinite or NaN, which makes it NaN;
-//! - a product's term `x ^ e` with `e` known to be zero is exactly one, NaN
-//!   `x` included (the power kernel's `pow(x, 0) = 1`).
+//! - a product's term `x ^ e` with `e` known to be zero and a base that
+//!   cannot fault is exactly one, NaN `x` included.
 //!
 //! The kept terms are listed, per output cell in the oracle's order, and
 //! folded with the tuple-list form ([`TapeBuilder::lower_tuple_list`]).
@@ -195,14 +195,7 @@ pub(super) fn free_names(e: &Expr, out: &mut Vec<String>) {
                 out.push(v.clone());
             }
         }
-        Expr::Operator(n) => {
-            for a in &n.args {
-                free_names(a, out);
-            }
-            if let Some(b) = &n.expr {
-                free_names(b, out);
-            }
-        }
+        Expr::Operator(n) => n.for_each_child(&mut |a| free_names(a, out)),
         _ => {}
     }
 }
@@ -313,6 +306,12 @@ impl TapeBuilder<'_> {
             exprs.push(guard);
         }
         let lists = listed_once(&ebx, &an.fates, &positions, &reads_of);
+        let guarded: usize = lists.iter().map(|list| list.cols[0].len()).sum();
+        // A guard that nearly repeats the whole fold is already too costly.
+        // Allow one unit per output cell for the listed result's overhead.
+        if guarded != 0 && guarded + n_out >= n {
+            return None;
+        }
         let mut guards: Vec<(Expr, TupleList)> = exprs.into_iter().zip(lists).collect();
         let r = self.attempt(|b| {
             let ranges: Vec<(i64, i64)> = lo
@@ -460,6 +459,7 @@ impl TapeBuilder<'_> {
                     && op.args.len() == 2
                     && op.expr.is_none()
                     && let Some(e) = self.known_over_box(&op.args[1], ebx)
+                    && self.power_base_cannot_fault(&op.args[0], ebx)
                 {
                     for (k, fate) in fates.iter_mut().enumerate() {
                         if *fate == Fate::Keep && e.at(k) == 0.0 {
@@ -477,6 +477,37 @@ impl TapeBuilder<'_> {
             fates,
             factors,
         })
+    }
+
+    /// A known value or a direct state read at statically in-bounds indices.
+    fn power_base_cannot_fault(&self, base: &Expr, bx: &LBox) -> bool {
+        if self.known_over_box(base, bx).is_some() {
+            return true;
+        }
+        match base {
+            Expr::Variable(name) => self
+                .state_ix
+                .get(name.as_str())
+                .is_some_and(|&i| self.state_vars[i].shape.is_empty()),
+            Expr::Operator(node) if node.op == "index" => {
+                let Some((Expr::Variable(name), subs)) = node.args.split_first() else {
+                    return false;
+                };
+                let Some(&i) = self.state_ix.get(name.as_str()) else {
+                    return false;
+                };
+                let state = &self.state_vars[i];
+                subs.len() == state.shape.len()
+                    && subs.iter().zip(state.origin.iter().zip(&state.shape)).all(
+                        |(sub, (&origin, &len))| {
+                            self.known_range(sub, bx).is_some_and(|(lo, hi)| {
+                                lo >= origin as f64 && hi <= (origin + len as i64 - 1) as f64
+                            })
+                        },
+                    )
+            }
+            _ => false,
+        }
     }
 }
 

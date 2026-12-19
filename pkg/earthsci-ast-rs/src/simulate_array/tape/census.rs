@@ -117,14 +117,18 @@ impl CallSelects {
 
     /// The selects of one call of `func`, those of the functions it calls
     /// included.
-    fn of(func: &TapeProgram) -> CallSelects {
-        let sc = select_census(func, &[]);
-        let mut out = sc.in_calls;
-        for s in &sc.selects {
-            out.select_ops[s.depends as usize] += s.elements;
+    fn of(census: &TapeCensus, graph: &Graph, regions: &Regions) -> CallSelects {
+        let mut out = census.call_selects;
+        // Each live select opens two consecutive regions.
+        for &(select, _) in regions.opened_by.iter().skip(1).step_by(2) {
+            let nd = &graph.nodes[select as usize];
+            out.select_ops[nd.depends as usize] += nd.arithmetic;
         }
-        for b in &sc.branches {
-            out.branch_work[sc.selects[b.select].depends as usize] += b.arithmetic;
+        for (nd, &r) in graph.nodes.iter().zip(&regions.region) {
+            if r != 0 && r != DEAD && !nd.behind_jump {
+                let (select, _) = regions.opened_by[r as usize];
+                out.branch_work[graph.nodes[select as usize].depends as usize] += nd.arithmetic;
+            }
         }
         out
     }
@@ -319,14 +323,14 @@ impl Graph {
 
     /// The bounds of the discarded work and the work under any select:
     /// `(discarded_min, discarded_max, under_select, unused)`.
-    fn discarded(&self) -> (u64, u64, u64, u64) {
+    fn discarded(&self, regions: &Regions) -> (u64, u64, u64, u64) {
         let Regions {
             region,
             parent,
             branches,
             needed_in_region,
             ..
-        } = self.regions();
+        } = regions;
         let n = self.nodes.len();
         let n_regions = parent.len();
         // Each region's work, its own and its subregions' (a subregion is
@@ -357,7 +361,7 @@ impl Graph {
             - self
                 .nodes
                 .iter()
-                .zip(&region)
+                .zip(region)
                 .filter(|(_, r)| **r == 0)
                 .map(|(nd, _)| nd.arithmetic)
                 .sum::<u64>();
@@ -412,25 +416,32 @@ fn un_name(op: UnCode) -> String {
 /// The census of one call of `prog`: the instructions of its
 /// right-hand-side part, with priming accounted for separately.
 pub(crate) fn census(prog: &TapeProgram) -> TapeCensus {
-    let (mut census, graph) = count(prog);
-    let (lo, hi, under, unused) = graph.discarded();
+    let (mut census, graph) = count(prog, &mut FunctionCensuses::default());
+    set_discarded(&mut census, &graph, &graph.regions());
+    census
+}
+
+fn set_discarded(census: &mut TapeCensus, graph: &Graph, regions: &Regions) {
+    let (lo, hi, under, unused) = graph.discarded(regions);
     census.discarded_min = lo;
     census.discarded_max = hi;
     census.under_select = under;
     census.unused = unused;
-    census
 }
+
+// Function tables share program bodies, including across different callers.
+type FunctionCensuses = std::collections::HashMap<*const TapeProgram, (TapeCensus, CallSelects)>;
 
 /// The counts of one call of `prog` and the data-flow graph of its
 /// right-hand-side part.
-fn count(prog: &TapeProgram) -> (TapeCensus, Graph) {
+fn count(prog: &TapeProgram, functions: &mut FunctionCensuses) -> (TapeCensus, Graph) {
     let mut c = Counter {
         prog,
         census: TapeCensus::default(),
         graph: Graph::default(),
         def: vec![None; prog.tables.slots.len()],
-        functions: Default::default(),
-        function_selects: Default::default(),
+        functions,
+        primed_functions: Default::default(),
         pc: 0,
         observable: false,
         sweep_depth: 0,
@@ -629,7 +640,7 @@ impl SelectCensus {
 
 /// The select census of one call of `prog` whose conditions held `seen`.
 pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCensus {
-    let (census, graph) = count(prog);
+    let (census, graph) = count(prog, &mut FunctionCensuses::default());
     let regions = graph.regions();
     let by_pc: std::collections::HashMap<u32, &CondSeen> = seen.iter().map(|c| (c.pc, c)).collect();
     let mut out = SelectCensus {
@@ -752,15 +763,15 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
     out
 }
 
-struct Counter<'a> {
+struct Counter<'a, 'f> {
     prog: &'a TapeProgram,
     census: TapeCensus,
     graph: Graph,
     /// Per slot, the nodes whose values it holds now.
     def: Vec<Option<SmallVec<[u32; 1]>>>,
-    /// The census of each called function, by its index.
-    functions: std::collections::HashMap<u32, TapeCensus>,
-    function_selects: std::collections::HashMap<u32, CallSelects>,
+    functions: &'f mut FunctionCensuses,
+    /// The functions whose priming has been charged to this program.
+    primed_functions: std::collections::HashSet<u32>,
     /// The position of the instruction being counted.
     pc: usize,
     /// Whether a call runs that instruction once, at the top level of the
@@ -775,7 +786,7 @@ struct Counter<'a> {
     micro_deps: (Vec<CondDepends>, Vec<CondDepends>),
 }
 
-impl Counter<'_> {
+impl Counter<'_, '_> {
     /// What an operand depends on.
     fn operand_dep(&self, o: &Operand) -> CondDepends {
         match o {
@@ -1147,24 +1158,22 @@ impl Counter<'_> {
             Instr::Lanes { spec } => self.lanes(&prog.lanes[*spec as usize], times),
             Instr::Call { call, out } => {
                 let spec = &prog.tables.calls[*call as usize];
-                let body = self
-                    .functions
-                    .entry(spec.func)
-                    .or_insert_with(|| {
-                        let body = census(&prog.funcs[spec.func as usize]);
-                        self.census.primed_arithmetic += body.primed_arithmetic;
-                        body
-                    })
-                    .clone();
+                let func = &*prog.funcs[spec.func as usize];
+                let key = std::ptr::from_ref(func);
+                if !self.functions.contains_key(&key) {
+                    let (mut body, graph) = count(func, self.functions);
+                    let regions = graph.regions();
+                    set_discarded(&mut body, &graph, &regions);
+                    let selects = CallSelects::of(&body, &graph, &regions);
+                    self.functions.insert(key, (body, selects));
+                }
+                let (body, selects) = &self.functions[&key];
+                if self.primed_functions.insert(spec.func) {
+                    self.census.primed_arithmetic += body.primed_arithmetic;
+                }
                 // The function's own counts, but not its discarded bounds or
                 // unused work, which the graph below accounts.
-                // The selects inside the function are counted by their own
-                // census, which `counted` carries for nested calls only.
-                let selects = *self
-                    .function_selects
-                    .entry(spec.func)
-                    .or_insert_with(|| CallSelects::of(&prog.funcs[spec.func as usize]));
-                self.census.call_selects.add_scaled(&selects, times);
+                self.census.call_selects.add_scaled(selects, times);
                 let mut counted = body.clone();
                 counted.call_selects = CallSelects::default();
                 counted.discarded_min = 0;
@@ -1173,17 +1182,18 @@ impl Counter<'_> {
                 counted.unused = 0;
                 counted.primed_arithmetic = 0;
                 self.census.add_scaled(&counted, times);
-                let mut reads: Vec<SmallVec<[u32; 1]>> =
-                    spec.arrays.iter().map(|s| self.src(s)).collect();
-                reads.extend(spec.scalars.iter().map(|o| self.operand(o)));
-                let id = self.graph.node(Node {
+                let call_node = Node {
                     arithmetic: body.arithmetic * times,
                     behind_jump: body.behind_jumps != 0,
                     inner_min: body.discarded_min * times,
                     inner_max: body.discarded_max * times,
                     costly: [body.pow * times, body.exp * times, body.log * times],
                     ..Node::default()
-                });
+                };
+                let mut reads: Vec<SmallVec<[u32; 1]>> =
+                    spec.arrays.iter().map(|s| self.src(s)).collect();
+                reads.extend(spec.scalars.iter().map(|o| self.operand(o)));
+                let id = self.graph.node(call_node);
                 for r in &reads {
                     self.graph.read(r, id, Side::Plain);
                 }
@@ -1508,6 +1518,45 @@ mod tests {
     use super::*;
     use crate::simulate_array::tape::test_support::{compile, superop_cfg};
     use serde_json::json;
+
+    #[test]
+    fn nested_calls_share_function_censuses() {
+        let apply = |i, x| {
+            json!({
+                "op": "apply_operator", "name": format!("f{i}"), "bindings": {"x": x}, "args": []
+            })
+        };
+        let depth = 8;
+        let operators: serde_json::Map<_, _> = (0..depth)
+            .map(|i| {
+                let body = if i == 0 {
+                    json!({"op": "exp", "args": ["x"]})
+                } else {
+                    json!({"op": "+", "args": [
+                        apply(i - 1, json!("x")),
+                        apply(i - 1, json!({"op": "+", "args": ["x", 1]}))
+                    ]})
+                };
+                (format!("f{i}"), json!({"params": ["x"], "body": body}))
+            })
+            .collect();
+        let model = compile(json!({
+            "esm": "2.0.0", "metadata": {"name": "nested functions", "authors": ["test"]},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "default": 1.0}},
+                "operators": operators,
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                               "rhs": apply(depth - 1, json!("x"))}]
+            }}
+        }));
+        let (tape, _) = model.build_tape_opts(&Default::default(), Some(superop_cfg()));
+        let tape = tape.unwrap();
+        let mut functions = FunctionCensuses::default();
+        let (counts, _) = count(&tape, &mut functions);
+        assert_eq!(functions.len(), depth);
+        assert_eq!(counts.instructions["Call"], (1 << depth) - 1);
+        assert_eq!(counts.exp, 1 << (depth - 1));
+    }
 
     #[test]
     fn census_counts_function_priming_once() {

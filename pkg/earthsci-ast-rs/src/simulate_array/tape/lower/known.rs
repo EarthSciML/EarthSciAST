@@ -337,8 +337,9 @@ type Range = (f64, f64);
 impl TapeBuilder<'_> {
     /// Bounds on the value of `e` at every element of `bx`, from the bounds
     /// of what it reads, when the build knows them: every element's value is
-    /// in the range. Cheaper than [`TapeBuilder::known_over_box`] (no
-    /// element is visited), and `None` more often: an operator it does not
+    /// in the range. Array bounds scan at most as many entries per read as
+    /// direct evaluation would. This returns `None` more often than
+    /// [`TapeBuilder::known_over_box`]: an operator it does not
     /// bound, a value that is not finite, or a divisor that may be zero.
     ///
     /// The bounds are exact for what is computed: the executor's rounding is
@@ -489,6 +490,9 @@ impl TapeBuilder<'_> {
             lo.push(a as usize);
             len.push((b - a + 1) as usize);
         }
+        if len.iter().product::<usize>() > bx.shape.iter().product() {
+            return None;
+        }
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut idx = vec![0usize; len.len()];
         loop {
@@ -570,6 +574,45 @@ fn map2(a: &KnownBox, b: &KnownBox, n: usize, f: fn(f64, f64) -> f64) -> KnownBo
 #[cfg(test)]
 mod dense_tests {
     use super::*;
+
+    #[test]
+    fn bounds_decline_a_rectangle_larger_than_the_read_box() {
+        let inputs = ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &HashSet::new(),
+        };
+        let vars = IndexMap::new();
+        let consts = ConstArrayScope::default();
+        let mut builder = TapeBuilder::new(&vars, &[], Default::default(), &consts, &inputs);
+        let slot = builder
+            .emit_const_data(&[4, 4], &[1, 1], Arc::new(vec![1.0; 16]), false)
+            .unwrap();
+        builder
+            .obs_defined
+            .insert("A".into(), ObsVal::Taped(LV::Arr(slot)));
+        let names = ["i".to_string()];
+        let bx = LBox::new(&names, [1].into_iter().collect(), [4].into_iter().collect());
+        let index = |second| {
+            Expr::Operator(Arc::new(ExpressionNode {
+                op: "index".into(),
+                args: vec![
+                    Expr::Variable("A".into()),
+                    Expr::Variable("i".into()),
+                    second,
+                ],
+                ..Default::default()
+            }))
+        };
+        let diagonal = index(Expr::Variable("i".into()));
+        assert!(builder.known_range(&diagonal, &bx).is_none());
+        let exact = builder.known_over_box(&diagonal, &bx).unwrap();
+        assert!((0..4).all(|k| exact.at(k) == 1.0));
+        assert_eq!(
+            builder.known_range(&index(Expr::Integer(1)), &bx),
+            Some((1.0, 1.0))
+        );
+    }
 
     /// The flat layout gives every element `at` gives, for each lazy form.
     #[test]

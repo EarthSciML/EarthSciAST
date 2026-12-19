@@ -8,10 +8,13 @@
 //! not keep its payload).
 
 use super::lower::with_kept_permille;
-use super::test_support::{compare_tape_at_up_to_nan_payload, compile, opcount, oracle_ab};
+use super::test_support::{
+    compare_tape_at, compare_tape_at_up_to_nan_payload, compile, d_eq, d_eq_over, doc, idx,
+    opcount, oracle_ab,
+};
 use crate::passes::PassSwitches;
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 /// The shared fixture `name`.
 pub(super) fn fixture(name: &str) -> Value {
@@ -148,12 +151,72 @@ fn special_values_at_fixture_limit() {
 /// both passes on: listed, its terms would be quadratic in the axis again.
 #[test]
 fn a_prefix_product_stays_a_sweep_with_both_passes_on() {
-    let doc = fixture("sparse_scan_product");
-    let compiled = compile(doc.clone());
-    assert!(compiled.passes.on(crate::passes::Pass::SparseContraction));
-    assert!(compiled.passes.on(crate::passes::Pass::StaticSelect));
+    with_kept_permille(FIXTURE_PERMILLE, || {
+        let doc = fixture("sparse_scan_product");
+        let compiled = compile(doc.clone());
+        assert!(compiled.passes.on(crate::passes::Pass::SparseContraction));
+        assert!(compiled.passes.on(crate::passes::Pass::StaticSelect));
+        assert_eq!(fired(&doc, "sparse_contraction"), 0);
+        let (prog, _) = oracle_ab(doc);
+        assert!(opcount(&prog, "Scan") + super::tests::scan_micro_ops(&prog) > 0);
+        assert_eq!(opcount(&prog, "SegReduce"), 0);
+    });
+}
+
+#[test]
+fn sparse_guard_keeps_indices_read_only_by_a_nested_filter() {
+    let rhs = json!({
+        "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 6]}, "reduce": "+",
+        "expr": {"op": "*", "args": [
+            idx(json!("S"), &[json!("j")]),
+            {"op": "faq", "args": [], "output_idx": [], "ranges": {"k": [1, 2]}, "reduce": "+",
+             "expr": {"op": "/", "args": [1, idx(json!("u"), &[json!("k")])]},
+             "filter": {"op": "<=", "args": ["k", "i"]}}
+        ]}
+    });
+    let doc = doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}, "S": {"type": "unknown", "shape": ["j"]}}),
+        vec![
+            json!({"lhs": "S", "rhs": {"op": "const", "args": [], "value": [0, 0, 0, 0, 0, 0]}}),
+            d_eq("u", 2, rhs),
+        ],
+    );
+    assert_eq!(fired(&doc, "sparse_contraction"), 1);
+    for on in [true, false] {
+        let mut compiled = compile(doc.clone());
+        compiled.passes = PassSwitches::new().with("sparse_contraction", on).unwrap();
+        compare_tape_at_up_to_nan_payload(&compiled, &[1.0, 0.0], 0.0);
+    }
+}
+
+#[test]
+fn sparse_zero_exponents_preserve_const_gather_faults() {
+    let mut doc = fixture("sparse_zero_exponents");
+    let equations = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    equations[1]["rhs"]["value"] = json!(vec![vec![0; 6]; 6]);
+    equations[2]["rhs"]["expr"]["expr"]["args"][0] =
+        idx(json!("S"), &[json!("i"), idx(json!("u"), &[json!("j")])]);
+    for on in [true, false] {
+        let mut compiled = compile(doc.clone());
+        compiled.passes = PassSwitches::new().with("sparse_contraction", on).unwrap();
+        compare_tape_at(&compiled, &HashMap::new(), &[7.0; 6], 0.0);
+    }
+}
+
+#[test]
+fn a_guard_that_repeats_the_dense_fold_declines_listing() {
+    let ranges = json!({"i": [1, 2], "j": [1, 6]});
+    let rhs = json!({
+        "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 6]}, "reduce": "+",
+        "expr": {"op": "*", "args": [0, idx(json!("x"), &[json!("i"), json!("j")])]}
+    });
+    let doc = doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}, "x": {"type": "unknown", "shape": ["i", "j"]}}),
+        vec![
+            d_eq("u", 2, rhs),
+            d_eq_over("x", &["i", "j"], ranges, json!(0)),
+        ],
+    );
     assert_eq!(fired(&doc, "sparse_contraction"), 0);
-    let (prog, _) = oracle_ab(doc);
-    assert!(opcount(&prog, "Scan") + super::tests::scan_micro_ops(&prog) > 0);
-    assert_eq!(opcount(&prog, "SegReduce"), 0);
+    oracle_ab(doc);
 }
