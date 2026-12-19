@@ -1768,6 +1768,21 @@ end
     @test branch.args[2] == _v("a")
     @test RRT.serialize_expression(branch.args[3]) == coord
     @test length(spec.gathers) == 1
+
+    # The positional fallback leaves the actual gather to the resolver.
+    # Keep the same sharing through shape inference and index push-down.
+    slots = Dict("l" => 1)
+    globals = Dict{String, AbstractArray{Float64}}("__lane_x" => [2.0, 1.0, 3.0])
+    forcing = Dict("a" => RRT._PGatherArray(ctx.arrays["a"], [3]))
+    memo = RRT._BuildMemo()
+    resolved = RRT._resolve_indices(cell, Dict{String, Tuple{Vector{Int}, Vector{Int}}}(), slots, globals, forcing, memo)
+    branch = resolved.args[2].args[1]  # inside the positional bounds guard
+    for _ in 1:8
+        @test branch.args[1] === branch.args[2]
+        branch = branch.args[1]
+    end
+    node = RRT._compile(resolved, slots, Set{Symbol}(), memo)
+    @test RRT._eval_node(node, [1.0], NamedTuple(), 0.0) == 2^8 * (2 * 2 * 2) + 2
 end
 
 @testset "cell_program reads a folded observation in a template binding" begin

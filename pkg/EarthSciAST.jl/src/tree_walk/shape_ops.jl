@@ -53,7 +53,13 @@ function _remap_operand_shape(e::ASTExpr, rc::_ResolveCtx; whole::Bool = false)
         return (Int[], Int[])
     end
     e isa OpExpr || return nothing
-    o = e::OpExpr
+    memo = rc.elementwise
+    memo === nothing && return _remap_op_shape(e, rc)
+    # Only named fields depend on `whole`.
+    return get!(() -> _remap_op_shape(e, rc), memo.shapes, e)
+end
+
+function _remap_op_shape(o::OpExpr, rc::_ResolveCtx)::_RemapShape
     literal = _constant_array_operand(o)
     if literal !== nothing
         ext = _const_op_dims(literal.value)
