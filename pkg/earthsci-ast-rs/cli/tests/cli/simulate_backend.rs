@@ -115,7 +115,7 @@ fn the_integrator_is_refused_by_a_build_without_it() {
     let out = esm(&["simulate", doc.to_str().unwrap(), "--backend", "integrator"]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("--features integrator"), "{err}");
+    assert!(err.contains("unavailable in this release"), "{err}");
 }
 
 #[cfg(not(feature = "diffsol"))]
