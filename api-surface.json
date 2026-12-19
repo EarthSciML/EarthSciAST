@@ -1402,6 +1402,14 @@
       }
     },
     {
+      "name": "code_join_key_kind",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeJoinKeyKind"
+      }
+    },
+    {
       "name": "code_join_side_ambiguous",
       "kind": "constant",
       "tier": "extension",

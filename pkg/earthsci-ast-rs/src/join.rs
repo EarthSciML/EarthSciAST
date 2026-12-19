@@ -788,6 +788,7 @@ fn resolve_side(
     pick: Pick,
 ) -> Result<Option<ResolvedSide>, CompileError> {
     if let Some(sym) = resolve_key(key, declared, set_to_syms, pick, Via::Binder)? {
+        refuse_unkeyed_range(key, &sym, ranges, index_sets)?;
         let (positions, values) = key_column(&sym, ranges, index_sets)?;
         return Ok(Some(ResolvedSide {
             sym,
@@ -822,12 +823,45 @@ fn resolve_side(
                     ),
                 }
             })?;
+        refuse_unkeyed_range(key, &sym, ranges, index_sets)?;
         return Ok(Some(ResolvedSide {
             sym,
             col: KeyColumn::Column(key.to_string()),
         }));
     }
     Ok(None)
+}
+
+/// Refuse (`join_key_kind`, CONFORMANCE_SPEC §5.5.8) a key read at range `sym`
+/// when that range draws a RAGGED or DERIVED index set — whichever way the key
+/// was spelled: the range symbol, the index set, or a 1-D column over it such
+/// as a derived set's `member_factor`. A ragged position repeats across parent
+/// rows and a derived position is not its member, so neither has one agreed key
+/// value per position. `validate()` reports the same code at load
+/// (`structural::check_join_key_kinds`); this is the build's copy of it.
+fn refuse_unkeyed_range(
+    key: &str,
+    sym: &str,
+    ranges: &HashMap<String, RangeSpec>,
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<(), CompileError> {
+    let (set_name, kind) = match ranges.get(sym) {
+        Some(RangeSpec::IndexSetRef { from, .. }) => match index_sets.get(from.as_str()) {
+            Some(set) if matches!(set.kind.as_str(), "ragged" | "derived") => {
+                (from.as_str(), set.kind.as_str())
+            }
+            _ => return Ok(()),
+        },
+        Some(RangeSpec::RaggedDyn { .. }) => (sym, "ragged"),
+        Some(RangeSpec::DerivedDyn { .. }) => (sym, "derived"),
+        _ => return Ok(()),
+    };
+    Err(CompileError::coded_build_err(
+        crate::diagnostic::codes::JOIN_KEY_KIND,
+        format!(
+            "join_key_kind: join key '{key}' is read at range '{sym}' over {kind} index set              '{set_name}', which has no agreed key value per position; write the equality as a              filter (`index(<member factor>, {sym}) == <other symbol>`) or key on a column over              an interval (CONFORMANCE_SPEC §5.5.8)"
+        ),
+    ))
 }
 
 /// The `filter` predicate for one resolved key pair: `<left key> == <right key>`.

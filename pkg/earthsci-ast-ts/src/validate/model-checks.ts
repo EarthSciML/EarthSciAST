@@ -1010,14 +1010,23 @@ export function validateAggregateJoinKeys(
  *   the index set can already say which side it means by naming the range
  *   symbol instead, so that spelling is ambiguous at two as well.
  *
- * One finding per aggregate.
+ * - `join_key_kind` — an `on` key read at a range that draws a RAGGED or
+ *   DERIVED index set, whether the key names the range symbol, the index set,
+ *   or a declared 1-D column over it (such as a derived set's
+ *   `member_factor`). A ragged position repeats across parent rows and a
+ *   derived position is not its member, so neither has one agreed key value
+ *   per position; the author writes the explicit filter
+ *   (`index(member_factor, d) == j`) instead. Checked with or without `syms`.
+ *
+ * One finding per aggregate for each code.
  */
 export function validateAggregateJoinSides(
   model: Model,
   modelPath: string,
-  _esmFile: EsmFile,
+  esmFile: EsmFile,
 ): StructuralError[] {
   const errors: StructuralError[] = []
+  const indexSets = esmFile.index_sets || {}
   // A join key may name a DATA COLUMN, whose range symbol comes from its
   // declared 1-D shape.
   const varShapes = new Map<string, string[]>()
@@ -1043,6 +1052,9 @@ export function validateAggregateJoinSides(
         }
         for (const list of setToSyms.values()) list.sort()
         const declared = Object.keys(ranges).sort()
+
+        const kindFinding = joinKeyKindFinding(clauses, ranges, setToSyms, varShapes, indexSets)
+        if (kindFinding) errors.push({ path: site.path, ...kindFinding })
 
         let done = false
         for (const clause of clauses) {
@@ -1108,6 +1120,47 @@ export function validateAggregateJoinSides(
     }
   })
   return errors
+}
+
+/** The first `join_key_kind` finding of one aggregate's clauses, if any. */
+function joinKeyKindFinding(
+  clauses: unknown[],
+  ranges: Record<string, unknown>,
+  setToSyms: Map<string, string[]>,
+  varShapes: Map<string, string[]>,
+  indexSets: Record<string, { kind?: string }>,
+): Omit<StructuralError, 'path'> | undefined {
+  for (const clause of clauses) {
+    if (clause === null || typeof clause !== 'object' || Array.isArray(clause)) continue
+    const on = (clause as Record<string, unknown>).on
+    for (const pair of Array.isArray(on) ? on : []) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue
+      for (let i = 0; i < 2; i++) {
+        const key = pair[i]
+        if (typeof key !== 'string') continue
+        let setName: string | undefined
+        if (key in ranges) setName = rangeIndexSetName(ranges[key])
+        else if (setToSyms.has(key)) setName = key
+        else {
+          const shape = varShapes.get(key)
+          if (shape && setToSyms.has(shape[0])) setName = shape[0]
+        }
+        const kind = setName === undefined ? undefined : indexSets[setName]?.kind
+        if (kind !== 'ragged' && kind !== 'derived') continue
+        return {
+          code: ERROR_CODES.JOIN_KEY_KIND,
+          message: `aggregate join key "${key}" is read at a range over ${kind} index set "${setName}", which has no agreed key value per position; write the equality as a filter (\`index(<member factor>, <symbol>) == <other symbol>\`) or key on a column over an interval`,
+          details: {
+            join_key: key,
+            side: i === 0 ? 'left' : 'right',
+            index_set: setName,
+            index_set_kind: kind,
+          },
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 /**

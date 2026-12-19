@@ -486,6 +486,59 @@ def _join_key_columns(agg: dict[str, Any]) -> set[str]:
     return cols
 
 
+def _check_join_key_kinds(ranges, clauses, index_sets, var_shapes, pointer, emit) -> None:
+    """``join_key_kind`` (CONFORMANCE_SPEC §5.5.8): an ``on`` key read at a range
+    that draws a RAGGED or DERIVED index set, whether the key names the range
+    symbol, the index set, or a declared 1-D column over it (such as a derived
+    set's ``member_factor``). A ragged position repeats across parent rows and a
+    derived position is not its member, so neither has one agreed key value per
+    position; the author writes the explicit filter instead. One finding per
+    node is enough."""
+    drawn = {
+        spec["from"]
+        for spec in ranges.values()
+        if isinstance(spec, dict) and isinstance(spec.get("from"), str)
+    }
+    for clause in clauses:
+        if not isinstance(clause, dict):
+            continue
+        for pair in clause.get("on") or []:
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                continue
+            for side, key in (("left", pair[0]), ("right", pair[1])):
+                if not isinstance(key, str):
+                    continue
+                spec = ranges.get(key)
+                if spec is not None:
+                    set_name = spec.get("from") if isinstance(spec, dict) else None
+                elif key in drawn:
+                    set_name = key
+                else:
+                    shape = var_shapes.get(key)
+                    ok = isinstance(shape, list) and len(shape) == 1 and shape[0] in drawn
+                    set_name = shape[0] if ok else None
+                entry = index_sets.get(set_name) if isinstance(set_name, str) else None
+                kind = entry.get("kind") if isinstance(entry, dict) else None
+                if kind not in ("ragged", "derived"):
+                    continue
+                emit(
+                    "join_key_kind",
+                    pointer,
+                    f"aggregate join key {key!r} is read at a range over {kind} "
+                    f"index set {set_name!r}, which has no agreed key value per "
+                    f"position; write the equality as a filter "
+                    f"(`index(<member factor>, <symbol>) == <other symbol>`) or "
+                    f"key on a column over an interval",
+                    {
+                        "join_key": key,
+                        "side": side,
+                        "index_set": set_name,
+                        "index_set_kind": kind,
+                    },
+                )
+                return
+
+
 def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit) -> None:
     """Apply the same join checks to an authored or an instantiated FAQ."""
     clauses = agg.get("join")
@@ -521,6 +574,8 @@ def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit) -> None:
                     },
                 )
                 break
+
+    _check_join_key_kinds(ranges, clauses, index_sets, var_shapes, pointer, emit)
 
     # Under CONFORMANCE_SPEC §5.5.8, an explicit side must name a range
     # symbol. Without it, only data columns with two candidate ranges can

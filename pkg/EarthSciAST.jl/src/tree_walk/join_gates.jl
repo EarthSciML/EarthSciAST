@@ -273,6 +273,18 @@ function _join_key_positions(sym::String, ranges::AbstractDict, index_sets::Abst
                 )
             )
             return collect(1:Int(is.size))
+        elseif is.kind in ("ragged", "derived")
+            # `validate()` reports the same code at load (`_check_join_key_kind!`).
+            throw(
+                TreeWalkError(
+                    ERROR_CODES.JOIN_KEY_KIND,
+                    "join key '$sym' is read at a range over $(is.kind) index set " *
+                        "'$(spec.from)', which has no agreed key value per position; " *
+                        "write the equality as a filter " *
+                        "(`index(<member factor>, $sym) == <other symbol>`) or key on a " *
+                        "column over an interval (CONFORMANCE_SPEC §5.5.8)"
+                )
+            )
         else
             throw(
                 TreeWalkError(

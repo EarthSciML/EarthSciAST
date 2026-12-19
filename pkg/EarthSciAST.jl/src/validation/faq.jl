@@ -13,6 +13,8 @@ applies:
   document DECLARES a registry — see the function for why);
 - [`_check_join_key_type!`] — a value-equality `join` key column resolving to a
   categorical set with a float/null member;
+- [`_check_join_key_kind!`] — an `on` key read at a range over a ragged or
+  derived index set (CONFORMANCE_SPEC §5.5.8);
 - [`_check_relational_in_continuous!`] — a `distinct` node whose key/body reads a
   STATE variable of the model.
 
@@ -120,6 +122,7 @@ function _walk_template_joins!(errors, file, tt, expr, anchor, shapes)
         if node.op == "faq" && node.join !== nothing && frame !== nothing
             _check_join_key_type!(errors, file, node, anchor)
             _check_join_sides!(errors, node, anchor, shapes)
+            _check_join_key_kind!(errors, file, node, anchor, shapes)
         end
         foreach_child(c -> visit(c, frame), node)
         return nothing
@@ -301,6 +304,7 @@ function _walk_aggregates!(
         _check_ragged_values_gathered!(errors, file, expr, anchor; scope = ragged_scope)
         _check_join_key_type!(errors, file, expr, anchor)
         _check_join_sides!(errors, expr, anchor, var_shapes)
+        _check_join_key_kind!(errors, file, expr, anchor, var_shapes)
         _check_relational_in_continuous!(errors, expr, anchor, state_vars)
     end
     for c in child_exprs(expr)
@@ -689,6 +693,57 @@ function _check_join_sides!(
                         "join_key" => key, "side" => side,
                         "index_set" => set_name,
                         "candidate_range_symbols" => cands
+                    )
+                )
+                return errors
+            end
+        end
+    end
+    return errors
+end
+
+# JOIN_KEY_KIND (CONFORMANCE_SPEC §5.5.8): an `on` key read at a range that draws
+# a RAGGED or DERIVED index set, whether the key names the range symbol, the
+# index set, or a declared 1-D column over it (such as a derived set's
+# `member_factor`). A ragged position repeats across parent rows and a derived
+# position is not its member, so neither has one agreed key value per position;
+# the author writes the explicit filter (`index(member_factor, d) == j`) instead.
+# Checked with or without `syms`. One finding per aggregate.
+function _check_join_key_kind!(
+        errors::Vector{StructuralError}, file::EsmFile, agg::OpExpr,
+        anchor::String, var_shapes::Dict{String, Vector{String}}
+    )
+    (agg.join === nothing || agg.ranges === nothing) && return errors
+    ranges = agg.ranges
+    drawn = Set{String}(spec.from for spec in values(ranges) if spec isa IndexSetRef)
+    for clause in agg.join
+        clause isa AbstractVector || continue      # an overlap clause gates no key
+        for pair in clause
+            (pair isa Tuple && length(pair) == 2) || continue
+            for (side, key) in (("left", String(pair[1])), ("right", String(pair[2])))
+                spec = get(ranges, key, nothing)
+                set_name = if spec !== nothing
+                    spec isa IndexSetRef ? spec.from : nothing
+                elseif key in drawn
+                    key
+                else
+                    shape = get(var_shapes, key, nothing)
+                    (shape !== nothing && length(shape) == 1 && shape[1] in drawn) ?
+                        String(shape[1]) : nothing
+                end
+                set_name === nothing && continue
+                iset = get(file.index_sets, set_name, nothing)
+                (iset !== nothing && iset.kind in ("ragged", "derived")) || continue
+                _report!(
+                    errors, ERROR_CODES.JOIN_KEY_KIND,
+                    anchor,
+                    "aggregate join key '$key' is read at a range over $(iset.kind) index " *
+                        "set '$set_name', which has no agreed key value per position; write " *
+                        "the equality as a filter (`index(<member factor>, <symbol>) == " *
+                        "<other symbol>`) or key on a column over an interval",
+                    Dict{String, Any}(
+                        "join_key" => key, "side" => side,
+                        "index_set" => set_name, "index_set_kind" => iset.kind
                     )
                 )
                 return errors

@@ -37,7 +37,12 @@ from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
-from .error_handling import FLOAT_JOIN_KEY, RECURRENCE_NOT_WELLFOUNDED, UNEVALUABLE_OPERATOR
+from .error_handling import (
+    FLOAT_JOIN_KEY,
+    JOIN_KEY_KIND,
+    RECURRENCE_NOT_WELLFOUNDED,
+    UNEVALUABLE_OPERATOR,
+)
 from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
@@ -217,6 +222,14 @@ class FloatJoinKeyError(DocumentFaultError):
     §5.5.8)."""
 
     code = FLOAT_JOIN_KEY
+
+
+class JoinKeyKindError(DocumentFaultError):
+    """``join_key_kind``: a ``join.on`` key read at a range over a ragged or
+    derived index set, which has no agreed key value per position
+    (CONFORMANCE_SPEC §5.5.8). ``validate()`` reports it at load."""
+
+    code = JOIN_KEY_KIND
 
 
 class UnreachableSpatialOperatorError(NumpyInterpreterError):
@@ -4468,6 +4481,7 @@ def _resolve_join_key_column(
     # spelling and takes precedence over any same-named declared variable.
     if key in raw_ranges or key in set(sym_to_set.values()):
         sym = _join_sym_for_key(key, raw_ranges, sym_to_set, pick, order)
+        _refuse_unkeyed_range(key, sym, raw_ranges, ctx)
         if sym not in sym_positions:
             raise NumpyInterpreterError(
                 f"join key symbol {sym!r} is not an output or contracted range of "
@@ -4484,6 +4498,7 @@ def _resolve_join_key_column(
         sym = _join_sym_for_key(
             ctx.var_index_sets[set_key], raw_ranges, sym_to_set, pick, order, "column_axis"
         )
+        _refuse_unkeyed_range(key, sym, raw_ranges, ctx)
         if sym not in sym_positions:
             raise NumpyInterpreterError(
                 f"join key column {key!r} resolves to range symbol {sym!r}, which is "
@@ -4520,6 +4535,25 @@ def _resolve_join_key_column(
             f"this aggregate (RFC §5.3)"
         )
     return sym, _key_member_values(sym, raw_ranges, sym_positions[sym], ctx)
+
+
+def _refuse_unkeyed_range(key: str, sym: str, raw_ranges: dict[str, Any], ctx: EvalContext) -> None:
+    """Refuse (``join_key_kind``, CONFORMANCE_SPEC §5.5.8) a key read at range
+    ``sym`` when that range draws a RAGGED or DERIVED index set, however the key
+    was spelled: the range symbol, the index set, or a 1-D column over it such as
+    a derived set's ``member_factor``. ``validate()`` reports the same code."""
+    spec = raw_ranges.get(sym)
+    set_name = spec.get("from") if isinstance(spec, dict) else None
+    entry = ctx.index_sets.get(set_name) if isinstance(set_name, str) else None
+    kind = entry.get("kind") if isinstance(entry, dict) else None
+    if kind in ("ragged", "derived"):
+        raise JoinKeyKindError(
+            f"join_key_kind: join key {key!r} is read at range {sym!r} over {kind} "
+            f"index set {set_name!r}, which has no agreed key value per position; "
+            f"write the equality as a filter (`index(<member factor>, {sym}) == "
+            f"<other symbol>`) or key on a column over an interval "
+            f"(CONFORMANCE_SPEC §5.5.8)"
+        )
 
 
 def _join_admits(gates: list[_JoinGate], binding: dict[str, int]) -> bool:
