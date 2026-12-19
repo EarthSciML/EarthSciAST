@@ -117,3 +117,19 @@ fn special_values_keep_the_oracle_results_with_each_pass_on_and_off() {
         }
     }
 }
+
+/// A product over a prefix of its own output axis (`c_p < c_s`, as the
+/// derivative of a product with named scans writes it) is a filter the build
+/// knows, but it stays the running sweep the scan detection gives it with
+/// both passes on: listed, its terms would be quadratic in the axis again.
+#[test]
+fn a_prefix_product_stays_a_sweep_with_both_passes_on() {
+    let doc = fixture("sparse_scan_product");
+    let compiled = compile(doc.clone());
+    assert!(compiled.passes.on(crate::passes::Pass::SparseContraction));
+    assert!(compiled.passes.on(crate::passes::Pass::StaticSelect));
+    assert_eq!(fired(&doc, "sparse_contraction"), 0);
+    let (prog, _) = oracle_ab(doc);
+    assert!(opcount(&prog, "Scan") + super::tests::scan_micro_ops(&prog) > 0);
+    assert_eq!(opcount(&prog, "SegReduce"), 0);
+}
