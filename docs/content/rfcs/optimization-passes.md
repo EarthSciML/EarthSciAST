@@ -87,7 +87,13 @@ in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
-finishes it.
+finishes it. `smaller_batches` was added later still
+(EarthSciIntegrator#282, which counts evaluating only the active cells as a
+pass of the central processor's executor). It changes no tape: a cell program is also built at a quarter of its capacity,
+a sixteenth, and so on down to one cell, and a batch of fewer cells than the
+capacity runs at the smallest of them that holds it instead of computing
+padding lanes. Each program keeps a fixed shape, so an accelerator build can
+leave the pass off and run every batch at the full capacity.
 
 ### 2.4 Switches
 
@@ -154,6 +160,7 @@ when it ran in any of them, with the firings summed.
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
+| `smaller_batches` | tape | new (EarthSciIntegrator#282); cell programs only |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 

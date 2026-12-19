@@ -986,6 +986,7 @@ fn same_params(last: &[f64], params: &[f64]) -> bool {
 /// from tables of their own (the folded gathers' positions, the compacted
 /// chains' tuples), after those sections ran.
 fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec) {
+    exec.scratch.fscratch.sections_ran();
     let slab = resolve::Slab::new(&mut exec.slab, &exec.slot_off, &prog.tables.slots);
     // SAFETY: the sections ran on this thread, and nothing else touches the
     // slab between calls.
@@ -1155,15 +1156,15 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     let ways = call_ways(exec);
     for &i in &mirror.mirror_vars {
         let sv = &prog.state_vars[i as usize];
-        let rm = rm_strides(&sv.shape);
-        let cm = cm_strides(&sv.shape);
+        let rm = &prep.state_rm[i as usize];
+        let cm = &prep.state_cm[i as usize];
         unsafe {
             copy_strided_maybe_split(
                 ways,
                 mirror.state_rm.as_mut_ptr().add(mirror.offset[i as usize]),
-                &rm,
+                rm,
                 state.as_ptr().add(sv.flat_offset),
-                &cm,
+                cm,
                 &sv.shape,
             );
         }
