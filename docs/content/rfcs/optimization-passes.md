@@ -420,7 +420,10 @@ element, and one that reads a run-time value there is not evaluated over the
 box; and a contraction is first analysed at eight of its output cells, and one
 whose sampled cells keep more than twice the limit is not analysed over its
 whole box (the sample only decides whether to look further; the limit is
-applied to the whole box).
+applied to the whole box). The fates depend only on the known expressions
+that decide them, so along an output axis none of them reads every slice has
+the same fates: the analysis runs with those axes cut to their first index,
+and its fates are repeated along them.
 
 What the results keep (`may_change = nan_payload`): every finite and infinite
 result has the same bits. A sum's fold starts from `+0`, and under
