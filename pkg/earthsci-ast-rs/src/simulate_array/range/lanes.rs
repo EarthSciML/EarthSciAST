@@ -27,9 +27,9 @@ use super::forcing::{ForcingSet, ForcingSlot, RhsError, shape};
 use super::tile::{declined_error, plain_precision, refused, shell};
 use super::walk::{AxisSpec, text_hash};
 use super::{
-    Blocks, Decomposition, Ingress, InputPrecisions, LaneKind, LaneLayout, ProgramModel,
-    RhsProgram, RhsWorkspace, TileInput, WsExec, build_error, check_forcing, check_lengths,
-    check_owner, index_set_sizes, next_program_id, slot_map, tape_fault, var_infos,
+    Blocks, Decomposition, LaneKind, LaneLayout, ProgramModel, RhsProgram, RhsWorkspace, TileInput,
+    WsExec, build_error, check_forcing, check_lengths, check_owner, index_set_sizes,
+    next_program_id, slot_map, tape_fault, var_infos,
 };
 use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
@@ -108,8 +108,8 @@ struct LaneInner {
     extents: Vec<i64>,
     n_inputs: usize,
     n_params: usize,
-    inputs: InputPrecisions,
     declared: Arc<HashSet<String>>,
+    /// Lane programs use the document precision for all variables.
     precision: crate::precision::Precision,
     /// What each pass did for the lane and gather programs together
     /// ([`LaneProgram::passes`]).
@@ -229,8 +229,8 @@ pub struct LaneInputs {
     owner: u64,
     forcing: Option<ForcingSet>,
     bufs: GatherBufs,
-    /// The gather's parameters, rounded to their precisions.
-    ingress: Ingress,
+    /// Scratch for rounding the gather's parameters.
+    params: Vec<f64>,
 }
 
 impl std::fmt::Debug for LaneInputs {
@@ -460,10 +460,12 @@ impl LaneProgram {
     /// out): a caller may leave the others unwritten, which changes nothing
     /// [`Self::eval_into`] writes.
     pub(crate) fn reads_any(&self, range: std::ops::Range<usize>) -> bool {
-        self.inner
-            .reads
-            .iter()
-            .any(|&(off, len)| off < range.end && range.start < off + len)
+        if range.is_empty() {
+            return false;
+        }
+        let reads = &self.inner.reads;
+        let first = reads.partition_point(|&(off, len)| off + len <= range.start);
+        reads.get(first).is_some_and(|&(off, _)| off < range.end)
     }
 
     /// The pre-gather plan's buffers, unfilled.
@@ -472,7 +474,7 @@ impl LaneProgram {
             owner: self.inner.id,
             forcing: None,
             bufs: self.gather_bufs(),
-            ingress: Ingress::default(),
+            params: Vec::new(),
         }
     }
 
@@ -502,12 +504,22 @@ impl LaneProgram {
         check_forcing(forcing, &inner.default_set)?;
         let at = inner.capacity * inner.n_inputs;
         self.write_cells(&mut inputs.bufs.state, at, cells, n)?;
-        let (_, _, p) = inner.inputs.rounded(&mut inputs.ingress, &[], &[], p);
+        let p = self.rounded_params(&mut inputs.params, p);
         self.gather(&mut inputs.bufs, p, t, forcing)?;
         // Kept so the evaluation reads the set these inputs came from (a
         // clone is reference counts, not an allocation).
         inputs.forcing = Some(forcing.clone());
         Ok(())
+    }
+
+    fn rounded_params<'a>(&self, buf: &'a mut Vec<f64>, p: &'a [f64]) -> &'a [f64] {
+        let precision = self.inner.precision;
+        if !precision.is_f32() {
+            return p;
+        }
+        buf.clear();
+        buf.extend(p.iter().map(|&value| precision.round(value)));
+        buf
     }
 
     /// Run the gather for the cells already in `bufs.state`, with `p`
@@ -666,8 +678,8 @@ impl LaneProgram {
                 ));
             }
         };
-        let mut ingress = std::mem::take(&mut ws.ingress);
-        let (u, aux, p) = inner.inputs.rounded(&mut ingress, u, aux, p);
+        let mut params = std::mem::take(&mut ws.ingress.params);
+        let p = self.rounded_params(&mut params, p);
         let out = self
             .fill(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
             .and_then(|()| {
@@ -690,7 +702,7 @@ impl LaneProgram {
                 run_tape_inputs(ctx, &call, du, ZeroDy::None);
                 tape_fault(scope, ctx)
             });
-        ws.ingress = ingress;
+        ws.ingress.params = params;
         out
     }
 
@@ -715,15 +727,25 @@ impl LaneProgram {
         let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
         let cap = inner.capacity;
         let state = &mut ws.state;
+        let copy = |dst: &mut [f64], src: &[f64]| {
+            if inner.precision.is_f32() {
+                for (dst, &src) in dst.iter_mut().zip(src) {
+                    *dst = inner.precision.round(src);
+                }
+            } else {
+                dst.copy_from_slice(src);
+            }
+        };
         // Only what the tape may read; it mirrors no other variable.
         for &(off, len) in &inner.reads {
             let (lo, hi) = (off, off + len);
             if lo < nu {
-                state[lo..hi.min(nu)].copy_from_slice(&u[lo..hi.min(nu)]);
+                let end = hi.min(nu);
+                copy(&mut state[lo..end], &u[lo..end]);
             }
             if hi > nu {
                 let a = lo.max(nu);
-                state[a..hi].copy_from_slice(&aux[a - nu..hi - nu]);
+                copy(&mut state[a..hi], &aux[a - nu..hi - nu]);
             }
         }
         self.write_cells(state, nu + na, cells, n)?;
@@ -3093,7 +3115,6 @@ pub(super) fn build(
             ));
         }
     }
-    let inputs = InputPrecisions::new(&layout, &compiled.param_names, &compiled.precision);
     let slot_of = [
         slot_map(&lane_tape, &prog.inner.slots)?,
         slot_map(&gather_tape, &prog.inner.slots)?,
@@ -3120,7 +3141,6 @@ pub(super) fn build(
             sets,
             n_inputs,
             n_params: compiled.param_names.len(),
-            inputs,
             declared: Arc::clone(&prog.inner.declared),
             precision,
             pass_records,
