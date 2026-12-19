@@ -35,7 +35,7 @@ impl TapeBuilder<'_> {
         // index: it is the same along an axis it does not read.
         let cond = &node.args[0];
         let mut reads = Vec::new();
-        super::sparse_contraction::free_names(cond, &mut reads);
+        referenced_names(cond, &mut reads);
         let cbx = LBox {
             syms: bx.syms,
             lo: bx.lo.clone(),
@@ -90,6 +90,19 @@ impl TapeBuilder<'_> {
             return self.lower_expr(arm, bx).map(Some);
         }
         Ok(None)
+    }
+}
+
+/// The variable references in `e`, including index subscripts.
+fn referenced_names(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Variable(v) => {
+            if !out.contains(v) {
+                out.push(v.clone());
+            }
+        }
+        Expr::Operator(n) => n.for_each_child(&mut |a| referenced_names(a, out)),
+        _ => {}
     }
 }
 

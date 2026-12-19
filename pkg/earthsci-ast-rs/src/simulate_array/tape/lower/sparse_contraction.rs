@@ -187,19 +187,6 @@ fn is_literal(e: &Expr, x: f64) -> bool {
     }
 }
 
-/// The free names `e` reads (variables, and index subscripts).
-pub(super) fn free_names(e: &Expr, out: &mut Vec<String>) {
-    match e {
-        Expr::Variable(v) => {
-            if !out.contains(v) {
-                out.push(v.clone());
-            }
-        }
-        Expr::Operator(n) => n.for_each_child(&mut |a| free_names(a, out)),
-        _ => {}
-    }
-}
-
 impl TapeBuilder<'_> {
     /// The `sparse_contraction` lowering of the contraction of `body` over
     /// the output box (`out_names`, `lo`, `shape`) and the static window
@@ -296,8 +283,7 @@ impl TapeBuilder<'_> {
         let mut reads_of = Vec::with_capacity(positions.len());
         for &p in &positions {
             let guard = guard_expr(&an.factors, p as usize);
-            let mut reads = Vec::new();
-            free_names(&guard, &mut reads);
+            let reads = crate::binders::free_names(&guard, crate::binders::Binders::LOOP);
             reads_of.push(
                 syms.iter()
                     .map(|c| reads.contains(c))

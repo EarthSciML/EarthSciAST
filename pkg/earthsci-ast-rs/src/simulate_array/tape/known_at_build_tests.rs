@@ -190,6 +190,44 @@ fn sparse_guard_keeps_indices_read_only_by_a_nested_filter() {
 }
 
 #[test]
+fn sparse_guard_deduplicates_across_shadowed_indices() {
+    const N: usize = 70;
+    let mut weights = vec![0; N];
+    weights[..2].fill(2);
+    with_kept_permille(30, || {
+        for inner in ["k", "j"] {
+            let rhs = json!({
+                "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, N]}, "reduce": "+",
+                "expr": {"op": "*", "args": [
+                    idx(json!("S"), &[json!("j")]),
+                    {"op": "faq", "args": [], "output_idx": [], "ranges": {(inner): [1, 2]}, "reduce": "+",
+                     "expr": {"op": "/", "args": [1, idx(json!("u"), &[json!("i")])]},
+                     "filter": {"op": "<=", "args": [inner, 1]}}
+                ]}
+            });
+            let doc = doc(
+                json!({"u": {"type": "unknown", "shape": ["i"]}, "S": {"type": "unknown", "shape": ["j"]}}),
+                vec![
+                    json!({"lhs": "S", "rhs": {"op": "const", "args": [], "value": weights}}),
+                    d_eq("u", N as i64, rhs),
+                ],
+            );
+            let (prog, _) = compile(doc).build_tape(&HashSet::new());
+            let prog = prog.expect("tape lowers the nested reductions");
+            // The guard has one run for the whole output box.
+            let guard_sizes: Vec<u32> = prog
+                .tables
+                .seg_tables
+                .iter()
+                .filter(|t| t.rows.len() == 2)
+                .map(|t| t.rows[1])
+                .collect();
+            assert_eq!(guard_sizes, [N as u32], "inner index {inner}");
+        }
+    });
+}
+
+#[test]
 fn sparse_zero_exponents_preserve_const_gather_faults() {
     let mut doc = fixture("sparse_zero_exponents");
     let equations = doc["models"]["M"]["equations"].as_array_mut().unwrap();
