@@ -118,7 +118,7 @@ private def side (scope : Scope) (ranges : RangesByName) (key : String)
   if (range.getObjVal? "of").isOk then
     throw s!"unsupported_construct: equality join on ragged column {key}"
   match (scope.sets.getObjValD axis |>.getObjValAs? String "kind").toOption with
-  | some "interval" | some "categorical" => pure ()
+  | some "interval" | some "categorical" | some "derived" => pure ()
   | _ => throw s!"unsupported_construct: equality join over index set {axis}"
   if scope.nonconstant.contains key then
     throw s!"join_key_not_constant: {key} reads state or the independent variable"
@@ -201,8 +201,8 @@ def resolve (scope : Scope) (node : Json) : Except String (List JoinGate) := do
   let clauses ← (← node.getObjVal? "join").getArr?
   let keys := clauses.toList.flatMap fun clause =>
     (clause.getObjValD "on").getArr?.toOption.getD #[] |>.toList.flatMap strings
-  if let some (key, set, kind) := joinKeyKindFault scope.sets scope.shapes ranges keys then
-    throw s!"join_key_kind: {key} is read at a range over {kind} index set {set}"
+  if let some (key, set, kind) := joinKeyKindFault scope.sets ranges keys then
+    throw s!"join_key_kind: {key} names a range over {kind} index set {set}"
   let gates ← clauses.toList.mapM fun clause =>
     match clause.getObjVal? "overlap" with
     | .ok overlap => do

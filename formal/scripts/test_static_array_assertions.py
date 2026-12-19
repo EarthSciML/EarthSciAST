@@ -193,7 +193,6 @@ class StaticArrayAssertions(unittest.TestCase):
             "self_join_index_set_key_ambiguous": "join_side_ambiguous",
             "self_join_three_ranges_ambiguous": "join_side_ambiguous",
             "self_join_syms_unknown_symbol": "join_syms_unknown_symbol",
-            "join_key_kind_derived_column": "join_key_kind",
             "join_key_kind_derived_index_set": "join_key_kind",
             "join_key_kind_ragged_symbol": "join_key_kind",
         }
