@@ -302,19 +302,9 @@ func TestEvaluate(t *testing.T) {
 			expected: 1.0,
 		},
 		{
-			name:      "log of non-positive",
-			expr:      ExprNode{Op: "log", Args: []any{0.0}},
-			expectErr: true,
-		},
-		{
 			name:     "square root",
 			expr:     ExprNode{Op: "sqrt", Args: []any{4.0}},
 			expected: 2.0,
-		},
-		{
-			name:      "sqrt of negative",
-			expr:      ExprNode{Op: "sqrt", Args: []any{-1.0}},
-			expectErr: true,
 		},
 		{
 			name:     "absolute value",

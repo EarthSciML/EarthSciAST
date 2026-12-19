@@ -156,7 +156,7 @@ function _guarded_invariant_model(N)
         _op("*", _n(-2.0), _idx("u", _v("i"))),
         _idx("u", _op("+", _v("i"), _i(1)))
     )
-    guarded = _op("ifelse", _op(">", _v("c"), _n(0.0)), _op("log", _v("c")), _n(0.0))
+    guarded = _op("ifelse", _op(">", _v("c"), _n(1.0)), _op("acosh", _v("c")), _n(0.0))
     return ESM.Model(
         vars, [
             ESM.Equation(
@@ -287,8 +287,9 @@ end
     end
 
     # A loop-invariant operation that occurs only under a guard stays under it:
-    # the invariant tier runs unconditionally, so hoisting `log(c)` there would
-    # raise a DomainError the lazy reference never meets.
+    # the invariant tier runs unconditionally, so hoisting `acosh(c)` there would
+    # raise a DomainError the lazy reference never meets (`acosh` below 1 still
+    # throws; `log` of a negative is NaN, esm-spec §4.2).
     @testset "guarded invariant is not hoisted (N=$N)" for N in (8, 32)
         ics = Dict("M.u[$k]" => sin(0.4k) + 0.05k for k in 1:N)
         du_aff, _, _, d = _affine_build(_guarded_invariant_model(N), ics; affine = true)
