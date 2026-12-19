@@ -671,9 +671,9 @@ end
 #     subscript changes the key at the cell where it engages and therefore
 #     opens a CUT there, giving it its own box.
 # Const lanes with a declared BOUNDARY POLICY (BoundedConstArray) additionally
-# key their per-dim fold class (in-range / clamp-low / clamp-high / wrap count),
-# so a clamp/wrap transition of a const gather also produces a cut — within each
-# resulting segment the resolved const index is affine again.
+# key their per-dim fold class (in-range / clamp-low / clamp-high / wrap count).
+# The weak key does this only for structurally affine subscripts and leaves
+# indirect lookups to the box processor.
 function _cell_ckey!(key::Vector{Int}, eq::_AffineEq, loop; strong::Bool = false)
     # The closed form gives the same key wherever it applies.
     fk = eq.fast_key
@@ -683,6 +683,7 @@ function _cell_ckey!(key::Vector{Int}, eq::_AffineEq, loop; strong::Bool = false
     ranges = eq.ranges
     env = eq.ctx.idx_env    # left populated with `loop` by _cell_bkey! (branch_key restores its temp binds)
     recipes, state_ks = branch.recipes, branch.state_lanes
+    nonaff = _lane_nonaffine_args!(eq, bkey, recipes)
     # Only the STATE lanes feed the gather key; evaluate just those into a reused
     # Vector{Int} (no Vector{Any}, no boxing, and no wasted non-state recipe evals).
     state_vals = eq.state_scratch
@@ -707,13 +708,12 @@ function _cell_ckey!(key::Vector{Int}, eq::_AffineEq, loop; strong::Bool = false
         @inbounds for v in state_vals
             push!(key, v == 0 ? 1 : 0)
         end
-        ref = _lane_nonaffine_args!(eq, bkey, recipes)
         D = length(idx_names)
         ca = eq.const_arrays
         back = eq.back_scratch
         resize!(back, D)
         @inbounds for k in eachindex(recipes)
-            rk = ref[k]
+            rk = nonaff[k]
             (isempty(rk) || !any(rk)) && continue
             rec = recipes[k]
             for m in eachindex(rk)
@@ -746,7 +746,7 @@ function _cell_ckey!(key::Vector{Int}, eq::_AffineEq, loop; strong::Bool = false
             end
         end
     end
-    _const_fold_key!(key, recipes, env, eq.const_arrays)
+    _const_fold_key!(key, recipes, env, eq.const_arrays, strong ? nothing : nonaff)
     fk === nothing && (eq.fast_key = _fast_key_model(eq, branch, key[1]))
     return key
 end
@@ -756,19 +756,19 @@ end
 # (3, k) the periodic wrap count k (`fld(raw-1, n)` — the multiple of n the fold
 # subtracts, so two cells share a class iff the resolved index is the SAME
 # affine function of the raw one), (4, 0) an out-of-range index on an :error
-# dim (the derive step then throws the exact per-cell
-# `E_TREEWALK_CONSTARRAY_OOB`). Plain const arrays (no declared policy)
-# contribute nothing: in-range indices have one class, and an out-of-range one
-# throws identically on every path.
+# dim. The weak scan skips non-affine subscripts: probing indirect reads
+# outside their guards can fail, and using those failures as cuts can create
+# a box per cell. Box lowering verifies these reads under their guards.
 function _const_fold_key!(
         key::Vector{Int}, recipes::Vector{_LaneRecipe}, env,
-        const_arrays
+        const_arrays, skip_subscripts
     )
-    for rec in recipes
+    for (k, rec) in enumerate(recipes)
         rec.kind == LANE_CONST || continue
         arr = rec.arr
         arr isa BoundedConstArray || continue
         for d in 1:length(rec.idx_args)
+            skip_subscripts !== nothing && skip_subscripts[k][d] && continue
             v = _eval_const_int(rec.idx_args[d], env, const_arrays)
             n = size(arr, d)
             if 1 <= v <= n
@@ -1058,9 +1058,8 @@ const _AFFINE_STABLE_GUARD = 8
 # model at every cell; carving a box per cell would trade the O(#groups) build
 # for O(#cells) kernels. So when a dim's strong-key scan opens more segments
 # than this cap, that dim's cuts are recomputed with the BASE key (region ×
-# ghost × const-fold) and the non-uniform lane is left for the box processor's
-# indirect-table derivation (`_derive_lane_repl`), which materializes a per-box
-# slot table instead.
+# ghost × affine const-fold). The box processor's indirect-table derivation
+# (`_derive_lane_repl`) handles the non-uniform lane.
 const _AFFINE_MAX_DELTA_SEGS = 16
 
 # Cut START indices per loop dim. For each dim, hold the OTHER dims at every
@@ -1106,8 +1105,15 @@ function _affine_cut_points(eq::_AffineEq; strong::Bool = false)
         full[d] && union!(region_cands[d], (first(ranges[d]) + 1):last(ranges[d]))
     end
     for d in 1:D
-        starts = _scan_dim_cuts(eq, region_cands, d, strong, probe_extra)
-        if strong && length(starts) > _AFFINE_MAX_DELTA_SEGS
+        starts = try
+            _scan_dim_cuts(eq, region_cands, d, strong, probe_extra)
+        catch err
+            # Strong probes evaluate indirect subscripts outside their guards.
+            # The weak scan leaves indirect const subscripts to box lowering.
+            (strong && _is_const_oob(err)) || rethrow()
+            nothing
+        end
+        if starts === nothing || (strong && length(starts) > _AFFINE_MAX_DELTA_SEGS)
             starts = _scan_dim_cuts(eq, region_cands, d, false, probe_extra)
         end
         cuts[d] = sort!(collect(starts))
@@ -1474,7 +1480,7 @@ end
 # evaluable subtree, whose recipe evaluates a compiled `_CellEval`) routes
 # here too and inherits both the dense table and the exhaustive fold below.
 #
-# Having paid for every cell, the all-equal case folds to a literal — an
+# Having paid for every cell, bit-identical non-NaN values fold to a literal — an
 # EXHAUSTIVE invariance test (`vals` is the whole box), not a sampled one. This
 # is the only place the invariance-to-literal fold is legal without a structural
 # argument; the LANE_CONST fast path below derives it from the index instead.
@@ -1493,7 +1499,8 @@ function _materialize_const_box_inner(
     vals, s, off = _box_table(Float64, rec, idx_names, box, run, D, var_map, const_arrays)
     if !_range_shared_code(_range_spec_now())
         v1 = vals[1]
-        all(==(v1), vals) && return _LitRepl(v1)   # exhaustively verified invariant
+        bits = reinterpret(UInt64, v1)
+        !isnan(v1) && all(v -> reinterpret(UInt64, v) == bits, vals) && return _LitRepl(v1)
     end
     return _AccRepl(_AccConstBox(vals, s, off))
 end

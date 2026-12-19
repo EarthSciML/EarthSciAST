@@ -75,6 +75,8 @@ mod fuse;
 mod interp_template_tests;
 mod ir;
 #[cfg(test)]
+mod keep_reads_tests;
+#[cfg(test)]
 mod known_at_build_tests;
 mod layout;
 mod lower;

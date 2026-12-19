@@ -1975,8 +1975,48 @@ pub(super) fn allocate_registers(
 }
 
 // ---------------------------------------------------------------------------
-// The pass.
+// Reads kept across calls.
 // ---------------------------------------------------------------------------
+
+/// Keep whole reads in CONTINUOUS groups only when their slots were
+/// produced by setup and are never written in CONTINUOUS. In particular,
+/// a setup group can write a gather's source in its own pre-reduction.
+/// Limit retained boxes to the same element budget as one whole read.
+pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
+    if prog.is_function {
+        return;
+    }
+    let continuous = prog.section_range(Cadence::Continuous);
+    let (setup, body) = prog.instrs.split_at(continuous.start);
+    let tables = prog.slot_tables();
+    let mut primed = vec![false; prog.tables.slots.len()];
+    for ins in setup {
+        ins.for_each_def(&tables, |s| primed[s as usize] = true);
+    }
+    for ins in body {
+        ins.for_each_def(&tables, |s| primed[s as usize] = false);
+    }
+    let mut remaining = WHOLE_READ_MAX_ELEMS;
+    for ins in body {
+        let Instr::Fused { spec } = ins else { continue };
+        let fs = &mut prog.fused[*spec as usize];
+        let n_elems = fs.n_elems();
+        for inp in &mut fs.inputs {
+            let SrcRef::Slot(s) = inp.src else {
+                continue;
+            };
+            if let Some(g) = inp.gather.as_deref_mut()
+                && g.whole
+                && primed[s as usize]
+                && n_elems <= remaining
+                && !g.invariant
+            {
+                g.invariant = true;
+                remaining -= n_elems;
+            }
+        }
+    }
+}
 
 pub(super) fn fuse_program(prog: &mut TapeProgram, cfg: SuperopCfg, taken_branch: bool) {
     let n = prog.instrs.len();
@@ -2816,6 +2856,7 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
                         .is_none_or(|&l| l < MIN_CHUNK_GATHER_ROW),
                     base,
                     offsets: None,
+                    invariant: false,
                 }
                 .with_offsets();
                 open[gi].add_chunk_gather(i as u32, *src, g, &plan_ref.src_shape, *out);
@@ -3360,6 +3401,7 @@ mod chunk_gather_own_columns_tests {
             whole: false,
             base,
             offsets: None,
+            invariant: false,
         }
     }
 

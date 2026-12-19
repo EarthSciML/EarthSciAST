@@ -15,6 +15,20 @@ import SciMLBase
 
 const _IT_ALG = EarthSciIntegratorAlg()
 
+# Keep the inline test's problem, but let the real planner read a separate
+# fixture so its state layout can omit a cell.
+struct _ITPlanSource
+    path::String
+end
+
+function EarthSciAST._integrate_test(alg::_ITPlanSource, r::EarthSciAST._InlineTestSolve)
+    request = EarthSciAST._InlineTestSolve(
+        r.problem, r.saveat, r.reltol, r.abstol, r.file, alg.path,
+        r.model_name, r.test, r.parameter_overrides, r.initial_conditions, r.base_path, r.plans
+    )
+    return EarthSciAST._integrate_test(_IT_ALG, request)
+end
+
 _it_var(type, default; units = "1") =
     Dict{String, Any}("type" => type, "units" => units, "default" => default)
 _it_D(x) = Dict{String, Any}("op" => "D", "args" => Any[x], "wrt" => "t")
@@ -254,9 +268,9 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "a zero starting derivative does not prove a state is constant" begin
         test = Dict{String, Any}(
-            "id" => "omitted_rhs",
+            "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
-            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
         doc = _it_decay_doc([test])
         doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
@@ -267,10 +281,24 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
-        p = _it_write(dir, "omitted_rhs.esm", doc)
-        result = only(run_inline_tests(p; alg = _IT_ALG))
+        p = _it_write(dir, "time_dependent_rhs.esm", doc)
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
+
+        # A state can also have a slot in the layout but no operator writing it.
+        prob = esm_problem(p, (0.0, 1.0))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        pp = (; plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))))
+        dofs = collect(eachindex(prob.u0))
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
+
+        # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
+        doc["index_sets"]["cell"]["size"] = 1
+        empty!(model["tests"])
+        plan_source = _it_write(dir, "one_cell.esm", doc)
+        result = only(run_inline_tests(p; alg = _ITPlanSource(plan_source)))
         @test result.status == ERROR
-        @test occursin("which has an equation that may change it", result.message)
+        @test occursin("Decay.u[2], which has an equation that may change it", result.message)
+        rm(plan_source)
         rm(p)
     end
 

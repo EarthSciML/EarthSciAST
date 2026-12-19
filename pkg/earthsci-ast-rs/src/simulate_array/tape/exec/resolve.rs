@@ -159,11 +159,13 @@ pub(super) enum Rv {
     V { ptr: *const f64, strides: DimI },
 }
 
-/// A resolved gather/load source: pointer + its OWN shape and strides.
-pub(super) struct SrcView {
+/// A resolved gather/load source: pointer + its OWN shape and strides,
+/// borrowed from the program and its prepared tables, so resolving one
+/// copies nothing.
+pub(super) struct SrcView<'a> {
     pub(super) ptr: *const f64,
-    pub(super) shape: DimU,
-    pub(super) strides: DimI,
+    pub(super) shape: &'a [usize],
+    pub(super) strides: &'a [i64],
 }
 
 /// Resolve an operand to a scalar. Panics on an array operand — the lowering
@@ -206,7 +208,7 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
                 if desc.shape[..] == *shape {
                     Rv::V {
                         ptr: slab.slot(*s),
-                        strides: rm_strides(shape),
+                        strides: env.prep.slot_rm[*s as usize].clone(),
                     }
                 } else {
                     // A narrow build-time value (`tape::narrow`): the same
@@ -228,7 +230,7 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
                 debug_assert_eq!(&sv.shape[..], shape, "state box mismatch");
                 Rv::V {
                     ptr: state_ptr(env, *ix),
-                    strides: rm_strides(&sv.shape),
+                    strides: env.prep.state_rm[*ix as usize].clone(),
                 }
             }
         }
@@ -271,22 +273,22 @@ pub(super) fn src_base<'a>(src: &SrcRef, env: &'a Env, slab: Slab) -> (*const f6
 }
 
 /// Resolve a gather/load-elem source to its own full view.
-pub(super) fn resolve_src(src: &SrcRef, env: &Env, slab: Slab) -> SrcView {
+pub(super) fn resolve_src<'a>(src: &SrcRef, env: &Env<'a>, slab: Slab) -> SrcView<'a> {
     match src {
         SrcRef::Slot(s) => {
             let desc = &env.prog.tables.slots[*s as usize];
             SrcView {
                 ptr: slab.slot(*s),
-                shape: desc.shape.clone(),
-                strides: rm_strides(&desc.shape),
+                shape: &desc.shape,
+                strides: &env.prep.slot_rm[*s as usize],
             }
         }
         SrcRef::State(ix) => {
             let sv = &env.prog.state_vars[*ix as usize];
             SrcView {
                 ptr: state_ptr(env, *ix),
-                shape: sv.shape.clone(),
-                strides: rm_strides(&sv.shape),
+                shape: &sv.shape,
+                strides: &env.prep.state_rm[*ix as usize],
             }
         }
     }

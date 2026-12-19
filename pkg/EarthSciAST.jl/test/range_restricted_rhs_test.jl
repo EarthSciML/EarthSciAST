@@ -1705,6 +1705,165 @@ _rrt_eq_ab(body) = Dict(
     end
 end
 
+# An elementwise combination of whole arrays read at the lane's cell: the
+# build folds an elementwise array observed (`s = 2u`) into a template call's
+# binding as `index(2u, l)`, which the lane rewrite met with `u` bare and
+# refused ("it reads the whole array"; the chem column's tiny map). The index
+# pushes down to each array operand, as the whole-domain resolve pushes it;
+# a lane-local array cannot be mixed with positional broadcasting.
+@testset "lanes read an elementwise combination of arrays at their own cells" begin
+    ESA, V, N = EarthSciAST, EarthSciAST.VarExpr, EarthSciAST.NumExpr
+    op(o, a...) = ESA.OpExpr(o, ESA.ASTExpr[a...])
+    spec = _rrt_lane_spec()
+    scope = ESA._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (; arrays = Dict{String, Any}())
+    rewrite(e) = ESA.serialize_expression(ESA._lane_rewrite(spec, ctx, e, scope, "rule"))
+    at(e) = op("index", e, V("l"))
+    @test rewrite(at(op("*", N(2.0), V("u")))) == ESA.serialize_expression(op("*", N(2.0), at(V("u"))))
+    nested = op("ifelse", op(">", V("u"), N(1.0)), V("u"), op("*", N(2.0), V("u")))
+    @test rewrite(at(nested)) ==
+        ESA.serialize_expression(op("ifelse", op(">", at(V("u")), N(1.0)), at(V("u")), op("*", N(2.0), at(V("u")))))
+    anonymous = ESA.OpExpr("const", ESA.ASTExpr[]; value = [1.0, 2.0, 3.0])
+    @test _rrt_lane_refusal(() -> rewrite(at(op("+", V("u"), anonymous)))) === :refused
+end
+
+@testset "elementwise lane indexing shares gathers and preserves scalar data" begin
+    spec = _rrt_lane_spec()
+    scope = RRT._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (;
+        arrays = Dict("a" => [1.0, 2.0, 3.0], "q" => [3.5], "p" => [4.5]),
+        livein = Set(["a", "p"]), variables = Dict("p" => (; shape = String[])),
+        live = Dict{String, Any}(), pregather = true,
+    )
+    # Rewriting the lane coordinate in the base operand rebuilds the chain.
+    shared = _op("*", _n(2.0), _v("a"), _v("l"))
+    for _ in 1:8
+        shared = _op("+", shared, shared)
+    end
+    read = _op("index", _op("+", shared, _v("q"), _v("p")), _v("l"))
+    cell = RRT._lane_rewrite(spec, ctx, read, scope, "rule")
+    @test length(spec.gathers) == 1
+    @test cell.args[1].args[1] === cell.args[1].args[2]
+    @test cell.args[2] == _v("q")
+    @test cell.args[3] == _v("p")
+
+    # Positional broadcasting keeps the outer index and reads at the global
+    # coordinate. Rewriting its target must still preserve the shared chain.
+    literal = _const([1.0, 2.0, 3.0])
+    read = _op("index", _op("+", shared, literal), _v("l"))
+    cell = RRT._lane_rewrite(spec, ctx, read, scope, "rule")
+    coord = RRT.serialize_expression(_idx("__lane_x", _v("l")))
+    @test cell.op == "index"
+    @test RRT.serialize_expression(cell.args[2]) == coord
+    @test cell.args[1].args[2] === literal
+    branch = cell.args[1].args[1]
+    for _ in 1:8
+        @test branch.args[1] === branch.args[2]
+        branch = branch.args[1]
+    end
+    @test branch.args[2] == _v("a")
+    @test RRT.serialize_expression(branch.args[3]) == coord
+    @test length(spec.gathers) == 1
+
+    # The positional fallback leaves the actual gather to the resolver.
+    # Keep the same sharing through shape inference and index push-down.
+    slots = Dict("l" => 1)
+    globals = Dict{String, AbstractArray{Float64}}("__lane_x" => [2.0, 1.0, 3.0])
+    forcing = Dict("a" => RRT._PGatherArray(ctx.arrays["a"], [3]))
+    memo = RRT._BuildMemo()
+    resolved = RRT._resolve_indices(cell, Dict{String, Tuple{Vector{Int}, Vector{Int}}}(), slots, globals, forcing, memo)
+    branch = resolved.args[2].args[1]  # inside the positional bounds guard
+    for _ in 1:8
+        @test branch.args[1] === branch.args[2]
+        branch = branch.args[1]
+    end
+    node = RRT._compile(resolved, slots, Set{Symbol}(), memo)
+    @test RRT._eval_node(node, [1.0], NamedTuple(), 0.0) == 2^8 * (2 * 2 * 2) + 2
+end
+
+@testset "elementwise lane indexing preserves guards on hoisted reads" begin
+    spec = _rrt_lane_spec()
+    scope = RRT._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (;
+        arrays = Dict("a" => [1.0, 2.0, 3.0]), livein = Set{String}(),
+        live = Dict{String, Any}(), pregather = true,
+    )
+    build = RRT._new_build_ctx(RRT._compiler_plan(:native), nothing)
+    build.state.calls = RRT._CallTable(Dict("read" => Dict("params" => String[], "body" => 1.0)))
+    lane = RRT._TPL_LANE * "1"
+    offset = _op("+", _v("l"), _i(1))
+    call = _op("apply_operator"; name = "read", bindings = Dict{String, RRT.ASTExpr}(lane => _idx("a", offset)))
+    cond = _op("<", _v("u"), _n(3.0))
+    target = _op("+", call, _op("ifelse", cond, call, _n(0.0)))
+    cell = RRT._with_build_ctx(build) do
+        RRT._lane_rewrite(spec, ctx, _op("index", target, _v("l")), scope, "rule")
+    end
+    @test length(spec.gathers) == 1
+    @test cell.args[1].bindings[lane].args[1] == _v("__lane_in_1")
+    guarded = cell.args[2].args[2].bindings[lane]
+    @test RRT.serialize_expression(guarded) ==
+        RRT.serialize_expression(_idx("a", _op("+", _idx("__lane_x", _v("l")), _i(1))))
+end
+
+@testset "cell_program reads a folded observation in a template binding" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    literal = merge(op("const"), Dict("value" => [2.0, 4.0, 6.0, 8.0]))
+    call = merge(
+        op("apply_operator"), Dict(
+            "name" => "scale",
+            "bindings" => Dict(
+                # A computed subscript keeps the gather from being replaced by a faq.
+                "a" => ix("s", "i", op("floor", "j")),
+                "b" => ix(op("+", literal, "p"), "i"),
+            ),
+        )
+    )
+    doc = Dict(
+        "esm" => "2.6.0",
+        "metadata" => Dict("name" => "folded_lane_binding"),
+        "index_sets" => Dict(
+            "x" => Dict("kind" => "interval", "size" => 4),
+            "y" => Dict("kind" => "interval", "size" => 3),
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("scale" => Dict("params" => ["a", "b"], "body" => op("*", "a", "b"))),
+                "variables" => Dict(
+                    "u" => _rrt_st(["x", "y"]),
+                    "s" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "y"]),
+                    "p" => Dict("type" => "parameter", "units" => "1", "shape" => [], "default" => 0.5),
+                    "q" => Dict("type" => "parameter", "units" => "1", "shape" => []),
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "s", "rhs" => op("+", op("*", 2.0, "u"), "q")),
+                    Dict(
+                        "lhs" => faq(["i", "j"], _rrt_xy(), jD(ix("u", "i", "j"))),
+                        "rhs" => faq(["i", "j"], _rrt_xy(), call)
+                    ),
+                ],
+            ),
+        ),
+    )
+    prob = esm_problem(doc, (0.0, 1.0); const_arrays = Dict("M.q" => [3.5]))
+    prog = rhs_program(prob)
+    cp = cell_program(prog, ["x"]; chunk = 2)
+    u = collect(1.0:12.0)
+    whole, du = similar(u), fill(NaN, length(u))
+    fs = default_forcing_set(prog)
+    rhs!(whole, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.0, fs)
+    rhs!(du, cp, rhs_workspace(cp), u, Float64[], prob.p, 0.0, fs, Int32[4 1 3])
+    for j in 1:3, i in 1:4
+        slot = prob.var_map["M.u[$i,$j]"]
+        @test i == 2 ? isnan(du[slot]) : _rrt_bits(du[slot]) == _rrt_bits(whole[slot])
+    end
+end
+
 # The renaming of an array faq's output indices to the subscripts it is read
 # at, and where the faq sits in a `makearray` region (#780 review).
 @testset "lanes read an array faq at exactly its own cells" begin
@@ -2349,7 +2508,8 @@ end
         "i" => Dict("from" => "x"), "j" => Dict("from" => "z"), "k" => [nz, -1, 1]
     )
     weight = Dict("op" => "const", "args" => Any[], "value" => [ones(nz) for _ in 1:nz])
-    term = op("sqrt", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k"))))
+    # A stale padding lane would call acosh(-1) and throw before scattering.
+    term = op("+", 1.0, op("acosh", op("-", ix("u", "i", "k"), op("*", "p", ix(weight, "j", "k")))))
     prob = withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
         _rrt_doc_of(
             "lane_padding", Dict("x" => 2, "z" => nz),

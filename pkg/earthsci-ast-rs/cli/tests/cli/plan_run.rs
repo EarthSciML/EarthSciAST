@@ -110,6 +110,81 @@ mod integrator {
     }
 
     #[test]
+    fn native_commands_keep_cell_groups_serial_as_the_grid_grows() {
+        use serde_json::json;
+
+        for cells in [16, 128] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = json!({
+                "esm": "1.3.0",
+                "metadata": {"name": "cell_decay"},
+                "index_sets": {"cell": {"kind": "interval", "size": cells}},
+                "models": {"Decay": {
+                    "variables": {
+                        "u": {"type": "unknown", "shape": ["cell"], "default": 1.0}
+                    },
+                    "equations": [{
+                        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                        "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                                "ranges": {"i": {"from": "cell"}},
+                                "expr": {"op": "*", "args": [-1, "i",
+                                    {"op": "index", "args": ["u", "i"]}]}}
+                    }]
+                }}
+            });
+            let config = json!({
+                "esm_integrator": "0.1.0", "model": "cells.esm",
+                "time": {"start": 0, "end": 1}, "step": {"dt": 0.25},
+                "operators": {"decay": {"select": {"components": "Decay"}}},
+                "schedule": {"sequence": [{
+                    "id": "cells",
+                    "subcycle": {
+                        "leaf": "decay", "alg": "Rodas4", "jacobian": "symbolic",
+                        "linsolve": {"dense_lu": {}},
+                        "control": {"reltol": 1e-4, "abstol": 1e-8, "dt_scope": "global"}
+                    },
+                    "group": ["cell"], "limits": [{"max": 0.125}], "resolution": "none"
+                }]}
+            });
+            let model_path = dir.path().join("cells.esm");
+            std::fs::write(&model_path, model.to_string()).unwrap();
+            let config_path = dir.path().join("run.json");
+            std::fs::write(&config_path, config.to_string()).unwrap();
+            let plan = plan_with_config(dir.path(), &config_path);
+            let run = ["run", plan.to_str().unwrap()];
+            let simulate = [
+                "simulate",
+                model_path.to_str().unwrap(),
+                "--backend",
+                "integrator",
+                "--run-config",
+                config_path.to_str().unwrap(),
+                "--time",
+                "1",
+            ];
+            for args in [run.as_slice(), simulate.as_slice()] {
+                let command = args[0];
+                let profile_path = dir.path().join(format!("{command}-profile.json"));
+                let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+                    .args(args)
+                    .env("ESI_PROFILE", "1")
+                    .env("ESI_PROFILE_JSON", &profile_path)
+                    .output()
+                    .expect("run esm");
+                assert!(out.status.success(), "esm {command}: {}", stderr(&out));
+
+                // A lock-step round means the cost-sorting scheduler ran.
+                // Check its counter at both sizes without relying on wall time.
+                let profile = read(&profile_path);
+                let subcycle = &profile["subcycles"][0];
+                assert_eq!(subcycle["groups"], cells, "esm {command}, {cells} cells");
+                assert_eq!(subcycle["invocations"], 4, "esm {command}, {cells} cells");
+                assert_eq!(subcycle["rounds"], 0, "esm {command}, {cells} cells");
+            }
+        }
+    }
+
+    #[test]
     fn plan_writes_the_plan_and_its_states() {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan(dir.path(), &[]);
