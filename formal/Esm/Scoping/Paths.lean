@@ -1,0 +1,245 @@
+import Mathlib.Data.List.Basic
+
+/-! Scoped references (esm-spec §4.6, §4.9.2).
+
+A reference `s₁.s₂.….sₙ` is split on `"."`; `sₙ` names a variable and the
+preceding segments walk the subsystem hierarchy, one segment per level, at
+any depth. The flatten adapter (`Adapter/Flatten.lean`) instead lists every
+variable once under its dotted path and resolves a reference by membership in
+that list. The two agree when no declared key contains a `"."`; a key that
+does can be listed but never walked (Q-124). -/
+
+namespace Esm.Scoping
+
+/-- A component: the names it declares and its `subsystems` map in key
+order. The document root is a component that declares no names and whose
+subsystems are the top-level `models` and `reaction_systems`. -/
+inductive System where
+  | mk (names : List String) (subsystems : List (String × System))
+
+mutual
+
+/-- The §4.6 walk over the segments of a reference. -/
+def resolve : System → List String → Bool
+  | .mk names _, [name] => names.contains name
+  | .mk _ subsystems, key :: rest@(_ :: _) => resolveIn subsystems key rest
+  | .mk _ _, [] => false
+
+/-- Look `key` up in a `subsystems` map (the first entry with that key) and
+walk the rest of the path there. -/
+def resolveIn : List (String × System) → String → List String → Bool
+  | [], _, _ => false
+  | (k, child) :: more, key, rest => if k = key then resolve child rest else resolveIn more key rest
+
+end
+
+mutual
+
+/-- Every declared variable as the list of segments of its scoped path. -/
+def paths : System → List (List String)
+  | .mk names subsystems => names.map (fun name => [name]) ++ pathsIn subsystems
+
+def pathsIn : List (String × System) → List (List String)
+  | [] => []
+  | (k, child) :: more => (paths child).map (k :: ·) ++ pathsIn more
+
+end
+
+mutual
+
+/-- Each `subsystems` map has distinct keys, at every depth (a JSON object). -/
+def WellKeyed : System → Prop
+  | .mk _ subsystems => (subsystems.map Prod.fst).Nodup ∧ WellKeyedIn subsystems
+
+def WellKeyedIn : List (String × System) → Prop
+  | [] => True
+  | (_, child) :: more => WellKeyed child ∧ WellKeyedIn more
+
+end
+
+mutual
+
+/-- No declared name or subsystem key contains `c`. -/
+def Avoids (c : Char) : System → Prop
+  | .mk names subsystems => (∀ name ∈ names, c ∉ name.toList) ∧ AvoidsIn c subsystems
+
+def AvoidsIn (c : Char) : List (String × System) → Prop
+  | [] => True
+  | (k, child) :: more => c ∉ k.toList ∧ Avoids c child ∧ AvoidsIn c more
+
+end
+
+/-- The written form of a path. -/
+def dotted (segments : List String) : String := String.intercalate (String.singleton '.') segments
+
+/-- §4.6: "split on `"."` to produce segments". -/
+def segments (reference : String) : List String := (reference.split '.').toList.map (·.copy)
+
+mutual
+
+theorem paths_ne_nil : ∀ (system : System), ∀ path ∈ paths system, path ≠ []
+  | .mk names subsystems, path, belongs => by
+    simp only [paths, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨name, _, rfl⟩ | inChildren
+    · exact List.cons_ne_nil _ _
+    · exact pathsIn_ne_nil subsystems path inChildren
+
+theorem pathsIn_ne_nil : ∀ (subsystems : List (String × System)),
+    ∀ path ∈ pathsIn subsystems, path ≠ []
+  | [], path, belongs => by simp [pathsIn] at belongs
+  | (k, child) :: more, path, belongs => by
+    simp only [pathsIn, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨_, _, rfl⟩ | inMore
+    · exact List.cons_ne_nil _ _
+    · exact pathsIn_ne_nil more path inMore
+
+end
+
+mutual
+
+/-- **The walk finds exactly the listed paths.** In a component whose
+subsystem maps have distinct keys, a segment list resolves by the §4.6 walk
+iff it is the path of a declared variable. -/
+theorem resolve_iff_mem_paths : ∀ (system : System), WellKeyed system →
+    ∀ (path : List String), resolve system path = true ↔ path ∈ paths system
+  | .mk names subsystems, keyed, path => by
+    obtain ⟨distinct, keyedIn⟩ := keyed
+    match path with
+    | [] =>
+      simp only [resolve, Bool.false_eq_true, false_iff]
+      exact fun belongs => paths_ne_nil (.mk names subsystems) [] belongs rfl
+    | [name] =>
+      simp only [resolve, List.contains_iff_mem, paths, List.mem_append, List.mem_map,
+        List.cons.injEq, and_true, exists_eq_right]
+      constructor
+      · exact Or.inl
+      · rintro (inNames | inChildren)
+        · exact inNames
+        · exfalso
+          exact singleton_not_mem_pathsIn subsystems name inChildren
+    | key :: next :: more =>
+      simp only [resolve, paths, List.mem_append, List.mem_map, List.cons.injEq, reduceCtorEq,
+        and_false, exists_false, false_or]
+      exact resolveIn_iff_mem subsystems distinct keyedIn key (next :: more) (List.cons_ne_nil _ _)
+
+theorem resolveIn_iff_mem : ∀ (subsystems : List (String × System)),
+    (subsystems.map Prod.fst).Nodup → WellKeyedIn subsystems →
+    ∀ (key : String) (rest : List String), rest ≠ [] →
+      (resolveIn subsystems key rest = true ↔ key :: rest ∈ pathsIn subsystems)
+  | [], _, _, key, rest, _ => by simp [resolveIn, pathsIn]
+  | (k, child) :: more, distinct, keyed, key, rest, nonempty => by
+    obtain ⟨keyedChild, keyedMore⟩ := keyed
+    have distinctMore : (more.map Prod.fst).Nodup := (List.nodup_cons.1 distinct).2
+    have fresh : k ∉ more.map Prod.fst := (List.nodup_cons.1 distinct).1
+    simp only [resolveIn, pathsIn, List.mem_append, List.mem_map, List.cons.injEq]
+    by_cases same : k = key
+    · subst same
+      simp only [ite_true, exists_eq_right_right, and_true]
+      rw [resolve_iff_mem_paths child keyedChild rest]
+      constructor
+      · exact fun inChild => Or.inl inChild
+      · rintro (inChild | inMore)
+        · exact inChild
+        · exfalso
+          exact fresh (head_mem_keys more k rest inMore)
+    · simp only [same, ite_false, false_and, exists_false, false_or, and_false]
+      exact resolveIn_iff_mem more distinctMore keyedMore key rest nonempty
+
+theorem singleton_not_mem_pathsIn : ∀ (subsystems : List (String × System)) (name : String),
+    [name] ∉ pathsIn subsystems
+  | [], _ => by simp [pathsIn]
+  | (k, child) :: more, name => by
+    simp only [pathsIn, List.mem_append, List.mem_map, List.cons.injEq, not_or, not_exists,
+      not_and]
+    refine ⟨fun path inChild _ empty => paths_ne_nil child path inChild empty, ?_⟩
+    exact singleton_not_mem_pathsIn more name
+
+theorem head_mem_keys : ∀ (subsystems : List (String × System)) (key : String)
+    (rest : List String), key :: rest ∈ pathsIn subsystems → key ∈ subsystems.map Prod.fst
+  | [], _, _, belongs => by simp [pathsIn] at belongs
+  | (k, child) :: more, key, rest, belongs => by
+    simp only [pathsIn, List.mem_append, List.mem_map, List.cons.injEq] at belongs
+    rcases belongs with ⟨_, _, rfl, _⟩ | inMore
+    · exact List.mem_cons_self ..
+    · exact List.mem_cons_of_mem _ (head_mem_keys more key rest inMore)
+
+end
+
+/-! ## Dotted references -/
+
+theorem segments_dotted (path : List String) (avoids : ∀ segment ∈ path, '.' ∉ segment.toList)
+    (nonempty : path ≠ []) : segments (dotted path) = path := by
+  have split := String.toList_split_intercalate (c := '.') avoids
+  simp only [nonempty, ite_false] at split
+  exact split
+
+theorem dotted_segments (reference : String) : dotted (segments reference) = reference := by
+  apply String.ext
+  simp [dotted, segments, String.toList_split_char, String.toList_intercalate,
+    List.intercalate_splitOn]
+
+theorem segments_dotted_inverse :
+    (∀ (path : List String), (∀ segment ∈ path, '.' ∉ segment.toList) → path ≠ [] →
+      segments (dotted path) = path) ∧
+    ∀ reference : String, dotted (segments reference) = reference :=
+  ⟨segments_dotted, dotted_segments⟩
+
+mutual
+
+theorem paths_avoid : ∀ (system : System), Avoids '.' system →
+    ∀ path ∈ paths system, ∀ segment ∈ path, '.' ∉ segment.toList
+  | .mk names subsystems, ⟨namesAvoid, childrenAvoid⟩, path, belongs => by
+    simp only [paths, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨name, inNames, rfl⟩ | inChildren
+    · simpa using namesAvoid name inNames
+    · exact pathsIn_avoid subsystems childrenAvoid path inChildren
+
+theorem pathsIn_avoid : ∀ (subsystems : List (String × System)), AvoidsIn '.' subsystems →
+    ∀ path ∈ pathsIn subsystems, ∀ segment ∈ path, '.' ∉ segment.toList
+  | [], _, path, belongs => by simp [pathsIn] at belongs
+  | (k, child) :: more, ⟨keyAvoids, childAvoids, moreAvoid⟩, path, belongs => by
+    simp only [pathsIn, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨tail, inChild, rfl⟩ | inMore
+    · intro segment inPath
+      rcases List.mem_cons.1 inPath with rfl | inTail
+      · exact keyAvoids
+      · exact paths_avoid child childAvoids tail inChild segment inTail
+    · exact pathsIn_avoid more moreAvoid path inMore
+
+end
+
+/-- **Splitting and walking a reference agrees with looking it up among the
+dotted paths**, the representation the flatten adapter resolves against, when
+every subsystem map has distinct keys and no declared name or key contains
+a `"."`. -/
+theorem resolve_segments_iff_mem_dotted (system : System) (keyed : WellKeyed system)
+    (avoids : Avoids '.' system) (reference : String) :
+    resolve system (segments reference) = true ↔ reference ∈ (paths system).map dotted := by
+  rw [resolve_iff_mem_paths system keyed, List.mem_map]
+  constructor
+  · intro belongs
+    exact ⟨_, belongs, dotted_segments reference⟩
+  · rintro ⟨path, belongs, rfl⟩
+    rw [segments_dotted path (paths_avoid system avoids path belongs)
+      (paths_ne_nil system path belongs)]
+    exact belongs
+
+/-- Without the no-dot condition the two disagree: a top-level model keyed
+`A.B` declaring `c` lists `A.B.c`, which the walk reads as `A` → `B` → `c`
+and does not find (Q-124). -/
+theorem dotted_key_unreachable : ¬ ∀ (system : System), WellKeyed system → ∀ reference : String,
+    (resolve system (segments reference) = true ↔ reference ∈ (paths system).map dotted) := by
+  intro claim
+  let system := System.mk [] [("A.B", .mk ["c"] [])]
+  have keyed : WellKeyed system := by simp [system, WellKeyed, WellKeyedIn]
+  have listed : dotted ["A.B", "c"] ∈ (paths system).map dotted := by
+    simp [system, paths, pathsIn]
+  have split : segments (dotted ["A.B", "c"]) = ["A", "B", "c"] := by
+    have same : dotted ["A.B", "c"] = dotted ["A", "B", "c"] := by decide
+    rw [same, segments_dotted _ (by decide) (by simp)]
+  have walked := (claim system keyed (dotted ["A.B", "c"])).2 listed
+  rw [split] at walked
+  revert walked
+  decide
+
+end Esm.Scoping

@@ -23,6 +23,7 @@ import Esm.Reactions.Stoichiometry
 import Esm.Reactions.Conservation
 import Esm.Reactions.Lowering
 import Esm.Reactions.LoweringProofs
+import Esm.Scoping.Paths
 import Esm.Simulation.PeriodicHeat
 import Esm.Simulation.PeriodicHeatEight
 import Esm.Lib.Interp
