@@ -254,9 +254,9 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "a zero starting derivative does not prove a state is constant" begin
         test = Dict{String, Any}(
-            "id" => "omitted_rhs",
+            "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
-            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
         doc = _it_decay_doc([test])
         doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
@@ -267,10 +267,20 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
-        p = _it_write(dir, "omitted_rhs.esm", doc)
-        result = only(run_inline_tests(p; alg = _IT_ALG))
-        @test result.status == ERROR
-        @test occursin("which has an equation that may change it", result.message)
+        p = _it_write(dir, "time_dependent_rhs.esm", doc)
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
+
+        # The default planner now advances this equation. Model an omitted
+        # cell explicitly to keep testing the guard against reusing its seed.
+        prob = esm_problem(p, (0.0, 1.0))
+        dofs = collect(eachindex(prob.u0))
+        dofs[prob.var_map["Decay.u[2]"]] = 0
+        operators = Dict("advance" => Dict("writes" => ["Decay.x", "Decay.u"]))
+        planned = (; plan = Dict("operators" => operators))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        @test_throws "Decay.u[2], which has an equation that may change it" begin
+            ext._check_unwritten_states(prob, planned, dofs)
+        end
         rm(p)
     end
 
