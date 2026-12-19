@@ -1418,8 +1418,8 @@ namespacing:
 1. a **loop symbol** of the node carrying the clause, or the **index set** one of
    its ranges draws `{from}`. The key values are that set's declared members (a
    categorical set) or its integer IDs (an interval), known at build time. A
-   **ragged** or **derived** set has no such values, and a key read at a range
-   over one is refused (`join_key_kind`, below).
+   **ragged** or **derived** set has no such values, and a key that names a
+   range over one this way is refused (`join_key_kind`, below).
 2. otherwise a **data column**: a declared **1-D variable** whose single shape
    index set names one of that node's ranges. Its values are the key values,
    read as data. The variable may be supplied data or a computed observed, as
@@ -1436,31 +1436,30 @@ exception preserved from §5.3: a RIGHT key resolving to nothing, where the pair
 is the degenerate positional case and the factors already combine on the shared
 symbol.
 
-**Keys at ragged and derived ranges are refused (normative).** A ragged range
-binds the POSITION within each parent row (esm-spec §4.3.1 "Ragged ranges"), so
-one position repeats across parent rows; a derived range's positions are dense
-`1…n`, and its members are the sorted keys of its `member_factor` (§5.5.6). The
-member and the position are different numbers, and a direct key names neither
-unambiguously: summing the matched IDs `j` against the derived members
-`[1, 2, 4, 9]` gives 16 by member and 10 by position. A key that is read at a
-range over a `kind: "ragged"` or `kind: "derived"` index set therefore MUST be
-refused with `join_key_kind`, whichever way it is spelled — the range's loop
-symbol, the index set's name, or a declared 1-D column whose axis is that set
-(case 2), such as the derived set's own `member_factor`. The refusal holds with
-or without `syms`. The author writes the comparison instead as
+**Direct keys at ragged and derived ranges are refused (normative).** A ragged
+range binds the POSITION within each parent row (esm-spec §4.3.1 "Ragged
+ranges"), so one position repeats across parent rows; a derived range's
+positions are dense `1…n`, and its members are the sorted keys of its
+`member_factor` (§5.5.6). The member and the position are different numbers,
+and a case-1 key names neither unambiguously: summing the matched IDs `j`
+against the derived members `[1, 2, 4, 9]` gives 16 by member and 10 by
+position. A key that names a range over a `kind: "ragged"` or `kind: "derived"`
+index set directly — the range's loop symbol, or the index set's name — therefore
+MUST be refused with `join_key_kind`, with or without `syms`.
 
-* an explicit `filter` on the gathered member — `index(src_cell_of_ppl, d) == j`
-  for a derived range `d`, `index(values, i, k) == j` for a ragged range `k` of
-  parent `i` — which compares members, or
-* a key column over an interval: a computed observed on its own interval whose
-  row `r` reads `index(src_cell_of_ppl, r)`, joined as an ordinary case-2 column.
-
-Every evaluating binding accepts both, and both compare members (16 above).
-The index-set kinds are declared in the document, so the refusal is structural
-and is reported by `validate()` (the table below); an evaluating binding's
-build refuses the same document with the same code. Fixtures:
-`tests/invalid/faq/build_time/join_key_kind_derived_column.esm`,
-`join_key_kind_derived_index_set.esm` and `join_key_kind_ragged_symbol.esm`.
+A declared 1-D data column over such a range (case 2) is not a direct key and
+is not refused: its stored values are the key values. The derived set's own
+`member_factor`, keyed over the derived range, compares the members and gives
+16 above. The explicit `filter` on the gathered member —
+`index(src_cell_of_ppl, d) == j` for a derived range `d`,
+`index(values, i, k) == j` for a ragged range `k` of parent `i` — compares the
+same members. The index-set kinds are declared in the document, so the refusal
+is structural and is reported by `validate()` (the table below); an evaluating
+binding's build refuses the same document with the same code. Fixtures:
+`tests/invalid/faq/build_time/join_key_kind_derived_index_set.esm` and
+`join_key_kind_ragged_symbol.esm` (refused), and
+`tests/conformance/static_array_semantics/fixtures/member_factor_join_key.esm`
+(the `member_factor` key and the filter, both 16).
 
 **Two ranges over one index set — a relation joined to ITSELF (normative).**
 Case 2 resolves a data column to a loop symbol through the column's declared
@@ -1524,7 +1523,7 @@ defect that is plainly in the text. Each carries a code:
 |---|---|
 | `join_side_ambiguous` | … determine a range symbol for an `on` key. The key resolves through an index set — named outright, or the sole shape axis of the declared 1-D variable that names it — and that set is drawn `{from}` by more than one of the node's ranges while the clause carries no `syms`. TWO candidates are exempt **only** when the key is a data column, which is the default assignment above. |
 | `join_syms_unknown_symbol` | … bind a `syms` entry: it is not a key of that node's `ranges`. Left unchecked the side resolves to no symbol at all, and §5.3's degenerate-positional rule then silently DROPS the pair — an ungated full product, reported as a number rather than as a failure. |
-| `join_key_kind` | … give an `on` key one value per position: the key is read at a range over a `kind: "ragged"` or `kind: "derived"` index set — it names that range's symbol, the index set, or a declared 1-D column over it (above, "Keys at ragged and derived ranges are refused"). |
+| `join_key_kind` | … give an `on` key one value per position: the key names a range over a `kind: "ragged"` or `kind: "derived"` index set directly, by that range's symbol or by the index set's name (above, "Direct keys at ragged and derived ranges are refused"). A declared data column over such a range is not refused. |
 
 All three attach at the containing equation FIELD (`/models/<M>/equations/<i>/rhs`),
 the pointer convention the other `faq` checks use, and one finding per
@@ -8334,7 +8333,7 @@ ever emitted it, and the code had zero real coverage.
 | `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
 | `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
-| `join_key_kind` | Structural | A `join.on` key read at a range over a `kind: "ragged"` or `kind: "derived"` index set — the range's loop symbol, the index set's name, or a declared 1-D column over it such as a derived set's `member_factor` (§5.5.8 "Keys at ragged and derived ranges are refused"). Reported by `validate()` at the containing equation field; an evaluating binding's build refuses the same document with the same code. Fixtures: `tests/invalid/faq/build_time/join_key_kind_*.esm`. |
+| `join_key_kind` | Structural | A `join.on` key that names a range over a `kind: "ragged"` or `kind: "derived"` index set directly — the range's loop symbol, or the index set's name (§5.5.8 "Direct keys at ragged and derived ranges are refused"). A declared data column over such a range, such as a derived set's `member_factor`, is not refused. Reported by `validate()` at the containing equation field; an evaluating binding's build refuses the same document with the same code. Fixtures: `tests/invalid/faq/build_time/join_key_kind_*.esm`. |
 | `float_join_key` | Build | A DECLARED data column used as a `join.on` key (an ingested column, a caller-provided factor, a shaped parameter carrying inline data, or a `const`-defined unknown) holds a value that is not finite and exactly integral at a position the node's range reads (§5.5.8, §5.5.1 rule 1). Raised at build by every evaluating binding, naming the column, the position and the value; never a declined gate. A computed key column is exempt (§5.5.8). Fixtures: `tests/conformance/join_keys/`. |
 | `pushdown_computed_cell_position` | Build | The projection-pushdown desugar found a binning `faq` that reads a cell-axis array at a computed cell position (`index(F, c + 1)`, or any subscript that mentions the cell symbol without being it), which the compact derived axis cannot re-point (§5.5.7). Hard error naming the array and the subscript. Fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`. |
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |

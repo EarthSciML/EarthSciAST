@@ -506,16 +506,16 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "An on key resolves first to a node loop symbol or range index set, else to a build-time-constant 1-D data column on one of the node's ranges, else is a build error (except the degenerate right-key case). Direct keys have defined values for interval IDs and categorical members. A key read at a ragged or derived range is refused instead (conf.5.5.8.key-kind-refused, Q-116 ruled 2026-12-19)."
+      "note": "An on key resolves first to a node loop symbol or range index set, else to a build-time-constant 1-D data column on one of the node's ranges, else is a build error (except the degenerate right-key case). Direct keys have defined values for interval IDs and categorical members. A key that names a ragged or derived range directly is refused instead (conf.5.5.8.key-kind-refused, Q-116 ruled 2026-12-19); a data column over such a range is not."
     },
     {
       "id": "conf.5.5.8.key-kind-refused",
       "section": "5.5.8",
-      "quote": "index set therefore MUST be refused with `join_key_kind`",
+      "quote": "the index set's name — therefore MUST be refused with `join_key_kind`",
       "class": "semantic",
       "phase": 3,
       "area": "diagnostics",
-      "note": "An on key read at a range over a ragged or derived index set -- its loop symbol, the index set's name, or a declared 1-D column over it such as a derived member_factor -- is refused with join_key_kind, with or without syms; validate() reports it at the containing equation field, and an evaluating build refuses with the same code. The static Lean adapter refuses it before resolving join sides (Adapter.Joins.resolve via Esm.Expr.joinKeyKindFault). Ruling Q-116 (2026-12-19)."
+      "note": "An on key that names a range over a ragged or derived index set directly -- its loop symbol, or the index set's name -- is refused with join_key_kind, with or without syms. A declared 1-D data column over such a range, such as a derived member_factor, is not refused and compares its stored values (narrowed by the follow-up ruling on Q-116, 2026-12-19); validate() reports it at the containing equation field, and an evaluating build refuses with the same code. The static Lean adapter refuses it before resolving join sides (Adapter.Joins.resolve via Esm.Expr.joinKeyKindFault). Ruling Q-116 (2026-12-19)."
     },
     {
       "id": "conf.5.5.8.three-candidates-rejected",
