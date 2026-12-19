@@ -336,6 +336,13 @@ end
     # reserved_variable_name (§4.9.1.1) and undefined_species.
     @test occursin("reserved_variable_name", refusal("tests/invalid/reserved_variable_name_observed.esm"))
     @test occursin("undefined_species", refusal("tests/invalid/undefined_species.esm"))
+    # A dotted component key is unreachable (§4.9.1.3); a connector expression
+    # reading a bare name other than the independent variable (§10.3).
+    @test occursin("[dotted_declaration_key]", refusal("tests/invalid/dotted_declaration_key_model.esm"))
+    @test occursin(
+        "[undefined_variable]",
+        refusal("tests/invalid/undefined_variable_in_connector_expression.esm")
+    )
     # A reference-integrity finding refuses the build with the validator's code
     # (esm-libraries-spec §2.5.2).
     @test occursin(

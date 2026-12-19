@@ -151,13 +151,14 @@ _check_records!(errors, ctx) =
 
 # Declarations: a present `system_kind` agrees with the derivation (esm-spec
 # §6.3.1); no declaration spells the independent variable or `_var`
-# (§4.9.1.1); inline array data sits only on a shaped variable, and matches
-# its shape (§6.3).
+# (§4.9.1.1); no component or declaration key contains `.` (§4.9.1.3); inline
+# array data sits only on a shaped variable, and matches its shape (§6.3).
 function _check_declarations!(errors, ctx)
     for (name, model) in _sorted_models(ctx.file)
         _check_system_kind!(errors, model, _pointer("", "models", name))
     end
     _check_reserved_file_names!(errors, ctx.file)
+    append!(errors, _dotted_declaration_key_errors(_serialized(ctx)))
     for (name, model) in _sorted_models(ctx.file)
         _check_array_defaults!(errors, ctx.file, model, _pointer("", "models", name), "Model '$name'")
     end

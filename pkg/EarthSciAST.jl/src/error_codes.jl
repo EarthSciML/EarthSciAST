@@ -199,6 +199,11 @@ const ERROR_CODES = (
     # silently receives the implicit symbol — the simulation clock in place of
     # the declared quantity.
     RESERVED_VARIABLE_NAME = "reserved_variable_name",
+    # A component or declaration key — a top-level model, reaction system or
+    # coupling role, or a component's subsystem, variable, species or parameter
+    # — that contains `.` (esm-spec §4.9.1.3). A scoped reference is split on
+    # `.` and walked one segment at a time, so it can never reach the key.
+    DOTTED_DECLARATION_KEY = "dotted_declaration_key",
     # Inline array data as the `default` of a variable that declares no `shape`
     # (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with no
     # shape there is nothing for the array to fill.

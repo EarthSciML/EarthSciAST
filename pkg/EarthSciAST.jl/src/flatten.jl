@@ -1284,12 +1284,13 @@ function _apply_coupling!(st::FlattenState)
 
     # A coupling entry's origin index is its 0-based position in the expanded
     # coupling sequence, whatever its kind.
+    independent = _indep_var(file)
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingCouple || continue
         _apply_couple!(
             st.equations, _retarget_pending_entry(entry, st.merged_renames),
             st.opaque_refs; index = k - 1, states = st.states,
-            components = st.components
+            components = st.components, independent = independent
         )
     end
 
@@ -1299,7 +1300,6 @@ function _apply_coupling!(st::FlattenState)
     # below reach it like any other site.
     shapeless = _data_fed_without_shape(file)
     replaced = Dict{String, Tuple{String, ASTExpr}}()
-    independent = file.domain === nothing ? "t" : file.domain.independent_variable
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingVariableMap || continue
         resolved = _retarget_pending_entry(entry, st.merged_renames)

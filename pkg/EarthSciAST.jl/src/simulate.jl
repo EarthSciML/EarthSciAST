@@ -193,7 +193,10 @@ end
 # is here too: a shaped variable read by bare name in a `faq` body or
 # filter has no defined alignment to the node's symbols, and another binding
 # built it into a silently ignored filter.
-const _BUILD_REFUSED_VALIDATION_CODES = ("undefined_variable", "undefined_parameter", "undefined_species", "undefined_system", "undefined_index_set", "unresolved_scoped_ref", "event_var_undeclared", "data_source_undefined", "missing_required_field", "faq_bare_array_operand")
+#
+# `dotted_declaration_key` (esm-spec §4.9.1.3) is here for a document built in
+# memory: a loaded one is refused at load.
+const _BUILD_REFUSED_VALIDATION_CODES = ("dotted_declaration_key", "undefined_variable", "undefined_parameter", "undefined_species", "undefined_system", "undefined_index_set", "unresolved_scoped_ref", "event_var_undeclared", "data_source_undefined", "missing_required_field", "faq_bare_array_operand")
 
 function _refuse_reference_integrity_errors(file::EsmFile; supplied_names = ())
     for e in validate_structural(file)

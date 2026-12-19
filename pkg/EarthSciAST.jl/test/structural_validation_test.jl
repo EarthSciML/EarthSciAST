@@ -1253,6 +1253,163 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
         end
     end
 
+    # A scoped reference is split on `.` and walked one segment at a time, so a
+    # component or declaration key containing `.` is unreachable (esm-spec
+    # §4.9.1.3). The schema refuses the key too; the load refuses it with this
+    # rule's code first, and `validate` reports every such key.
+    @testset "dotted_declaration_key (§4.9.1.3)" begin
+        _dotted(errors) = [
+            (e.path, e.details["name"]) for e in errors
+                if e.error_type == "dotted_declaration_key"
+        ]
+
+        @testset "the load refuses a dotted model or variable key with the code" begin
+            for (fixture, at, name) in (
+                    ("dotted_declaration_key_model.esm", "/models/A.B", "A.B"),
+                    ("dotted_declaration_key_variable.esm", "/models/M/variables/x.y", "x.y"),
+                )
+                fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", fixture)
+                _require_fixture(fixture_path) || continue
+                err = try
+                    EarthSciAST.load_path(fixture_path); nothing
+                catch e
+                    e
+                end
+                serr = EarthSciAST.load_failure_structural_error(err)
+                @test serr !== nothing
+                @test (serr.error_type, serr.path, serr.details["name"]) ==
+                    ("dotted_declaration_key", at, name)
+            end
+        end
+
+        # Every container the rule names, at any subsystem depth; index sets and
+        # data sources keep their dotted (import-prefixed) names.
+        @testset "every component and declaration map, nested subsystems included" begin
+            doc = Dict{String, Any}(
+                "models" => Dict{String, Any}(
+                    "M" => Dict{String, Any}(
+                        "variables" => Dict{String, Any}("u" => Dict{String, Any}()),
+                        "subsystems" => Dict{String, Any}(
+                            "S" => Dict{String, Any}(
+                                "variables" => Dict{String, Any}("a.b" => Dict{String, Any}()),
+                                "subsystems" => Dict{String, Any}(
+                                    "Deep" => Dict{String, Any}(
+                                        "variables" => Dict{String, Any}("c.d" => Dict{String, Any}())
+                                    ),
+                                ),
+                            ),
+                            "T.U" => Dict{String, Any}("variables" => Dict{String, Any}()),
+                        ),
+                    ),
+                    "A.B" => Dict{String, Any}("variables" => Dict{String, Any}()),
+                ),
+                "reaction_systems" => Dict{String, Any}(
+                    "R" => Dict{String, Any}(
+                        "species" => Dict{String, Any}("x.y" => Dict{String, Any}()),
+                        "parameters" => Dict{String, Any}("k.1" => Dict{String, Any}()),
+                    ),
+                ),
+                "coupling_roles" => Dict{String, Any}("role.a" => Dict{String, Any}()),
+                "index_sets" => Dict{String, Any}("coarse.x" => Dict{String, Any}()),
+                "data_sources" => Dict{String, Any}("src.a" => Dict{String, Any}()),
+            )
+            @test _dotted(EarthSciAST._dotted_declaration_key_errors(doc)) == [
+                ("/models/A.B", "A.B"),
+                ("/models/M/subsystems/T.U", "T.U"),
+                ("/models/M/subsystems/S/variables/a.b", "a.b"),
+                ("/models/M/subsystems/S/subsystems/Deep/variables/c.d", "c.d"),
+                ("/reaction_systems/R/species/x.y", "x.y"),
+                ("/reaction_systems/R/parameters/k.1", "k.1"),
+                ("/coupling_roles/role.a", "role.a"),
+            ]
+        end
+
+        # A document built in memory never passes the loader; `validate` reports
+        # its dotted keys from the serialized form.
+        @testset "validate reports a dotted key of a document built in memory" begin
+            model = EarthSciAST.Model(
+                Dict{String, EarthSciAST.ModelVariable}(
+                    "x.y" => EarthSciAST.ModelVariable(EarthSciAST.ParameterVariable; default = 1.0)
+                ),
+                EarthSciAST.Equation[]
+            )
+            file = EarthSciAST.EsmFile(
+                "2.6.0", EarthSciAST.Metadata("dotted"); models = Dict("M" => model)
+            )
+            result = EarthSciAST.validate(file)
+            @test !result.is_valid
+            @test _dotted(result.structural_errors) == [("/models/M/variables/x.y", "x.y")]
+        end
+    end
+
+    # esm-spec §10.3: a `couple` connector expression follows the §10.4
+    # variable_map-transform rule. Only the loop symbols it binds and the
+    # independent variable may be bare; any other bare name is
+    # `undefined_variable` at the expression.
+    @testset "connector expression names (§10.3)" begin
+        invalid = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "invalid", "undefined_variable_in_connector_expression.esm"
+        )
+        if _require_fixture(invalid)
+            result = EarthSciAST.validate(EarthSciAST.load_path(invalid))
+            @test [(e.error_type, e.path, e.details["variable"]) for e in result.structural_errors] ==
+                [("undefined_variable", "/coupling/0/connector/equations/0/expression", "k")]
+        end
+        valid = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "valid", "coupling_connector_independent_variable.esm"
+        )
+        _require_fixture(valid) && @test EarthSciAST.validate(EarthSciAST.load_path(valid)).is_valid
+
+        # A loop symbol the expression binds is not a bare read.
+        if _require_fixture(valid)
+            raw = JSON3.read(read(valid, String), Dict{String, Any})
+            raw["coupling"][1]["connector"]["equations"][1]["expression"] = Dict{String, Any}(
+                "op" => "integral",
+                "args" => Any[Dict{String, Any}("op" => "*", "args" => Any["A.u", "s"])],
+                "var" => "s",
+                "lower" => 0, "upper" => 1,
+            )
+            ok = EarthSciAST.validate(EarthSciAST.load_string(JSON3.write(raw)))
+            @test !any(e -> e.error_type == "undefined_variable", ok.structural_errors)
+        end
+    end
+
+    # esm-spec §4.9.1 clause (iii): a coordinate symbol is in scope in ANY
+    # equation that mentions `ic`, on either side, not only in an explicit
+    # `ic(u) ~ …`; the deprecated `initialization_equations` field is read as
+    # `ic(u) ~ …`. An undeclared name that is no coordinate stays
+    # `undefined_variable` there (tests/invalid/undefined_variable_in_initialization_equation.esm).
+    @testset "coordinate symbols in initialization equations (§4.9.1 (iii))" begin
+        fixture = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "valid", "initial_conditions",
+            "coordinate_in_initialization_equation.esm"
+        )
+        _require_fixture(fixture) && @test EarthSciAST.validate(EarthSciAST.load_path(fixture)).is_valid
+        deprecated = Dict{String, Any}(
+            "esm" => "2.6.0", "metadata" => Dict{String, Any}("name" => "DeprecatedIc"),
+            "models" => Dict{String, Any}(
+                "M" => Dict{String, Any}(
+                    "variables" => Dict{String, Any}(
+                        "u" => Dict{String, Any}("type" => "unknown", "units" => "1")
+                    ),
+                    "equations" => Any[
+                        Dict{String, Any}(
+                            "lhs" => Dict{String, Any}("op" => "D", "args" => Any["u"], "wrt" => "t"),
+                            "rhs" => 0.0
+                        ),
+                    ],
+                    "initialization_equations" => Any[
+                        Dict{String, Any}(
+                            "lhs" => "u",
+                            "rhs" => Dict{String, Any}("op" => "*", "args" => Any[2, "lon"])
+                        ),
+                    ],
+                )
+            ),
+        )
+        @test EarthSciAST.validate(EarthSciAST.load_string(JSON3.write(deprecated))).is_valid
+    end
+
     # esm-spec §4.9.7: the graph is over OBSERVED unknowns by full scoped name,
     # not over models. A cycle crossing a model or subsystem boundary is
     # `circular_dependency`; reads of states, parameters and undefined unknowns

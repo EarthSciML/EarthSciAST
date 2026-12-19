@@ -154,6 +154,67 @@ function _check_reserved_model_names_here!(
 end
 
 """
+    _dotted_declaration_key_errors(doc) -> Vector{StructuralError}
+
+`dotted_declaration_key` for every component or declaration key of the JSON
+document `doc` that contains `.` (esm-spec §4.9.1.3): the top-level `models`,
+`reaction_systems` and `coupling_roles` keys, and in every component, inline
+subsystems at any depth included, its `subsystems`, `variables`, `species` and
+`parameters` keys, each container in sorted key order. A scoped reference is
+split on `.` and walked segment by segment, so it can never reach such a key.
+
+It reads the wire form, so one walk serves `validate` (on the serialized
+document) and the loader, which refuses the first finding before schema
+validation (`_reject_dotted_declaration_keys`), so the document is refused with
+this code rather than only with the schema's `propertyNames` finding.
+
+Index sets, templates, data sources, enums and metaparameters are not checked:
+an import prefix legitimately spells their names `prefix.name`.
+"""
+function _dotted_declaration_key_errors(doc)::Vector{StructuralError}
+    errors = StructuralError[]
+    sorted_keys(m) = sort!([String(k) for k in keys(m)])
+    function report!(container, at, kind)
+        _is_object(container) || return nothing
+        for name in sorted_keys(container)
+            occursin('.', name) || continue
+            _report!(
+                errors, ERROR_CODES.DOTTED_DECLARATION_KEY, _pointer(at, name),
+                "$kind key '$name' contains '.', which a scoped reference cannot reach",
+                Dict{String, Any}("name" => name)
+            )
+        end
+        return nothing
+    end
+    function component!(c, at)
+        _is_object(c) || return nothing
+        for (field, kind) in (
+                ("subsystems", "Subsystem"), ("variables", "Variable"),
+                ("species", "Species"), ("parameters", "Parameter"),
+            )
+            report!(_raw_get(c, field, nothing), _pointer(at, field), kind)
+        end
+        subs = _raw_get(c, "subsystems", nothing)
+        if _is_object(subs)
+            for k in sorted_keys(subs)
+                component!(_raw_get(subs, k, nothing), _pointer(at, "subsystems", k))
+            end
+        end
+        return nothing
+    end
+    for (field, kind) in (("models", "Model"), ("reaction_systems", "Reaction system"))
+        comps = _raw_get(doc, field, nothing)
+        _is_object(comps) || continue
+        report!(comps, "/$field", kind)
+        for k in sorted_keys(comps)
+            component!(_raw_get(comps, k, nothing), _pointer("", field, k))
+        end
+    end
+    report!(_raw_get(doc, "coupling_roles", nothing), "/coupling_roles", "Coupling role")
+    return errors
+end
+
+"""
     _check_array_defaults!(errors, file, model, path, owner)
 
 The two checks on a `default` that is inline ARRAY data (esm-spec §6.3), for
