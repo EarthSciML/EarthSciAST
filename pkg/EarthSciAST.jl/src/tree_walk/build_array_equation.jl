@@ -676,7 +676,7 @@ function _build_scan_fold(
     target = _lhs_affine_target(lhs_body, idx_names)
     if target !== nothing
         compact = _column_scan_slots(axis, idx_names, range_iters, lhs_body, var_map, target[1], reverse)
-        compact === nothing || return _ScanFold(compact, len, Symbol(oplus), zerobar, inclusive)
+        compact === nothing || return _ScanFold(compact, len, Symbol(oplus), zerobar, inclusive; reverse)
     end
     # A reverse scan's lanes run from the top of the axis down.
     scan_range = reverse ? Iterators.reverse(range_iters[axis]) : range_iters[axis]
@@ -695,7 +695,7 @@ function _build_scan_fold(
             slots, _vm_block(var_map, vname), var_map, vname, forms,
             axis, outer_iters, scan_range
         )
-        return _ScanFold(slots, len, Symbol(oplus), zerobar, inclusive)
+        return _ScanFold(slots, len, Symbol(oplus), zerobar, inclusive; reverse)
     end
     idx_exprs = Dict{String, ASTExpr}()
     for outer in Iterators.product(outer_iters...)
@@ -706,7 +706,7 @@ function _build_scan_fold(
             push!(slots, first(_lhs_cell_slot_at(lhs_body, idx_exprs, var_map)))
         end
     end
-    return _ScanFold(slots, len, Symbol(oplus), zerobar, inclusive)
+    return _ScanFold(slots, len, Symbol(oplus), zerobar, inclusive; reverse)
 end
 
 # ---- Cascade coverage tally (build observability) ----
@@ -1303,7 +1303,7 @@ function _offer(::_AffineTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
             scan[1], scan[2], a.idx_names, a.range_iters,
             a.lhs_body, sc.cs.var_map, a.oplus, a.zerobar; reverse = scan[5]
         )
-        scan_fold = _ScanFold(sf.slots, sf.len, sf.oplus, sf.zerobar, sf.inclusive, Any[kernels...])
+        scan_fold = _ScanFold(sf.slots, sf.len, sf.oplus, sf.zerobar, sf.inclusive, Any[kernels...]; reverse = sf.reverse)
     end
     tally = scan_fold !== nothing ? :scan : first_try ? :affine : :affine_fused_retry
     return _AffineProduct(kernels, scan_fold, tally)
@@ -2093,6 +2093,14 @@ function _compile_faq_percell!(
     inline(e) = isempty(resolved_obs) ? e : _sub_preserving(e, resolved_obs, obs_memo)
     rhs_body = inline(a.rhs_body)
     filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
+    reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
+    fold_op = Symbol(rhs_oplus)
+    # The in-place walker can fix admission after substituting both indices.
+    # The out-of-place IR is also consumed by Reactant, which uses the public reducers.
+    last_tie = !sc.oop && agg_gates === nothing && reverse_window &&
+        (fold_op === :max || fold_op === :min) &&
+        _reverse_window(filter_body, contract_names, idx_names)
+    last_tie && (fold_op = fold_op === :max ? :max_last : :min_last)
     cs = sc.cs
     var_map = cs.var_map
     const_registry = cs.const_registry
@@ -2186,10 +2194,7 @@ function _compile_faq_percell!(
                 # from this cell's `idx_env`.
                 filt_cell = filter_body === nothing ? nothing :
                     _sub_preserving(filter_body, idx_exprs)
-                cell_contract_iters = _window_iters(
-                    cell_contract_iters, agg_filter,
-                    contract_names, idx_names
-                )
+                cell_contract_iters = _window_iters(cell_contract_iters, reverse_window)
                 k_nodes = _Node[]
                 _foreach_aggregate_term(
                     sub_rhs_outer, contract_names,
@@ -2197,7 +2202,12 @@ function _compile_faq_percell!(
                     rhs_zerobar, idx_env
                 ) do term
                     rhs_r = _resolve_in(cs, term, cell_memo)
-                    push!(k_nodes, _compile_in(cs, rhs_r, cell_memo))
+                    node = _compile_in(cs, rhs_r, cell_memo)
+                    # Resolve and compile the guard as usual, but exclude its
+                    # placeholder identity from the fold so it cannot win a tie.
+                    if !last_tie || _eval_node(node.children[1], (), NamedTuple(), 0.0, Float64) != 0
+                        push!(k_nodes, node)
+                    end
                 end
                 if isempty(k_nodes)
                     # A per-cell dynamic bound can be empty (e.g. an isolated
@@ -2212,7 +2222,7 @@ function _compile_faq_percell!(
                         cell_entries, (
                             idx, _mknode(
                                 kind = _NK_CONTRACTION,
-                                op = Symbol(rhs_oplus),
+                                op = fold_op,
                                 literal = rhs_zerobar,
                                 children = k_nodes
                             ),

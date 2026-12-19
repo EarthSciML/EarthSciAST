@@ -1314,7 +1314,7 @@ function _cg_count_runtime(ctx::_CGFunction, kc::_CGCallCtx, a::_Node, spec, tes
     linear = kv_loop()
     return quote
         let
-            local $xv = $xe
+            local $xv = _value($xe)
             if $okv
                 $search
             else
@@ -1389,14 +1389,15 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
         f = _op_emit_fnsym(s)
         return Expr(:call, f, operands[1], operands[2])
     elseif sh === :compare
-        return :($(Expr(:call, _op_emit_fnsym(s), operands[1], operands[2])) ? 1.0 : 0.0)
+        f = _op_emit_fnsym(s)
+        return :($f(_value($(operands[1])), _value($(operands[2]))) ? 1.0 : 0.0)
     elseif sh === :and || sh === :or
-        cond = _cg_chain(sh === :and ? :&& : :||, Any[:($o != 0) for o in operands])
+        cond = _cg_chain(sh === :and ? :&& : :||, Any[:(_value($o) != 0) for o in operands])
         return :($cond ? 1.0 : 0.0)
     elseif sh === :not
-        return :($(operands[1]) == 0 ? 1.0 : 0.0)
+        return :(_value($(operands[1])) == 0 ? 1.0 : 0.0)
     elseif sh === :select
-        return :($(operands[1]) != 0 ? $(operands[2]) : $(operands[3]))
+        return :(_value($(operands[1])) != 0 ? $(operands[2]) : $(operands[3]))
     elseif sh === :unary
         f = _op_emit_fnsym(s)
         return Expr(:call, f, operands[1])
@@ -1459,9 +1460,9 @@ function _cg_emit_select_eager(ctx::_CGFunction, kc, nd::_Node)
     cond = _cg_emit(ctx, kc, ch[1])
     a, b = _cg_emit_region(ctx, kc, ch[2]), _cg_emit_region(ctx, kc, ch[3])
     ra, rb = _cg_select_operand_may_raise(ch[2]), _cg_select_operand_may_raise(ch[3])
-    (ra || rb) || return :(Base.ifelse($cond != 0, $a, $b))
+    (ra || rb) || return :(Base.ifelse(_value($cond) != 0, $a, $b))
     c = _cg_name(ctx, "sc")
-    stmts = Any[:(local $c = $cond != 0)]
+    stmts = Any[:(local $c = _value($cond) != 0)]
     vals = Symbol[]
     errs = Any[]
     for (x, raises) in ((a, ra), (b, rb))
