@@ -832,6 +832,10 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
             return OpExpr("index", idx)
         end
     end
+    if _index_target_kind(target) === _IT_ELEMENTWISE
+        cell = _lane_index_elementwise(spec, ctx, o, subs, sc, rule)
+        cell === nothing || return cell
+    end
     if _index_target_kind(target) === _IT_MAKEARRAY
         # An empty region holds no lane's element and its value is never read
         # (esm-spec §4.3.2), so the lane read leaves it out.
@@ -913,6 +917,57 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         _lane_refuse(rule, "an array producer is indexed inside the lane scope")
     end
     return reconstruct(o; args = ASTExpr[_lane_rewrite(spec, ctx, a, sc, rule) for a in o.args])
+end
+
+# Rewrite a folded elementwise observation once per operand identity in
+# this index and lane scope, so shared operands also share any pre-gather.
+function _lane_index_elementwise(spec, ctx, o, subs, sc, rule)
+    target = o.args[1]::OpExpr
+    # Positional broadcasting needs the whole-domain resolver's extents.
+    # Keep the index in that case and rewrite its subscripts to global
+    # coordinates. A bare lane-local array still triggers the usual refusal.
+    positional = _mentions_anonymous_array(target, IdDict{OpExpr, Bool}())
+    function leaf(n)
+        _lane_array_root(spec, n, sc) !== nothing && return true
+        (haskey(sc.lanevars, n) || haskey(sc.ranges, n) || spec.frame !== nothing) && return false
+        if haskey(ctx.arrays, n)
+            _is_scalar_const_field(ctx.arrays[n]) || return true
+            n in ctx.livein || return false
+            # A one-cell live buffer can still back a declared array.
+            v = get(ctx.variables, n, nothing)
+            return v === nothing || _is_array_shape(v.shape)
+        end
+        return n in spec.whole
+    end
+    classified = IdDict{OpExpr, Bool}()
+    arrayish(a) = _index_pushdown_arrayish(a, leaf, classified)
+    positional || _anyof(arrayish, target.args) || return nothing
+    rewrite(a, scope) = _lane_rewrite(spec, ctx, a, scope, rule)
+    guarded = _LaneScope(sc.lanevars, sc.first, sc.columns, sc.ranges, true)
+    rewritten = IdDict{ASTExpr, ASTExpr}()
+    rewritten_guarded = IdDict{ASTExpr, ASTExpr}()
+    function read(a, scope)
+        return get!(scope.guarded ? rewritten_guarded : rewritten, a) do
+            if _index_target_kind(a) === _IT_ELEMENTWISE
+                op = a::OpExpr
+                node = _map_children_scoped(
+                    identity, positional ? x -> read(x, scope) : x -> rewrite(x, scope),
+                    op, (:args,)
+                )
+                lazy_from = _op_lazy_from(op.op)
+                return reconstruct(
+                    node; args = ASTExpr[
+                        read(arg, lazy_from > 0 && i >= lazy_from ? guarded : scope)
+                            for (i, arg) in enumerate(op.args)
+                    ]
+                )
+            end
+            expr = !positional && arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a
+            return rewrite(expr, scope)
+        end
+    end
+    cell = read(target, sc)
+    return positional ? reconstruct(o; args = ASTExpr[cell, (rewrite(s, sc) for s in subs)...]) : cell
 end
 
 _lane_array_faq(o::OpExpr) = o.output_idx !== nothing && !isempty(o.output_idx) &&
@@ -1383,7 +1438,7 @@ function _range_restrict_parts(
         Set{String}(), Dict{String, Vector{_Bind}}(), String[], Set{String}()
     )
     livein = Set{String}(String(k) for k in keys(param_arrays))
-    ctx = (; arrays, live, livein, need = needctx, pregather = true)
+    ctx = (; arrays, live, livein, variables = model.variables, need = needctx, pregather = true)
     eqs = Equation[]
     for eq in parts.equations
         tgt = _d_target(eq.lhs)
