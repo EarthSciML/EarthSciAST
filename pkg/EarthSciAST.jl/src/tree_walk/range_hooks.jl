@@ -95,6 +95,10 @@ _range_lane_axis(::_AnySpec, cs) = 0
 # else 0.
 _range_lane_prefix(::_AnySpec, outs::AbstractVector{Int}) = 0
 
+# For cells listed by out slot: true when cell `c` is lane `(c - 1) % C + 1`'s
+# (the lanes run fastest), so each run of `C` cells holds lanes `1..C` in turn.
+_range_lane_inner(::_AnySpec, outs::AbstractVector{Int}) = false
+
 # The lane count `C` a lane build is for (0 for any other build).
 _range_lane_count(::_AnySpec) = 0
 

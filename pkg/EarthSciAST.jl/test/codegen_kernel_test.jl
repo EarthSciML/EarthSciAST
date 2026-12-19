@@ -19,6 +19,51 @@ using ForwardDiff
 include("testutils.jl")
 const ESM = EarthSciAST
 
+@testset "gather subscript proofs share template targets" begin
+    arg = ESM._mknode(kind = ESM._NK_ARG, idx = 1)
+    other = ESM._mknode(kind = ESM._NK_ARG, idx = 2)
+    cond = ESM._mknode(kind = ESM._NK_ARG, idx = 3)
+    lo = ESM._mknode(kind = ESM._NK_LITERAL, literal = 1.0)
+    hi = ESM._mknode(kind = ESM._NK_LITERAL, literal = 8.0)
+    op(o, args...) = ESM._mknode(kind = ESM._NK_OP, op = o, children = ESM._Node[args...])
+    function target(body)
+        return ESM._CallTarget(
+            "sub", "sub", ["i", "j", "cond"], String[], Symbol[], Vector{Int}[], body,
+            ESM._ArgStack(), 0, 1, ESM._ArrArg[], Int[], Int[], Any[]
+        )
+    end
+    call(t, i, j = other) = ESM._mknode(
+        kind = ESM._NK_CALL, payload = ESM._CallSite(t, ESM._ArrArg[]), children = [i, j, cond]
+    )
+    depth = 10
+    t = target(arg)
+    for _ in 1:depth
+        # Different expressions at each call site yield the same argument span.
+        t = target(op(:ifelse, cond, call(t, op(:min, arg, hi)), call(t, op(:max, arg, lo))))
+    end
+    kc = ESM._CGCallCtx(Symbol[], Symbol[], Any[(1, 8), nothing, nothing])
+    span, counts = ESM.Internal.counting(() -> ESM._cg_int_span(kc, call(t, arg)))
+    @test span == (1, 8)
+    @test counts[:cg_call_span] == depth + 1
+
+    # The same target reached with a different span needs a separate proof.
+    choice = target(op(:ifelse, cond, call(t, lo), call(t, hi)))
+    @test ESM._cg_int_span(kc, call(choice, arg)) == (1, 8)
+
+    # Independent increments produce 16² distinct span pairs at one leaf.
+    # Each outer branch fits on its own, so they must share the query budget.
+    t = target(op(:min, arg, other))
+    for (axis, bits) in ((1, 0:3), (2, 0:2)), bit in bits
+        step = ESM._mknode(kind = ESM._NK_LITERAL, literal = Float64(1 << bit))
+        changed = axis == 1 ? call(t, op(:+, arg, step), other) : call(t, arg, op(:+, other, step))
+        t = target(op(:ifelse, cond, call(t, arg, other), changed))
+    end
+    idx = op(:ifelse, cond, call(t, lo, lo), call(t, lo, op(:+, lo, hi)))
+    span, counts = ESM.Internal.counting(() -> ESM._cg_int_span(kc, idx))
+    @test span === nothing
+    @test counts[:cg_call_span] <= 256
+end
+
 # Build with the codegen tier on (default) or off (the differential reference).
 # Returns (f!, u0, p, vmap, stats, counts). `ics` is keyed by the model's local
 # names, which the build sees qualified (`M.u[1]`); `const_arrays` names arrays
