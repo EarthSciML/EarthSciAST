@@ -184,12 +184,12 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
         # contributes a run of lanes, so the kernel must cut each run.
         vars = Dict(
             v => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"], "default" => 1.0)
-            for v in ("a", "b")
+                for v in ("a", "b")
         )
         ranges = Dict("k" => Dict("from" => "lev"))
         eqs = [
             _rpa_deq(v, ["k"], ranges, _rpa_op("*", -0.5, _rpa_op("*", _rpa_ix(v, "k"), _rpa_ix(v, "k"))))
-            for v in ("a", "b")
+                for v in ("a", "b")
         ]
         doc = jdoc(vars, eqs; index_sets = Dict("lev" => Dict("kind" => "interval", "size" => 5)))
         prob = esm_problem(doc, (0.0, 1.0))
