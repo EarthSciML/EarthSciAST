@@ -56,12 +56,14 @@ use crate::simulate_array::{ArrayCompiled, BuildInspection};
 mod observed;
 mod remake;
 mod report;
+mod runtime_arrays;
 mod solve;
 mod supplied;
 
 pub use observed::*;
 pub use remake::*;
 use report::*;
+pub use runtime_arrays::RuntimeArrayParameters;
 pub use solve::*;
 pub(crate) use supplied::is_shaped_parameter;
 #[cfg(not(target_arch = "wasm32"))]
@@ -721,17 +723,20 @@ pub struct ProblemOptions {
     /// and refreshes at every refresh time inside `tspan`.
     pub sample_time: Option<f64>,
 
-    /// Leave every shaped parameter that has a value and is not fed from
-    /// outside the model (no `update`) as a run-time input of
+    /// Which shaped parameters that have a value and are not fed from
+    /// outside the model (no `update`) to leave as run-time inputs of
     /// [`crate::rhs_program`]: an [`crate::SlotKind::ArrayParameter`] forcing
     /// slot, seeded with that value, instead of build-time data (API_SPEC
-    /// §5.8). The value is the document's (inline array data, or one scalar
-    /// broadcast over its grid) or the caller's [`Self::const_arrays`] entry,
-    /// which takes precedence. The Problem itself
-    /// reads it from its forcing buffer, where construction serves that
-    /// value, so `solve` integrates the same numbers either way. Off by
-    /// default.
-    pub runtime_array_parameters: bool,
+    /// §5.8). [`RuntimeArrayParameters::All`] (`true.into()`) keeps every one,
+    /// [`RuntimeArrayParameters::Named`] the named ones (the rest are baked,
+    /// and a name that is not such a parameter is refused), and
+    /// [`RuntimeArrayParameters::None`], the default, none. The value is the
+    /// document's (inline array data, or one scalar broadcast over its grid)
+    /// or the caller's [`Self::const_arrays`] entry, which takes precedence.
+    /// A nonempty named selection requires an array backend.
+    /// The Problem itself reads it from its forcing buffer, where construction
+    /// serves that value, so `solve` integrates the same numbers either way.
+    pub runtime_array_parameters: RuntimeArrayParameters,
 
     /// The construct classes construction removes and hands back instead of
     /// refusing (API_SPEC §5.8, "Strip and expose"). Empty, the default,
@@ -954,7 +959,7 @@ pub struct EsmProblem {
     /// (API_SPEC §5.8). `None` for a problem with no array backend.
     pub(crate) program_source: Option<ProgramSource>,
     /// [`ProblemOptions::runtime_array_parameters`], for `rhs_program`.
-    pub(crate) runtime_array_parameters: bool,
+    pub(crate) runtime_array_parameters: crate::RuntimeArrayParameters,
     /// What [`ProblemOptions::strip`] removed (empty when nothing was).
     pub(crate) stripped: Rc<crate::strip::StrippedConstructs>,
     /// The stripped document the Problem was built from, for
@@ -1954,7 +1959,7 @@ fn build_problem(
         opts.rhs,
         compiler,
         opts.passes,
-        opts.runtime_array_parameters,
+        opts.runtime_array_parameters.clone(),
     )?;
     // `strip` class `initialization` (API_SPEC §5.8): the caller takes the
     // implicit part of the initialization system.
@@ -2201,7 +2206,7 @@ fn build_problem(
         #[cfg(not(target_arch = "wasm32"))]
         provider_keys,
         program_source,
-        runtime_array_parameters: opts.runtime_array_parameters,
+        runtime_array_parameters: opts.runtime_array_parameters.clone(),
         stripped: Rc::default(),
         strip_source: None,
     };
@@ -2689,8 +2694,9 @@ fn static_observed_fields(
     // The same gates the array route runs — the evaluable-core operator gate
     // (esm-spec §9.6.3 constraint 6), events, operator arity — fire here too:
     // a state-free document is evaluated, so it is built.
-    let mut compiled = ArrayCompiled::from_flattened_with(flat, false, compiler)
-        .map_err(SimulateError::Compile)?;
+    let mut compiled =
+        ArrayCompiled::from_flattened_with(flat, crate::RuntimeArrayParameters::None, compiler)
+            .map_err(SimulateError::Compile)?;
     compiled.passes = passes;
     let compiled = Rc::new(compiled);
     let report = rule_report(
@@ -2737,7 +2743,7 @@ fn compile_backend(
     mode: Rhs,
     compiler: Compiler,
     passes: PassSwitches,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
 ) -> Result<(Backend, Option<ProgramSource>), SimulateError> {
     if let Some(details) = unavailable_reason(compiler) {
         return Err(SimulateError::CompilerUnavailable {
@@ -2749,11 +2755,26 @@ fn compile_backend(
     // every compiler and every `Rhs` mode: the build used to drop it, answering
     // with the parameter's default.
     refuse_parameter_definitions(file, flat)?;
+    let static_backend = |reason: &str| {
+        if let crate::RuntimeArrayParameters::Named(names) = &runtime_array_parameters
+            && !names.is_empty()
+        {
+            let names = names
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(SimulateError::Compile(
+                crate::compile_error::CompileError::build_err(format!(
+                    "runtime_array_parameters names {names}, but a static problem cannot expose \
+                     run-time array slots: {reason}"
+                )),
+            ));
+        }
+        Ok((Backend::Static(reason.into()), None))
+    };
     if mode == Rhs::Never {
-        return Ok((
-            Backend::Static("the caller asked for Rhs::Never".into()),
-            None,
-        ));
+        return static_backend("the caller asked for Rhs::Never");
     }
     if let Some(flat) = flat {
         // Same rule the typed-document branch applies below, on the input that
@@ -2762,10 +2783,7 @@ fn compile_backend(
         // failing inside the solver, and `observed_field` sees the static
         // fields.
         if mode == Rhs::Auto && flat.state_variables.is_empty() {
-            return Ok((
-                Backend::Static("the flattened system declares no state variables".into()),
-                None,
-            ));
+            return static_backend("the flattened system declares no state variables");
         }
         let mut compiled = crate::simulate_array::ArrayCompiled::from_flattened_with(
             flat,
@@ -2786,10 +2804,7 @@ fn compile_backend(
                 crate::compile_error::CompileError::build_err("no typed document to compile"),
             ));
         }
-        return Ok((
-            Backend::Static("the prepared document has no typed form to compile".into()),
-            None,
-        ));
+        return static_backend("the prepared document has no typed form to compile");
     };
 
     // A document with no component at all — a template or coupling library, a
@@ -2819,10 +2834,7 @@ fn compile_backend(
         // the static evaluation below honours none of them. The array route
         // refuses each by name, and so does this one.
         refuse_static_unsupported_construct(file, model_name)?;
-        return Ok((
-            Backend::Static("the document declares no differential equations".into()),
-            None,
-        ));
+        return static_backend("the document declares no differential equations");
     }
 
     // §2.5.10: "A binding MUST NOT switch strategy inside `native` on document

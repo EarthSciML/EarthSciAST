@@ -812,7 +812,7 @@ struct _ProgramSeed
     param_arrays::Dict{String, Any}   # the Problem's live buffers (the same arrays)
     gated_providers::Dict{String, _GatedProvider}
     sample_time::Float64
-    runtime_array_parameters::Bool
+    runtime_array_parameters::Union{Bool, Set{String}}
     # The start of the run, and the sampler of the data-fed values there
     # (`_start_sampler`; `nothing` when the buffers hold the start's), which
     # the start-of-run evaluation reads (esm-spec §11.4.2).
@@ -1336,11 +1336,13 @@ Keywords (API_SPEC §5.8):
   and every externally fed parameter is read from a live buffer (classified
   `:forcing`, absent from `prob.p`). Needs `:native` or `:interpreter`; refuses
   `materialize_out`.
-* `runtime_array_parameters::Bool = false` — keep every shaped parameter with a
-  value as a live buffer ([`forcing_buffers`](@ref)) instead of folding it, so a
-  program of the problem takes it as a [`ForcingSlot`](@ref) of kind
-  `:array_parameter`. A shaped parameter bound through `param_arrays` is a live
-  buffer either way.
+* `runtime_array_parameters = false` — `true` keeps every shaped parameter with
+  a value (and no `update`) as a live buffer ([`forcing_buffers`](@ref)) instead
+  of folding it, so a program of the problem takes it as a
+  [`ForcingSlot`](@ref) of kind `:array_parameter`. A collection of names keeps
+  only those, and folds every other one exactly as `false` does; a name that is
+  not such a parameter is refused, by name. A shaped parameter bound through
+  `param_arrays` is a live buffer either way.
 * `ieee_math::Bool = true` — the compiled right-hand side evaluates `log`,
   `log10`, `sqrt`, `sin`, `cos`, `tan` and `^` with IEEE 754 values at poles and
   outside the real domain (`log(-1)` is NaN, `0^-1` is `Inf`; esm-spec §4.2).
@@ -1401,7 +1403,7 @@ function esm_problem(
         base_path::AbstractString = pwd(),
         compiler::Symbol = :native,
         sample_time::Union{Nothing, Real} = nothing,
-        runtime_array_parameters::Bool = false,
+        runtime_array_parameters = false,
         ieee_math::Bool = true,
         strip = (),
         # ---- Julia extension seam (§2.5.2) ----
@@ -1433,7 +1435,8 @@ function esm_problem(
         span, p, u0, providers, model_name === nothing ? nothing : String(model_name),
         metaparameters, String(base_path), compiler,
         sample_time === nothing ? span[1] : Float64(sample_time),
-        runtime_array_parameters, const_arrays, param_arrays, inspect, materialize_out,
+        _runtime_arrays(runtime_array_parameters), const_arrays, param_arrays, inspect,
+        materialize_out,
         pushdown_rewrite, program_build, seed_ic!, sinks, snapshot, pre_write,
         checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches, ieee_math,
         select_flat
@@ -1486,7 +1489,7 @@ struct _ProblemRequest
     base_path::String
     compiler::Symbol
     sample_time::Float64
-    runtime_array_parameters::Bool
+    runtime_array_parameters::Union{Bool, Set{String}}
     const_arrays::AbstractDict
     param_arrays::AbstractDict
     inspect::Union{Nothing, BuildInspection}

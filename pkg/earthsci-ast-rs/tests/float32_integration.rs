@@ -260,7 +260,7 @@ fn array_state_and_runtime_parameter_use_their_declared_precision() {
         ProblemInput::Json(&doc),
         (0.0, 1.0),
         ProblemOptions {
-            runtime_array_parameters: true,
+            runtime_array_parameters: true.into(),
             ..ProblemOptions::default()
         },
     )

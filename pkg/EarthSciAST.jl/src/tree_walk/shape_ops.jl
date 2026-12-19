@@ -53,7 +53,13 @@ function _remap_operand_shape(e::ASTExpr, rc::_ResolveCtx; whole::Bool = false)
         return (Int[], Int[])
     end
     e isa OpExpr || return nothing
-    o = e::OpExpr
+    memo = rc.elementwise
+    memo === nothing && return _remap_op_shape(e, rc)
+    # Only named fields depend on `whole`.
+    return get!(() -> _remap_op_shape(e, rc), memo.shapes, e)
+end
+
+function _remap_op_shape(o::OpExpr, rc::_ResolveCtx)::_RemapShape
     literal = _constant_array_operand(o)
     if literal !== nothing
         ext = _const_op_dims(literal.value)
@@ -237,10 +243,15 @@ function _index_through_shape_op(o::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveC
 end
 
 # Anonymous arrays use positional broadcasting, through nested elementwise ops.
-_mentions_anonymous_array(e::ASTExpr) = e isa OpExpr && (
-    _constant_array_operand(e) !== nothing || (e::OpExpr).op in _SHAPE_REMAP_OPS ||
-        (_is_scalar_op((e::OpExpr).op) && _anyof(_mentions_anonymous_array, (e::OpExpr).args))
-)
+function _mentions_anonymous_array(e::ASTExpr, memo = nothing)
+    e isa OpExpr || return false
+    cached = memo === nothing ? nothing : get(memo, e, nothing)
+    cached === nothing || return cached
+    found = _constant_array_operand(e) !== nothing || e.op in _SHAPE_REMAP_OPS ||
+        (_is_scalar_op(e.op) && _anyof(a -> _mentions_anonymous_array(a, memo), e.args))
+    memo === nothing || (memo[e] = found)
+    return found
+end
 
 # The subscripts one operand of an elementwise combination is gathered at, under
 # the §4.3.4 positional rule: an operand of lower rank reads the leading

@@ -173,23 +173,42 @@ _broadcast_parameter(name, x::Float64, exts) =
     fill(x, Tuple(exts))
 end
 
+# `esm_problem(…; runtime_array_parameters)`: `true`, `false`, or the names of
+# the shaped parameters that are run-time inputs (API_SPEC §5.8), normalized to
+# a `Bool` or a `Set{String}`.
+_runtime_arrays(x::Bool) = x
+_runtime_arrays(x::AbstractString) = Set{String}([String(x)])
+_runtime_arrays(x) = Set{String}(String(n) for n in x)
+_keeps_runtime_array(r::Bool, name) = r
+_keeps_runtime_array(r::Set{String}, name) = String(name) in r
+_any_runtime_arrays(r::Bool) = r
+_any_runtime_arrays(r::Set{String}) = !isempty(r)
+
 function _register_inline_array_parameters(
         model::Model, const_arrays::AbstractDict,
         parameter_overrides::AbstractDict,
         index_sets::AbstractDict;
         param_arrays::AbstractDict = Dict{String, Any}(),
         derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
-        runtime::Bool = false, live_fed::Bool = false
+        runtime::Union{Bool, Set{String}} = false, live_fed::Bool = false
     )
     additions = Dict{String, Any}()
     live_additions = Dict{String, Any}()
+    # The named run-time inputs this rule keeps, for the refusal of the rest.
+    kept_named = Set{String}()
     for (name, v) in model.variables
         v.type == ParameterVariable && _is_array_shape(v.shape) || continue
         # A live parameter (every shaped one under `runtime`, an externally fed
         # one under `live_fed`) already bound to a buffer keeps it; one the
         # caller supplied as const data becomes a buffer holding that data.
-        live = runtime || (live_fed && _externally_fed(v))
-        live && haskey(param_arrays, name) && continue
+        live = _keeps_runtime_array(runtime, name) || (live_fed && _externally_fed(v))
+        # A name the caller gave counts as kept only for a parameter with no
+        # `update` (one fed from outside the model is a forcing input anyway).
+        named = runtime isa Set{String} && String(name) in runtime && !_externally_fed(v)
+        if live && haskey(param_arrays, name)
+            named && push!(kept_named, String(name))
+            continue
+        end
         ov = get(parameter_overrides, name, nothing)
         value = if is_inline_array(ov)
             ov
@@ -227,6 +246,16 @@ function _register_inline_array_parameters(
             derived_extents = derived_extents
         )
         (live ? live_additions : additions)[name] = value
+        named && push!(kept_named, String(name))
+    end
+    if runtime isa Set{String}
+        unknown = sort!([n for n in runtime if !(n in kept_named)])
+        isempty(unknown) || throw(ArgumentError(
+            "runtime_array_parameters names " * join(("'$n'" for n in unknown), ", ") *
+                (length(unknown) == 1 ? ", which is" : ", which are") *
+                " not a shaped parameter with a value and no `update` in this model " *
+                "(API_SPEC §5.8)"
+        ))
     end
     if !isempty(live_additions)
         # A live parameter becomes a buffer (a program's forcing slot), not const
