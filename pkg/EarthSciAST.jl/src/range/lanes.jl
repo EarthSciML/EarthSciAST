@@ -394,7 +394,6 @@ function _range_lane_axis(spec::_LaneSpec, cs)
         r = rem(r, b.strides[k])
     end
     used = falses(length(b.lo))
-    across = false
     axis = 0
     for d in eachindex(cs.strides)
         n = length(cs.ranges[d])
@@ -402,14 +401,6 @@ function _range_lane_axis(spec::_LaneSpec, cs)
         k = findfirst(
             kk -> b.strides[kk] == cs.strides[d] && b.hi[kk] > b.lo[kk], eachindex(b.lo)
         )
-        if k === nothing && !across && cs.strides[d] == b.len
-            # An axis that steps from the block to the next ones (a kernel
-            # class over several arrays): each a lane array laid out as this
-            # one, so a cell's lane is its lane axis's index in its own block.
-            _lane_blocks_alike(spec, L, b, fd, n) || return 0
-            across = true
-            continue
-        end
         (k === nothing || used[k]) && return 0
         used[k] = true
         x[k] + n - 1 <= b.hi[k] || return 0
@@ -418,21 +409,6 @@ function _range_lane_axis(spec::_LaneSpec, cs)
     axis == 0 && return 0
     (length(cs.ranges[axis]) == C && x[fd] == 1) || return 0
     return axis
-end
-
-# The `n` blocks of `L` from `b` on, each next to the one before: lane arrays
-# of `b`'s bounds with their first lane axis where `b` has it.
-function _lane_blocks_alike(spec::_LaneSpec, L::StateLayout, b::_ArrayBlock, fd::Int, n::Int)
-    i = L.block_of[b.name]
-    i + n - 1 <= length(L.blocks) || return false
-    for j in 1:(n - 1)
-        c = L.blocks[i + j]
-        (c.base == b.base + j * b.len && c.lo == b.lo && c.hi == b.hi) || return false
-        sh = _lane_array_shape(spec, c.name)
-        (sh === nothing || length(sh) != length(c.lo)) && return false
-        findfirst(s -> s in spec.sets, sh) == fd || return false
-    end
-    return true
 end
 
 function _range_lane_prefix(spec::_LaneSpec, outs::AbstractVector{Int})
