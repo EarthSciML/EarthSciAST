@@ -117,7 +117,7 @@ fn program_with(d: &Value, arrays: bool) -> RhsProgram {
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
-            runtime_array_parameters: arrays,
+            runtime_array_parameters: arrays.into(),
             ..Default::default()
         },
     )
