@@ -15,6 +15,20 @@ import SciMLBase
 
 const _IT_ALG = EarthSciIntegratorAlg()
 
+# Keep the inline test's problem, but let the real planner read a separate
+# fixture so its state layout can omit a cell.
+struct _ITPlanSource
+    path::String
+end
+
+function EarthSciAST._integrate_test(alg::_ITPlanSource, r::EarthSciAST._InlineTestSolve)
+    request = EarthSciAST._InlineTestSolve(
+        r.problem, r.saveat, r.reltol, r.abstol, r.file, alg.path,
+        r.model_name, r.test, r.parameter_overrides, r.initial_conditions, r.base_path, r.plans
+    )
+    return EarthSciAST._integrate_test(_IT_ALG, request)
+end
+
 _it_var(type, default; units = "1") =
     Dict{String, Any}("type" => type, "units" => units, "default" => default)
 _it_D(x) = Dict{String, Any}("op" => "D", "args" => Any[x], "wrt" => "t")
@@ -292,6 +306,15 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
                 "Decay.u[2], which has an equation that may change it",
             EarthSciAST.ERROR_CODES.INVALID_ARGUMENT,
         ) ext._check_unwritten_states(prob, pp, dofs)
+
+        # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
+        doc["index_sets"]["cell"]["size"] = 1
+        empty!(model["tests"])
+        plan_source = _it_write(dir, "one_cell.esm", doc)
+        result = only(run_inline_tests(p; alg = _ITPlanSource(plan_source)))
+        @test result.status == ERROR
+        @test occursin("Decay.u[2], which has an equation that may change it", result.message)
+        rm(plan_source)
         rm(p)
     end
 

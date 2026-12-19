@@ -45,9 +45,14 @@ fn problem(c: &Value, options: &Value) -> earthsci_ast::EsmProblem {
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
-            runtime_array_parameters: options["runtime_array_parameters"]
-                .as_bool()
-                .unwrap_or(false),
+            // `true`, `false`, or the names of the array parameters that are
+            // run-time inputs.
+            runtime_array_parameters: match &options["runtime_array_parameters"] {
+                Value::Array(names) => earthsci_ast::RuntimeArrayParameters::named(
+                    names.iter().map(|n| n.as_str().unwrap().to_string()),
+                ),
+                v => v.as_bool().unwrap_or(false).into(),
+            },
             ..Default::default()
         },
     )

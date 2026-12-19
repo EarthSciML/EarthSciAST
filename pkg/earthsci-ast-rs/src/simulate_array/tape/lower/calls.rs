@@ -319,7 +319,9 @@ pub(super) enum Layout {
 /// each run only when `passes` has it on: constant dedup, scan reads, the
 /// state layout, rerolling, narrowing, pruning, fusion (with the sinking of
 /// build-time broadcasts it folds, and the spans of `taken_branch` inside
-/// each group), and call batching; then liveness and slab
+/// each group, and the marking of the whole reads the executor keeps
+/// across calls), and call batching;
+/// then liveness and slab
 /// coloring, which give every slot its storage and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
 /// fault. What each pass did is added to `counts`.
@@ -391,12 +393,23 @@ pub(super) fn finish_program(
         let sec = prog.section_range(Cadence::Continuous).len();
         counts.note(Pass::Prune, sec - prog.n_rhs as usize);
     }
+    if passes.on(Pass::Fuse) {
+        // Not a pass of its own: the executor keeps these reads across calls
+        // instead of repeating them.
+        super::super::fuse::mark_invariant_reads(prog);
+    }
     if passes.on(Pass::CallBatching) {
         super::super::batch::batch_calls(prog, funcs_fault);
         let batches = prog.call_batches.iter().filter(|&&n| n > 1).count();
         counts.note(Pass::CallBatching, batches);
     } else {
         prog.call_batches.clear();
+    }
+    // `smaller_batches` changes which of a cell program's lane programs a
+    // batch runs (`range::cells`), not a tape: a build notes that it is on,
+    // and a cell program counts the capacities it adds.
+    if passes.on(Pass::SmallerBatches) {
+        counts.note(Pass::SmallerBatches, 0);
     }
     super::super::slab::color_slab(prog);
     Ok(())

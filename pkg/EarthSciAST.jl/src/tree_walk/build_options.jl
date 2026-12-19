@@ -43,7 +43,7 @@ Base.@kwdef mutable struct BuildOptions
     const_arrays::Union{Nothing, AbstractDict} = nothing
     param_arrays::Union{Nothing, AbstractDict} = nothing
     const_array_boundaries::Union{Nothing, AbstractDict} = nothing
-    runtime_array_parameters::Bool = false
+    runtime_array_parameters::Union{Bool, Set{String}} = false
     live_fed_parameters::Bool = false
     ic_t0::Union{Nothing, Real} = nothing
     ic_sample::Union{Nothing, Function} = nothing
