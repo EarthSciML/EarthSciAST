@@ -243,6 +243,13 @@ _cell_oidx_syms(n::Int) = String["__esm_oidx_$d" for d in 1:n]
 # (`_index_at_cell_sym`); without it, `expr` is already scalar at the bound
 # tuple, as a join-gated aggregate's term is, whose admitted tuples come from a
 # build-time index and are walked in that order.
+#
+# Only the parameters the body reads are bound (as a join key column's
+# evaluator binds them, join_key_columns.jl): a problem's scalar parameters
+# can number thousands, and every cell builds its `NamedTuple` of them and the
+# per-cell memo compares it. A name the walk does not see fails the compile as
+# unbound, and the evaluator is compiled again with every parameter, so it
+# declines nothing that it declined before.
 function _cell_evaluator(
         expr::ASTExpr, syms::Vector{String}, const_arrays::AbstractDict,
         params::AbstractDict; index_outputs::Bool, t::Float64 = 0.0
@@ -251,11 +258,26 @@ function _cell_evaluator(
     for s in syms
         (s == "t" || haskey(params, s)) && return nothing
     end
-    pkeys = collect(keys(params))
+    body = try
+        index_outputs ? _index_at_cell_sym(expr, syms) : expr
+    catch err
+        _is_resource_error(err) && rethrow()
+        return nothing
+    end
+    read = _join_read_names!(_referenced_var_names(body), body)
+    pkeys = [k for k in keys(params) if string(k) in read]
+    ce = _cell_evaluator_with(body, syms, const_arrays, params, pkeys, t)
+    (ce !== nothing || length(pkeys) == length(params)) && return ce
+    return _cell_evaluator_with(body, syms, const_arrays, params, collect(keys(params)), t)
+end
+
+function _cell_evaluator_with(
+        body::ASTExpr, syms::Vector{String}, const_arrays::AbstractDict,
+        params::AbstractDict, pkeys::Vector, t::Float64
+    )
     psyms = Symbol[Symbol(k) for k in pkeys]
     append!(psyms, Symbol.(syms))
     node = try
-        body = index_outputs ? _index_at_cell_sym(expr, syms) : expr
         _compile_cell_body(body, syms, const_arrays, psyms)
     catch err
         _is_resource_error(err) && rethrow()

@@ -331,3 +331,27 @@ end
         @test (@allocated EA._eval_cells(ce, cells)) == (@allocated EA._eval_cells(ce_plain, cells))
     end
 end
+
+# The evaluator binds only the parameters its body reads: a problem's scalar
+# parameters can number thousands, and each cell builds the tuple of those it
+# binds. The values are those of an evaluator given just the parameters read,
+# and a cell allocates nothing.
+@testset "a cell evaluator binds only the parameters it reads" begin
+    e = EA.expression_from_json(jop("*", "a", jop("+", "b", "__esm_oidx_1")))
+    params = Dict{String, Any}("p$i" => Float64(i) for i in 1:2000)
+    params["a"] = 0.3
+    params["b"] = -1.25
+    ce = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
+    @test ce !== nothing
+    syms, np, ni = typeof(ce).parameters
+    @test np == 2 && Set(syms) == Set([:a, :b, :__esm_oidx_1])
+    few = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), Dict{String, Any}("a" => 0.3, "b" => -1.25))
+    cells = [[i] for i in 1:64]
+    @test isequal(EA._eval_cells(ce, cells), EA._eval_cells(few, cells))
+    @test EA._eval_cells(ce, cells) == [0.3 * (-1.25 + i) for i in 1:64]
+    if VERSION >= v"1.12"
+        EA._eval_cells(ce, cells)
+        # Only the output vector.
+        @test (@allocated EA._eval_cells(ce, cells)) == (@allocated EA._eval_cells(few, cells))
+    end
+end
