@@ -143,6 +143,9 @@ func Validate(file *ESMFile) *ValidationResult {
 	// A key containing `.` is unreachable by any scoped reference (esm-spec
 	// §4.9.1.3), in a library document as much as in an assembly.
 	result.StructuralErrors = append(result.StructuralErrors, dottedFileKeyErrors(file)...)
+	// A model and a reaction system share one namespace (esm-spec §4.9.1.4).
+	result.StructuralErrors = append(result.StructuralErrors,
+		duplicateComponentKeyErrors(file.Models, file.ReactionSystems)...)
 
 	// A coupling library names declared roles at every §10.10.2 occurrence
 	// site and must use every declared role (esm-spec §10.9).
@@ -2738,6 +2741,39 @@ func dottedFileKeyErrors(file *ESMFile) []StructuralError {
 		errs = append(errs, dottedSubsystemKeyErrors(system.Subsystems, path+"/subsystems")...)
 	}
 	return append(errs, dottedKeyErrors(file.CouplingRoles, "/coupling_roles", "Coupling role")...)
+}
+
+// duplicateComponentKeyErrors emits `duplicate_component_key` for every key
+// present in both the top-level `models` and `reaction_systems` maps (esm-spec
+// §4.9.1.4), at the reaction system's pointer. The first segment of a scoped
+// reference is looked up in either map, so a shared key leaves `X.c`
+// ambiguous. Generic, like dottedKeyErrors, so the load-time check over raw
+// decoded JSON and the check over a parsed document share it.
+func duplicateComponentKeyErrors[M, R any](models map[string]M, systems map[string]R) []StructuralError {
+	var errs []StructuralError
+	for _, name := range sortedKeys(systems) {
+		if _, shared := models[name]; !shared {
+			continue
+		}
+		errs = append(errs, StructuralError{
+			Path: "/reaction_systems/" + jsonPointerToken(name),
+			Code: ErrorDuplicateComponentKey,
+			Message: fmt.Sprintf("Reaction system key '%s' is also a model key; top-level models "+
+				"and reaction systems share one namespace", name),
+			Details: map[string]any{"name": name},
+		})
+	}
+	return errs
+}
+
+// duplicateComponentKeyError is the first duplicateComponentKeyErrors finding
+// as the error a load or flatten refuses with, or nil when there is none.
+func duplicateComponentKeyError[M, R any](models map[string]M, systems map[string]R) error {
+	errs := duplicateComponentKeyErrors(models, systems)
+	if len(errs) == 0 {
+		return nil
+	}
+	return withETPath(newETErr(ErrorDuplicateComponentKey, errs[0].Message+" (esm-spec §4.9.1.4)"), errs[0].Path)
 }
 
 // validateArrayDefaults checks every variable of a model whose `default` is

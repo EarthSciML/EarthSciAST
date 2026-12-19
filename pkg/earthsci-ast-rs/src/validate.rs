@@ -237,6 +237,8 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
     if scope == ValidationScope::Full {
         // esm-spec §4.9.1.3: a declaration key no scoped reference can reach.
         structural_errors.extend(crate::structural::dotted_declaration_key_errors(esm_file));
+        // esm-spec §4.9.1.4: a model and a reaction system sharing a key.
+        structural_errors.extend(crate::structural::duplicate_component_key_errors(esm_file));
     }
     let mut unit_warnings = Vec::new();
 

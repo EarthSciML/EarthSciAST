@@ -1342,6 +1342,64 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
         end
     end
 
+    # The first segment of a scoped reference is looked up in `models` or
+    # `reaction_systems`, so the two maps share one namespace: a key in both
+    # is refused at load, reported by `validate`, and refused by `flatten`.
+    @testset "duplicate_component_key (§4.9.1.4)" begin
+        _dup(errors) = [
+            (e.path, e.details["name"]) for e in errors
+                if e.error_type == "duplicate_component_key"
+        ]
+
+        fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", "duplicate_component_key.esm")
+        if _require_fixture(fixture_path)
+            err = try
+                EarthSciAST.load_path(fixture_path); nothing
+            catch e
+                e
+            end
+            serr = EarthSciAST.load_failure_structural_error(err)
+            @test serr !== nothing
+            @test (serr.error_type, serr.path, serr.details["name"]) ==
+                ("duplicate_component_key", "/reaction_systems/X", "X")
+        end
+
+        # Every shared key, in sorted order, at the reaction system's pointer;
+        # a key in only one map is not a finding.
+        doc = Dict{String, Any}(
+            "models" => Dict{String, Any}("B" => Dict{String, Any}(), "A" => Dict{String, Any}(), "M" => Dict{String, Any}()),
+            "reaction_systems" => Dict{String, Any}("B" => Dict{String, Any}(), "A" => Dict{String, Any}(), "R" => Dict{String, Any}()),
+        )
+        @test _dup(EarthSciAST._component_key_errors(doc)) ==
+            [("/reaction_systems/A", "A"), ("/reaction_systems/B", "B")]
+        @test isempty(EarthSciAST._component_key_errors(Dict{String, Any}("models" => doc["models"])))
+
+        # A document built in memory never passes the loader.
+        model = EarthSciAST.Model(
+            Dict{String, EarthSciAST.ModelVariable}(
+                "u" => EarthSciAST.ModelVariable(EarthSciAST.ParameterVariable; default = 1.0)
+            ),
+            EarthSciAST.Equation[]
+        )
+        rs = EarthSciAST.ReactionSystem(
+            [EarthSciAST.Species("c")], EarthSciAST.Reaction[];
+            parameters = EarthSciAST.Parameter[]
+        )
+        file = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("duplicate");
+            models = Dict("X" => model), reaction_systems = Dict("X" => rs)
+        )
+        result = EarthSciAST.validate(file)
+        @test !result.is_valid
+        @test _dup(result.structural_errors) == [("/reaction_systems/X", "X")]
+        err = try
+            EarthSciAST.flatten(file); nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "duplicate_component_key"
+    end
+
     # esm-spec §10.3: a `couple` connector expression follows the §10.4
     # variable_map-transform rule. Only the loop symbols it binds and the
     # independent variable may be bare; any other bare name is

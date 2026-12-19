@@ -71,6 +71,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
+    duplicate_component_key_findings,
     judge_record_shapes,
     record_shape_findings,
     written_records_per_sample,
@@ -261,6 +262,21 @@ class RecordAxisError(FlattenError):
     def __init__(self, pointer: str, message: str, code: str) -> None:
         super().__init__(f"[{code}] {pointer}: {message}")
         self.code = code
+        self.pointer = pointer
+
+
+class DuplicateComponentKeyError(FlattenError):
+    """A key names both a model and a reaction system (esm-spec §4.9.1.4).
+
+    The two top-level maps share one namespace, so a scoped reference ``X.c``
+    would be ambiguous. ``load`` refuses such a document; this covers an
+    :class:`EsmFile` assembled in memory, under the same code and pointer.
+    """
+
+    code = "duplicate_component_key"
+
+    def __init__(self, pointer: str, message: str) -> None:
+        super().__init__(f"[{self.code}] {pointer}: {message}")
         self.pointer = pointer
 
 
@@ -3568,6 +3584,11 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     """
     if not esm_file.models and not esm_file.reaction_systems:
         raise ValueError("Cannot flatten an EsmFile with no models or reaction systems")
+
+    shared = duplicate_component_key_findings(esm_file.models, esm_file.reaction_systems)
+    if shared:
+        pointer, message, _details = shared[0]
+        raise DuplicateComponentKeyError(pointer, message)
 
     # Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
     # BEFORE any coupling processing. A file with no coupling_import entries

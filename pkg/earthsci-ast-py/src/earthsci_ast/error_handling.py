@@ -122,6 +122,10 @@ class ErrorCode(Enum):
     # subsystems / variables / species / parameters). The walk splits on `.`, so
     # such a key is unreachable and can collide with a path it does reach.
     DOTTED_DECLARATION_KEY = "dotted_declaration_key"
+    # esm-spec §4.9.1.4: a key present in both the top-level `models` and
+    # `reaction_systems` maps. The first segment of a scoped reference is looked
+    # up in either, so the two maps share one namespace.
+    DUPLICATE_COMPONENT_KEY = "duplicate_component_key"
     # esm-spec §6.6.2: an inline test's `initial_conditions` / `parameter_overrides`
     # key that matches no declared name under the override-key rules. Static, so a
     # typo'd key is named at validation rather than only when a runtime builds it.

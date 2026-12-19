@@ -1118,6 +1118,12 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
                 "declares components rather than flattening it directly."
         )
     )
+    # esm-spec §4.9.1.4: a model and a reaction system sharing a key leave a
+    # scoped reference's first segment ambiguous. A loaded document is refused
+    # at load; this refuses one built in memory.
+    for e in _duplicate_component_key_errors(file.models, file.reaction_systems)
+        throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec §4.9.1.4)"))
+    end
     conflicting = _find_conflicting_derivatives(file)
     isempty(conflicting) || throw(ConflictingDerivativeError(conflicting))
     _check_variable_map_units(file)

@@ -2285,6 +2285,81 @@ fn a_dotted_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
 }
 
 // ---------------------------------------------------------------------------
+// esm-spec §4.9.1.4 — a model and a reaction system MUST NOT share a key.
+//
+// The first segment of a scoped reference is looked up in `models` or
+// `reaction_systems`, so the two maps share one namespace. The schema cannot
+// relate two maps' keys, so the load refuses the document with the finding,
+// and a document built in code meets the typed check in `validate` and the
+// build.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_model_and_reaction_system_sharing_a_key_is_rejected_at_load() {
+    let fixture = include_str!("../../../tests/invalid/duplicate_component_key.esm");
+    let result = validate_text(fixture, None);
+    assert!(!result.is_valid);
+    let found: Vec<(String, String)> = result
+        .structural_errors
+        .iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DuplicateComponentKey))
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.details["name"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![("/reaction_systems/X".to_string(), "X".to_string())]
+    );
+    assert_fixture_load_rejected(
+        "duplicate_component_key.esm",
+        fixture,
+        &["duplicate_component_key", "/reaction_systems/X"],
+    );
+
+    let raw = serde_json::from_str::<serde_json::Value>(fixture).unwrap();
+    let Err(err) = esm_problem(&raw, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a model and a reaction system sharing a key must be refused at build");
+    };
+    assert!(err.to_string().contains("duplicate_component_key"), "{err}");
+}
+
+/// A document built in code never meets the load, so the typed check in
+/// `validate` reports the collision, and a build refuses it with the same code.
+#[test]
+fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
+    let mut file = load_string(include_str!("../../../tests/valid/minimal_chemistry.esm"))
+        .expect("fixture loads");
+    let name = file
+        .reaction_systems
+        .as_ref()
+        .and_then(|m| m.keys().next().cloned())
+        .expect("fixture has a reaction system");
+    let models = file.models.as_mut().expect("fixture has a model");
+    let model = models
+        .values()
+        .next()
+        .cloned()
+        .expect("fixture has a model");
+    models.insert(name.clone(), model);
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DuplicateComponentKey))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found, vec![format!("/reaction_systems/{name}")]);
+
+    let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a model and a reaction system sharing a key must be refused at build");
+    };
+    assert!(err.to_string().contains("duplicate_component_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
 // esm-spec §6.3 — inline array data is only a SHAPED variable's value.
 //
 // On a variable with no `shape` there is nothing for the array to fill and no

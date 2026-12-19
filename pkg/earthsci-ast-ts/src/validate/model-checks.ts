@@ -339,6 +339,41 @@ export function validateDottedDeclarationKeys(document: unknown): StructuralErro
 }
 
 /**
+ * The keys present in both the top-level `models` and `reaction_systems` maps,
+ * sorted. The first segment of a scoped reference is looked up in either map
+ * (esm-spec §4.6), so the two share one namespace (§4.9.1.4).
+ */
+export function sharedComponentKeys(document: unknown): string[] {
+  if (!isPlainObject(document)) return []
+  const { models, reaction_systems: reactionSystems } = document
+  if (!isPlainObject(models) || !isPlainObject(reactionSystems)) return []
+  return Object.keys(reactionSystems)
+    .filter((name) => Object.hasOwn(models, name))
+    .sort()
+}
+
+/** The `duplicate_component_key` finding for a key both maps carry. */
+export function duplicateComponentKeyError(name: string): StructuralError {
+  return {
+    path: `/reaction_systems/${pointerToken(name)}`,
+    code: ERROR_CODES.DUPLICATE_COMPONENT_KEY,
+    message: `Reaction system key '${name}' is also a model key; top-level models and reaction systems share one namespace`,
+    details: { name },
+  }
+}
+
+/**
+ * `duplicate_component_key` for every key that names both a top-level model
+ * and a top-level reaction system (esm-spec §4.9.1.4), at the reaction
+ * system's pointer: a scoped reference `X.c` could not tell which `X` it
+ * starts from. Within one map, and within each `subsystems` map, keys are
+ * distinct already, because a JSON object holds one value per key.
+ */
+export function validateDuplicateComponentKeys(document: unknown): StructuralError[] {
+  return sharedComponentKeys(document).map(duplicateComponentKeyError)
+}
+
+/**
  * The inline array data a variable's `default` may carry (esm-spec §6.3),
  * recursing into every INLINE subsystem:
  *

@@ -3211,6 +3211,10 @@ func normalizeAngleArguments(expr Expression, env map[string]Unit) (Expression, 
 // collectComponents collects every component system into a per-system bag,
 // walking models then reaction systems in DOCUMENT order.
 func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, error) {
+	// esm-spec §4.9.1.4: a shared key would make two components one name.
+	if err := duplicateComponentKeyError(file.Models, file.ReactionSystems); err != nil {
+		return nil, nil, err
+	}
 	components := map[string]*componentSystem{}
 	var order []string
 	sources := file.DataSources

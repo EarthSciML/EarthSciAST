@@ -35,14 +35,15 @@
 # The order of the authored checks decides which error a document with two
 # faults reports; the corpus pins some of those.
 
-# esm-spec §4.9.1.3: the first `dotted_declaration_key` finding of the document
-# as loaded (`_dotted_declaration_key_errors`), raised with its code, path and
-# details.
-function _reject_dotted_declaration_keys(raw_data)
-    errors = _dotted_declaration_key_errors(raw_data)
+# esm-spec §4.9.1.3 and §4.9.1.4: the first `dotted_declaration_key` or
+# `duplicate_component_key` finding of the document as loaded
+# (`_component_key_errors`), raised with its code, path and details.
+function _reject_component_key_errors(raw_data)
+    errors = _component_key_errors(raw_data)
     isempty(errors) && return nothing
     e = first(errors)
-    throw(ParseError("$(e.message) (esm-spec §4.9.1.3)"; code = e.error_type, path = e.path, details = e.details))
+    section = e.error_type == ERROR_CODES.DOTTED_DECLARATION_KEY ? "§4.9.1.3" : "§4.9.1.4"
+    throw(ParseError("$(e.message) (esm-spec $section)"; code = e.error_type, path = e.path, details = e.details))
 end
 
 """
@@ -676,7 +677,8 @@ function _load_parsed(
     # expansion carries (load provenance, esm-spec §9.6.11).
     # §4.9.1.3: a dotted component or declaration key is also a schema
     # (`propertyNames`) error; refusing it first gives the load the rule's code.
-    _reject_dotted_declaration_keys(raw_data)
+    # §4.9.1.4: a model and a reaction system sharing a key, refused here too.
+    _reject_component_key_errors(raw_data)
     schema_errors = validate_schema(_strip_template_origins(raw_data))
     if !isempty(schema_errors)
         throw(SchemaValidationError(_format_schema_errors(schema_errors), schema_errors))

@@ -99,6 +99,7 @@ import {
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
+import { sharedComponentKeys, duplicateComponentKeyError } from './validate/model-checks.js'
 import {
   contributionsOf,
   equationFrom,
@@ -3742,7 +3743,8 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * coupling rules resolved INTO the equation set, and the registries needed to
  * consume it without re-reading the source document.
  *
- * @throws {FlattenError} when the file has no models and no reaction systems, or
+ * @throws {FlattenError} when the file has no models and no reaction systems,
+ *   when a model and a reaction system share a key (`duplicate_component_key`),
  *   when a variable carries a type esm 1.0.0 removed, or when a component has
  *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
@@ -3758,6 +3760,13 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   const hasReactions = Object.keys(file.reaction_systems ?? {}).length > 0
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
+  }
+  // esm-spec §4.9.1.4: models and reaction systems share one namespace, so a
+  // key in both leaves a scoped reference `X.c` ambiguous.
+  const [sharedKey] = sharedComponentKeys(file)
+  if (sharedKey !== undefined) {
+    const finding = duplicateComponentKeyError(sharedKey)
+    throw new FlattenError(`${finding.path}: ${finding.message}`, finding.code, finding.details)
   }
 
   forEachComponent(

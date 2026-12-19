@@ -2151,6 +2151,65 @@ pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec
     errors
 }
 
+/// One `duplicate_component_key` finding per key that names both a top-level
+/// model and a top-level reaction system (esm-spec §4.9.1.4), in sorted key
+/// order, at the reaction system's pointer. The first segment of a scoped
+/// reference is looked up in either map, so the two share one namespace and
+/// such a key leaves the reference ambiguous. Shared by the typed walk
+/// ([`duplicate_component_key_errors`]) and the load's walk of the document as
+/// read ([`duplicate_component_key_errors_json`]).
+fn check_duplicate_component_keys<'a>(
+    model_keys: impl IntoIterator<Item = &'a str>,
+    reaction_system_keys: impl IntoIterator<Item = &'a str>,
+) -> Vec<StructuralError> {
+    let models: HashSet<&str> = model_keys.into_iter().collect();
+    let mut found: Vec<&str> = reaction_system_keys
+        .into_iter()
+        .filter(|k| models.contains(k))
+        .collect();
+    found.sort_unstable();
+    found
+        .into_iter()
+        .map(|name| StructuralError {
+            path: format!("/reaction_systems/{name}"),
+            code: StructuralErrorCode::DuplicateComponentKey,
+            message: format!(
+                "Reaction system key '{name}' is also a model key; top-level models and \
+                 reaction systems share one namespace (esm-spec §4.9.1.4)"
+            ),
+            details: serde_json::json!({ "name": name }),
+        })
+        .collect()
+}
+
+/// Every `duplicate_component_key` finding of `esm_file` (esm-spec §4.9.1.4).
+/// The same findings `validate` reports; the build refuses on them too
+/// (`crate::problem`). A loaded document never reaches here with one — the
+/// load refuses it ([`duplicate_component_key_errors_json`]) — so this covers
+/// a document built in code.
+pub(crate) fn duplicate_component_key_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
+    let (Some(models), Some(systems)) = (&esm_file.models, &esm_file.reaction_systems) else {
+        return Vec::new();
+    };
+    check_duplicate_component_keys(
+        models.keys().map(String::as_str),
+        systems.keys().map(String::as_str),
+    )
+}
+
+/// [`duplicate_component_key_errors`] over the document as read, for the
+/// load's post-schema structural checks: the schema cannot relate the keys of
+/// two maps, so the load refuses the document with these findings.
+pub(crate) fn duplicate_component_key_errors_json(doc: &serde_json::Value) -> Vec<StructuralError> {
+    let keys = |field: &str| {
+        doc.get(field)
+            .and_then(serde_json::Value::as_object)
+            .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    check_duplicate_component_keys(keys("models"), keys("reaction_systems"))
+}
+
 /// One `array_default_without_shape` finding, at the offending `default` field.
 fn array_default_without_shape(
     model_path: &str,

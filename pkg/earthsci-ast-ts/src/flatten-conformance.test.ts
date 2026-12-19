@@ -471,6 +471,19 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
   })
 
+  it('refuses a model and a reaction system that share a key (esm-spec §4.9.1.4)', () => {
+    let caught: unknown
+    try {
+      flatten(load('invalid/duplicate_component_key.esm'))
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(FlattenError)
+    expect((caught as FlattenError).code).toBe('duplicate_component_key')
+    expect((caught as FlattenError).details).toEqual({ name: 'X' })
+    expect((caught as FlattenError).message).toContain('/reaction_systems/X')
+  })
+
   it('refuses a declared index set that clashes with a synthetic lift axis', () => {
     const entry = corpus.refusals.find((r) =>
       r.fixture.endsWith('lift_synthetic_name_clash.esm'),

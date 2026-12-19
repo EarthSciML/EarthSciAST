@@ -339,6 +339,8 @@ end
     # A dotted component key is unreachable (§4.9.1.3); a connector expression
     # reading a bare name other than the independent variable (§10.3).
     @test occursin("[dotted_declaration_key]", refusal("tests/invalid/dotted_declaration_key_model.esm"))
+    # A model and a reaction system sharing a key (§4.9.1.4).
+    @test occursin("[duplicate_component_key]", refusal("tests/invalid/duplicate_component_key.esm"))
     @test occursin(
         "[undefined_variable]",
         refusal("tests/invalid/undefined_variable_in_connector_expression.esm")

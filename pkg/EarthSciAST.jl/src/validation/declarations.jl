@@ -165,7 +165,7 @@ split on `.` and walked segment by segment, so it can never reach such a key.
 
 It reads the wire form, so one walk serves `validate` (on the serialized
 document) and the loader, which refuses the first finding before schema
-validation (`_reject_dotted_declaration_keys`), so the document is refused with
+validation (`_reject_component_key_errors`), so the document is refused with
 this code rather than only with the schema's `propertyNames` finding.
 
 Index sets, templates, data sources, enums and metaparameters are not checked:
@@ -213,6 +213,49 @@ function _dotted_declaration_key_errors(doc)::Vector{StructuralError}
     report!(_raw_get(doc, "coupling_roles", nothing), "/coupling_roles", "Coupling role")
     return errors
 end
+
+"""
+    _duplicate_component_key_errors(models, reaction_systems) -> Vector{StructuralError}
+
+`duplicate_component_key` for every key, in sorted order, present in both the
+top-level `models` map and the top-level `reaction_systems` map (esm-spec
+§4.9.1.4), reported at the reaction system's pointer. The first segment of a
+scoped reference is looked up in either map, so the two share one namespace.
+Either argument may be `nothing` (no such map); the keys may be strings or
+symbols, so one helper serves the wire form and the typed `EsmFile`.
+"""
+function _duplicate_component_key_errors(models, reaction_systems)::Vector{StructuralError}
+    errors = StructuralError[]
+    (_is_object(models) && _is_object(reaction_systems)) || return errors
+    model_keys = Set{String}(String(k) for k in keys(models))
+    for name in sort!([String(k) for k in keys(reaction_systems)])
+        name in model_keys || continue
+        _report!(
+            errors, ERROR_CODES.DUPLICATE_COMPONENT_KEY, _pointer("", "reaction_systems", name),
+            "Reaction system key '$name' is also a model key; top-level models and " *
+                "reaction systems share one namespace",
+            Dict{String, Any}("name" => name)
+        )
+    end
+    return errors
+end
+
+"""
+    _component_key_errors(doc) -> Vector{StructuralError}
+
+The findings on the component and declaration keys of the JSON document `doc`
+that leave a scoped reference unable to tell what it names: every
+`dotted_declaration_key` ([`_dotted_declaration_key_errors`](@ref), esm-spec
+§4.9.1.3), then every `duplicate_component_key`
+([`_duplicate_component_key_errors`](@ref), §4.9.1.4). `validate` reports them
+all; the loader refuses the first (`_reject_component_key_errors`).
+"""
+_component_key_errors(doc)::Vector{StructuralError} = vcat(
+    _dotted_declaration_key_errors(doc),
+    _duplicate_component_key_errors(
+        _raw_get(doc, "models", nothing), _raw_get(doc, "reaction_systems", nothing)
+    ),
+)
 
 """
     _check_array_defaults!(errors, file, model, path, owner)

@@ -1085,6 +1085,47 @@ func TestDottedDeclarationKeyIsRejected(t *testing.T) {
 	}
 }
 
+// TestDuplicateComponentKeyIsRejected pins esm-spec §4.9.1.4: the top-level
+// `models` and `reaction_systems` maps share one namespace, so a key in both is
+// `duplicate_component_key` at `/reaction_systems/<key>` — refused at load,
+// reported by Validate for a document built in code, and refused by Flatten.
+func TestDuplicateComponentKeyIsRejected(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/invalid/duplicate_component_key.esm")
+	require.NoError(t, err)
+	_, err = LoadString(string(raw))
+	var etErr *ExpressionTemplateError
+	require.ErrorAs(t, err, &etErr)
+	assert.Equal(t, ErrorDuplicateComponentKey, etErr.Code)
+	assert.Equal(t, "/reaction_systems/X", etErr.Path)
+
+	file := &ESMFile{
+		Models: map[string]Model{
+			"X": {Variables: map[string]ModelVariable{"u": {Type: "unknown"}}},
+			"Y": {Variables: map[string]ModelVariable{"v": {Type: "unknown"}}},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"X": {Species: map[string]Species{"c": {}}},
+			"Z": {Species: map[string]Species{"d": {}}},
+		},
+	}
+	result := Validate(file)
+	assert.False(t, result.IsValid)
+	var found []StructuralError
+	for _, e := range result.StructuralErrors {
+		if e.Code == ErrorDuplicateComponentKey {
+			found = append(found, e)
+		}
+	}
+	require.Len(t, found, 1, "got %+v", result.StructuralErrors)
+	assert.Equal(t, "/reaction_systems/X", found[0].Path)
+	assert.Equal(t, map[string]any{"name": "X"}, found[0].Details)
+
+	_, err = Flatten(file)
+	var coded DiagnosticError
+	require.ErrorAs(t, err, &coded)
+	assert.Equal(t, ErrorDuplicateComponentKey, coded.DiagnosticCode())
+}
+
 // TestCoordinateInInitializationEquation pins esm-spec §4.9.1 clause (iii): a
 // coordinate is in scope in any equation that mentions `ic`, on either side,
 // not only in an explicit `ic(u) ~ …`. The operand of `ic` still has to name a

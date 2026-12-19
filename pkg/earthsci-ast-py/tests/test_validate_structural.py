@@ -1422,6 +1422,52 @@ class TestDottedDeclarationKeys:
         ]
 
 
+class TestDuplicateComponentKeys:
+    """esm-spec §4.9.1.4 -- the top-level ``models`` and ``reaction_systems``
+    maps share one namespace, so a key in both is ``duplicate_component_key``
+    at the reaction system's pointer, refused by validate, load and flatten."""
+
+    FIXTURE = FIXTURES_ROOT / "invalid" / "duplicate_component_key.esm"
+
+    def test_validate_reports_it(self):
+        result = validate_path(self.FIXTURE)
+        assert not result.is_valid
+        assert [
+            (e.path, e.details)
+            for e in result.structural_errors
+            if e.code == "duplicate_component_key"
+        ] == [("/reaction_systems/X", {"name": "X"})]
+
+    def test_load_refuses_it(self):
+        with pytest.raises(SchemaValidationError) as exc:
+            load_path(self.FIXTURE)
+        assert "duplicate_component_key" in {code for code, _msg in exc.value.findings}
+
+    def test_flatten_refuses_an_in_memory_collision(self):
+        from earthsci_ast.flatten import DuplicateComponentKeyError, flatten
+
+        esm_file = load_path(FIXTURES_ROOT / "valid" / "minimal_chemistry.esm")
+        name = next(iter(esm_file.reaction_systems))
+        esm_file.models[name] = load_path(
+            FIXTURES_ROOT / "valid" / "events_all_types.esm"
+        ).models.popitem()[1]
+        with pytest.raises(DuplicateComponentKeyError) as exc:
+            flatten(esm_file)
+        assert exc.value.code == "duplicate_component_key"
+        assert exc.value.pointer == f"/reaction_systems/{name}"
+
+    def test_distinct_keys_pass(self):
+        from earthsci_ast.structural_checks import duplicate_component_key_findings
+
+        assert duplicate_component_key_findings({"A": {}}, {"B": {}}) == []
+        assert [
+            p for p, _m, _d in duplicate_component_key_findings({"A": 1, "B": 1}, {"B": 1, "A": 1})
+        ] == [
+            "/reaction_systems/A",
+            "/reaction_systems/B",
+        ]
+
+
 class TestReferenceIntegrityEveryExpressionBearingField:
     """esm-spec §4.9.5 / CONFORMANCE_SPEC §7.1.3 row (h).
 

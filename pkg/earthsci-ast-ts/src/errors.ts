@@ -335,6 +335,11 @@ export const ERROR_CODES = {
   //   `.` and walked, so such a key cannot be reached and can collide with a
   //   path that can.
   DOTTED_DECLARATION_KEY: 'dotted_declaration_key',
+  // A key that names both a top-level model and a top-level reaction system
+  //   (esm-spec §4.9.1.4). The first segment of a scoped reference is looked
+  //   up in either map, so the two share one namespace and such a reference
+  //   would be ambiguous.
+  DUPLICATE_COMPONENT_KEY: 'duplicate_component_key',
   // Inline array data as the `default` of a variable that declares no `shape`
   //   (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with
   //   no shape there is nothing for the array to fill.

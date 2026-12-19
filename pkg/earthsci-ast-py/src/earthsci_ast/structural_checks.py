@@ -3564,6 +3564,39 @@ def _check_dotted_declaration_keys(data: dict[str, Any], errors: list) -> None:
                 scan_component(component, f"/{section}/{esc(str(name))}")
 
 
+def duplicate_component_key_findings(
+    model_keys: Any, reaction_system_keys: Any
+) -> list[tuple[str, str, dict]]:
+    """``duplicate_component_key``: a key present in both the top-level
+    ``models`` and ``reaction_systems`` maps (esm-spec §4.9.1.4).
+
+    The first segment of a scoped reference is looked up in either map, so the
+    two share one namespace and ``X.c`` would be ambiguous. Each finding is
+    ``(pointer, message, details)``, pointed at the reaction system. Shared by
+    validation and :func:`earthsci_ast.flatten.flatten`, which refuses an
+    in-memory document carrying the same collision.
+    """
+    models = {str(k) for k in (model_keys or ())}
+    shared = sorted(str(k) for k in (reaction_system_keys or ()) if str(k) in models)
+    return [
+        (
+            f"/reaction_systems/{name.replace('~', '~0').replace('/', '~1')}",
+            f"Reaction system key '{name}' is also a model key; top-level "
+            "models and reaction systems share one namespace",
+            {"name": name},
+        )
+        for name in shared
+    ]
+
+
+def _check_duplicate_component_keys(data: dict[str, Any], errors: list) -> None:
+    """Append :func:`duplicate_component_key_findings` for a raw document."""
+    models = data.get("models")
+    systems = data.get("reaction_systems")
+    if isinstance(models, dict) and isinstance(systems, dict):
+        errors.extend(duplicate_component_key_findings(models, systems))
+
+
 def reject_dotted_declaration_keys(data: Any) -> None:
     """Raise ``dotted_declaration_key`` findings on a document the schema has
     already refused, so the coded finding survives the schema failure."""
@@ -4268,6 +4301,11 @@ def _validate_structural(
     collect(
         "dotted_declaration_key",
         lambda sub: _check_dotted_declaration_keys(data, sub),
+    )
+    # §4.9.1.4: `models` and `reaction_systems` share one namespace.
+    collect(
+        "duplicate_component_key",
+        lambda sub: _check_duplicate_component_keys(data, sub),
     )
     # Inline array data is a shaped variable's value (esm-spec §6.3): on a
     # variable with no `shape` it has nothing to fill, and on a shaped one it

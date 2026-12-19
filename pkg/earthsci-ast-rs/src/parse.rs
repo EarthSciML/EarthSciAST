@@ -1476,6 +1476,14 @@ fn validate_structural_json(json_value: &Value) -> Result<(), EsmError> {
         check_coupling_role_references(obj, &mut errors, &mut findings);
         check_reaction_stoichiometries(obj, &mut errors);
     }
+    // esm-spec §4.9.1.4: a model and a reaction system sharing a key.
+    for finding in crate::structural::duplicate_component_key_errors_json(json_value) {
+        errors.push(format!(
+            "[{}] {}: {}",
+            finding.code, finding.path, finding.message
+        ));
+        findings.push(finding);
+    }
 
     if errors.is_empty() {
         return Ok(());

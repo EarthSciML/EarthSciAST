@@ -1366,6 +1366,45 @@ describe('dotted declaration keys (§4.9.1.3)', () => {
   )
 })
 
+describe('a model and a reaction system sharing a key (§4.9.1.4)', () => {
+  const duplicate = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'duplicate_component_key')
+      .map((e) => [e.path, e.details])
+
+  it('reports the pinned finding for tests/invalid/duplicate_component_key.esm', () => {
+    const result = validateText(readFixture('invalid/duplicate_component_key.esm'))
+    expect(result.is_valid).toBe(false)
+    expect(duplicate(result)).toEqual([['/reaction_systems/X', { name: 'X' }]])
+  })
+
+  it('reports every shared key and nothing for distinct keys', () => {
+    const state = { type: 'unknown', units: '1', default: 0 }
+    const model = {
+      variables: { u: state },
+      equations: [{ lhs: { op: 'D', args: ['u'], wrt: 't' }, rhs: 0 }],
+    }
+    const rs = { species: { c: { units: 'mol/mol', default: 0 } }, reactions: [] }
+    const shared = validate({
+      esm: '2.6.0',
+      metadata: { name: 'shared' },
+      models: { 'a~b': model, Y: model, Z: model },
+      reaction_systems: { Z: rs, 'a~b': rs, W: rs },
+    })
+    expect(duplicate(shared)).toEqual([
+      ['/reaction_systems/Z', { name: 'Z' }],
+      ['/reaction_systems/a~0b', { name: 'a~b' }],
+    ])
+    const distinct = validate({
+      esm: '2.6.0',
+      metadata: { name: 'distinct' },
+      models: { Y: model },
+      reaction_systems: { W: rs },
+    })
+    expect(duplicate(distinct)).toEqual([])
+  })
+})
+
 describe('coordinate symbols in initialization equations (§4.9.1 clause iii)', () => {
   const file = (equations: unknown[], patch: Record<string, unknown> = {}) => ({
     esm: '2.6.0',
