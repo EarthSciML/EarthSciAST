@@ -647,10 +647,7 @@ def _observed_to_sympy_value_exprs(
     observed bodies.
 
     This is a separate function from :func:`_flat_to_sympy_rhs` to keep the
-    latter's tuple-return shape stable for external callers (the EarthSciModels
-    inline-test runner pre-populates ``flat._simulate_compile_cache`` by
-    unpacking :func:`_flat_to_sympy_rhs`'s return tuple — adding observed there
-    would break that contract).
+    latter's tuple-return shape stable for external callers.
 
     Returns
     -------
@@ -726,7 +723,21 @@ class _CompiledRhs:
     algebraic_vector_func: Callable | None
     observed_names: list[str] = field(default_factory=list)
     observed_vector_func: Callable | None = None
-    _cache_key: bytes | None = field(default=None, repr=False, compare=False)
+    _signature: bytes | None = field(default=None, repr=False, compare=False)
+
+
+def _rhs_signature(flat: FlattenedSystem) -> bytes:
+    # Capture the ordered inputs to both SymPy lowering walks. Pickle preserves
+    # shared subtrees introduced by power lowering without expanding them.
+    return pickle.dumps(
+        (
+            tuple(flat.state_variables),
+            tuple(flat.parameters),
+            tuple(flat.observed_variables),
+            [(eq.lhs, eq.rhs) for eq in flat.equations],
+        ),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
 
 
 def _compile_flat_rhs(
@@ -757,11 +768,15 @@ def _compile_flat_rhs(
         Compiles for ``cse=True`` and ``cse=False`` are cached independently
         so flipping the flag does not invalidate the other.
     cache_owner:
-        The caller's flattened system, when provided. Reuse its cached
-        compile only if the AST passed to the compiler still matches.
+        The original flattened system when document passes built a working
+        copy. Cache reuse is checked against the equations actually compiled.
 
     Notes
     -----
+    Cache entries must carry the signature captured at compile time. Callers
+    that used to pre-populate the cache manually can use this function to
+    build and store a signed entry for the AST they compile.
+
     Systems with zero state variables are supported when at least one
     observed variable has an algebraic body — ``rhs_vector_func`` is then
     ``None`` and only ``observed_vector_func`` is populated. solve()
@@ -770,35 +785,16 @@ def _compile_flat_rhs(
     every variable lands as an observed binding after MTK-style scalar
     elimination).
     """
-    # cse=True keeps the legacy cache attribute name so external callers
-    # (notably the EarthSciModels inline-test runner pre-population path
-    # documented above _observed_to_sympy_value_exprs) continue to work.
+    # cse=True keeps the legacy cache attribute name for external callers.
     cache_attr = "_simulate_compile_cache" if cse else "_simulate_compile_cache_no_cse"
     owner = flat if cache_owner is None else cache_owner
+    signature = _rhs_signature(flat)
     cached = getattr(owner, cache_attr, None)
-    cached_key = getattr(cached, "_cache_key", None)
-    if cached is not None and cached_key is None and owner is flat:
-        return cached
-
-    # Power lowering can produce a fresh flat for each build. Snapshot the
-    # actual compiler inputs so an edited equation invalidates the cache on
-    # the caller's system. Defaults and overrides are bound after compilation.
-    key = None
-    if cache_owner is not None or cached_key is not None:
-        key = pickle.dumps(
-            (
-                tuple(flat.state_variables),
-                tuple(flat.parameters),
-                tuple(flat.observed_variables),
-                [(eq.lhs, eq.rhs) for eq in flat.equations],
-            ),
-            protocol=pickle.HIGHEST_PROTOCOL,
-        )
-        if key == cached_key:
+    if getattr(cached, "_signature", None) == signature:
+        if owner is not flat:
             # A Problem rebuilt with remake() starts from this working AST.
-            if owner is not flat:
-                setattr(flat, cache_attr, cached)
-            return cached
+            setattr(flat, cache_attr, cached)
+        return cached
 
     (
         state_names,
@@ -943,7 +939,7 @@ def _compile_flat_rhs(
         algebraic_vector_func=algebraic_vector_func,
         observed_names=observed_names,
         observed_vector_func=observed_vector_func,
-        _cache_key=key,
+        _signature=signature,
     )
     try:
         setattr(flat, cache_attr, compiled)

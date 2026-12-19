@@ -284,18 +284,32 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
+        prob = esm_problem(p, (0.0, 1.0))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"])))
+
         # Exercise a plan that omits u from its layout and its writes, even
         # though du/dt vanishes at t = 0.
-        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
-        prob = esm_problem(p, (0.0, 1.0))
-        plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"])))
         pp = (; layout = (; names = ["Decay.x"]), plan)
         dofs = ext._state_dofs(prob, pp)
         @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
 
-        # A state can also have a slot in the layout but no operator writing it.
-        full_dofs = collect(eachindex(prob.u0))
-        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, (; plan), full_dofs)
+        # A plan can hold both cells of u without advancing either one.
+        pp = (; layout = (; names = ["Decay.x", "Decay.u[1]", "Decay.u[2]"]), plan)
+        dofs = ext._state_dofs(prob, pp)
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
+
+        # An operator can declare a write to u while the layout omits one cell.
+        pp = (;
+            layout = (; names = ["Decay.x", "Decay.u[1]"]),
+            plan = Dict("operators" => Dict("rhs" => Dict("writes" => ["Decay.x", "Decay.u"]))),
+        )
+        dofs = ext._state_dofs(prob, pp)
+        @test_throws EarthSciAST.SimulateError(
+            "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
+                "Decay.u[2], which has an equation that may change it",
+            EarthSciAST.ERROR_CODES.INVALID_ARGUMENT,
+        ) ext._check_unwritten_states(prob, pp, dofs)
 
         # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
         doc["index_sets"]["cell"]["size"] = 1
