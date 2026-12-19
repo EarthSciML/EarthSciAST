@@ -178,6 +178,7 @@ end
             ranges = Dict("col" => [1, 2], "i" => [1, 3])
         )
         for red in ("max", "min"), (filt, expected) in ((">=", [1.0, 2.0, 3.0]), (">", [2.0, 3.0, 0.0]))
+            zerobar = red == "max" ? -Inf : Inf
             rhs = ESM.OpExpr(
                 "faq", ESM.ASTExpr[]; output_idx = Any["col", "i"],
                 expr_body = _idx("u", _v("col"), _v("j")),
@@ -190,18 +191,20 @@ end
                     ESM.Equation(box(_Didx("u", _v("col"), _v("i"))), box(_n(0.0))),
                 ]
             )
-            for compiler in (:native, walked)
+            for compiler in (:native, walked, :interpreter)
                 f!, u0, p, _, vm, rep = ESM.Internal.build(m; compiler)
-                @test rep.stats.n_scan_folds == 1
+                @test rep.stats.n_scan_folds == Int(compiler !== :interpreter)
                 @test get(rep.counts, :scan_colscan, 0) == Int(compiler === :native)
                 u = ForwardDiff.Dual.(ones(length(u0)), zeros(length(u0)))
                 for col in 1:2, i in 1:3
-                    u[vm["M.u[$col,$i]"]] = ForwardDiff.Dual(1.0, Float64(i))
+                    # An admitted value equal to the identity still owns its tangent.
+                    u[vm["M.u[$col,$i]"]] = ForwardDiff.Dual(col == 1 ? 1.0 : zerobar, Float64(i))
                 end
                 du = similar(u)
                 f!(du, u, p, 0.0)
                 for col in 1:2
                     suffix = [du[vm["M.c[$col,$i]"]] for i in 1:3]
+                    @test ForwardDiff.value.(suffix) == [col == 1 && d != 0 ? 1.0 : zerobar for d in expected]
                     @test [ForwardDiff.partials(d)[1] for d in suffix] == expected
                 end
             end

@@ -444,10 +444,11 @@ function _eval_acc_contraction(
             s *= _eval_acc(ch[k], u, p, t, oln, midx, K, T)
         end
         return s
-    elseif op === :max
+    elseif op === :max || op === :max_last
         s = nd.literal
+        combine = op === :max ? _esm_max : _esm_max_last
         @inbounds for k in eachindex(ch)
-            s = _esm_max(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     elseif op === :or
@@ -456,10 +457,11 @@ function _eval_acc_contraction(
             s = _or_combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
-    elseif op === :min
+    elseif op === :min || op === :min_last
         s = nd.literal
+        combine = op === :min ? _esm_min : _esm_min_last
         @inbounds for k in eachindex(ch)
-            s = _esm_min(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     end

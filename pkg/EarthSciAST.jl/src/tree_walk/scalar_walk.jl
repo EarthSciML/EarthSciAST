@@ -309,10 +309,11 @@ function _eval_contraction(n::_Node, u, p, t, ::Type{T}) where {T}
             s *= _eval_node(children[k], u, p, t, T)
         end
         return s
-    elseif op === :max
+    elseif op === :max || op === :max_last
         s = n.literal  # -∞
+        combine = op === :max ? _esm_max : _esm_max_last
         @inbounds for k in eachindex(children)
-            s = _esm_max(s, _eval_node(children[k], u, p, t, T))
+            s = combine(s, _eval_node(children[k], u, p, t, T))
         end
         return s
     elseif op === :or
@@ -321,10 +322,11 @@ function _eval_contraction(n::_Node, u, p, t, ::Type{T}) where {T}
             s = _or_combine(s, _eval_node(children[k], u, p, t, T))
         end
         return s
-    elseif op === :min
+    elseif op === :min || op === :min_last
         s = n.literal  # +∞
+        combine = op === :min ? _esm_min : _esm_min_last
         @inbounds for k in eachindex(children)
-            s = _esm_min(s, _eval_node(children[k], u, p, t, T))
+            s = combine(s, _eval_node(children[k], u, p, t, T))
         end
         return s
     end

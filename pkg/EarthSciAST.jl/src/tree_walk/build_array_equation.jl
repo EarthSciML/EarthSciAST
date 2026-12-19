@@ -2093,6 +2093,14 @@ function _compile_faq_percell!(
     inline(e) = isempty(resolved_obs) ? e : _sub_preserving(e, resolved_obs, obs_memo)
     rhs_body = inline(a.rhs_body)
     filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
+    reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
+    fold_op = Symbol(rhs_oplus)
+    # The in-place walker can fix admission after substituting both indices.
+    # The out-of-place IR is also consumed by Reactant, which uses the public reducers.
+    last_tie = !sc.oop && agg_gates === nothing && reverse_window &&
+        (fold_op === :max || fold_op === :min) &&
+        _reverse_window(filter_body, contract_names, idx_names)
+    last_tie && (fold_op = fold_op === :max ? :max_last : :min_last)
     cs = sc.cs
     var_map = cs.var_map
     const_registry = cs.const_registry
@@ -2186,10 +2194,7 @@ function _compile_faq_percell!(
                 # from this cell's `idx_env`.
                 filt_cell = filter_body === nothing ? nothing :
                     _sub_preserving(filter_body, idx_exprs)
-                cell_contract_iters = _window_iters(
-                    cell_contract_iters, agg_filter,
-                    contract_names, idx_names
-                )
+                cell_contract_iters = _window_iters(cell_contract_iters, reverse_window)
                 k_nodes = _Node[]
                 _foreach_aggregate_term(
                     sub_rhs_outer, contract_names,
@@ -2197,7 +2202,12 @@ function _compile_faq_percell!(
                     rhs_zerobar, idx_env
                 ) do term
                     rhs_r = _resolve_in(cs, term, cell_memo)
-                    push!(k_nodes, _compile_in(cs, rhs_r, cell_memo))
+                    node = _compile_in(cs, rhs_r, cell_memo)
+                    # Resolve and compile the guard as usual, but exclude its
+                    # placeholder identity from the fold so it cannot win a tie.
+                    if !last_tie || _eval_node(node.children[1], (), NamedTuple(), 0.0, Float64) != 0
+                        push!(k_nodes, node)
+                    end
                 end
                 if isempty(k_nodes)
                     # A per-cell dynamic bound can be empty (e.g. an isolated
@@ -2212,7 +2222,7 @@ function _compile_faq_percell!(
                         cell_entries, (
                             idx, _mknode(
                                 kind = _NK_CONTRACTION,
-                                op = Symbol(rhs_oplus),
+                                op = fold_op,
                                 literal = rhs_zerobar,
                                 children = k_nodes
                             ),

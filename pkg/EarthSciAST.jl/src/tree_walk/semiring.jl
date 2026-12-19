@@ -101,6 +101,9 @@ emitter to splice (`:+`, `:*`, `:_esm_max`, `:_esm_min`, `:_or_combine`;
 (`_Decline(:unsupported_op)`) for an unknown ⊕.
 """
 function _reducer_fnsym(op::Symbol)
+    # Internal contraction variants selected at lowering for reverse windows.
+    op === :max_last && return :_esm_max_last
+    op === :min_last && return :_esm_min_last
     r = get(_REDUCER_INDEX, op, nothing)
     r === nothing && _decline(:unsupported_op, "⊕ = $(op)")
     return _ad_fnsym(nameof(r.fn))
