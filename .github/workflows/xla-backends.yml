@@ -411,7 +411,6 @@ jobs:
             if !isfile(joinpath(dirname(Base.active_project()), "Manifest.toml"))
               Pkg.develop(path="pkg/EarthSciAST.jl")
             end
-            Pkg.instantiate()
             Pkg.precompile()
           '
       - name: Save Reactant depot
