@@ -1525,7 +1525,9 @@ def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
         if "/tests[" in path:
             continue
         expanded = _pd_expand_for_detection(expr, templates)
-        refs = [expanded] if isinstance(expanded, str) else _walk_expression_strings(expanded, set())
+        refs = (
+            [expanded] if isinstance(expanded, str) else _walk_expression_strings(expanded, set())
+        )
         if not compact.isdisjoint(refs):
             return True
     return any(
