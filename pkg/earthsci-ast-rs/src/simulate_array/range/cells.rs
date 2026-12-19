@@ -19,7 +19,9 @@
 
 use super::forcing::{ForcingSet, RhsError, shape};
 use super::{LaneKind, LaneProgram, RhsProgram, RhsWorkspace, TileBlock};
+use crate::passes::Pass;
 use crate::simulate::SimulateError;
+use std::sync::{Arc, OnceLock};
 
 /// Where a lane block's values sit in the whole-domain layout.
 #[derive(Debug, Clone)]
@@ -99,15 +101,82 @@ pub struct CellProgram {
     du: Vec<CellCopy>,
     whole_u: usize,
     whole_aux: usize,
+    /// The `smaller_batches` pass's lane programs, shared by every clone.
+    smaller: Arc<SmallerBatches>,
+    /// The lane program's pass records, with `smaller_batches`'s own.
+    records: Vec<crate::passes::PassRecord>,
 }
 
-/// Buffers for [`CellProgram::eval_cells_into`]: the lane program's
-/// workspace and one batch's lane buffers.
-pub struct CellWorkspace {
+/// One capacity's lane program and where its blocks sit in the
+/// whole-domain layout.
+#[derive(Clone, Debug)]
+struct Batch {
+    lanes: LaneProgram,
+    u: Vec<CellCopy>,
+    aux: Vec<CellCopy>,
+    du: Vec<CellCopy>,
+}
+
+/// The `smaller_batches` pass (a backend pass of the tape's cell programs):
+/// the program at a quarter of its capacity, a sixteenth, and so on down to
+/// one cell, so that a batch of fewer cells than the capacity runs at the smallest of
+/// them that holds it, rather than computing the padding lanes up to the
+/// full capacity. Each lane is computed exactly as at any other capacity
+/// (`cell_program`'s values are the whole-domain evaluation's, bit for
+/// bit), so only the work changes. Every program here has a fixed batch:
+/// nothing about a program's shape depends on data. They are built
+/// together, the first time a call has a batch one of them holds, and kept.
+/// Steps of four rather than two: each smaller program costs a lane build
+/// and a context of its own, and halving gains little over quartering (a
+/// batch of `n` cells runs at most `4n` lanes instead of `2n`).
+struct SmallerBatches {
+    /// What they are built from; `None` with the pass off, for a capacity
+    /// of one, and for the automatic column tiling.
+    source: Option<(RhsProgram, Vec<usize>)>,
+    /// In descending capacity. Empty when one of them could not be built:
+    /// every batch then runs at the full capacity, with the same values.
+    built: OnceLock<Vec<Batch>>,
+}
+
+impl std::fmt::Debug for SmallerBatches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmallerBatches")
+            .field(
+                "capacities",
+                &self.source.as_ref().map(|(_, c)| c.as_slice()),
+            )
+            .field("built", &self.built.get().map(Vec::len))
+            .finish()
+    }
+}
+
+/// The buffers of one capacity's batch: its lane program's workspace and
+/// lane buffers.
+struct BatchWs {
     ws: RhsWorkspace,
     u: Vec<f64>,
     aux: Vec<f64>,
     du: Vec<f64>,
+}
+
+impl BatchWs {
+    fn of(lanes: &LaneProgram) -> BatchWs {
+        let lay = lanes.layout();
+        BatchWs {
+            ws: lanes.new_workspace(),
+            u: vec![0.0; lay.u_len],
+            aux: vec![0.0; lay.aux_len],
+            du: vec![0.0; lay.u_len],
+        }
+    }
+}
+
+/// Buffers for [`CellProgram::eval_cells_into`]: the lane program's
+/// workspace and one batch's lane buffers, and those of the smaller
+/// capacities' programs, made the first time each runs.
+pub struct CellWorkspace {
+    main: BatchWs,
+    smaller: Vec<Option<BatchWs>>,
 }
 
 impl RhsProgram {
@@ -150,6 +219,42 @@ impl RhsProgram {
         } else {
             self.lanes(kind, capacity)?
         };
+        let Batch { lanes, u, aux, du } = self.batch_of(lanes, sets)?;
+        let whole = self.layout();
+        let sizes = super::index_set_sizes(self.inner.flat());
+        let on = !automatic && self.inner.passes.on(Pass::SmallerBatches);
+        let mut smaller_caps = Vec::new();
+        let mut c = capacity;
+        while on && c > 1 {
+            c = (c / 4).max(1);
+            smaller_caps.push(c);
+        }
+        let mut records = lanes.passes().to_vec();
+        if let Some(r) = records.iter_mut().find(|r| r.name == "smaller_batches") {
+            r.ran = on;
+            r.fired = smaller_caps.len() as u64;
+        }
+        let source = (!smaller_caps.is_empty()).then(|| (self.clone(), smaller_caps));
+        Ok(CellProgram {
+            extents: sets.iter().map(|s| sizes[s]).collect(),
+            sets: sets.to_vec(),
+            lanes,
+            u,
+            aux,
+            du,
+            whole_u: whole.u_len,
+            whole_aux: whole.aux_len,
+            smaller: Arc::new(SmallerBatches {
+                source,
+                built: OnceLock::new(),
+            }),
+            records,
+        })
+    }
+
+    /// `lanes`, a lane program of this program over the cell sets `sets`,
+    /// with where its blocks sit in the whole-domain layout.
+    fn batch_of(&self, lanes: LaneProgram, sets: &[String]) -> Result<Batch, SimulateError> {
         let whole = self.layout();
         let lane = lanes.layout().clone();
         let find = |name: &str| -> Result<&TileBlock, SimulateError> {
@@ -176,17 +281,7 @@ impl RhsProgram {
             .filter(|(b, _)| writes.contains(b.name.as_str()))
             .map(|(_, c)| c.clone())
             .collect();
-        let sizes = super::index_set_sizes(self.inner.flat());
-        Ok(CellProgram {
-            extents: sets.iter().map(|s| sizes[s]).collect(),
-            sets: sets.to_vec(),
-            lanes,
-            u,
-            aux,
-            du,
-            whole_u: whole.u_len,
-            whole_aux: whole.aux_len,
-        })
+        Ok(Batch { lanes, u, aux, du })
     }
 }
 
@@ -194,7 +289,7 @@ impl CellProgram {
     /// What each optimization pass did for this program: its lane program's
     /// records ([`LaneProgram::passes`]).
     pub fn passes(&self) -> &[crate::passes::PassRecord] {
-        self.lanes.passes()
+        &self.records
     }
 
     /// The cell sets, in the order a cell lists its indices.
@@ -246,22 +341,43 @@ impl CellProgram {
         if cells.len() != expected {
             return Err(shape("cells (one full batch)", expected, cells.len()));
         }
-        LaneProgram::swap_probe(&mut ws.ws, Some(Box::default()));
+        LaneProgram::swap_probe(&mut ws.main.ws, Some(Box::default()));
         let result = self.eval_cells_into(u, aux, p, t, forcing, cells, du, ws);
-        let probe = LaneProgram::swap_probe(&mut ws.ws, None).unwrap_or_default();
+        let probe = LaneProgram::swap_probe(&mut ws.main.ws, None).unwrap_or_default();
         result?;
         Ok(self.lanes.select_census(&probe))
     }
 
     /// Buffers for [`Self::eval_cells_into`].
     pub fn new_workspace(&self) -> CellWorkspace {
-        let lay = self.lanes.layout();
         CellWorkspace {
-            ws: self.lanes.new_workspace(),
-            u: vec![0.0; lay.u_len],
-            aux: vec![0.0; lay.aux_len],
-            du: vec![0.0; lay.u_len],
+            main: BatchWs::of(&self.lanes),
+            smaller: Vec::new(),
         }
+    }
+
+    /// The smaller capacities' programs (`smaller_batches`), built the
+    /// first time a batch of `nb` cells fits one; empty when none would
+    /// hold it or the pass is off.
+    fn smaller_for(&self, nb: usize) -> &[Batch] {
+        let Some((prog, caps)) = &self.smaller.source else {
+            return &[];
+        };
+        if caps.first().is_none_or(|&c| nb > c) {
+            return &[];
+        }
+        self.smaller.built.get_or_init(|| {
+            let kind = LaneKind::Columns {
+                sets: self.sets.clone(),
+            };
+            caps.iter()
+                .map(|&c| {
+                    let lanes = prog.lanes(kind.clone(), c).ok()?;
+                    prog.batch_of(lanes, &self.sets).ok()
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        })
     }
 
     /// Evaluate the program at `cells` (`[D, n]`, column-major: cell `c`'s
@@ -283,7 +399,7 @@ impl CellProgram {
         du: &mut [f64],
         ws: &mut CellWorkspace,
     ) -> Result<(), RhsError> {
-        self.lanes.check_workspace(&ws.ws)?;
+        self.lanes.check_workspace(&ws.main.ws)?;
         if u.len() != self.whole_u {
             return Err(shape("u", self.whole_u, u.len()));
         }
@@ -314,34 +430,21 @@ impl CellProgram {
         while at < n {
             let nb = (n - at).min(cap);
             let batch = &cells[at * d..(at + nb) * d];
-            for (copies, src, dst) in [(&self.u, u, &mut ws.u), (&self.aux, aux, &mut ws.aux)] {
-                for c in copies.iter() {
-                    for (l, cell) in batch.chunks_exact(d).enumerate() {
-                        let off = c.cell_offset(cell);
-                        for (e, &slot) in c.column.iter().enumerate() {
-                            dst[(c.lane_offset + e) * cap + l] = src[slot + off];
-                        }
+            // The smallest capacity that holds the batch.
+            let smaller = self.smaller_for(nb);
+            match smaller.iter().rposition(|b| b.lanes.capacity() >= nb) {
+                Some(k) => {
+                    if ws.smaller.len() < smaller.len() {
+                        ws.smaller.resize_with(smaller.len(), || None);
                     }
-                    // The tape evaluates padding too. Its cell indices
-                    // repeat lane one, so its state and aux must match it.
-                    if nb < cap {
-                        for e in 0..c.column.len() {
-                            let base = (c.lane_offset + e) * cap;
-                            let first = dst[base];
-                            dst[base + nb..base + cap].fill(first);
-                        }
-                    }
+                    let b = &smaller[k];
+                    let bws = ws.smaller[k].get_or_insert_with(|| BatchWs::of(&b.lanes));
+                    let parts = (&b.lanes, &b.u[..], &b.aux[..], &b.du[..]);
+                    run_batch(parts, u, aux, p, t, forcing, batch, d, du, bws)?;
                 }
-            }
-            self.lanes.eval_into(
-                &ws.u, &ws.aux, p, t, forcing, batch, nb, &mut ws.du, &mut ws.ws,
-            )?;
-            for c in &self.du {
-                for (l, cell) in batch.chunks_exact(d).enumerate() {
-                    let off = c.cell_offset(cell);
-                    for (e, &slot) in c.column.iter().enumerate() {
-                        du[slot + off] = ws.du[(c.lane_offset + e) * cap + l];
-                    }
+                None => {
+                    let parts = (&self.lanes, &self.u[..], &self.aux[..], &self.du[..]);
+                    run_batch(parts, u, aux, p, t, forcing, batch, d, du, &mut ws.main)?;
                 }
             }
             at += nb;
@@ -349,3 +452,58 @@ impl CellProgram {
         Ok(())
     }
 }
+
+/// One batch of `cells` (`d` cell sets) through the lane program and block
+/// copies `parts`, with the batch's buffers `ws`: gathered from the
+/// whole-domain `u` and `aux` into the lane layout, evaluated, and its
+/// written blocks scattered into `du`.
+#[allow(clippy::too_many_arguments)]
+fn run_batch(
+    parts: (&LaneProgram, &[CellCopy], &[CellCopy], &[CellCopy]),
+    u: &[f64],
+    aux: &[f64],
+    p: &[f64],
+    t: f64,
+    forcing: &ForcingSet,
+    batch: &[i32],
+    d: usize,
+    du: &mut [f64],
+    ws: &mut BatchWs,
+) -> Result<(), RhsError> {
+    let (lanes, u_copies, aux_copies, du_copies) = parts;
+    let cap = lanes.capacity();
+    let nb = batch.len() / d;
+    for (copies, src, dst) in [(u_copies, u, &mut ws.u), (aux_copies, aux, &mut ws.aux)] {
+        for c in copies.iter() {
+            for (l, cell) in batch.chunks_exact(d).enumerate() {
+                let off = c.cell_offset(cell);
+                for (e, &slot) in c.column.iter().enumerate() {
+                    dst[(c.lane_offset + e) * cap + l] = src[slot + off];
+                }
+            }
+            // The tape evaluates padding too. Its cell indices
+            // repeat lane one, so its state and aux must match it.
+            if nb < cap {
+                for e in 0..c.column.len() {
+                    let base = (c.lane_offset + e) * cap;
+                    let first = dst[base];
+                    dst[base + nb..base + cap].fill(first);
+                }
+            }
+        }
+    }
+    lanes.eval_into(
+        &ws.u, &ws.aux, p, t, forcing, batch, nb, &mut ws.du, &mut ws.ws,
+    )?;
+    for c in du_copies {
+        for (l, cell) in batch.chunks_exact(d).enumerate() {
+            let off = c.cell_offset(cell);
+            for (e, &slot) in c.column.iter().enumerate() {
+                du[slot + off] = ws.du[(c.lane_offset + e) * cap + l];
+            }
+        }
+    }
+    Ok(())
+}
+
+impl CellProgram {}

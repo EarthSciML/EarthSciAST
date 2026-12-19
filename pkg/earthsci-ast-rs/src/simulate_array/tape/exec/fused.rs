@@ -635,8 +635,21 @@ pub(super) struct FusedScratch {
     /// back to back, sized for the largest group's.
     whole: Vec<f64>,
     /// The sources of the current group's whole-read gathers, in input
-    /// order (their `bases` entries point into `whole`).
+    /// order (their `bases` entries point into `whole`); null for a box
+    /// kept in `kept`, which the group's chunks do not read again.
     whole_src: Vec<*const f64>,
+    /// Per fused group, the boxes of its whole reads of values the
+    /// build-time or segment section defines ([`ChunkGather::invariant`],
+    /// marked by fusion), back to back: read once after
+    /// those sections run, then from here at every execution. Empty until
+    /// the group first runs.
+    kept: Vec<Vec<f64>>,
+    /// Per fused group, the value of `sections` its `kept` boxes were read
+    /// at (0: never).
+    kept_at: Vec<u64>,
+    /// How many times the build-time or segment sections ran for this
+    /// scratch's context, counting from 1 ([`Self::sections_ran`]).
+    sections: u64,
     /// The register files and cursors of the workers a split group runs on
     /// (native targets only; see `par`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -664,6 +677,9 @@ impl FusedScratch {
             ),
             whole: vec![0.0; most(whole_len)],
             whole_src: Vec::with_capacity(most(|f| f.inputs.len())),
+            kept: vec![Vec::new(); prog.fused.len()],
+            kept_at: vec![0; prog.fused.len()],
+            sections: 1,
             #[cfg(not(target_arch = "wasm32"))]
             workers: super::par::FusedWorkers::for_program(prog),
         }
@@ -678,6 +694,14 @@ impl FusedScratch {
             whole: Vec::new(),
             ..Self::for_program(prog)
         }
+    }
+}
+
+impl FusedScratch {
+    /// The build-time or segment sections ran again: every kept box
+    /// ([`Self::kept`]) is read again at its group's next execution.
+    pub(super) fn sections_ran(&mut self) {
+        self.sections += 1;
     }
 }
 
@@ -1073,6 +1097,9 @@ pub(super) unsafe fn resolve_fused<'a>(
         cursor,
         whole,
         whole_src,
+        kept,
+        kept_at,
+        sections,
         #[cfg(not(target_arch = "wasm32"))]
         workers,
     } = scratch;
@@ -1107,13 +1134,41 @@ pub(super) unsafe fn resolve_fused<'a>(
         whole.resize(whole_len(fs), 0.0);
     }
     whole_src.clear();
-    for (inp, base) in fs.inputs.iter().zip(bases.iter_mut()) {
-        if inp.gather.as_deref().is_some_and(|g| g.whole) {
-            whole_src.push(*base);
-            *base = whole[next..next + n_elems].as_ptr();
-            next += n_elems;
-        }
+    // A box kept since the sections last ran is read from where it is
+    // kept; one not read since is read there now, whole.
+    let fresh = kept_at[spec] == *sections;
+    if kept_at[spec] == 0 {
+        // Sized once, before any pointer into it is taken.
+        let n_kept = fs
+            .inputs
+            .iter()
+            .filter(|i| i.gather.as_deref().is_some_and(|g| g.whole && g.invariant))
+            .count();
+        kept[spec] = vec![0.0; n_kept * n_elems];
     }
+    let mut at = 0usize;
+    for (inp, base) in fs.inputs.iter().zip(bases.iter_mut()) {
+        let Some(g) = inp.gather.as_deref().filter(|g| g.whole) else {
+            continue;
+        };
+        if g.invariant {
+            let dst = kept[spec][at..at + n_elems].as_mut_ptr();
+            if !fresh {
+                // SAFETY: `base` is the source slot's live box, which the
+                // CONST or SEGMENT section defined and nothing writes during
+                // a call; `dst` holds the group's `n_elems` elements.
+                unsafe { g.fill(*base, 0, n_elems, dst) };
+            }
+            whole_src.push(std::ptr::null());
+            *base = dst as *const f64;
+            at += n_elems;
+            continue;
+        }
+        whole_src.push(*base);
+        *base = whole[next..next + n_elems].as_ptr();
+        next += n_elems;
+    }
+    kept_at[spec] = *sections;
     // Output pointers: the slab, or `dy` for a slot homed there.
     outs.clear();
     for &(reg, slot) in &fs.outputs {
@@ -1138,7 +1193,7 @@ pub(super) unsafe fn resolve_fused<'a>(
     let pre = fs.pre.as_ref().and_then(|p| {
         let sv = super::resolve::resolve_src(&p.src, env, slab);
         let out = slab.slot(p.out);
-        if sv.strides[..] == super::resolve::rm_strides(&sv.shape)[..] {
+        if sv.strides[..] == super::resolve::rm_strides(sv.shape)[..] {
             return Some(PreTile { src: sv.ptr, out });
         }
         unsafe { pre_fold_strided(p, &sv, out) };
@@ -1303,6 +1358,10 @@ pub(super) unsafe fn fill_whole(
         };
         let (src, dst) = (whole_src[k], dst as *mut f64);
         k += 1;
+        // A kept box ([`FusedScratch::kept`]) was read when it was kept.
+        if src.is_null() {
+            continue;
+        }
         if period == 0 {
             let hi = hi.min(n);
             if lo < hi {

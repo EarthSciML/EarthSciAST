@@ -671,8 +671,8 @@ unsafe fn run_op(op: Op, lo: usize, len: usize) {
         Op::Table { dst, src, pos } => unsafe {
             let v = SrcView {
                 ptr: src,
-                shape: smallvec::smallvec![usize::MAX],
-                strides: smallvec::smallvec![1],
+                shape: &[usize::MAX],
+                strides: &[1],
             };
             table_gather(
                 dst.add(lo),

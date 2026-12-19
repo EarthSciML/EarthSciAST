@@ -1416,6 +1416,11 @@ pub(crate) struct ChunkGather {
     /// The source offsets of one period of the innermost axes, for a
     /// gather with no ghost whose rows are short ([`Self::with_offsets`]).
     pub offsets: Option<InnerOffsets>,
+    /// A whole read of a slot the build-time or segment section defines
+    /// ([`super::fuse::mark_invariant_reads`]): the executor keeps the box it
+    /// reads from one execution to the next and reads it again only after
+    /// those sections ran again, since nothing else writes the slot.
+    pub invariant: bool,
 }
 
 /// The source offsets, relative to the leading axes' offset, of the

@@ -77,13 +77,16 @@ struct Args {
     runtime_array_parameters: bool,
     selects: bool,
     passes: PassSwitches,
+    /// The cell program's capacity, when not the width: a call then
+    /// evaluates `width` cells of a program built for `capacity`.
+    capacity: Option<usize>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: kernel_width <document.esm> <state.json> [--widths 1,8,59,512] \
                  [--entries whole,cells,lanes] [--sets lev] [--lane-kind columns|cells] \
                  [--min-time 1.0] [--json out.json] [--no-runtime-array-parameters] \
-                 [--selects] [--passes taken_branch=on]";
+                 [--selects] [--passes taken_branch=on] [--capacity 16]";
     let mut pos = Vec::new();
     let mut a = Args {
         doc: PathBuf::new(),
@@ -97,6 +100,7 @@ fn parse_args() -> Result<Args, String> {
         runtime_array_parameters: true,
         selects: false,
         passes: PassSwitches::DEFAULT,
+        capacity: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -119,6 +123,9 @@ fn parse_args() -> Result<Args, String> {
             "--json" => a.json = Some(value()?.into()),
             "--no-runtime-array-parameters" => a.runtime_array_parameters = false,
             "--selects" => a.selects = true,
+            "--capacity" => {
+                a.capacity = Some(value()?.parse().map_err(|e| format!("capacity: {e}"))?)
+            }
             "--passes" => {
                 a.passes = PassSwitches::parse(&value()?).map_err(|e| e.to_string())?;
             }
@@ -712,7 +719,8 @@ fn benchmark(a: Args) -> Result<(), String> {
     for &width in a.widths.iter().filter(|_| run_cells || run_lanes) {
         let (cells, _) = cells_of(&prog, &sets, width)?;
         if run_cells {
-            match prog.cell_program(&sets, width) {
+            let capacity = a.capacity.unwrap_or(width);
+            match prog.cell_program(&sets, capacity) {
                 Ok(cp) => {
                     let mut ws = cp.new_workspace();
                     let t = time(a.min_time, || {
@@ -728,7 +736,20 @@ fn benchmark(a: Args) -> Result<(), String> {
                         )
                         .map_err(|e| format!("eval_cells_into: {e}"))
                     })?;
-                    report("cells", width, t, Some(cp.tape_census()), json!({}));
+                    // What each pass that ran did in this build.
+                    let fired: serde_json::Map<String, serde_json::Value> = cp
+                        .passes()
+                        .iter()
+                        .filter(|r| r.ran)
+                        .map(|r| (r.name.to_string(), json!(r.fired)))
+                        .collect();
+                    report(
+                        "cells",
+                        width,
+                        t,
+                        Some(cp.tape_census()),
+                        json!({"passes_fired": fired, "capacity": capacity}),
+                    );
                 }
                 Err(e) => eprintln!("  no cell program at width {width}: {e}"),
             }
