@@ -88,9 +88,10 @@ _obs_D(v) = _obs_op("D", _obs_v(v); wrt = "t")
 
     # ----------------------------------------------------------------
     # GUARD fallback: an observed referenced ONLY under a lazy guard must not
-    # be hoisted into the unconditional prelude — `sqrt(a)` at `a = -1` would
-    # turn into a DomainError. It stays inlined behind its guard (per-observed,
-    # the same rule CSE applies per-key).
+    # be hoisted into the unconditional prelude — `acosh(a)` at `a = -1` would
+    # turn into a DomainError (`acosh` below 1 still throws; `sqrt` of a
+    # negative is NaN, esm-spec §4.2). It stays inlined behind its guard
+    # (per-observed, the same rule CSE applies per-key).
     # ----------------------------------------------------------------
     @testset "guard-only observed stays inlined (no new DomainError)" begin
         vars = Dict{String, ModelVariable}(
@@ -98,11 +99,11 @@ _obs_D(v) = _obs_op("D", _obs_v(v); wrt = "t")
             "g" => ModelVariable(UnknownVariable),
         )
         eqs = ESM.Equation[
-            ESM.Equation(_obs_v("g"), _obs_op("sqrt", _obs_v("a"))),
+            ESM.Equation(_obs_v("g"), _obs_op("acosh", _obs_v("a"))),
             ESM.Equation(
                 _obs_D("a"),
                 _obs_op(
-                    "ifelse", _obs_op(">=", _obs_v("a"), _obs_n(0.0)),
+                    "ifelse", _obs_op(">=", _obs_v("a"), _obs_n(1.0)),
                     _obs_v("g"), _obs_n(0.0)
                 )
             ),
@@ -158,12 +159,12 @@ _obs_D(v) = _obs_op("D", _obs_v(v); wrt = "t")
             "Y" => ModelVariable(UnknownVariable),
         )
         eqs = ESM.Equation[
-            ESM.Equation(_obs_v("X"), _obs_op("sqrt", _obs_v("a"))),
+            ESM.Equation(_obs_v("X"), _obs_op("acosh", _obs_v("a"))),
             ESM.Equation(_obs_v("Y"), _obs_op("+", _obs_v("X"), _obs_n(1.0))),
             ESM.Equation(
                 _obs_D("a"),
                 _obs_op(
-                    "ifelse", _obs_op(">=", _obs_v("a"), _obs_n(0.0)),
+                    "ifelse", _obs_op(">=", _obs_v("a"), _obs_n(1.0)),
                     _obs_v("Y"), _obs_n(0.0)
                 )
             ),
@@ -172,7 +173,7 @@ _obs_D(v) = _obs_op("D", _obs_v(v); wrt = "t")
         @test rep.stats.n_obs_slots == 0
         @test rep.stats.n_obs_inlined == 2
         du = similar(u0)
-        f!(du, u0, p, 0.0)     # must NOT throw (sqrt(-4) never evaluated)
+        f!(du, u0, p, 0.0)     # must NOT throw (acosh(-4) never evaluated)
         @test du[vm["M.a"]] === 0.0
     end
 

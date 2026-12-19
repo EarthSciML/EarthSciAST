@@ -228,7 +228,8 @@ end
         du = similar(u0)
         f!(du, u0, p, 0.0)
         @test only(du) == 42.0
-        @test_throws DomainError f!(du, u0, (; var"M.k" = -1.0), 0.0)
+        f!(du, u0, (; var"M.k" = -1.0), 0.0)     # sqrt(-42) is NaN (esm-spec §4.2)
+        @test isnan(only(du))
         f!(du, u0, p, 0.0)
         @test only(du) == 42.0
     end
