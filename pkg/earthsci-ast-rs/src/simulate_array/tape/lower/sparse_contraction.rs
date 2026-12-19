@@ -143,6 +143,8 @@ struct Analysis<'e> {
     filter: Option<&'e Expr>,
     fates: Vec<Fate>,
     factors: Vec<Factor<'e>>,
+    /// The loop symbols the known expressions that decided a fate read.
+    reads: HashSet<String>,
 }
 
 fn node(op: &str, args: Vec<Expr>) -> Expr {
@@ -257,7 +259,7 @@ impl TapeBuilder<'_> {
             }
         }
         let ebx = LBox::new(&syms, blo, bshape);
-        let an = self.analyse_terms(body, filter, reduce, &ebx)?;
+        let an = self.analyse_over_reads(body, filter, reduce, &ebx, shape.len())?;
         let n = n_out * n_win;
         let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count();
         if kept == n || kept * 1000 > n * limits.max_kept_permille {
@@ -361,6 +363,84 @@ impl TapeBuilder<'_> {
         Some(v)
     }
 
+    /// [`Self::analyse_terms`] over `ebx`, done over the output axes the
+    /// deciding known expressions read: the fates are the same along an
+    /// output axis none of them reads, so they are found with that axis cut
+    /// to its first index and repeated along it. The first `n_outax` axes
+    /// of `ebx` are the output's.
+    fn analyse_over_reads<'e>(
+        &self,
+        body: &'e Expr,
+        filter: Option<&'e Expr>,
+        reduce: ReduceKind,
+        ebx: &LBox,
+        n_outax: usize,
+    ) -> Option<Analysis<'e>> {
+        let rank = ebx.shape.len();
+        let cut_box = |cut: &[bool]| -> DimU {
+            (0..rank)
+                .map(|d| if cut[d] { 1 } else { ebx.shape[d] })
+                .collect()
+        };
+        let reads_cut = |an: &Analysis<'e>, cut: &[bool]| {
+            (0..rank).any(|d| cut[d] && an.reads.contains(&ebx.syms[d]))
+        };
+        // First every output axis cut, to learn which the known parts read;
+        // then only those they do not read.
+        let mut cut: Vec<bool> = (0..rank).map(|d| d < n_outax && ebx.shape[d] > 1).collect();
+        if !cut.contains(&true) {
+            return self.analyse_terms(body, filter, reduce, ebx);
+        }
+        let mut rshape = cut_box(&cut);
+        let mut found = self.analyse_box(
+            body,
+            filter,
+            reduce,
+            &LBox::new(ebx.syms, ebx.lo.clone(), rshape.clone()),
+        )?;
+        if reads_cut(&found.0, &cut) {
+            for d in 0..rank {
+                cut[d] = cut[d] && !found.0.reads.contains(&ebx.syms[d]);
+            }
+            if !cut.contains(&true) {
+                return self.analyse_terms(body, filter, reduce, ebx);
+            }
+            rshape = cut_box(&cut);
+            found = self.analyse_box(
+                body,
+                filter,
+                reduce,
+                &LBox::new(ebx.syms, ebx.lo.clone(), rshape.clone()),
+            )?;
+            if reads_cut(&found.0, &cut) {
+                return self.analyse_terms(body, filter, reduce, ebx);
+            }
+        }
+        let (an, any) = found;
+        if !any {
+            return None;
+        }
+        // The full box's fates, row-major, from the cut box's.
+        let n: usize = ebx.shape.iter().product();
+        let mut fates = Vec::with_capacity(n);
+        let mut idx = vec![0usize; rank];
+        for _ in 0..n {
+            let mut r = 0usize;
+            for d in 0..rank {
+                r = r * rshape[d] + if cut[d] { 0 } else { idx[d] };
+            }
+            fates.push(an.fates[r]);
+            for d in (0..rank).rev() {
+                idx[d] += 1;
+                if idx[d] < ebx.shape[d] {
+                    break;
+                }
+                idx[d] = 0;
+            }
+        }
+        Some(Analysis { fates, ..an })
+    }
+
     /// Each term's fate over `ebx` (module docs), or `None` when the build
     /// knows nothing that drops a term.
     fn analyse_terms<'e>(
@@ -370,13 +450,29 @@ impl TapeBuilder<'_> {
         reduce: ReduceKind,
         ebx: &LBox,
     ) -> Option<Analysis<'e>> {
+        let (an, any) = self.analyse_box(body, filter, reduce, ebx)?;
+        any.then_some(an)
+    }
+
+    /// The analysis over `ebx`, and whether it drops any term; `None` when a
+    /// contraction of its kind is never listed.
+    fn analyse_box<'e>(
+        &self,
+        body: &'e Expr,
+        filter: Option<&'e Expr>,
+        reduce: ReduceKind,
+        ebx: &LBox,
+    ) -> Option<(Analysis<'e>, bool)> {
         let n: usize = ebx.shape.iter().product();
         let mut fates = vec![Fate::Keep; n];
         let mut any = false;
+        let mut reads = HashSet::new();
+        let mut read = |e: &Expr| reads.extend(free_loop_names(e));
         let mut filter = filter;
         if let Some(f) = filter
             && let Some(mask) = self.known_over_box(f, ebx)
         {
+            read(f);
             for (k, fate) in fates.iter_mut().enumerate() {
                 if mask.at(k) == 0.0 {
                     *fate = Fate::Drop;
@@ -404,6 +500,7 @@ impl TapeBuilder<'_> {
             let Some(c) = self.known_over_box(&op.args[0], ebx) else {
                 break;
             };
+            read(&op.args[0]);
             for (k, fate) in fates.iter_mut().enumerate() {
                 if *fate == Fate::Keep && (c.at(k) != 0.0) != keep_when {
                     *fate = Fate::Drop;
@@ -428,6 +525,9 @@ impl TapeBuilder<'_> {
                         known: self.known_over_box(expr, ebx).map(|v| v.dense(n)),
                     })
                     .collect();
+                for f in factors.iter().filter(|f| f.known.is_some()) {
+                    read(f.expr);
+                }
                 if factors.iter().any(|f| f.known.is_some()) {
                     for (k, fate) in fates.iter_mut().enumerate() {
                         if *fate == Fate::Keep
@@ -447,6 +547,9 @@ impl TapeBuilder<'_> {
                     && let Some(e) = self.known_over_box(&op.args[1], ebx)
                     && self.power_base_cannot_fault(&op.args[0], ebx)
                 {
+                    // Whether the base cannot fault was decided over this box.
+                    read(&op.args[0]);
+                    read(&op.args[1]);
                     for (k, fate) in fates.iter_mut().enumerate() {
                         if *fate == Fate::Keep && e.at(k) == 0.0 {
                             *fate = Fate::Drop;
@@ -457,12 +560,16 @@ impl TapeBuilder<'_> {
             }
             _ => return None,
         }
-        any.then_some(Analysis {
-            term,
-            filter,
-            fates,
-            factors,
-        })
+        Some((
+            Analysis {
+                term,
+                filter,
+                fates,
+                factors,
+                reads,
+            },
+            any,
+        ))
     }
 
     /// A known value or a direct state read at statically in-bounds indices.
@@ -552,6 +659,11 @@ fn zero_fate(factors: &[Factor<'_>], k: usize) -> Option<Fate> {
 /// The guard of the terms whose first known zero is factor `p`: the product
 /// before it (as the term folds it) times zero, then each later factor the
 /// build does not know, by its own step.
+/// The loop symbols `e` reads free.
+fn free_loop_names(e: &Expr) -> HashSet<String> {
+    crate::binders::free_names(e, crate::binders::Binders::LOOP)
+}
+
 fn guard_expr(factors: &[Factor<'_>], p: usize) -> Expr {
     let mut acc: Option<Expr> = None;
     if factors[..p].iter().any(|f| f.known.is_none()) {

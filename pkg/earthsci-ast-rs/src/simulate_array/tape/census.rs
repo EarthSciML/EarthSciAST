@@ -121,13 +121,14 @@ impl CallSelects {
         let mut out = census.call_selects;
         // Each live select opens two consecutive regions.
         for &(select, _) in regions.opened_by.iter().skip(1).step_by(2) {
-            let nd = &graph.nodes[select as usize];
-            out.select_ops[nd.depends as usize] += nd.arithmetic;
+            let graph_node = &graph.nodes[select as usize];
+            out.select_ops[graph_node.depends as usize] += graph_node.arithmetic;
         }
-        for (nd, &r) in graph.nodes.iter().zip(&regions.region) {
-            if r != 0 && r != DEAD && !nd.behind_jump {
+        for (graph_node, &r) in graph.nodes.iter().zip(&regions.region) {
+            if r != 0 && r != DEAD && !graph_node.behind_jump {
                 let (select, _) = regions.opened_by[r as usize];
-                out.branch_work[graph.nodes[select as usize].depends as usize] += nd.arithmetic;
+                out.branch_work[graph.nodes[select as usize].depends as usize] +=
+                    graph_node.arithmetic;
             }
         }
         out
