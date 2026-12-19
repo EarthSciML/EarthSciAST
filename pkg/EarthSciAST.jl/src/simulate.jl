@@ -1705,23 +1705,30 @@ function _esm_problem(
         string(k) for d in (req.const_arrays, req.param_arrays, providers)
             if d !== nothing for k in keys(d)
     )
-    pruned_providers = Set{String}()
     select_flat = req.select_flat
     if select_flat !== nothing && any(t -> t.gate !== nothing, values(traits))
         select_flat = function (flat)
-            # Compare before and after selection so a gate publishing directly
-            # to the const registry can still supply fields without declarations.
-            targets_parameter(gate, params) = any(
-                name -> any(k -> _matches_const_factor(k, name), keys(params)),
-                gate.applies_to
-            )
-            targeted = [
-                k for (k, t) in traits
-                    if t.gate !== nothing && targets_parameter(t.gate, flat.parameters)
-            ]
+            # A gated provider is fetched at the members of the derived sets
+            # it gates on. A selection that removes such a set leaves the
+            # provider nothing to be fetched at, and which of its fields the
+            # rest of the selection still reads cannot be told from the
+            # gate: refused, never pruned.
             selected = _select_flat_hook(req.select_flat, flat)
-            for k in targeted
-                targets_parameter(traits[k].gate, selected.parameters) || push!(pruned_providers, k)
+            for k in sort!(collect(keys(traits)))
+                gate = traits[k].gate
+                gate === nothing && continue
+                for ax in gate.axes
+                    ax isa _GatedAxis || continue
+                    haskey(flat.index_sets, ax.set) && !haskey(selected.index_sets, ax.set) &&
+                        throw(
+                        SimulateError(
+                            "esm_problem: select_flat removed the index set '$(ax.set)' the " *
+                                "gated provider '$k' is fetched at; a selection made after " *
+                                "flattening keeps every set a provider of the build gates on",
+                            ERROR_CODES.INVALID_ARGUMENT
+                        )
+                    )
+                end
             end
             return selected
         end
@@ -1746,7 +1753,6 @@ function _esm_problem(
             prep, _routable_provider_keys(traits);
             model_name = req.model_name
         )
-    union!(provider_shadowed, pruned_providers)
     _refuse_provider_registry_overlap(
         provider_targets, prep,
         "const_arrays" => req.const_arrays, "param_arrays" => req.param_arrays;
@@ -1957,7 +1963,7 @@ function _sample_providers(
     )
     for (rawk, prov) in req.providers
         k = String(rawk)
-        # Skip pruned gates and keys that lost to an exact key
+        # A key that lost to an exact key for the same parameter is not read
         # (esm-spec §6.6.2, as for `parameter_overrides`).
         k in provider_shadowed && continue
         tk = get(provider_targets, k, k)

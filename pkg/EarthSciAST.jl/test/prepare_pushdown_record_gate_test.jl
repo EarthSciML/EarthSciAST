@@ -420,7 +420,7 @@ end
         @test haskey(EA._pushdown_provider_gates(rewritten, providers), key)
     end
 
-    @testset "a selection removes the entire gated branch" begin
+    @testset "a selection that removes the gated set is refused" begin
         selected = deepcopy(doc)
         model = selected["models"]["ISRM"]
         model["variables"]["kept"] = Dict("type" => "unknown")
@@ -438,11 +438,17 @@ end
             )
         end
         provider = MockGatedP1(fullSR["SOA"], Any[])
-        filtered = EA.esm_problem(
-            selected, (0.0, 0.0); providers = Dict("ISRM.SR_SOA" => provider),
-            passes = "projection_pushdown=on", select_flat = keep_independent
-        )
-        @test EA.observed_field(filtered, "ISRM.kept") == 7.0
+        err = try
+            EA.esm_problem(
+                selected, (0.0, 0.0); providers = Dict("ISRM.SR_SOA" => provider),
+                passes = "projection_pushdown=on", select_flat = keep_independent
+            )
+            nothing
+        catch e
+            e
+        end
+        @test err isa EA.SimulateError
+        @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
         @test isempty(provider.calls)
     end
 

@@ -531,7 +531,7 @@ end
             @test observed_field(prob, "ISRM.deathsK") ≈ oracle_deaths(RR_K)
             @test_throws Exception observed_field(prob, "ISRM.deathsL")
         end
-        @testset "selection removes all targets of a provider-declared gate" begin
+        @testset "a selection that removes a gated set is refused" begin
             d = scoped_doc()
             model = d["models"]["ISRM"]
             model["variables"]["kept"] = Dict("type" => "unknown")
@@ -547,9 +547,16 @@ end
                     parameters = empty(flat.parameters), index_sets = empty(flat.index_sets)
                 )
             end
-            prob, m = build_scoped(d; select_flat = keep_independent)
-            @test observed_field(prob, "ISRM.kept") == 7.0
-            @test isempty(m.calls)
+            # The gated provider would have nothing to be fetched at, and
+            # the gate does not say which of its fields the rest still reads.
+            err = try
+                build_scoped(d; select_flat = keep_independent)
+                nothing
+            catch e
+                e
+            end
+            @test err isa EA.SimulateError
+            @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
         end
         # A flattened input is past the rewrite point, as before.
         flat = EA.flatten(EA.load_document(clean_doc(); base_path = pwd()))
