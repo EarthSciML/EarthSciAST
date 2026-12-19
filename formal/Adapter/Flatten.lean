@@ -231,18 +231,37 @@ private structure Equation where
   rhs : Json
   origin : Json
 
-/-- §4.9.1 clause (iii) (Q-128): in an equation that mentions `ic`, on either
-side, a bare name that names no declared variable is a spatial coordinate. -/
-private def coordinateFallback (f : NameMap) : NameMap := fun name =>
+/-- The conventional coordinate names of §4.9.1 clause (iii). -/
+private def conventionalCoordinates : List String := ["x", "y", "z", "lon", "lat", "lev"]
+
+/-- Every name the document makes a coordinate (§4.9.1 clauses (i) and (ii)):
+an `index_sets` key, or the value of a `dim` or `wrt` field anywhere. -/
+private partial def axisNames : Json → List String
+  | .obj fields => fields.flatMap fun (key, value) =>
+      match key, value with
+      | "dim", .str name | "wrt", .str name => [name]
+      | _, value => axisNames value
+  | .arr values => values.flatMap axisNames
+  | _ => []
+
+private def documentCoordinates (document : Json) (time : String) : List String :=
+  (conventionalCoordinates ++ ((readEntries document "index_sets").toOption.getD []).map Prod.fst ++
+    axisNames document).filter (· != time)
+
+/-- §4.9.1 clause (iii) (Q-128, Q-130): in an equation that mentions `ic`, on
+either side, an undeclared bare name is a coordinate when it is one of
+`coordinates`; any other stays `undefined_variable`. -/
+private def coordinateFallback (coordinates : List String) (f : NameMap) : NameMap := fun name =>
   match f name with
   | .error failure =>
-    if failure.code == "undefined_variable" && !name.contains '.' then .ok (.str name)
+    if failure.code == "undefined_variable" && coordinates.contains name then .ok (.str name)
     else .error failure
   | ok => ok
 
-private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failure Equation := do
+private def Equation.mapNames (f : NameMap) (equation : Equation) (coordinates : List String := []) :
+    Except Failure Equation := do
   if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
-    let f := coordinateFallback f
+    let f := coordinateFallback coordinates f
     let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
       if opName expr == some "ic" then mapEquationSide f isLhs expr
       else mapExpr f .initialization expr
@@ -313,13 +332,13 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int 1)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
-private def readEquations (names : List String) (time : String) (component : Component) :
+private def readEquations (names coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
   component.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{component.path}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{component.path}: missing equation rhs")
     Equation.mapNames (qualify names time component.path)
-      ⟨component.path, lhs, rhs, .obj [("component", .str component.path)]⟩
+      ⟨component.path, lhs, rhs, .obj [("component", .str component.path)]⟩ coordinates
 
 private def replaceName (replacements : Entries) (name : String) : Except Failure Json :=
   pure ((replacements.lookup name).getD (.str name))
@@ -535,7 +554,8 @@ def flatten (document authored : Json) : Except Failure Json := do
       if name == time || name == "_var" then
         throw ⟨"reserved_variable_name", scopedName component.path name⟩
   let decls ← decls.mapM fun var => Variable.mapNames (qualify names time var.owner) var
-  let componentEquations ← components.mapM (readEquations names time)
+  let coordinates := documentCoordinates document time
+  let componentEquations ← components.mapM (readEquations names coordinates time)
   checkReactionConflicts components componentEquations
   let equations := componentEquations.flatten
   let parameterNames := Variable.keys (decls.filter Variable.isParameter)

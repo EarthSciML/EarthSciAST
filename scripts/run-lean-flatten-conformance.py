@@ -61,6 +61,7 @@ INVALID_DOCUMENTS = (
     "template_imports/mount_forwarded_axis_size_conflict.esm",
     "template_imports/toplevel_ref_index_set_conflict.esm",
     "subsystem_ref_not_found.esm",
+    "undefined_variable_in_initialization_equation.esm",
     "undefined_variable_in_nested_expr.esm",
     "undefined_variable_in_observed_expression.esm",
     "undefined_variable_in_reaction_system_constraint_equation.esm",
