@@ -59,7 +59,7 @@ fn doc() -> Value {
 
 #[test]
 fn a_reverse_scan_observed_is_the_whole_domain_value_bit_for_bit() {
-    check_reverse_window(&doc(), true);
+    check_reverse_window(&doc(), true, None);
 }
 
 #[test]
@@ -76,7 +76,16 @@ fn a_reverse_scan_from_layers_to_interfaces_uses_one_scan() {
         "op": "-", "args": [ix("R", &["k", "b", "c"]),
             {"op": "index", "args": ["R", "k", "b", {"op": "+", "args": ["c", 1]}]}]
     });
-    check_reverse_window(&model, true);
+    check_reverse_window(&model, true, None);
+
+    let equations = &mut model["models"]["M"]["equations"];
+    equations[1]["rhs"]["reduce"] = json!("*");
+    // Expose the upper interface directly so the top layer reads the empty
+    // product without rounding it in another operation.
+    equations[2]["rhs"]["expr"] = json!({
+        "op": "index", "args": ["R", "k", "b", {"op": "+", "args": ["c", 1]}]
+    });
+    check_reverse_window(&model, true, Some(1.0));
 }
 
 #[test]
@@ -89,10 +98,10 @@ fn reflection_preserves_a_nested_contraction_that_shadows_the_outer_index() {
             {"op": "faq", "args": [], "output_idx": [], "reduce": "*",
              "ranges": {"i": [1, 2]}, "expr": ix("w", &["i"])}]
     });
-    check_reverse_window(&model, false);
+    check_reverse_window(&model, false, None);
 }
 
-fn check_reverse_window(model: &Value, expect_scan: bool) {
+fn check_reverse_window(model: &Value, expect_scan: bool, top: Option<f64>) {
     let prob = esm_problem(
         model,
         (0.0, 1.0),
@@ -141,6 +150,10 @@ fn check_reverse_window(model: &Value, expect_scan: bool) {
         let mut cws = cp.new_workspace();
         cp.eval_cells_into(&u, &aux, &p, 0.0, &fs, &cells, &mut du, &mut cws)
             .expect("cell eval");
+        if let Some(top) = top {
+            // The layer axis is last in the column-major state layout.
+            assert!(du[n - (NLEV * NBIN) as usize..].iter().all(|&v| v == top));
+        }
         for s in 0..n {
             assert_eq!(
                 du[s].to_bits(),

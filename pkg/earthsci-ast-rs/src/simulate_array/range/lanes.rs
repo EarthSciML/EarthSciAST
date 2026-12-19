@@ -1673,13 +1673,8 @@ impl Rewriter<'_> {
         let &(lo, hi) = output_ranges.get(scan.axis)?;
         let mut f = ExpressionNode::clone(f);
         if (lo, hi) != (c_lo, c_hi) {
-            let admits = |s| c_hi > s || (scan.inclusive && c_hi == s);
-            let reduce =
-                crate::faq::effective_reduce_kind(f.semiring.as_deref(), f.reduce.as_deref())
-                    .ok()?;
-            // Offset lowering needs at least one admitted term and uses a
-            // +0.0 gather ghost for empty suffixes.
-            if c_lo > c_hi || !admits(lo) || (!admits(hi) && reduce.identity().to_bits() != 0) {
+            // Offset lowering needs at least one admitted term.
+            if c_lo > c_hi || c_hi < lo || (!scan.inclusive && c_hi == lo) {
                 return None;
             }
         } else if !scan.inclusive {

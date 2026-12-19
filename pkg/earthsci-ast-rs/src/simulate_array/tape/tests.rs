@@ -1348,21 +1348,49 @@ fn ab_offset_prefix_scans() {
             );
         }
     }
-    // A `max` with an empty window has the identity `-inf`, which the
-    // gather's `+0.0` ghost cannot give: it keeps the filtered contraction,
-    // and still matches.
-    ab_check(
-        offset_scan_doc(("m", "<", "k"), "max", (1, nk + 1), nk, 3),
-        -2.0,
-        2.0,
-    );
-    // `max` with no empty window is a scan.
-    let prog = ab_check(
-        offset_scan_doc(("m", "<=", "k"), "max", (1, nk + 1), nk, 3),
-        -2.0,
-        2.0,
-    );
+    // The strict maximum places -inf in the empty first window.
+    for cmp in ["<", "<="] {
+        let prog = ab_check(
+            offset_scan_doc(("m", cmp, "k"), "max", (1, nk + 1), nk, 3),
+            -2.0,
+            2.0,
+        );
+        assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
+    }
+}
+
+#[test]
+fn clipped_offset_prefix_scan_broadcasts_the_full_suffix() {
+    let n = 32;
+    let mut doc = offset_scan_doc(("m", ">=", "k"), "+", (1, 2 * n + 1), 2 * n, 3);
+    doc["models"]["M"]["equations"][0]["rhs"]["ranges"]["m"] = json!([n + 1, 2 * n]);
+    let prog = ab_check(doc, -2.0, 2.0);
     assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
+    let placement: Vec<_> = prog
+        .tables
+        .plans
+        .iter()
+        // The fused tape may reverse the physical axis order.
+        .filter_map(|p| {
+            p.src_origin
+                .iter()
+                .position(|&lo| lo == n + 1)
+                .map(|ax| (p, ax))
+        })
+        .collect();
+    assert!(
+        placement
+            .iter()
+            .any(|&(p, ax)| !p.mapped[ax] && p.shape[ax] == n as usize)
+    );
+    assert!(
+        placement
+            .iter()
+            .map(|&(p, ax)| p.segs[ax].len())
+            .sum::<usize>()
+            <= 2,
+        "placement needs at most one segment per run"
+    );
 }
 
 /// A `makearray` whose region value is a forward prefix scan (issue #533,
