@@ -1450,7 +1450,11 @@ MUST be refused with `join_key_kind`, with or without `syms`.
 A declared 1-D data column over such a range (case 2) is not a direct key and
 is not refused: its stored values are the key values. The derived set's own
 `member_factor`, keyed over the derived range, compares the members and gives
-16 above. The explicit `filter` on the gathered member —
+16 above. A ragged key column supplies one stored key per slot position, and
+each parent visits only its active slots. In
+`tests/valid/faq/ragged_column_join_key.esm`, the row lengths are `[2, 1, 0]`
+and the join and its equivalent filter both give `[20, 12, 0]`.
+The explicit `filter` on the gathered member —
 `index(src_cell_of_ppl, d) == j` for a derived range `d`,
 `index(values, i, k) == j` for a ragged range `k` of parent `i` — compares the
 same members. The index-set kinds are declared in the document, so the refusal

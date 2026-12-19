@@ -2799,6 +2799,11 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
     # the O(nq·nc) broad phase is built once (in the driven scalar path) rather
     # than once per declining fast path.
     overlap_gated = _join_has_overlap(expr)
+    if ragged_reduce and overlap_gated:
+        raise NumpyInterpreterError(
+            "aggregate 'join' with a ragged contracted range is not "
+            "supported for spatial overlap gates (CONFORMANCE_SPEC §5.5.6)"
+        )
 
     # A recurrence sweep declines EVERY reordering / batching path below
     # (CONFORMANCE_SPEC §5.19.2). The cells of a recurrence are not independent,
@@ -2847,12 +2852,6 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
     if policy is not None and policy.every_tier_off:
         policy.decline("interpreter", "compiler='interpreter': every fast tier is off")
         if ragged_reduce:
-            if join_clauses:
-                raise NumpyInterpreterError(
-                    "aggregate 'join' with a ragged contracted range is not "
-                    "supported; equi-join keys are dense interval / categorical index "
-                    "sets (RFC semiring-faq-unified-ir §5.3)"
-                )
             return _eval_faq_ragged(
                 expr,
                 ctx,
@@ -2907,12 +2906,6 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
         else:
             _decline("nested-reduce", "a ragged range under an enclosing whole-box binding")
         if ragged_reduce:
-            if join_clauses:
-                raise NumpyInterpreterError(
-                    "aggregate 'join' with a ragged contracted range is not "
-                    "supported; equi-join keys are dense interval / categorical index "
-                    "sets (RFC semiring-faq-unified-ir §5.3)"
-                )
             return _eval_faq_ragged(
                 expr,
                 ctx,
@@ -2939,12 +2932,6 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
             filter_expr,
         )
 
-    if ragged_reduce and join_clauses:
-        raise NumpyInterpreterError(
-            "aggregate 'join' with a ragged contracted range is not "
-            "supported; equi-join keys are dense interval / categorical index "
-            "sets (RFC semiring-faq-unified-ir §5.3)"
-        )
     if (join_clauses or filter_expr is not None) and not ragged_reduce:
         # Forward cumulative (prefix) reduction (esm-spec §4.3.1): recognized
         # BEFORE the dense gated paths, because they would materialize the whole
@@ -3217,6 +3204,24 @@ def _iter_output_cells(
         yield multi_idx, local_binding
 
 
+def _resolve_ragged_join(
+    expr: ExprNode, resolved: dict[str, Any], ctx: EvalContext
+) -> list[_JoinGate]:
+    if not expr.join:
+        return []
+    positions = {}
+    for sym, spec in resolved.items():
+        if isinstance(spec, _RaggedRange):
+            # The key column is shared by slot position. Each parent's
+            # contraction still visits only the prefix given by its own length.
+            offsets = np.asarray(_resolve_keyed_factor(spec.offsets, ctx))
+            extent = int(round(float(offsets.max(initial=0))))
+            positions[sym] = list(range(1, extent + 1))
+        else:
+            positions[sym] = _expand_range(spec)
+    return _resolve_join(expr, expr.ranges or {}, positions, ctx)
+
+
 def _eval_faq_ragged(
     expr: ExprNode,
     ctx: EvalContext,
@@ -3240,6 +3245,7 @@ def _eval_faq_ragged(
     skips the points it excludes.
     """
     _enter_per_cell("ragged")
+    gates = _resolve_ragged_join(expr, resolved, ctx)
     out = np.zeros(out_shape, dtype=float)
     for multi_idx, local_binding in _iter_output_cells(out_syms, out_ranges_exp, out_shape):
         parent_binding = dict(ctx.locals)
@@ -3252,7 +3258,7 @@ def _eval_faq_ragged(
             _ragged_cell_tuples(reduce_syms, resolved, ctx, parent_binding),
             reducer,
             empty_zero,
-            gates=[],
+            gates=gates,
             filter_expr=filter_expr,
         )
     return out
@@ -3548,6 +3554,7 @@ def _eval_faq_ragged_csr(
         return _decline(tier, "a recurrence sweep reads the array it builds")
     if _array_locals(ctx):
         return _decline(tier, "an enclosing tier bound an index symbol to an array")
+    gates = _resolve_ragged_join(expr, resolved, ctx)
     n_rows = int(np.prod(out_shape, dtype=np.int64))
     if out_shape:
         cell = np.indices(out_shape).reshape(len(out_shape), n_rows)
@@ -3583,6 +3590,7 @@ def _eval_faq_ragged_csr(
                 reducer,
                 empty_zero,
                 tier,
+                gates=gates,
             )
             if folded is None:
                 return None
@@ -3621,7 +3629,7 @@ def _eval_faq_ragged_csr(
             t = t // size
             bindings[s] = dense_vals[s][digit] if s in dense_vals else digit + 1
         folded = _fold_ragged_entries(
-            expr, ctx, row - lo, bindings, hi - lo, filter_expr, reducer, empty_zero, tier
+            expr, ctx, row - lo, bindings, hi - lo, filter_expr, reducer, empty_zero, tier, gates=gates
         )
         if folded is None:
             return None
@@ -3715,11 +3723,23 @@ def _fold_ragged_entries(
     reducer: str,
     empty_zero: float,
     tier: str,
+    *,
+    gates: Sequence[_JoinGate] = (),
 ) -> np.ndarray | None:
     """⊕-fold the flat entries of ``n_rows`` output rows (``row`` 0-based within
-    them, grouped and in visit order): drop the entries ``filter_expr`` excludes,
-    evaluate the body over the rest, and fold each row's terms in order — the
+    them, grouped and in visit order): apply the equality gates and filter,
+    evaluate the body over the admitted entries, and fold each row in order — the
     per-cell walk's skip-then-fold, bit for bit. ``None`` when declined."""
+    if gates and row.size:
+        kept = np.ones(row.size, dtype=bool)
+        for gate in gates:
+            left, li = np.unique(bindings[gate.sym_l], return_inverse=True)
+            right, ri = np.unique(bindings[gate.sym_r], return_inverse=True)
+            lc = np.array([gate.codes_l[v] for v in left])
+            rc = np.array([gate.codes_r[v] for v in right])
+            kept &= lc[li] == rc[ri]
+        row = row[kept]
+        bindings = {s: v[kept] for s, v in bindings.items()}
     if filter_expr is not None and row.size:
         prev = dict(ctx.locals)
         try:
@@ -4133,6 +4153,13 @@ def _key_member_values(
             return [_validated_key_member(members[p - 1], set_name) for p in positions]
         if kind == "interval":
             return [int(p) for p in positions]
+        if kind in ("ragged", "derived"):
+            # Direct expression evaluation can also reach this resolver
+            # without going through the document build's structural check.
+            raise JoinKeyKindError(
+                f"join_key_kind: join key at range {sym!r} over {kind} index set "
+                f"{set_name!r} must use a declared data column (CONFORMANCE_SPEC §5.5.8)"
+            )
         raise NumpyInterpreterError(
             f"join key index set {set_name!r} has kind {kind!r}; only 'interval' "
             f"(integer IDs) and 'categorical' keys can be equi-joined (RFC §5.3)"
@@ -4481,7 +4508,6 @@ def _resolve_join_key_column(
     # spelling and takes precedence over any same-named declared variable.
     if key in raw_ranges or key in set(sym_to_set.values()):
         sym = _join_sym_for_key(key, raw_ranges, sym_to_set, pick, order)
-        _refuse_unkeyed_range(key, sym, raw_ranges, ctx)
         if sym not in sym_positions:
             raise NumpyInterpreterError(
                 f"join key symbol {sym!r} is not an output or contracted range of "
@@ -4534,26 +4560,6 @@ def _resolve_join_key_column(
             f"this aggregate (RFC §5.3)"
         )
     return sym, _key_member_values(sym, raw_ranges, sym_positions[sym], ctx)
-
-
-def _refuse_unkeyed_range(key: str, sym: str, raw_ranges: dict[str, Any], ctx: EvalContext) -> None:
-    """Refuse (``join_key_kind``, CONFORMANCE_SPEC §5.5.8) a DIRECT key — the
-    range symbol ``sym`` or the index set it draws — when that range draws a
-    RAGGED or DERIVED index set. A data column over such a range (a derived
-    set's ``member_factor``) is not refused: it compares its stored values.
-    ``validate()`` reports the same code."""
-    spec = raw_ranges.get(sym)
-    set_name = spec.get("from") if isinstance(spec, dict) else None
-    entry = ctx.index_sets.get(set_name) if isinstance(set_name, str) else None
-    kind = entry.get("kind") if isinstance(entry, dict) else None
-    if kind in ("ragged", "derived"):
-        raise JoinKeyKindError(
-            f"join_key_kind: join key {key!r} is read at range {sym!r} over {kind} "
-            f"index set {set_name!r}, which has no agreed key value per position; "
-            f"write the equality as a filter (`index(<member factor>, {sym}) == "
-            f"<other symbol>`) or key on a declared data column "
-            f"(CONFORMANCE_SPEC §5.5.8)"
-        )
 
 
 def _join_admits(gates: list[_JoinGate], binding: dict[str, int]) -> bool:

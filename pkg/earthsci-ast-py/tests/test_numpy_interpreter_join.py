@@ -718,15 +718,40 @@ def test_member_factor_key_compares_members(compiler) -> None:
 @pytest.mark.parametrize("key", ["emis_src_cells", "d"])
 @pytest.mark.parametrize("compiler", [None, "interpreter"])
 def test_build_refuses_direct_key_at_derived_range(monkeypatch, key, compiler) -> None:
-    """A key naming the derived range directly (its loop symbol or the index
-    set) is refused. With the load-time check switched off, the build refuses
-    the same document under the same code: `validate()` is where the code is
-    reported, and the build is the backstop for a caller that reaches it
-    another way."""
     from earthsci_ast import structural_checks
+    from earthsci_ast.flatten import flatten
     from earthsci_ast.numpy_interpreter import JoinKeyKindError
 
-    monkeypatch.setattr(structural_checks, "_check_join_key_kinds", lambda *a, **k: None)
+    # Bypass the loader alone to exercise the build's check on a typed AST.
+    with monkeypatch.context() as loader:
+        loader.setattr(structural_checks, "_check_join_key_kinds", lambda *a: None)
+        flat = flatten(load_document(_derived_key_document(key)))
     with pytest.raises(JoinKeyKindError, match="^join_key_kind: ") as raised:
-        esm_problem(load_document(_derived_key_document(key)), (0.0, 1.0), compiler=compiler)
+        esm_problem(flat, (0.0, 1.0), compiler=compiler)
     assert raised.value.code == "join_key_kind"
+
+
+@pytest.mark.parametrize("flattened", [False, True])
+def test_build_refuses_direct_key_at_ragged_range(monkeypatch, flattened) -> None:
+    from earthsci_ast import structural_checks
+    from earthsci_ast.flatten import flatten
+    from earthsci_ast.numpy_interpreter import JoinKeyKindError
+
+    path = VALID_DIR.parent / "invalid" / "faq" / "build_time" / "join_key_kind_ragged_symbol.esm"
+    with monkeypatch.context() as loader:
+        loader.setattr(structural_checks, "_check_join_key_kinds", lambda *a: None)
+        doc = load_document(json.loads(path.read_text()))
+    with pytest.raises(JoinKeyKindError, match="^join_key_kind: ") as raised:
+        esm_problem(flatten(doc) if flattened else doc, (0.0, 1.0))
+    assert raised.value.code == "join_key_kind"
+
+
+@pytest.mark.parametrize("compiler", [None, "interpreter"])
+def test_ragged_column_join_uses_active_slots(compiler) -> None:
+    from earthsci_ast.problem import observed_field
+
+    prob = esm_problem(
+        VALID_DIR / "faq" / "ragged_column_join_key.esm", (0.0, 1.0), compiler=compiler
+    )
+    np.testing.assert_array_equal(observed_field(prob, "weighted"), [20, 12, 0])
+    np.testing.assert_array_equal(observed_field(prob, "filtered"), [20, 12, 0])

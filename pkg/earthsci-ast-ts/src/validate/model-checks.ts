@@ -1138,7 +1138,7 @@ function joinKeyKindFinding(
         const key = pair[i]
         if (typeof key !== 'string') continue
         let setName: string | undefined
-        if (key in ranges) setName = rangeIndexSetName(ranges[key])
+        if (Object.hasOwn(ranges, key)) setName = rangeIndexSetName(ranges[key])
         else if (setToSyms.has(key)) setName = key
         const kind = setName === undefined ? undefined : indexSets[setName]?.kind
         if (kind !== 'ragged' && kind !== 'derived') continue

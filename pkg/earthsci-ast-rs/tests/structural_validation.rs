@@ -1798,6 +1798,16 @@ fn test_join_key_kind_derived_index_set() {
     );
 }
 
+/// A drawn set name is still direct when it is also a JavaScript prototype name.
+#[test]
+fn test_join_key_kind_inherited_set_name() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_inherited_set_name.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/Probe/equations/1/rhs",
+    );
+}
+
 /// The loop symbol of a ragged range.
 #[test]
 fn test_join_key_kind_ragged_symbol() {

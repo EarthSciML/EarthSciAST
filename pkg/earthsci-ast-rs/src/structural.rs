@@ -4237,17 +4237,19 @@ fn check_join_key_kinds(
     else {
         return;
     };
-    let drawn = |set: &str| {
-        ranges.values().any(
-            |spec| matches!(spec, crate::types::RangeSpec::IndexSetRef { from, .. } if from == set),
-        )
-    };
+    let drawn: HashSet<&str> = ranges
+        .values()
+        .filter_map(|spec| match spec {
+            crate::types::RangeSpec::IndexSetRef { from, .. } => Some(from.as_str()),
+            _ => None,
+        })
+        .collect();
     for pair in joins.iter().flat_map(|clause| clause.on.iter()) {
         for (side, key) in [("left", pair[0].as_str()), ("right", pair[1].as_str())] {
             let set_name = match ranges.get(key) {
                 Some(crate::types::RangeSpec::IndexSetRef { from, .. }) => from.as_str(),
                 Some(_) => continue,
-                None if drawn(key) => key,
+                None if drawn.contains(key) => key,
                 None => continue,
             };
             let Some(kind) = index_sets

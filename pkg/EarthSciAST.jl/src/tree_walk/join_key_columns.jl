@@ -348,7 +348,8 @@ function _join_key_sym_pos_vals(
         var_shapes::AbstractDict = Dict{String, Vector{String}}(),
         obs_defs::AbstractDict = Dict{String, ASTExpr}(),
         pick = :left,
-        order::Union{Nothing, Vector{String}} = nothing
+        order::Union{Nothing, Vector{String}} = nothing,
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS
     )
     if haskey(ranges, key) || any(==(key), values(sym_to_set))
         sym = _join_sym_for_key(key, ranges, sym_to_set, pick, order)
@@ -357,7 +358,9 @@ function _join_key_sym_pos_vals(
         return (sym, positions, _key_member_values(sym, ranges, positions, index_sets))
     end
     sym = _join_key_column_sym(key, ranges, sym_to_set, var_shapes, vi_maps, pick, order)
-    positions = _join_key_positions(sym, ranges, index_sets, const_arrays)
+    positions = _join_key_positions(
+        sym, ranges, index_sets, const_arrays, derived_extents, var_shapes, obs_defs
+    )
     raw = _join_key_column_values(
         key, positions, vi_maps, const_arrays, obs_defs,
         index_sets, var_shapes

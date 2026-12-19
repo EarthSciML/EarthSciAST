@@ -401,6 +401,31 @@ end
         prob = EarthSciAST.esm_problem(derived_doc("src_cell_of_ppl"), (0.0, 1.0); compiler)
         @test EarthSciAST.observed_field(prob, "Probe.matched") == 16
         @test EarthSciAST.observed_field(prob, "Probe.filtered") == 16
+
+        doc = derived_doc("separate_keys")
+        delete!(doc["index_sets"]["emis_src_cells"], "member_factor")
+        probe = doc["models"]["Probe"]
+        delete!(probe["variables"], "src_cell_of_ppl")
+        probe["variables"]["separate_keys"] = Dict(
+            "type" => "unknown", "shape" => ["emis_src_cells"]
+        )
+        probe["equations"][end]["rhs"]["filter"]["args"][1]["args"][1] = "separate_keys"
+        pushfirst!(
+            probe["equations"],
+            Dict("lhs" => "separate_keys", "rhs" => Dict("op" => "const", "args" => [], "value" => [1, 2, 4, 9]))
+        )
+        prob = EarthSciAST.esm_problem(doc, (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.matched") == 16
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == 16
+    end
+end
+
+@testset "ragged data-column join visits active slots" begin
+    path = joinpath(_AGG_REPO_ROOT, "tests", "valid", "faq", "ragged_column_join_key.esm")
+    for compiler in (:native, :interpreter)
+        prob = EarthSciAST.esm_problem(path, (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.weighted") == [20, 12, 0]
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == [20, 12, 0]
     end
 end
 

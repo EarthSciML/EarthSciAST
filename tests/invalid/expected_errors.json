@@ -2441,6 +2441,17 @@
     "is_valid": false,
     "notes": "The key names the derived index set `emis_src_cells`, which the range `d` draws. Join key kind refusal (CONFORMANCE_SPEC.md \u00a75.5.8 `join_key_kind`, ruling formal/QUESTIONS.md Q-116, 2026-12-19). A key that names a range over a RAGGED or DERIVED index set directly -- its loop symbol, or the index set's name -- has no agreed key value per position: a ragged position repeats across parent rows, and a derived position is not its member. Decidable STATICALLY from this one document (the node's `ranges` and the document `index_sets`), so `validate()` MUST reject it in EVERY binding; an evaluating binding's build refuses it under the same code. The admitted spellings are a declared data column over the range, such as the derived set's `member_factor` (it compares its stored values; tests/conformance/static_array_semantics/fixtures/member_factor_join_key.esm), and the explicit filter (`index(src_cell_of_ppl, d) == j`, `index(values, i, k) == j`). Lives under tests/invalid/faq/build_time/ beside the self-join side refusals, whose pins have the same shape."
   },
+  "join_key_kind_inherited_set_name.esm": {
+    "is_valid": false,
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "code": "join_key_kind",
+        "path": "/models/Probe/equations/1/rhs"
+      }
+    ],
+    "notes": "The direct key names a derived index set called constructor, which is not a declared loop symbol."
+  },
   "join_key_kind_ragged_symbol.esm": {
     "schema_errors": [],
     "structural_errors": [
