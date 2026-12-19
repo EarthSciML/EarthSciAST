@@ -68,6 +68,7 @@ on:
       - 'tests/conformance/flatten/cases.json'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
+      - 'tests/conformance/mount_element_type/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
@@ -128,6 +129,7 @@ on:
       - 'tests/conformance/flatten/cases.json'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
+      - 'tests/conformance/mount_element_type/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
@@ -316,6 +318,9 @@ jobs:
 
     - name: Check rewrite and operator import conformance
       run: python3 scripts/run-lean-rewrite-conformance.py
+
+    - name: Score the mount loader on working precision across mounts
+      run: python3 formal/scripts/test_mount_element_type.py
 
     - name: Check scalar flattening conformance
       run: python3 scripts/run-lean-flatten-conformance.py
