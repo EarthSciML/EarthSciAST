@@ -704,19 +704,23 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target
         run: cargo test --manifest-path ../earthsci-narrative/Cargo.toml
 
-      # Cache only the optimized adapter executable. An exact key covers the
-      # whole Rust workspace (including the lockfile and embedded schema and
-      # stdlib), build command, compiler and runner OS image. The adapter reads
-      # fixture documents at runtime, so fixture changes still run the gate.
+      # Cache only the optimized adapter executable. The key covers Cargo
+      # build inputs (including the embedded schema and stdlib), the workflow,
+      # compiler and runner OS image. Fixtures are read at runtime, so changes
+      # to them still run the gate.
       - name: Rust scaling adapter cache key
         if: ${{ !cancelled() && matrix.rust == 'stable' }}
         id: rust-scaling-key
+        working-directory: .
+        shell: bash
         env:
           WORKFLOW_HASH: ${{ hashFiles('.github/workflows/conformance-testing.yml') }}
         run: |
           rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
-          workspace_id=$(git rev-parse HEAD:pkg/earthsci-ast-rs)
-          echo "key=rust-scaling-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id-$workspace_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
+          build_id=$(git ls-files --stage -z -- .cargo pkg/.cargo \
+            pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml,build.rs,src} \
+            | sha256sum | cut -d ' ' -f 1)
+          echo "key=rust-scaling-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id-$build_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust scaling adapter
         if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' }}
