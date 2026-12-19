@@ -1711,44 +1711,21 @@ fn build_problem(
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut retained_data_keys: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    // The projection-pushdown pass is done by the build pipeline. When it is
-    // the pipeline's only reason and its rewrite leaves the document as it
-    // is, the pass has run and changed nothing, and the build takes the route
-    // it takes with the pass off.
-    #[cfg(not(target_arch = "wasm32"))]
-    if opts.pushdown_rewrite
-        && !opts.build_pipeline
-        && opts.const_arrays.is_empty()
-        && opts.providers.is_empty()
-        && let Some(raw) = owned_json.as_ref()
-    {
-        let options = crate::LoadOptions {
-            base_path: opts.base_path.clone(),
-            metaparameters: opts.metaparameters.clone(),
-        };
-        let unchanged =
-            crate::prepare::pushdown_leaves_unchanged(raw, opts.model_name.as_deref(), &options)?;
-        if unchanged == Some(true) {
-            opts.pushdown_rewrite = false;
-            document_passes.note(crate::passes::Pass::ProjectionPushdown, 0);
-        }
-    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(raw) = owned_json.as_mut().filter(|_| wants_build_pipeline(&opts)) {
         refuse_pipeline_provider_const_overlap(raw, &opts, &supplied.const_keys)?;
-        {
-            // The pipeline's observeds are evaluated where the static route
-            // evaluates them: at the construction sample.
-            let sample_time = opts.sample_time.unwrap_or(tspan.0);
-            let prepared =
-                crate::prepare::run_build_pipeline(raw, sample_time, &mut opts, inferred)?;
+        // The pipeline's observeds are evaluated where the static route
+        // evaluates them: at the construction sample.
+        let sample_time = opts.sample_time.unwrap_or(tspan.0);
+        let prepared = crate::prepare::run_build_pipeline(raw, sample_time, &mut opts, inferred)?;
+        if opts.pushdown_rewrite {
+            document_passes.note(
+                crate::passes::Pass::ProjectionPushdown,
+                usize::from(prepared.as_ref().is_some_and(|p| p.pushdown_fired)),
+            );
+        }
+        if let Some(prepared) = prepared {
             inferred = true;
-            if opts.pushdown_rewrite {
-                document_passes.note(
-                    crate::passes::Pass::ProjectionPushdown,
-                    usize::from(prepared.pushdown_fired),
-                );
-            }
             // The pipeline evaluates the observed graph through the reference
             // evaluator whatever the compiler, and under a strict one it
             // stopped at the first observed it had to walk per cell.
@@ -1813,6 +1790,9 @@ fn build_problem(
             ingested = prepared.data_fields;
             build.baked_parameters = opts.p.keys().cloned().collect();
             build.baked_parameters.sort();
+        } else {
+            // Pushdown was the only reason to prepare and had no match.
+            opts.pushdown_rewrite = false;
         }
     }
 

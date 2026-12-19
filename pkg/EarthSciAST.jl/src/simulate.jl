@@ -1713,22 +1713,27 @@ function _esm_problem(
             # provider nothing to be fetched at, and which of its fields the
             # rest of the selection still reads cannot be told from the
             # gate: refused, never pruned.
-            selected = _select_flat_hook(req.select_flat, flat)
+            # The callback may mutate the input's index sets in place.
+            gated_sets = Tuple{String, String}[]
             for k in sort!(collect(keys(traits)))
                 gate = traits[k].gate
                 gate === nothing && continue
                 for ax in gate.axes
                     ax isa _GatedAxis || continue
-                    haskey(flat.index_sets, ax.set) && !haskey(selected.index_sets, ax.set) &&
-                        throw(
-                        SimulateError(
-                            "esm_problem: select_flat removed the index set '$(ax.set)' the " *
-                                "gated provider '$k' is fetched at; a selection made after " *
-                                "flattening keeps every set a provider of the build gates on",
-                            ERROR_CODES.INVALID_ARGUMENT
-                        )
-                    )
+                    haskey(flat.index_sets, ax.set) && push!(gated_sets, (k, ax.set))
                 end
+            end
+            selected = _select_flat_hook(req.select_flat, flat)
+            for (k, set) in gated_sets
+                haskey(selected.index_sets, set) && continue
+                throw(
+                    SimulateError(
+                        "esm_problem: select_flat removed the index set '$set' the " *
+                            "gated provider '$k' is fetched at; a selection made after " *
+                            "flattening keeps every set a provider of the build gates on",
+                        ERROR_CODES.INVALID_ARGUMENT
+                    )
+                )
             end
             return selected
         end

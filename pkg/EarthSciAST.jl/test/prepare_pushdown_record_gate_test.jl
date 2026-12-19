@@ -437,19 +437,25 @@ end
                 loader_fields = empty(flat.loader_fields)
             )
         end
-        provider = MockGatedP1(fullSR["SOA"], Any[])
-        err = try
-            EA.esm_problem(
-                selected, (0.0, 0.0); providers = Dict("ISRM.SR_SOA" => provider),
-                passes = "projection_pushdown=on", select_flat = keep_independent
-            )
-            nothing
-        catch e
-            e
+        function remove_set_in_place(flat)
+            delete!(flat.index_sets, SET)
+            return flat
         end
-        @test err isa EA.SimulateError
-        @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
-        @test isempty(provider.calls)
+        for select_flat in (keep_independent, remove_set_in_place)
+            provider = MockGatedP1(fullSR["SOA"], Any[])
+            err = try
+                EA.esm_problem(
+                    selected, (0.0, 0.0); providers = Dict("ISRM.SR_SOA" => provider),
+                    passes = "projection_pushdown=on", select_flat
+                )
+                nothing
+            catch e
+                e
+            end
+            @test err isa EA.SimulateError
+            @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
+            @test isempty(provider.calls)
+        end
     end
 
     @testset "disconnected coupling import is outside the selected graph" begin
