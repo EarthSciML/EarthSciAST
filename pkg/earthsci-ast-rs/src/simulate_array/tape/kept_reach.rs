@@ -8,9 +8,8 @@
 //! call's, and runs the SEGMENT section again, whole, when the forcing
 //! changes.
 //!
-//! The pass records, when the program is built, which inputs each part of
-//! the kept sections depends on, through the parts before it: the
-//! parameters it reads and whether it reads the forcing. A part is one
+//! The pass records direct edges from inputs to the parts that read them,
+//! and from each part to the later parts that read its outputs. A part is one
 //! instruction, or the instructions that execute as one: a recurrence sweep
 //! with its body, a branch with both its regions, a batch of calls. When
 //! inputs change, the executor runs again, in program order, the parts that
@@ -37,6 +36,7 @@
 //! kernels, and is kept by the executor ([`ReachCache`]).
 
 use super::ir::*;
+use rustc_hash::FxHashSet;
 use std::ops::Range;
 
 /// What the pass records for a program ([`TapeProgram::kept_reach`]).
@@ -49,15 +49,16 @@ pub(crate) struct KeptReach {
     pub params: Vec<u32>,
     /// The kept sections' parts, in program order, covering them.
     parts: Vec<Part>,
-    /// Per part, the inputs it depends on: `words` words of a bit set.
-    deps: Vec<u64>,
-    words: usize,
+    /// The parts that directly read each input.
+    readers: Vec<Vec<u32>>,
 }
 
 #[derive(Clone, Debug)]
 struct Part {
     /// Its instructions.
     instrs: Range<u32>,
+    /// Later parts that read its outputs.
+    consumers: Vec<u32>,
     /// The parts that run again whenever it does (see the module docs).
     with: Vec<u32>,
 }
@@ -97,6 +98,7 @@ impl KeptReach {
             part_of[pc..end].fill(parts.len() as u32);
             parts.push(Part {
                 instrs: pc as u32..end as u32,
+                consumers: Vec::new(),
                 with: Vec::new(),
             });
             pc = end;
@@ -108,7 +110,7 @@ impl KeptReach {
         }
         params.sort_unstable();
         params.dedup();
-        let words = (params.len() + 1).div_ceil(64);
+        let mut readers = vec![Vec::new(); params.len() + 1];
         let input_of = |p: u32| {
             params
                 .binary_search(&p)
@@ -128,59 +130,54 @@ impl KeptReach {
             let st = prog.tables.slots[s as usize].storage as usize;
             !prog.slab.storages.get(st).is_some_and(|st| st.dedicated)
         };
-        let mut deps = vec![0u64; parts.len() * words];
-        for (k, part) in parts.iter_mut().enumerate() {
-            let mut own = vec![0u64; words];
+        for k in 0..parts.len() {
+            let k = k as u32;
             let mut with: Vec<u32> = Vec::new();
-            for pc in part.instrs.start as usize..part.instrs.end as usize {
-                let ins = &prog.instrs[pc];
-                ins.for_each_param(&tables, |p| {
-                    let i = input_of(p);
-                    own[i / 64] |= 1 << (i % 64);
-                });
-                // A forcing load of the SEGMENT section: one of the CONST
-                // section is loaded once per context, as without the pass.
-                if pc >= prog.n_const as usize && matches!(ins, Instr::LoadForcing { .. }) {
-                    let i = params.len();
-                    own[i / 64] |= 1 << (i % 64);
+            for pc in parts[k as usize].instrs.clone() {
+                let ins = &prog.instrs[pc as usize];
+                let mut add_reader = |i: usize| {
+                    let r = &mut readers[i];
+                    if r.last() != Some(&k) {
+                        r.push(k);
+                    }
+                };
+                ins.for_each_param(&tables, |p| add_reader(input_of(p)));
+                // A CONST forcing load is loaded once per context, as
+                // without the pass.
+                if pc >= prog.n_const && matches!(ins, Instr::LoadForcing { .. }) {
+                    add_reader(params.len());
                 }
                 ins.for_each_read(&tables, |s| {
-                    let others = defs[s as usize].iter().filter(|&&d| d as usize != k);
-                    for &d in others {
-                        // Earlier parts carry their inputs into this one; a
-                        // later definition of the slot (a branch's other
-                        // region) runs again with this one through `with`.
-                        if (d as usize) < k {
-                            for w in 0..words {
-                                own[w] |= deps[d as usize * words + w];
+                    for &d in &defs[s as usize] {
+                        if d < k {
+                            let consumers = &mut parts[d as usize].consumers;
+                            if consumers.last() != Some(&k) {
+                                consumers.push(k);
                             }
                         }
-                        if recycled(s) {
+                        if d != k && recycled(s) {
                             with.push(d);
                         }
                     }
                 });
                 ins.for_each_def(&tables, |s| {
-                    let others = defs[s as usize].iter().filter(|&&d| d as usize != k);
-                    with.extend(others.copied());
+                    with.extend(defs[s as usize].iter().copied().filter(|&d| d != k));
                 });
             }
-            deps[k * words..(k + 1) * words].copy_from_slice(&own);
             with.sort_unstable();
             with.dedup();
-            part.with = with;
+            parts[k as usize].with = with;
         }
         Some(KeptReach {
             params,
             parts,
-            deps,
-            words,
+            readers,
         })
     }
 
     /// How many words a set of changed inputs takes.
     pub(crate) fn words(&self) -> usize {
-        self.words
+        self.readers.len().div_ceil(64)
     }
 
     /// How many parts the kept sections have (what the pass's report counts).
@@ -198,29 +195,46 @@ impl KeptReach {
     /// inputs in `changed` changed: the parts that depend on one, and the
     /// parts they run again with, adjacent parts merged.
     pub(crate) fn ranges(&self, changed: &[u64]) -> Vec<Range<usize>> {
-        let n = self.parts.len();
-        let mut on = vec![false; n];
-        let mut work: Vec<usize> = Vec::new();
-        for (k, o) in on.iter_mut().enumerate() {
-            let d = &self.deps[k * self.words..(k + 1) * self.words];
-            if d.iter().zip(changed).any(|(a, b)| a & b != 0) {
-                *o = true;
-                work.push(k);
+        let mut on = FxHashSet::default();
+        let mut work = Vec::new();
+        for (w, &bits) in changed.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let i = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                work.extend(self.readers[i].iter().copied().filter(|&k| on.insert(k)));
             }
         }
-        while let Some(k) = work.pop() {
-            for &d in &self.parts[k].with {
-                if !on[d as usize] {
-                    on[d as usize] = true;
-                    work.push(d as usize);
-                }
-            }
+        let mut next = 0;
+        while next < work.len() {
+            let k = work[next];
+            next += 1;
+            work.extend(
+                self.parts[k as usize]
+                    .consumers
+                    .iter()
+                    .copied()
+                    .filter(|&d| on.insert(d)),
+            );
         }
+        // A producer pulled in only to restore recycled storage still
+        // computes its old value. Its other consumers do not need replay.
+        next = 0;
+        while next < work.len() {
+            let k = work[next];
+            next += 1;
+            work.extend(
+                self.parts[k as usize]
+                    .with
+                    .iter()
+                    .copied()
+                    .filter(|&d| on.insert(d)),
+            );
+        }
+        work.sort_unstable();
         let mut out: Vec<Range<usize>> = Vec::new();
-        for (k, part) in self.parts.iter().enumerate() {
-            if !on[k] {
-                continue;
-            }
+        for k in work {
+            let part = &self.parts[k as usize];
             let r = part.instrs.start as usize..part.instrs.end as usize;
             match out.last_mut() {
                 Some(last) if last.end == r.start => last.end = r.end,
@@ -231,21 +245,47 @@ impl KeptReach {
     }
 }
 
-/// The instruction ranges an executor ran again, by set of changed inputs:
+/// The instructions selected for a partial replay and the slots they may write.
+pub(super) struct Replay {
+    pub(super) ranges: Vec<Range<usize>>,
+    pub(super) writes: Vec<SlotId>,
+}
+
+impl Replay {
+    fn new(prog: &TapeProgram, ranges: Vec<Range<usize>>) -> Self {
+        let tables = prog.slot_tables();
+        let mut writes = Vec::new();
+        for r in &ranges {
+            for ins in &prog.instrs[r.clone()] {
+                ins.for_each_def(&tables, |s| writes.push(s));
+            }
+        }
+        writes.sort_unstable();
+        writes.dedup();
+        Self { ranges, writes }
+    }
+}
+
+/// The partial replays an executor ran, by set of changed inputs:
 /// the choice is made once per set ([`KeptReach::ranges`]). A program whose
 /// changed inputs vary from call to call keeps the most recent few.
 #[derive(Default)]
 pub(crate) struct ReachCache {
-    /// `(changed inputs, ranges)`, least recently used first.
-    sets: Vec<(Vec<u64>, Vec<Range<usize>>)>,
+    /// `(changed inputs, replay)`, least recently used first.
+    sets: Vec<(Vec<u64>, Replay)>,
 }
 
 /// How many sets of changed inputs a [`ReachCache`] keeps.
 const CACHED_SETS: usize = 8;
 
 impl ReachCache {
-    /// The ranges to run again for `changed`.
-    pub(crate) fn ranges(&mut self, reach: &KeptReach, changed: &[u64]) -> &[Range<usize>] {
+    /// The replay to run for `changed`.
+    pub(super) fn replay(
+        &mut self,
+        prog: &TapeProgram,
+        reach: &KeptReach,
+        changed: &[u64],
+    ) -> &Replay {
         match self.sets.iter().position(|(c, _)| c[..] == changed[..]) {
             Some(i) => {
                 let e = self.sets.remove(i);
@@ -255,9 +295,64 @@ impl ReachCache {
                 if self.sets.len() >= CACHED_SETS {
                     self.sets.remove(0);
                 }
-                self.sets.push((changed.to_vec(), reach.ranges(changed)));
+                let replay = Replay::new(prog, reach.ranges(changed));
+                self.sets.push((changed.to_vec(), replay));
             }
         }
         &self.sets.last().expect("just pushed").1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulate_array::tape::test_support::{compile, superop_cfg};
+    use serde_json::{Map, json};
+    use std::collections::HashSet;
+
+    #[test]
+    fn independent_scalar_boxes_store_only_direct_dependencies() {
+        let n = 128;
+        let mut variables = Map::new();
+        let mut equations = Vec::new();
+        for i in 0..n {
+            let (p, g, u) = (format!("p{i}"), format!("g{i}"), format!("u{i}"));
+            variables.insert(p.clone(), json!({"type": "parameter", "default": 1.0}));
+            variables.insert(g.clone(), json!({"type": "unknown"}));
+            variables.insert(u.clone(), json!({"type": "unknown"}));
+            equations.push(json!({
+                "lhs": g,
+                "rhs": {"op": "sqrt", "args": [{"op": "+", "args": [p, 1.0]}]}
+            }));
+            equations.push(json!({
+                "lhs": {"op": "D", "args": [u], "wrt": "t"},
+                "rhs": {"op": "*", "args": [g, u]}
+            }));
+        }
+        let mut compiled = compile(json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "independent_boxes"},
+            "models": {"M": {"variables": variables, "equations": equations}}
+        }));
+        compiled.passes = "fuse=off".parse().unwrap();
+        let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
+        assert!(report.fallbacks.is_empty(), "{report}");
+        let prog = prog.unwrap();
+        let reach = prog.kept_reach.unwrap();
+        assert_eq!(reach.params.len(), n);
+        assert_eq!(reach.readers.iter().map(Vec::len).sum::<usize>(), n);
+        let mut covered = FxHashSet::default();
+        for i in 0..n {
+            let mut changed = vec![0; reach.words()];
+            KeptReach::mark(&mut changed, i);
+            let ranges = reach.ranges(&changed);
+            assert!(!ranges.is_empty());
+            for pc in ranges.into_iter().flatten() {
+                assert!(
+                    covered.insert(pc),
+                    "unrelated boxes replay instruction {pc}"
+                );
+            }
+        }
     }
 }

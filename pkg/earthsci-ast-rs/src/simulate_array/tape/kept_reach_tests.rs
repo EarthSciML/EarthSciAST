@@ -164,17 +164,17 @@ fn a_changed_parameter_runs_again_only_what_it_reaches() {
             .0
             .unwrap();
         let kept = (prog.n_const + prog.n_segment) as u64;
-        // `a` and `b` each reach some of the kept instructions; the call
-        // with both changed runs what each would (a part both reach, such as
-        // one whose recycled input the other's parts also read, runs once),
-        // and, unfused, `w`, which reads neither, is never run again (fused,
-        // `w` may share a group with `g`, and a group runs as one).
-        assert!(a_only.1 > 0 && b_only.1 > 0, "fuse {fuse}");
-        assert!(both.1 >= a_only.1.max(b_only.1), "fuse {fuse}");
-        assert!(both.1 <= a_only.1 + b_only.1, "fuse {fuse}");
-        assert!(both.1 <= kept, "fuse {fuse}: {both:?} of {kept}");
-        if !fuse {
-            assert!(both.1 < kept, "{both:?} of {kept}");
+        if fuse {
+            // Fusion can put parameter-independent work into a replayed
+            // group, so only the unfused fixture fixes instruction counts.
+            assert!(a_only.1 > 0 && b_only.1 > 0);
+            assert!(both.1 >= a_only.1.max(b_only.1));
+            assert!(both.1 <= (a_only.1 + b_only.1).min(kept));
+        } else {
+            // The two cones have distinct sizes and share one instruction.
+            // The parameter-independent w also leaves work outside the union.
+            assert_eq!((a_only.1, b_only.1, both.1), (6, 7, 12));
+            assert!(both.1 < kept);
         }
     }
 }

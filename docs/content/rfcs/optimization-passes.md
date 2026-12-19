@@ -284,9 +284,9 @@ kept instruction at every call, including in documents that never read it.
 **What the build records.** After the slab is colored, the pass divides the
 kept sections into parts: one instruction, or the instructions that execute as
 one (a recurrence sweep with its body, a branch with both its regions, a batch
-of calls). For each part it records the inputs it depends on through the parts
-before it: the parameters it reads (by position in the parameter vector) and,
-for the SEGMENT section, the forcing. It also records the parts that must run
+of calls). It records direct edges from parameters and SEGMENT forcing to
+the parts that read them, and from slot definitions to the later parts that
+read them. It also records the parts that must run
 again with it: the part defining a value it reads whose storage is recycled
 (a value whose life lies inside one section shares its storage, so it is gone
 after the call), and the other parts defining a slot it defines (a branch's
@@ -294,15 +294,17 @@ two definitions). The table lives on the `TapeProgram` (`kept_reach`).
 
 **What the executor does.** It keeps the values of the parameters the kept
 sections read and compares only those. When some differ, or the forcing epoch
-moved, it runs again, in program order, the parts that depend on a changed
-input together with the parts they must run with, and keeps every other
+moved, it follows the edges from the changed inputs. It runs the reached parts
+and the parts they must run with in program order, and keeps every other
 part's values; a change no kept part reads runs nothing again. The choice of
 parts is made once per set of changed inputs and kept by the executor (a few
 sets). The parts run are a subset of the program's own sequence in its order,
 so each reads what it read in a whole run and every value keeps its bits. The
 tables refilled from the kept sections (folded gathers' positions, compacted
-chains) are refilled after any part ran again, as after a whole run. With
-exports active the sections run whole, so that every `Export` publishes.
+chains) are all refilled after first priming. After partial replay or a cached
+forcing epoch restore, only tables reading the slots written or restored are
+refilled. With exports active the sections run whole, so that every `Export`
+publishes.
 
 The pass is on by default for `tape` and absent for `xla`: the tape keeps its
 instructions and shape, and the decision is made between calls, outside the

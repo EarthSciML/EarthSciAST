@@ -874,7 +874,17 @@ pub(super) fn index_tables_for(prog: &TapeProgram) -> Vec<Vec<Option<IndexTable>
     out
 }
 
-/// Re-resolve every [`IndexTable`] from its subscript slot, after the
+#[cfg(test)]
+thread_local! {
+    static INDEX_REFILLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::simulate_array::tape) fn index_refills() -> usize {
+    INDEX_REFILLS.with(std::cell::Cell::get)
+}
+
+/// Re-resolve each affected [`IndexTable`] from its subscript slot, after the
 /// sections that define the subscripts ran. The positions are
 /// [`data_subscript`]'s, so the gather reads the same elements it would
 /// resolve per call.
@@ -882,10 +892,19 @@ pub(super) fn index_tables_for(prog: &TapeProgram) -> Vec<Vec<Option<IndexTable>
 /// # Safety
 /// Every table's subscript slot must hold the table's element count, and
 /// nothing may be writing it.
-pub(super) unsafe fn refill_index_tables(tables: &mut [Vec<Option<IndexTable>>], slab: Slab) {
+pub(super) unsafe fn refill_index_tables(
+    tables: &mut [Vec<Option<IndexTable>>],
+    slab: Slab,
+    wrote: &impl Fn(SlotId) -> bool,
+) {
     for t in tables.iter_mut().flatten().flatten() {
+        if !wrote(t.subscript) {
+            continue;
+        }
         // SAFETY: the caller's contract.
         let sub = unsafe { slab.slot_slice(t.subscript, t.pos.len()) };
+        #[cfg(test)]
+        INDEX_REFILLS.with(|c| c.set(c.get() + 1));
         let mut all_in = true;
         for (k, (p, &v)) in t.pos.iter_mut().zip(sub).enumerate() {
             *p = match data_subscript(v, t.fi.n) {

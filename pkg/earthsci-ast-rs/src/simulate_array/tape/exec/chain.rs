@@ -224,7 +224,7 @@ struct Compacted {
     w: Vec<f64>,
 }
 
-/// Rebuild every compacted chain's admitted tuples from the mask and weights
+/// Rebuild each affected compacted chain's admitted tuples from the mask and weights
 /// the CONST and SEGMENT sections just wrote. Allocates only the first time.
 ///
 /// # Safety
@@ -235,6 +235,7 @@ pub(super) unsafe fn refill_compact(
     scratch: &mut ChainScratch,
     prog: &TapeProgram,
     slab: Slab,
+    wrote: &impl Fn(SlotId) -> bool,
 ) {
     if scratch.compact.len() != chains.len() {
         scratch.compact.clear();
@@ -242,6 +243,9 @@ pub(super) unsafe fn refill_compact(
     }
     for ch in chains {
         let Some(plan) = ch.compact else { continue };
+        if !wrote(plan.mask) && !plan.w.is_some_and(wrote) {
+            continue;
+        }
         let Instr::SegReduce { table, .. } = &prog.instrs[ch.seg] else {
             unreachable!("a chain's reduction is a SegReduce")
         };

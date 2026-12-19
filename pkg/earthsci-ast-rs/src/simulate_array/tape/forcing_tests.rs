@@ -496,3 +496,128 @@ fn a_forcing_refresh_runs_again_only_what_the_forcing_reaches() {
         }
     }
 }
+
+#[test]
+fn simultaneous_parameter_and_forcing_changes_replay_both() {
+    let n = 6;
+    let mut doc = forced_doc(n as i64);
+    let model = &mut doc["models"]["M"];
+    model["variables"]["loss"] = json!({"type": "unknown", "units": "1"});
+    model["equations"][1]["rhs"]["expr"]["args"][0]["args"][1]["args"][0] = json!("loss");
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": "loss",
+        "rhs": {"op": "sqrt", "args": ["r"]}
+    }));
+    let compiled = compile(doc);
+    let discrete = HashSet::from(["M.bc".to_string()]);
+    let (prog, report) =
+        taped(compiled.build_tape_opts(&discrete, Some(super::test_support::superop_cfg())));
+    assert!(report.fallbacks.is_empty(), "{report}");
+    assert!(prog.kept_reach.is_some());
+    let mut scratch = scratch_with(&compiled, prog);
+    let state = state_of(n, 2);
+    let t = 2.0;
+    let params = |r| HashMap::from([("M.r".to_string(), r)]);
+    let old = params(0.25);
+    let new = params(4.0);
+    feed(&compiled, n, 1.0, 0.7);
+    let first = fast_dy(
+        &compiled,
+        &mut scratch,
+        &state,
+        t,
+        &compiled.debug_resolve_params(&old),
+    );
+    assert_bits_eq(
+        &first,
+        &compiled.debug_eval_rhs(&state, t, &old).0,
+        "primed",
+    );
+    let parameter_only = compiled.debug_eval_rhs(&state, t, &new).0;
+    feed(&compiled, n, 3.0, 0.7);
+    let forcing_only = compiled.debug_eval_rhs(&state, t, &old).0;
+    let expected = compiled.debug_eval_rhs(&state, t, &new).0;
+    assert_ne!(expected, parameter_only);
+    assert_ne!(expected, forcing_only);
+    scratch.bump_forcing_epoch();
+    let before = super::reach_runs();
+    let got = fast_dy(
+        &compiled,
+        &mut scratch,
+        &state,
+        t,
+        &compiled.debug_resolve_params(&new),
+    );
+    assert_eq!(super::reach_runs().0 - before.0, 1);
+    assert_bits_eq(&got, &expected, "both inputs changed");
+}
+
+#[test]
+fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
+    use super::exec::{CallInputs, ForcingView, TapeCtx, ZeroDy, index_refills, run_tape_inputs};
+    use super::test_support::{d_eq_over, faq, ix, op};
+
+    let n = 64;
+    let mut doc = forced_doc(n);
+    let model = &mut doc["models"]["M"];
+    let vars = model["variables"].as_object_mut().unwrap();
+    vars.remove("k");
+    vars.insert("g".to_string(), json!({"type": "unknown", "units": "1"}));
+    let i = json!("i");
+    let range = json!({"i": [1, n]});
+    model["equations"] = json!([
+        {"lhs": "g", "rhs": op("sqrt", vec![json!("r")])},
+        d_eq_over("c", &["i"], range.clone(), faq(
+            &["i"], range,
+            op("*", vec![json!("g"), ix("c", vec![ix("bc", vec![i])])]),
+        )),
+    ]);
+    let compiled = compile(doc);
+    let discrete = HashSet::from(["M.bc".to_string()]);
+    let (prog, report) =
+        taped(compiled.build_tape_opts(&discrete, Some(super::test_support::superop_cfg())));
+    assert!(report.fallbacks.is_empty(), "{report}");
+    assert!(prog.kept_reach.is_some());
+    let mut ctx = TapeCtx::new(Arc::new(prog));
+    ctx.keep_segments();
+    let state = state_of(n as usize, 2);
+    let mut dy = vec![0.0; state.len()];
+
+    let mut call = |r, epoch, sub, refills, replays| {
+        let params = HashMap::from([("M.r".to_string(), r)]);
+        let pv = compiled.debug_resolve_params(&params);
+        let forcing = compiled.forcing_handle();
+        forcing
+            .borrow_mut()
+            .insert("M.bc".into(), ArrayD::from_elem(IxDyn(&[n as usize]), sub));
+        let before = (index_refills(), super::reach_runs().0);
+        run_tape_inputs(
+            &mut ctx,
+            &CallInputs {
+                state: &state,
+                params: &pv,
+                forcing: ForcingView::Map(&forcing.borrow()),
+                forcing_epoch: Some(epoch),
+                t: 0.0,
+                declared: &discrete,
+            },
+            &mut dy,
+            ZeroDy::Unwritten,
+        );
+        assert_eq!(index_refills() - before.0, refills, "epoch {epoch}, r {r}");
+        assert_eq!(
+            super::reach_runs().0 - before.1,
+            replays,
+            "epoch {epoch}, r {r}"
+        );
+        assert_bits_eq(
+            &dy,
+            &compiled.debug_eval_rhs(&state, 0.0, &params).0,
+            "gather",
+        );
+    };
+    call(0.25, 1, 1.0, 1, 0);
+    call(4.0, 1, 1.0, 0, 1);
+    call(4.0, 2, 2.0, 1, 1);
+    call(4.0, 1, 1.0, 1, 0);
+}

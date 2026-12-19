@@ -248,8 +248,8 @@ pub(crate) struct TapeExec {
     /// batched execution, [`FuncFrames`]); 0 otherwise.
     frame_off: usize,
     /// Per fused group: the resolved positions of its folded gathers whose
-    /// subscripts the CONST or SEGMENT section defines, refilled each time
-    /// those sections run.
+    /// subscripts the CONST or SEGMENT section defines, refilled when those
+    /// slots are written or restored.
     idx_tables: Vec<Vec<Option<fused::IndexTable>>>,
     /// The lane programs' chunk registers.
     lscratch: lanes::LaneScratch,
@@ -628,12 +628,16 @@ struct SegmentStore {
 }
 
 impl SegmentStore {
+    fn stores(st: &StorageDesc) -> bool {
+        st.dedicated && st.cadence == Cadence::Segment && st.elems > 0
+    }
+
     fn new(prog: &TapeProgram) -> Self {
         let mut spans: Vec<std::ops::Range<usize>> = prog
             .slab
             .storages
             .iter()
-            .filter(|s| s.dedicated && s.cadence == Cadence::Segment && s.elems > 0)
+            .filter(|s| Self::stores(s))
             .map(|s| s.offset..s.offset + s.elems)
             .collect();
         spans.sort_by_key(|r| r.start);
@@ -1003,7 +1007,8 @@ fn run_reached(
     dy: &mut [f64],
 ) {
     let mut cache = std::mem::take(&mut exec.reach);
-    let ranges = cache.ranges(reach, changed);
+    let replay = cache.replay(env.prog, reach, changed);
+    let ranges = &replay.ranges;
     #[cfg(test)]
     REACH_RUNS.with(|c| {
         let n: usize = ranges.iter().map(|r| r.len()).sum();
@@ -1012,6 +1017,7 @@ fn run_reached(
     for r in ranges {
         run_range(env, r.clone(), exec, dy);
     }
+    refill_primed(env.prog, exec, |s| replay.writes.binary_search(&s).is_ok());
     exec.reach = cache;
 }
 
@@ -1028,14 +1034,17 @@ pub(crate) fn reach_runs() -> (u64, u64) {
     REACH_RUNS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+pub(super) use fused::index_refills;
+
 /// Rebuild what the CONST and SEGMENT sections feed and later calls read
 /// from tables of their own (the folded gathers' positions, the compacted
-/// chains' tuples), after those sections ran.
-fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec) {
+/// chains' tuples), for slots selected by `wrote`.
+fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, wrote: impl Fn(SlotId) -> bool) {
     let slab = resolve::Slab::new(&mut exec.slab, &exec.slot_off, &prog.tables.slots);
     // SAFETY: the sections ran on this thread, and nothing else touches the
     // slab between calls.
-    unsafe { fused::refill_index_tables(&mut exec.idx_tables, slab) };
+    unsafe { fused::refill_index_tables(&mut exec.idx_tables, slab, &wrote) };
     #[cfg(not(target_arch = "wasm32"))]
     // SAFETY: as above.
     unsafe {
@@ -1044,6 +1053,7 @@ fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec) {
             &mut exec.chain_scratch,
             prog,
             slab,
+            &wrote,
         )
     };
 }
@@ -1292,9 +1302,9 @@ pub(in crate::simulate_array) fn run_tape_inputs(
                 #[cfg(test)]
                 SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 run_range(&env, 0..prime_end, exec, dy);
+                refill_primed(prog, exec, |_| true);
             }
         }
-        refill_primed(prog, exec);
     } else if exec.primed_forcing_epoch != forcing_epoch {
         let primed = std::mem::replace(&mut exec.primed_forcing_epoch, forcing_epoch);
         let swapped = match segments {
@@ -1307,7 +1317,16 @@ pub(in crate::simulate_array) fn run_tape_inputs(
             }
             None => false,
         };
-        if !swapped {
+        if swapped {
+            // The snapshot exchanges only dedicated SEGMENT storages.
+            refill_primed(prog, exec, |s| {
+                let storage = prog.tables.slots[s as usize].storage as usize;
+                prog.slab
+                    .storages
+                    .get(storage)
+                    .is_some_and(SegmentStore::stores)
+            });
+        } else {
             #[cfg(test)]
             SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
             match reach {
@@ -1316,10 +1335,12 @@ pub(in crate::simulate_array) fn run_tape_inputs(
                     super::kept_reach::KeptReach::mark(changed, r.params.len());
                     run_reached(&env, r, changed, exec, dy);
                 }
-                None => run_range(&env, const_end..prime_end, exec, dy),
+                None => {
+                    run_range(&env, const_end..prime_end, exec, dy);
+                    refill_primed(prog, exec, |_| true);
+                }
             }
         }
-        refill_primed(prog, exec);
     }
     // With nothing reading the published observeds, the output-only tail of
     // the section is not run.
