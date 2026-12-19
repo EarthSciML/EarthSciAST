@@ -149,6 +149,25 @@ end
         @test [du[built.var_map["M.c[$j]"]] for j in 1:n] == repeat([10.0, 0.0, 20.0, 0.0], n ÷ 4)
     end
 
+    @testset "periodic indirect lookup preserves signed zeros in one box" begin
+        n = 40
+        body = _idx("face_flux", _idx("neighbor", _v("j")))
+        vars = Dict("c" => ESM.ModelVariable(ESM.UnknownVariable))
+        m = ESM.Model(
+            vars, [ESM.Equation(_ao1(_Didx("c", _v("j")), "j", 1, n), _ao1(body, "j", 1, n))]
+        )
+        built = ESM.Internal.build(
+            m;
+            initial_conditions = Dict("M.c[$j]" => 0.0 for j in 1:n),
+            const_arrays = Dict("neighbor" => repeat([1, 4], n ÷ 2), "face_flux" => [0.0, -0.0]),
+            const_array_boundaries = Dict("face_flux" => [:periodic])
+        )
+        du = zero(built.u0)
+        built.f!(du, built.u0, built.p, 0.0)
+        @test built.report.stats.n_classmerge_in == 1
+        @test isequal([du[built.var_map["M.c[$j]"]] for j in 1:n], repeat([0.0, -0.0], n ÷ 2))
+    end
+
     @testset "regrid weight matrix D(y[j]) = Σ_i W[i,j]·x[i]" begin
         # 6 source cells → 3 target cells, each target averaging two neighbours.
         # Read along j at fixed i, row 3 of W is (0, 0.5, 0) — the corner

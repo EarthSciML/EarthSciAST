@@ -1480,7 +1480,7 @@ end
 # evaluable subtree, whose recipe evaluates a compiled `_CellEval`) routes
 # here too and inherits both the dense table and the exhaustive fold below.
 #
-# Having paid for every cell, the all-equal case folds to a literal — an
+# Having paid for every cell, bit-identical non-NaN values fold to a literal — an
 # EXHAUSTIVE invariance test (`vals` is the whole box), not a sampled one. This
 # is the only place the invariance-to-literal fold is legal without a structural
 # argument; the LANE_CONST fast path below derives it from the index instead.
@@ -1499,7 +1499,8 @@ function _materialize_const_box_inner(
     vals, s, off = _box_table(Float64, rec, idx_names, box, run, D, var_map, const_arrays)
     if !_range_shared_code(_range_spec_now())
         v1 = vals[1]
-        all(==(v1), vals) && return _LitRepl(v1)   # exhaustively verified invariant
+        bits = reinterpret(UInt64, v1)
+        !isnan(v1) && all(v -> reinterpret(UInt64, v) == bits, vals) && return _LitRepl(v1)
     end
     return _AccRepl(_AccConstBox(vals, s, off))
 end
