@@ -756,10 +756,10 @@ end
 # (3, k) the periodic wrap count k (`fld(raw-1, n)` — the multiple of n the fold
 # subtracts, so two cells share a class iff the resolved index is the SAME
 # affine function of the raw one), (4, 0) an out-of-range index on an :error
-# dim (the derive step then throws the exact per-cell
-# `E_TREEWALK_CONSTARRAY_OOB`). Plain const arrays (no declared policy)
-# contribute nothing: in-range indices have one class, and an out-of-range one
-# throws identically on every path.
+# dim, or (5, 0) when evaluating the subscript itself raises
+# `E_TREEWALK_CONSTARRAY_OOB`. The derive step checks whether the guard skips
+# a failing read. Plain const arrays contribute nothing because they have
+# no boundary fold.
 function _const_fold_key!(
         key::Vector{Int}, recipes::Vector{_LaneRecipe}, env,
         const_arrays
@@ -769,7 +769,14 @@ function _const_fold_key!(
         arr = rec.arr
         arr isa BoundedConstArray || continue
         for d in 1:length(rec.idx_args)
-            v = _eval_const_int(rec.idx_args[d], env, const_arrays)
+            v = try
+                _eval_const_int(rec.idx_args[d], env, const_arrays)
+            catch err
+                _is_const_oob(err) || rethrow()
+                # A speculative probe can reach a subscript the guard skips.
+                push!(key, 5); push!(key, 0)
+                continue
+            end
             n = size(arr, d)
             if 1 <= v <= n
                 push!(key, 0); push!(key, 0)
@@ -1110,7 +1117,8 @@ function _affine_cut_points(eq::_AffineEq; strong::Bool = false)
             _scan_dim_cuts(eq, region_cands, d, strong, probe_extra)
         catch err
             # Strong probes evaluate indirect subscripts outside their guards.
-            # The weak scan leaves those reads to the box's guarded lowering.
+            # The weak scan classifies boundary folds and leaves failing
+            # const reads to the box's guarded lowering.
             (strong && _is_const_oob(err)) || rethrow()
             nothing
         end

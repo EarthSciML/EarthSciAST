@@ -853,9 +853,13 @@ end
             cp = cell_program(prog, sets; chunk = chunk)
             du = fill(NaN, L.n_u)
             rhs!(du, cp, rhs_workspace(cp), u, aux, P, 0.0, fs, cells)
-            written = findall(!isnan, du)
-            @test !isempty(written)
-            @test all(i -> _cp_bits(du[i]) == _cp_bits(whole[i]), written)
+            selected = size(cells, 1) == 1 ?
+                [(k, b) for k in cells for b in 1:nb] : Tuple.(eachcol(cells))
+            slots = Set(s for c in selected for s in _cp_slots_on(L, c))
+            @test length(slots) == 2 * length(selected)
+            for i in eachindex(du)
+                @test _cp_bits(du[i]) == _cp_bits(i in slots ? whole[i] : NaN)
+            end
         end
     end
 end
@@ -899,7 +903,7 @@ end
         @test du[slots] == whole[slots]
     end
 
-    @testset "periodic seam" begin
+    function periodic_program(rhs)
         ESA = EarthSciAST
         # Boundary policies enter through the internal build seam. Capture its
         # front door and use it to re-lower the same document over lanes.
@@ -907,7 +911,7 @@ end
         memo = ESA._ProgramMemo()
         built = ESA._with_range_spec(ESA._CaptureSpec(front, memo)) do
             ESA.Internal.build(
-                doc(call(Dict("op" => "+", "args" => Any["k", 1])));
+                doc(rhs);
                 const_array_boundaries = Dict("M.dz" => [:periodic]), tspan = (0.0, 1.0)
             )
         end
@@ -919,7 +923,12 @@ end
         )
         whole = similar(built.u0)
         built.f!(whole, built.u0, built.p, 0.0)
-        check(prog, built.p, whole, [4, 2], [10.0, 30.0])
+        return prog, built.p, whole
+    end
+
+    @testset "periodic seam" begin
+        prog, p, whole = periodic_program(call(Dict("op" => "+", "args" => Any["k", 1])))
+        check(prog, p, whole, [4, 2], [10.0, 30.0])
     end
 
     @testset "wet and dry levels in one batch" begin
@@ -935,5 +944,8 @@ end
         whole = fill(NaN, L.n_u)
         rhs!(whole, prog, rhs_workspace(prog), zeros(L.n_u), zeros(L.n_aux), prob.p, 0.0, default_forcing_set(prog))
         check(prog, prob.p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
+
+        prog, p, whole = periodic_program(rhs)
+        check(prog, p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
     end
 end

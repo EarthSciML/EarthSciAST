@@ -546,6 +546,25 @@ end
 
 const _LANE_TPL = "\0lane\0"
 
+# A bare lane coordinate ranges from 1 to its set's extent. Every axis must
+# be covered before a hoisted read can run outside the caller's guard.
+function _lane_full_axis_read(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope)
+    e isa OpExpr && e.op == "index" && !isempty(e.args) || return false
+    target = first(e.args)
+    target isa VarExpr || return false
+    arr = get(ctx.arrays, target.name, nothing)
+    arr === nothing && return false
+    length(e.args) == ndims(arr) + 1 || return false
+    for d in 1:ndims(arr)
+        sub = e.args[d + 1]
+        sub isa VarExpr || return false
+        set = get(sc.lanevars, sub.name, nothing)
+        set === nothing && return false
+        spec.ext[set] <= size(arr, d) || return false
+    end
+    return true
+end
+
 function _lane_index_param(tt::_TplTable)
     return _tpl_memo(
         tt, nothing, :lane_index_param, () -> begin
@@ -584,8 +603,8 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
     decl = _TemplateDecl(tt.reg[name])
     newb = o.bindings === nothing ? Dict{String, ASTExpr}() : copy(o.bindings)
     fr = _LaneFrame(Dict{String, _LaneBinding}())
-    # The caller's guard protects both the hoisted read and its subscripts.
-    # Keep those reads in the branch, with the lane's global indices.
+    # Keep potentially failing reads and subscripts under the caller's guard,
+    # with the lane's global indices.
     callctx = sc.guarded && _call_has_lanes(o) ? merge(ctx, (; pregather = false)) : ctx
     for p in decl.params
         b = get(newb, p, nothing)
@@ -604,7 +623,10 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
     # the call site like any: a read along a lane set at the lane's cell.
     for p in collect(keys(newb))
         startswith(p, _TPL_LANE) || continue
-        newb[p] = _lane_rewrite(spec, callctx, newb[p], sc, rule)
+        b = newb[p]
+        bctx = sc.guarded && ctx.pregather && _lane_full_axis_read(spec, ctx, b, sc) ?
+            ctx : callctx
+        newb[p] = _lane_rewrite(spec, bctx, b, sc, rule)
     end
     # Only the array and cell bindings affect the body rewrite. Ordinary
     # binding values still belong to each individual call site.
