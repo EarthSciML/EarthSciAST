@@ -720,7 +720,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "An index_set_rename target outside the dotted-identifier grammar is rejected with template_import_rename_invalid."
+      "note": "An index_set_rename target outside the dotted-identifier grammar is rejected with operator_import_rename_invalid."
     },
     {
       "id": "spec.4.7.rename-targets-distinct",
@@ -729,7 +729,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "An index_set_rename whose post-rename names collide is rejected with template_import_rename_collision."
+      "note": "An index_set_rename whose post-rename names collide is rejected with operator_import_rename_collision."
     },
     {
       "id": "spec.4.7.rename-unsupported-form-refused",

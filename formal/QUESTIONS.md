@@ -643,6 +643,52 @@ with a pending question among its own clauses.
 - Problem: The data_source_unbound row says the code fires only 'in a case none of the following rules answers', but the rules that follow (default builds, no default is E_TREEWALK_MISSING_DATA, unresolved key is data_source_undefined, pinned builds) appear to cover every case, so the condition under which data_source_unbound is raised is undefined.
 - Ruling: Editorial (2026-12-16): the rules the `data_source_unbound` row lists answer every case a document can state (default builds; no default is `E_TREEWALK_MISSING_DATA`; an unresolved source is `data_source_undefined`; a pin builds). The row is now marked **Reserved**: the code stays registered for a binding-internal state those rules cannot reach, and no fixture pins it. The stale doc comment in `pkg/earthsci-ast-rs/tests/data_source_unbound_conformance.rs` is fixed here. The `tests/conformance/data_source_unbound/manifest.json` case `unresolvable_source` now accepts only the specified `data_source_undefined` (follow-up PR; no binding emitted the other code). DONE.
 
+## Q-124 esm-spec.md §4.6, §4.9.1.2: a declared key that contains a `.`
+- Clauses: `spec.4.6.scoped-ref-walk-every-segment`, `spec.4.9.2.scoped-ref-arbitrary-depth`, `conf.7.1.3.scoped-ref-arbitrary-depth`
+- Phase: 5
+- Found by: the phase-5 scoping proofs (`Esm/Scoping/Paths.lean`)
+- Problem: §4.6 resolves a reference by splitting it on `"."` and walking the segments, and §4.9.2 forbids treating any run of segments as one name. But `$defs/Identifier` (§4.9.1.2) bans only control characters, so a model, subsystem, variable, species or parameter key may contain a `.`. Such a declaration can never be reached by the walk: a top-level model keyed `A.B` declaring `c` is read as `A` → `B` → `c`. Every binding that flattens to dotted names resolves the reference by looking it up among those names instead, which finds it, and two different declarations can then share one flattened name. `resolve_segments_iff_mem_dotted` proves that the walk and the dotted-name lookup agree when no key contains a `.`; `dotted_key_unreachable` (registry `P-scoped-ref-dotted-keys-reachable`, refuted) shows that they disagree otherwise.
+- What the bindings do (probes in `/scratch/ctessum/formal/phase5/probes/Q/`, run 2026-12-19; Julia, Go and TypeScript not probed):
+  - `dotted_model.esm`, a top-level model `A.B` declaring `c` and read by `Host` as `A.B.c`: Python validates and flattens it to the state `A.B.c`; Rust `esm validate` passes; Lean flattens it.
+  - `dotted_variable.esm`, a variable keyed `x.y` in model `M`, read as `x.y`: Python refuses it at load ("reference 'x.y' to undefined system 'x'"); Rust refuses it ("Scoped reference 'x.y' cannot be resolved"); Lean flattens it to `M.x.y`.
+  - `dotted_collision.esm`, both a model `A` with subsystem `B` declaring `c` and a top-level model `A.B` declaring `c`: Python validates and flattens it with ONE state `A.B.c`, silently merging the two declarations; Rust validates it; Lean refuses it (`invalid_document`, "duplicate qualified variable name").
+- Readings: (a) a declaration key MUST NOT contain a `.` (a schema pattern on `Identifier`, or a named code), which makes the walk and the flattened names agree everywhere; (b) dotted keys stay legal and §4.6 says how a reference to one resolves and that a flattened-name collision is an error (with a code).
+- Pending ruling.
+
+## Q-125 esm-spec.md §5.4, §8.5.1: must a `data`-fed parameter declare `shape`?
+- Clauses: `spec.5.4.discrete-cadence-shape`
+- Phase: 5
+- Found by: the phase-5 audit
+- Problem: §5.4 says a parameter with an update rule of kind `schedule`, `data` or `remesh` MUST declare its `shape` (the array-form paragraph repeats "if any of its rules is `schedule`, `data`, or `remesh`"). §8.5.1 then defines what a data-fed parameter that declares no `shape` receives (the record shape of its `param_to_var` targets, or one record when it is the `from` of no such entry), which presupposes that such a parameter is valid. `esm-schema.json` (`ModelVariable`, third `allOf` branch) requires `shape` only for `schedule` and `remesh`.
+- What the bindings do: 16 `.esm` files under `tests/` carry a data-fed parameter without `shape` (for example `tests/conformance/variable_map_data_fed/fixtures/shapeless_source_takes_target_shape.esm`, `tests/conformance/records_per_sample/fixtures/record_axis_param_to_var.esm`; list in `/scratch/ctessum/formal/phase5/probes/A/shapeless_data.txt`). Python validates the 10 that are not invalid for another reason (the other 6 fail with record-shape codes, not a missing shape); Lean accepts all 16. Rust, Julia, Go and TypeScript were not probed; the schema they share accepts them.
+- Readings: (a) §5.4 is right: a `data` parameter needs a `shape`, and the schema, §8.5.1's shapeless case and those fixtures change; (b) `data` is exempt: §5.4's two sentences drop it, and a shapeless data-fed parameter takes its record shape as §8.5.1 says. The schema and every binding probed follow (b).
+- Pending ruling.
+
+## Q-127 esm-spec.md §10.3, §4.9.5: a bare name in a `couple` connector expression
+- Clauses: `spec.4.9.5.resolve-every-expression`, `spec.10.4.transform-refs-fully-scoped`
+- Phase: 5
+- Found by: the phase-5 audit
+- Problem: Q-63 ruled that a `variable_map` transform may use, unscoped, only the loop symbols it binds and the independent variable, and that any other bare name is `undefined_variable`; §10.4 says transforms follow "the connector-equation convention (§10.3, §4.6)". §10.3 itself states no exemption for the independent variable or loop symbols and no code for a bare name, and the §4.9.5 table gives only `unresolved_scoped_ref` for `coupling[i].connector.equations[j].expression`.
+- What the bindings do (probes `couple_t.esm`, `couple_bare.esm`, `couple_unres.esm` in `/scratch/ctessum/formal/phase5/probes/Q/`): an expression `A.u * sin(t)` is accepted by Python and Rust. An expression `A.u * k`, where `k` is a parameter of `A` written bare, is accepted by both, and Python's flattened equation keeps the bare `k`, which names nothing in the flattened system. An unresolved scoped name `A.nope` is refused by both (Python at load, Rust `unresolved_scoped_ref`). The Lean model does not implement `couple`. Julia, Go and TypeScript not probed.
+- Readings: (a) the Q-63 rule applies to connector expressions too: the independent variable (and bound loop symbols) exempt, any other bare name `undefined_variable`; (b) every name in a connector expression other than the independent variable must be fully scoped, and a bare one is `unresolved_scoped_ref`; (c) a bare name resolves against one of the coupled `systems` (which one would need saying). Today Python and Rust accept a bare name, which none of the readings allows without (c).
+- Pending ruling.
+
+## Q-128 esm-spec.md §4.9.1, §11.4: which right-hand sides may use a coordinate symbol (Q-64's open point)
+- Clauses: `spec.11.4.ic-coordinate-symbols-declared`, `spec.4.9.in-scope-symbols-resolve`
+- Phase: 5
+- Found by: Q-64's ruling, which left this point to the maintainer; restated by the phase-5 audit
+- Problem: §4.9.1 clause (iii) puts in scope "a free symbol of an `ic` right-hand side that names no declared variable". Since esm 2.5.0 an initialization equation may mention `ic` anywhere (for example `2·ic(u) ~ 2·lon`), so "an `ic` right-hand side" can mean the right-hand side of an explicit initial condition (left-hand side `ic(u)`) or the right-hand side of any equation that mentions `ic`.
+- What the bindings do (probes in `/scratch/ctessum/formal/phase5/probes/Q/`): `ic(u) ~ 2·lon` (`ic_coord.esm`) is accepted by Python and Rust. The deprecated `initialization_equations` entry `u ~ 2·lon` (`init_coord_nonic.esm`, which the loaders rewrite to `ic(u) ~ 2·lon`) is accepted by both. `ic(u)·2 ~ 2·lon` (`init_coord_ic_inside.esm`) is accepted by Python and refused by Rust ("Variable 'lon' referenced in equation is not declared"). The Lean flatten adapter refuses `lon` in each case with `undefined_variable` (it does not implement clause (iii) yet). Julia, Go and TypeScript not probed.
+- Readings: (a) only the right-hand side of an explicit initial condition `ic(u) ~ …` (Rust); (b) the right-hand side of any equation that mentions `ic` (Python).
+- Pending ruling.
+
+## Q-129 esm-spec.md §4.9.5; inventory notes: codes the renames and Q-63 left stale (editorial)
+- Clauses: `spec.4.9.5.resolve-every-expression`, `spec.10.4.transform-refs-fully-scoped`, `spec.4.7.rename-target-dotted-identifier`, `spec.4.7.rename-targets-distinct`, `spec.10.8.injection-key-referenced`, `spec.10.9.coupling-library-no-callback`, `spec.10.9.coupling-library-payload`
+- Phase: 5
+- Found by: the phase-5 audit
+- Problem: The §4.9.5 table gave only `unresolved_scoped_ref` for a `variable_map` transform, while §10.4 (ruling Q-63) makes a bare name other than a bound loop symbol or the independent variable `undefined_variable`. Several inventory notes still used spellings the spec renamed (`template_import_rename_*`, `template_inject_target_unknown`, `expression_template_imports`, `expression_templates`; see the §9.6.13 rename table), and the transform note lacked the Q-63 exemptions.
+- Ruling: Editorial (2026-12-19), one reading only: the §4.9.5 transform row now also names `undefined_variable` for a bare name, pointing at §10.4; the inventory notes use the current spellings and state the exemptions. DONE in the phase-5 audit.
+
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`
 - Phase: 7
@@ -859,3 +905,12 @@ with a pending question among its own clauses.
 - Found by: phase-1 binding work
 - Problem: (a) which error a document with several failures reports; (b) an infinite `interp.*` axis entry has no code; (c) a `fn` inside an expression-template body.
 - Ruling: Editorial (2026-10-27): (a) tables are checked before `fn` nodes, as all five bindings already do, and the spec says so; (b) a non-finite axis entry is `interp_nan_in_axis` (the Q-109 reading); (c) checked where the template is applied.
+
+## Q-126 esm-spec.md §9.8.4: are the overlap formulas real-valued or a pinned binary64 order?
+- Clauses: `spec.9.8.4.overlap-planar-definition`, `spec.9.8.4.overlap-planar-tolerance`, `spec.9.8.4.overlap-spherical-definition`
+- Phase: 1 (the §9.8 contracts moved to phase 1 by the phase-5 audit)
+- Found by: the phase-5 audit
+- Problem: §9.8.1 and §9.8.2 pin "each operation rounded once in that order" for the interpolation and calendar templates; §9.8.4 pins no order for the overlap templates. Its planar on-the-line tolerance is written `1e-12 · L1(b − a) · (L1(p) + L1(q) + L1(a))`, while `lib/geometry.esm` and the model's `planarRef` compute `L1(b − a) · (…) · 1e-12` (comment in `Esm/Closed/Geometry/TemplateAst.lean`), which rounds differently.
+- What the bindings do: every binding evaluates the shipped `lib/geometry.esm` template, so they agree with each other and with the model today; no probe distinguishes the readings.
+- Readings: (a) the §9.8.4 formulas are real-valued definitions, and the shipped template is one admissible binary64 realization (a binding that spelled them differently would conform); (b) the template's operation order is normative, as in §9.8.1–§9.8.2, and §9.8.4 should say so (and write the tolerance in the template's order).
+- Pending ruling.

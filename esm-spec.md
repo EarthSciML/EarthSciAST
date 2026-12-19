@@ -2856,7 +2856,7 @@ A checker MUST resolve the free symbols of **every** Expression in the document,
 | `reaction_systems[S].tests[i].assertions[j].reference` | …`/tests/i/assertions/j/reference` | `undefined_variable` |
 | `models[M].variables[v].update.from.unit_conversion` | …`/variables/v/update/from/unit_conversion` | `undefined_variable` |
 | `coupling[i].connector.equations[j].expression` | …`/connector/equations/j/expression` | `unresolved_scoped_ref` |
-| `coupling[i].transform` (Expression form) | `/coupling/i/transform` | `unresolved_scoped_ref` |
+| `coupling[i].transform` (Expression form) | `/coupling/i/transform` | `unresolved_scoped_ref`; a bare name other than a loop symbol the transform binds or the independent variable: `undefined_variable` (§10.4) |
 
 **The set of DECLARATION sites must be complete, or this rule turns into false REJECTS.** A name resolves if it is declared in `models[M].variables`, is a species of a reaction system, is bound by an enclosing construct (a `faq`/`integral` index or bound `var`, a `dim` name), **or is injected by a `callback` coupling entry — `coupling[i].config.callback_variables[j].name` IS a declaration site.** And there are **no bare/undeclared names**: a forcing field delivered by the host at runtime MUST still be declared — as a `parameter` carrying the `update` that supplies it (§5.4). An undeclared forcing name is indistinguishable from a typo — which is exactly the false negative this section closes — so the escape hatch cannot coexist with the rule.
 
