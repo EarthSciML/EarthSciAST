@@ -254,9 +254,9 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "a zero starting derivative does not prove a state is constant" begin
         test = Dict{String, Any}(
-            "id" => "omitted_rhs",
+            "id" => "time_dependent_rhs",
             "time_span" => Dict("start" => 0.0, "end" => 1.0),
-            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.5)],
         )
         doc = _it_decay_doc([test])
         doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
@@ -267,10 +267,17 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
-        p = _it_write(dir, "omitted_rhs.esm", doc)
-        result = only(run_inline_tests(p; alg = _IT_ALG))
-        @test result.status == ERROR
-        @test occursin("which has an equation that may change it", result.message)
+        p = _it_write(dir, "time_dependent_rhs.esm", doc)
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
+
+        # EarthSciIntegrator now plans the indexed derivative. Explicitly omit
+        # u from the plan metadata to exercise the extension's safety check.
+        prob = esm_problem(p, (0.0, 1.0))
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        pp = (; plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))))
+        dofs = zeros(Int, length(prob.u0))
+        dofs[prob.var_map["Decay.x"]] = 1
+        @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
         rm(p)
     end
 
