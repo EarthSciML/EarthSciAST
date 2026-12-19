@@ -95,6 +95,12 @@ struct LaneInner {
     timing: LaneTime,
     blocks: Blocks,
     layout: LaneLayout,
+    /// The `(offset, length)` ranges of a call's `u` and `aux` (laid out in
+    /// the lane state, `aux` after `u`) that `prog` may read, ascending and
+    /// merged: the blocks of the variables its tape reads (the tape's
+    /// per-variable read flag). The values elsewhere change nothing it
+    /// writes, so a call copies only these.
+    reads: Vec<(usize, usize)>,
     default_set: ForcingSet,
     capacity: usize,
     sets: Vec<String>,
@@ -449,6 +455,17 @@ impl LaneProgram {
         self.run(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
     }
 
+    /// Whether the lane program may read any of the lane state's elements
+    /// `range` (the call's `u`, then its `aux`, as [`LaneLayout`] lays them
+    /// out): a caller may leave the others unwritten, which changes nothing
+    /// [`Self::eval_into`] writes.
+    pub(crate) fn reads_any(&self, range: std::ops::Range<usize>) -> bool {
+        self.inner
+            .reads
+            .iter()
+            .any(|&(off, len)| off < range.end && range.start < off + len)
+    }
+
     /// The pre-gather plan's buffers, unfilled.
     pub fn lane_inputs(&self) -> LaneInputs {
         LaneInputs {
@@ -698,8 +715,17 @@ impl LaneProgram {
         let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
         let cap = inner.capacity;
         let state = &mut ws.state;
-        state[..nu].copy_from_slice(u);
-        state[nu..nu + na].copy_from_slice(aux);
+        // Only what the tape may read; it mirrors no other variable.
+        for &(off, len) in &inner.reads {
+            let (lo, hi) = (off, off + len);
+            if lo < nu {
+                state[lo..hi.min(nu)].copy_from_slice(&u[lo..hi.min(nu)]);
+            }
+            if hi > nu {
+                let a = lo.max(nu);
+                state[a..hi].copy_from_slice(&aux[a - nu..hi - nu]);
+            }
+        }
         self.write_cells(state, nu + na, cells, n)?;
         let tat = nu + na + cap * inner.sets.len();
         for (l, x) in state[tat..tat + cap].iter_mut().enumerate() {
@@ -3081,6 +3107,7 @@ pub(super) fn build(
     Ok(LaneProgram {
         inner: Arc::new(LaneInner {
             id: next_program_id(),
+            reads: lane_reads(&lane_tape, layout.u_len + layout.aux_len),
             prog: Arc::new(lane_tape),
             shared: Shared::new(&gather),
             slot_of,
@@ -3099,6 +3126,26 @@ pub(super) fn build(
             pass_records,
         }),
     })
+}
+
+/// The `(offset, length)` ranges of the first `n` elements of `tape`'s state
+/// (a lane call's `u` and `aux`) that its variables' read flags say it may
+/// read, ascending and merged.
+fn lane_reads(tape: &TapeProgram, n: usize) -> Vec<(usize, usize)> {
+    let mut blocks: Vec<(usize, usize)> = tape
+        .state_read_blocks()
+        .filter(|&(off, _)| off < n)
+        .map(|(off, len)| (off, len.min(n - off)))
+        .collect();
+    blocks.sort_unstable();
+    let mut r: Vec<(usize, usize)> = Vec::new();
+    for (off, len) in blocks {
+        match r.last_mut() {
+            Some((o, l)) if *o + *l >= off => *l = (*l).max(off + len - *o),
+            _ => r.push((off, len)),
+        }
+    }
+    r
 }
 
 /// Whether `e` is identically zero, the rows of a state an operator carries
