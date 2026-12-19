@@ -286,20 +286,16 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
         prob = esm_problem(p, (0.0, 1.0))
         ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
+        plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"])))
 
-        # A plan can omit u from both its layout and its writes.
-        pp = (;
-            layout = (; names = ["Decay.x"]),
-            plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))),
-        )
+        # Exercise a plan that omits u from its layout and its writes, even
+        # though du/dt vanishes at t = 0.
+        pp = (; layout = (; names = ["Decay.x"]), plan)
         dofs = ext._state_dofs(prob, pp)
         @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
 
         # A plan can hold both cells of u without advancing either one.
-        pp = (;
-            layout = (; names = ["Decay.x", "Decay.u[1]", "Decay.u[2]"]),
-            plan = Dict("operators" => Dict("decay" => Dict("writes" => ["Decay.x"]))),
-        )
+        pp = (; layout = (; names = ["Decay.x", "Decay.u[1]", "Decay.u[2]"]), plan)
         dofs = ext._state_dofs(prob, pp)
         @test_throws r"Decay\.u\[[12]\], which has an equation that may change it" ext._check_unwritten_states(prob, pp, dofs)
 

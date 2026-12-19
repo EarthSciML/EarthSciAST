@@ -1030,10 +1030,15 @@ struct _CGCallCtx
     # reads a table through a parameter, never through the function's tabs.
     consts::Vector{Any}
     constsyms::Vector{Symbol}
+    # Per scalar argument, the integers a call passes in it, or `nothing`.
+    # Set only when the range of a call's result is worked out at a site
+    # (array_contraction.jl `_cg_int_span`); an emitted body assumes none.
+    argspans::Vector{Any}
 end
-_CGCallCtx(args, arrs) = _CGCallCtx(
+_CGCallCtx(args, arrs, argspans = Any[nothing for _ in args]) = _CGCallCtx(
     args, arrs, Tuple{Int, Int, Int}[], Symbol[], Symbol[], Int[],
-    IdDict{Any, Symbol}(), IdDict{Any, Tuple{Int, Int}}(), _CGShareKeys(), Any[], Symbol[]
+    IdDict{Any, Symbol}(), IdDict{Any, Tuple{Int, Int}}(), _CGShareKeys(), Any[], Symbol[],
+    argspans
 )
 
 # The parameter that holds the literal table `cg` in the body being emitted
@@ -1146,8 +1151,17 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inner = :(@inbounds u[$off])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
+            # A subscript of known integers on the block's axis is read
+            # directly: `round` and the range test both pass it unchanged.
+            span = _cg_int_span(kc, ch[d])
+            if span !== nothing && sg.lo[d] <= span[1] && span[2] <= sg.hi[d]
+                _tally_cascade!(:gather_in_range)
+                inner = Expr(:let, Expr(:block, :($(subs[d]) = unsafe_trunc(Int, $se))), Expr(:block, inner))
+                continue
+            end
+            sub = span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se))
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
+                :let, Expr(:block, :($(subs[d]) = $sub)),
                 Expr(:block, :(($(sg.lo[d]) <= $(subs[d]) <= $(sg.hi[d])) ? $inner : zero(eltype(u))))
             )
         end
@@ -1158,8 +1172,11 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inner = :(@inbounds u[_sg_slot($A, $off)])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
+            # Known integers need no rounding; the array is the site's, so
+            # its range is still tested.
+            sub = _cg_int_span(kc, ch[d]) === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se))
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
+                :let, Expr(:block, :($(subs[d]) = $sub)),
                 Expr(:block, :(($A.lo[$d] <= $(subs[d]) <= $A.hi[$d]) ? $inner : zero(eltype(u))))
             )
         end
@@ -1177,7 +1194,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, $(span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se)))))
         )
     end
     off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
@@ -1201,7 +1218,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, $(span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se)))))
         )
     end
     off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])

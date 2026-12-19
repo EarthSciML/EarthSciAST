@@ -133,26 +133,36 @@ function _build_lower_and_classify(
     # A SUBSET of `array_inline_vars` (so every ownership/partition exclusion
     # keyed on that set keeps holding): the promoted array observeds that get a
     # dense buffer instead of being spliced into each reader. Phase 3 narrows it
-    # again to the ones whose extents actually resolve. The interpreter uses
-    # this for recurrence dependencies, whose fills are evaluated per cell.
+    # again to the ones whose extents actually resolve. Interpreter fills
+    # cover recurrences and whole-array call arguments safe to evaluate eagerly.
     #
     # BOTH EMITTERS (`:inplace` and `:oop`) carry the same materialized-observed
     # fill levels: inlining is superlinear (a reader spliced with a reduction
     # body pays the whole body per output cell), so making it mandatory for one
     # form would make large models impossible to build in it.
     skipped = Dict{String, String}()
-    if !_array_obs_inline_forced()
-        # Compiled calls can pass reachable geometry producers by buffer.
-        # The interpreter substitutes the producer at the template's reads,
-        # where any guard still controls which cells are evaluated.
-        call_array_vars = _whole_array_call_observeds(equations, geom_inline_vars)
-        setdiff!(geom_inline_vars, call_array_vars)
-        union!(array_inline_vars, call_array_vars)
+    include_initialization = _range_initial_state(_range_spec_now())
+    root_equations = _array_obs_root_equations(model, equations, include_initialization)
+    # Sweeps and hoisted argument fills also run as RHS sections.
+    arg_array_vars = filter(_is_argarr_name, array_inline_vars)
+    call_array_vars = _whole_array_call_observeds(
+        root_equations, graph, union(recur_vars, arg_array_vars),
+        union(array_inline_vars, geom_inline_vars)
+    )
+    if _array_obs_inline_forced() && !isempty(call_array_vars)
+        state_ranks = Dict(
+            n => length(model.variables[n].shape)
+                for n in ode_states(model) if _is_array_shape(model.variables[n].shape)
+        )
+        tt = _call_table().tt
+        filter!(n -> _eager_interpreter_call_array(graph.defs[n], state_ranks, tt), call_array_vars)
     end
+    setdiff!(geom_inline_vars, call_array_vars)
+    union!(array_inline_vars, call_array_vars)
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
-        include_initialization = _range_initial_state(_range_spec_now())
+        array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
+        include_initialization
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by

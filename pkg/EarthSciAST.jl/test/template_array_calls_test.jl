@@ -120,6 +120,27 @@ end
         prob.f!(du, prob.u0, prob.p, 0.0)
         @test du == [2.0, 3.0, 0.0, 0.0]
     end
+
+    @testset "an element call can read a contracted observed" begin
+        sample = model["operators"]["sample"]
+        sample["params"] = ["a"]
+        sample["body"] = grid(
+            _ta_op("ifelse", _ta_op("<=", "i", 2), _ta_op("index", "a", "i"), 0.0)
+        )
+        element_call = _ta_ref("sample", Dict("a" => "a"))
+        rate["rhs"] = element_call
+        model["equations"][3]["rhs"] = element_call
+        producer = grid(_ta_op("*", "k", _ta_op("index", "u", "i")))
+        producer["ranges"]["k"] = [1, 2]
+        producer["reduce"] = "+"
+        model["equations"][2]["rhs"] = producer
+
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
+        du = similar(prob.u0)
+        prob.f!(du, [2.0, 5.0, 7.0, 11.0], prob.p, 0.0)
+        @test du == [6.0, 15.0, 0.0, 0.0]
+        @test prob.build.products.stats.n_mat_array_obs == 1
+    end
 end
 
 function _ta_templates()
