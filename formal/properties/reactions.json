@@ -47,6 +47,30 @@
       "lean_statement": "∀ {Species ReactionId : Type} [DecidableEq Species] [Fintype ReactionId] (reactions : ReactionId → Esm.Reactions.Reaction Species) (reservoir : Species → Bool) (rate : ReactionId → ℝ) (state : Species → ℝ) (i : Species), (∀ j, 0 ≤ rate j) → (∀ k, 0 ≤ state k) → state i = 0 → 0 ≤ Esm.Reactions.rhs reactions reservoir rate state i",
       "status": "proven",
       "theorem": "Esm.Reactions.rhs_nonneg_at_zero"
+    },
+    {
+      "id": "P-reaction-lowered-rhs-evaluates-to-tendency",
+      "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
+      "statement": "For every reaction list and species, with each rate evaluating to a finite real and each substrate bound to a nonnegative concentration with a positive coefficient, the esm-libraries-spec §4.6.2 tree that `speciesRhs` builds (the code the flatten adapter runs) evaluates, with exact coefficients, to the sum over reactions of net stoichiometry times k times the product of substrate powers; when it builds no equation that sum is zero.",
+      "lean_statement": "∀ (env : Esm.Expr.Env Esm.Closed.Num) (rate : Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast → ℝ) (state : String → ℝ) (name : String) (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast)), (∀ r ∈ reactions, Esm.Expr.eval r.rate env = .ok (.num (.fin (rate r)))) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, env.lookup e.species = some (.num (.fin (state e.species))) ∧ 0 ≤ state e.species) → (∀ r ∈ reactions, ∀ e ∈ r.substrates, 0 < e.coefficient.value) → match Esm.Reactions.Lowering.speciesRhs Esm.Reactions.Lowering.Dec.ops Esm.Reactions.Lowering.astEmit reactions name with | none => Esm.Reactions.Lowering.tendency rate state name reactions = 0 | some rhs => Esm.Expr.eval rhs env = .ok (.num (.fin (Esm.Reactions.Lowering.tendency rate state name reactions)))",
+      "status": "proven",
+      "theorem": "Esm.Reactions.Lowering.speciesRhs_eval"
+    },
+    {
+      "id": "P-reaction-lowered-tendency-is-stoichiometric-product",
+      "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
+      "statement": "With every coefficient positive, the lowered tendency of a species equals the §7.4 mass-action right-hand side of the ODE model (`Esm.Reactions.rhs`, the stoichiometric matrix times the rate vector) for the same reactions indexed by position.",
+      "lean_statement": "∀ (reactions : List (Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast)) (positive : ∀ r ∈ reactions, Esm.Reactions.Lowering.Positive r) (rate : Esm.Reactions.Lowering.Reaction Esm.Reactions.Lowering.Dec Esm.Expr.Ast → ℝ) (state : String → ℝ) (name : String), Esm.Reactions.Lowering.tendency rate state name reactions = Esm.Reactions.rhs (fun j : Fin reactions.length => reactions[j.1].toModel (positive _ (List.getElem_mem j.2))) (fun _ => false) (fun j => rate reactions[j.1]) state name",
+      "status": "proven",
+      "theorem": "Esm.Reactions.Lowering.tendency_eq_rhs"
+    },
+    {
+      "id": "P-reaction-exact-net-coefficient-arithmetic",
+      "defined_by": "formal/Esm/Reactions/LoweringProofs.lean",
+      "statement": "The exact decimal coefficient arithmetic the proofs run the lowering with is exact: a side's coefficient sum is the sum of that species' entries, and the zero and one tests decide value 0 and value 1.",
+      "lean_statement": "(∀ (name : String) (side : List (Esm.Reactions.Lowering.Entry Esm.Reactions.Lowering.Dec)), (Esm.Reactions.Lowering.sideSum Esm.Reactions.Lowering.Dec.ops name side).value = (side.map fun entry => if entry.species = name then entry.coefficient.value else 0).sum) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isZero d = true ↔ d.value = 0) ∧ (∀ d : Esm.Reactions.Lowering.Dec, Esm.Reactions.Lowering.Dec.ops.isOne d = true ↔ d.value = 1)",
+      "status": "proven",
+      "theorem": "Esm.Reactions.Lowering.exact_coefficient_ops"
     }
   ]
 }

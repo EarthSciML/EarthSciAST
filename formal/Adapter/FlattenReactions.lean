@@ -1,11 +1,17 @@
 import Adapter.Decimal
+import Esm.Reactions.Lowering
 import Esm.Rewrite.Imports
 
 /-! Scalar reaction lowering for flattening (esm-spec §7.4 and
 esm-libraries-spec §4.6). Variables and expression references remain local
-until the flattening pass resolves their scopes. -/
+until the flattening pass resolves their scopes. The tree itself is
+`Esm.Reactions.Lowering.speciesRhs`, run here with binary64 coefficients;
+`Esm/Reactions/LoweringProofs.lean` proves that the same code with exact
+coefficients evaluates to the stoichiometric matrix times the rate vector. -/
 
 namespace Adapter.Flatten.Reactions
+
+
 
 open Esm.Document
 open Esm.Rewrite.Imports (Entries get remove set)
@@ -42,7 +48,7 @@ private def op (name : String) (args : List Json) : Json :=
   .obj [("op", .str name), ("args", .arr args)]
 
 private def readSide (species : List String) (side : String) (value : Json) :
-    Except String (List (String × Float)) := do
+    Except String (List (Esm.Reactions.Lowering.Entry Float)) := do
   if let .null := value then return []
   let .arr entries := value | throw s!"{side} must be an array or null"
   entries.mapM fun entry => do
@@ -53,44 +59,41 @@ private def readSide (species : List String) (side : String) (value : Json) :
     let value := coefficient number
     unless 0 < value ∧ value.isFinite do
       throw s!"{side} for '{name}' must have positive finite stoichiometry"
-    return (name, value)
+    return ⟨name, value⟩
 
-private structure Reaction where
-  substrates : List (String × Float)
-  products : List (String × Float)
-  rateLaw : Json
-
-private def readReaction (species : List String) (value : Json) : Except String Reaction := do
+private def readReaction (species : List String) (value : Json) :
+    Except String (Esm.Reactions.Lowering.Reaction Float Json) := do
   let some substrateField := get value "substrates" | throw "reaction is missing substrates"
   let some productField := get value "products" | throw "reaction is missing products"
   let some rate := get value "rate" | throw "reaction is missing its rate"
   match rate with
   | .num _ | .str _ | .obj _ => pure ()
   | _ => throw "reaction rate must be an expression"
-  let substrates ← readSide species "substrates" substrateField
-  let products ← readSide species "products" productField
-  let factors ← substrates.mapM fun (name, number) => do
-    if number == 1 then return .str name
-    return op "^" [.str name, ← literal number]
-  let rateLaw := if factors.isEmpty then rate else op "*" (rate :: factors)
-  return ⟨substrates, products, rateLaw⟩
+  return ⟨← readSide species "substrates" substrateField, ← readSide species "products" productField,
+    rate⟩
 
-private def sideSum (name : String) (side : List (String × Float)) : Float :=
-  side.foldl (fun sum (species, amount) => if species == name then sum + amount else sum) 0
+/-- Rule 2: each side is its own binary64 left fold. Entries of a repeated
+species still contribute separate substrate factors to the rate law. -/
+private def binary64 : Esm.Reactions.Lowering.CoeffOps Float where
+  zero := 0
+  add := (· + ·)
+  sub := (· - ·)
+  isZero c := c == 0
+  isOne c := c == 1
 
-private def derivedEquation (reactions : List Reaction) (name : String) :
+private def json : Esm.Reactions.Lowering.Emit Float Json (Except String Json) where
+  rate := pure
+  species name := pure (.str name)
+  power name c := return op "^" [.str name, ← literal c]
+  coefficient := literal
+  product factors := return op "*" (← factors.mapM id)
+  sum terms := return op "+" (← terms.mapM id)
+
+private def derivedEquation (reactions : List (Esm.Reactions.Lowering.Reaction Float Json)) (name : String) :
     Except String (Option Json) := do
-  let terms ← reactions.filterMapM fun reaction => do
-    -- Each side is its own binary64 left fold. Entries of a repeated species
-    -- still contribute separate substrate factors to the rate law.
-    let net := sideSum name reaction.products - sideSum name reaction.substrates
-    if net == 0 then return none
-    if net == 1 then return some reaction.rateLaw
-    return some (op "*" [← literal net, reaction.rateLaw])
-  let term :: rest := terms | return none
-  let rhs := if rest.isEmpty then term else op "+" terms
+  let some rhs := Esm.Reactions.Lowering.speciesRhs binary64 json reactions name | return none
   let lhs := set (op "D" [.str name]) "wrt" (.str "t")
-  return some (.obj [("lhs", lhs), ("rhs", rhs)])
+  return some (.obj [("lhs", lhs), ("rhs", ← rhs)])
 
 private def speciesVariable (entry : String × Json) : Except String (String × Bool × Json) := do
   let (name, declaration) := entry
@@ -139,7 +142,7 @@ def lower (component : Json) : Except String (Json × List String) := do
   let declarations : Entries := declaredSpecies.map (fun (name, _, declaration) => (name, declaration)) ++
     declaredParameters
   let participants := reactions.flatMap fun reaction =>
-    (reaction.substrates ++ reaction.products).map Prod.fst
+    (reaction.substrates ++ reaction.products).map (·.species)
   return (.obj [("variables", .obj declarations), ("equations", .arr (derived ++ constraints))],
     participants.eraseDups)
 
