@@ -256,32 +256,40 @@ function _resolve_index_of_elementwise(fa::OpExpr, subs::Vector{ASTExpr}, rc::_R
     # leaving `zc` bare. The leaf test spans every array source an index
     # can gather (`_array_name`).
     _leaf_is_array(n) = _array_name(n, rc.array_var_info, rc.pgather, rc.const_arrays)
-    _amemo = IdDict{OpExpr, Bool}()
+    existing = rc.elementwise
+    _amemo = existing === nothing ? IdDict{OpExpr, Bool}() : existing.arrayish
     _arrayish(a) = _index_pushdown_arrayish(a, _leaf_is_array, _amemo)
     if _anyof(_arrayish, fa.args)
+        pushdown = existing === nothing ? _ElementwiseIndexMemo(_amemo) : existing
+        inner = existing === nothing ?
+            _derive(rc; memo = rc.memo === nothing ? _BuildMemo() : rc.memo, elementwise = pushdown) : rc
         # A combination with an anonymous array operand broadcasts
         # positionally (§4.3.4): each operand reads the
         # subscripts its own shape admits. A combination of variables
         # alone is left to the name-aligned lift, which has already
         # written each operand's own subscripts.
-        fshape = _mentions_anonymous_array(fa) ? _remap_operand_shape(fa, rc) : nothing
+        fshape = _mentions_anonymous_array(fa, pushdown.anonymous) ? _remap_operand_shape(fa, inner) : nothing
         rext = fshape === nothing || length(fshape[2]) != length(subs) ? nothing : fshape[2]
         check, outside = rext === nothing ? (nothing, false) :
-            _resolve_gather_bounds(subs, rext, rc)
+            _resolve_gather_bounds(subs, rext, inner)
         outside && return NumExpr(0.0)
         _subs_for(a) = rext === nothing ? subs :
-            something(_broadcast_operand_subs(a, subs, rext, rc), subs)
-        pushed = ASTExpr[
-            _arrayish(a) ? OpExpr("index", ASTExpr[a, _subs_for(a)...]) : a
-                for a in fa.args
-        ]
+            something(_broadcast_operand_subs(a, subs, rext, inner), subs)
+        # Intern the synthetic index, so the normal resolver memo can reuse
+        # its result and still decide whether guard-dependent reads may be cached.
+        function push_index(a)
+            _arrayish(a) || return a
+            ks = _subs_for(a)
+            return get!(() -> OpExpr("index", ASTExpr[a, ks...]), pushdown.indices, (a, Tuple(ks)))
+        end
+        pushed = ASTExpr[push_index(a) for a in fa.args]
         cell = reconstruct(fa; args = pushed)
-        check === nothing && return _resolve_indices(cell, rc)
-        push!(rc.guards, (check, true))
+        check === nothing && return _resolve_indices(cell, inner)
+        push!(inner.guards, (check, true))
         value = try
-            _resolve_indices(cell, rc)
+            _resolve_indices(cell, inner)
         finally
-            pop!(rc.guards)
+            pop!(inner.guards)
         end
         return OpExpr("ifelse", ASTExpr[check, value, NumExpr(0.0)])
     end

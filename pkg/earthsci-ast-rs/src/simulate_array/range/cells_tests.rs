@@ -82,9 +82,10 @@ fn a_block_the_lane_program_never_reads_is_not_gathered() {
     let mut poisoned = u.clone();
     poisoned[y.base..y.base + y.len()].fill(f64::NAN);
     let sets = vec!["lev".to_string(), "bin".to_string()];
-    // Three cells: at capacity 4 the batch carries a padding lane.
+    // Three cells: a capacity-4 batch carries a padding lane. At capacity
+    // 16, smaller_batches dispatches to a capacity-4 batch instead.
     let cells = [3, 2, 1, 1, 4, 3];
-    for capacity in [1, 4] {
+    for capacity in [1, 4, 16] {
         let cp = prog.cell_program(&sets, capacity).expect("cell program");
         // Only `x`, one element per cell, is gathered; `y` is still
         // written back.
@@ -98,12 +99,27 @@ fn a_block_the_lane_program_never_reads_is_not_gathered() {
             &poisoned, &aux, &p, 0.0, &forcing, &cells, &mut du, &mut cws,
         )
         .expect("cell eval");
+        let batch_ws = if capacity == 16 {
+            let batches = cp.smaller.built.get().expect("smaller batch plans");
+            for batch in batches {
+                let gathered: usize = batch
+                    .u
+                    .iter()
+                    .chain(&batch.aux)
+                    .map(|c| c.column.len())
+                    .sum();
+                assert_eq!(gathered, 1, "smaller capacity {}", batch.lanes.capacity());
+            }
+            cws.smaller[0].as_ref().expect("capacity-4 workspace")
+        } else {
+            &cws.main
+        };
         assert!(
-            cws.u.iter().chain(&cws.aux).all(|v| !v.is_nan()),
+            batch_ws.u.iter().chain(&batch_ws.aux).all(|v| !v.is_nan()),
             "capacity {capacity}: a NaN was gathered"
         );
         assert!(
-            cws.ws.state.iter().all(|v| !v.is_nan()),
+            batch_ws.ws.state.iter().all(|v| !v.is_nan()),
             "capacity {capacity}: a NaN reached the lane state"
         );
         let mut written = 0;

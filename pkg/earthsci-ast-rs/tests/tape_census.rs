@@ -345,7 +345,7 @@ fn select_census_classes_each_condition_by_what_it_depends_on() {
         ProblemOptions {
             compiler: Some(Compiler::Native),
             passes: "fuse=off,reroll=off,taken_branch=off".parse().unwrap(),
-            runtime_array_parameters: true,
+            runtime_array_parameters: true.into(),
             ..Default::default()
         },
     )

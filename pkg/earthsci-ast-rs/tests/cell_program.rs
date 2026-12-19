@@ -20,7 +20,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use earthsci_ast::{
-    CellProgram, Compiler, LaneKind, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program,
+    CellProgram, Compiler, LaneKind, PassSwitches, ProblemOptions, RhsError, RhsProgram,
+    esm_problem, rhs_program,
 };
 use serde_json::{Value, json};
 
@@ -116,7 +117,7 @@ fn program_with(d: &Value, arrays: bool) -> RhsProgram {
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
-            runtime_array_parameters: arrays,
+            runtime_array_parameters: arrays.into(),
             ..Default::default()
         },
     )
@@ -248,6 +249,61 @@ fn every_listed_cell_is_the_whole_domain_value_bit_for_bit() {
         for (s, v) in du.iter().enumerate() {
             if !listed.contains(&s) {
                 assert!(v.is_nan(), "capacity {capacity}: slot {s} was written");
+            }
+        }
+    }
+}
+
+/// `smaller_batches`: a program of capacity 16 called with 1 to 15 cells
+/// (every cell of the grid) runs each batch at the smallest of 4 and 1 that
+/// holds it, with the bits of the full batch (the pass off) and of the
+/// whole domain.
+#[test]
+fn a_batch_smaller_than_the_capacity_runs_at_a_smaller_capacity() {
+    let d = doc(e_rate());
+    let build = |on: bool| {
+        let prob = esm_problem(
+            &d,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                passes: PassSwitches::new()
+                    .with("smaller_batches", on)
+                    .expect("a pass"),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        rhs_program(&prob).expect("program")
+    };
+    let prog = build(true);
+    let u = varied(prog.layout().u_len);
+    let c = evaluated_case(prog, u);
+    let off = build(false);
+    let cp = c.prog.cell_program(&sets(), 16).expect("cell program");
+    let cp_off = off.cell_program(&sets(), 16).expect("cell program");
+    let fired = |cp: &CellProgram| {
+        let r = cp
+            .passes()
+            .iter()
+            .find(|r| r.name == "smaller_batches")
+            .expect("a record");
+        (r.ran, r.fired)
+    };
+    assert_eq!(fired(&cp), (true, 2), "capacities 4 and 1");
+    assert_eq!(fired(&cp_off), (false, 0));
+    let all: Vec<(i32, i32)> = (1..=NLEV)
+        .flat_map(|k| (1..=NBIN).map(move |b| (k, b)))
+        .collect();
+    for n in 1..=all.len() {
+        // A different cell first each time.
+        let cells: Vec<_> = all.iter().cycle().skip(n).take(n).copied().collect();
+        let du = eval_at(&c, &cp, &cells);
+        let du_off = eval_at(&c, &cp_off, &cells);
+        for &cell in &cells {
+            for s in slots_on(&c.prog, cell) {
+                assert_eq!(du[s].to_bits(), c.whole[s].to_bits(), "{n} cells, {cell:?}");
+                assert_eq!(du[s].to_bits(), du_off[s].to_bits(), "{n} cells, {cell:?}");
             }
         }
     }

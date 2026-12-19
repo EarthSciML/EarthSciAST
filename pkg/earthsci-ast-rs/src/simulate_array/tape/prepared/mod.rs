@@ -55,9 +55,33 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// Per fused group, [`node_elems`] of its schedule: what lets a worker
     /// step straight to the start of its share of the group.
     pub(in crate::simulate_array::tape) node_elems: Vec<Vec<usize>>,
+    /// Per slot, the row-major strides of its box: what an operand's view
+    /// over its own box walks, looked up instead of computed again at every
+    /// execution of every instruction that reads or writes the slot.
+    pub(in crate::simulate_array::tape) slot_rm: Vec<super::super::DimI>,
+    /// Per state variable, the row-major strides of its box (the layout the
+    /// program reads it in, [`super::exec`]'s `state_ptr`).
+    pub(in crate::simulate_array::tape) state_rm: Vec<super::super::DimI>,
+    /// Per state variable, the column-major strides of its box: its block
+    /// in the flat state vector and in `dy`.
+    pub(in crate::simulate_array::tape) state_cm: Vec<super::super::DimI>,
 }
 
 impl Prepared {
+    /// The strides of state variable `ix`'s block in `dy`
+    /// ([`super::layout::dy_strides`]).
+    pub(in crate::simulate_array::tape) fn dy_strides(
+        &self,
+        prog: &TapeProgram,
+        ix: usize,
+    ) -> &super::super::DimI {
+        if prog.col_major {
+            &self.state_rm[ix]
+        } else {
+            &self.state_cm[ix]
+        }
+    }
+
     pub(super) fn of(prog: &TapeProgram) -> Self {
         let slot_off: Vec<usize> = prog
             .tables
@@ -123,6 +147,22 @@ impl Prepared {
                 .collect(),
             lane_codes,
             slot_off,
+            slot_rm: prog
+                .tables
+                .slots
+                .iter()
+                .map(|d| rm_strides(&d.shape))
+                .collect(),
+            state_rm: prog
+                .state_vars
+                .iter()
+                .map(|v| rm_strides(&v.shape))
+                .collect(),
+            state_cm: prog
+                .state_vars
+                .iter()
+                .map(|v| super::layout::cm_strides(&v.shape))
+                .collect(),
         }
     }
 }

@@ -7,6 +7,21 @@
 # `_resolve_guarded_op`).
 const _ResolveGuards = Vector{Tuple{ASTExpr, Bool}}
 
+const _RemapShape = Union{Nothing, Tuple{Vector{Int}, Vector{Int}}}
+
+# Shared by the recursive push-down of one indexed elementwise expression.
+struct _ElementwiseIndexMemo
+    arrayish::IdDict{OpExpr, Bool}
+    anonymous::IdDict{OpExpr, Bool}
+    shapes::IdDict{OpExpr, _RemapShape}
+    indices::IdDict{Tuple{ASTExpr, Tuple}, OpExpr}
+end
+
+_ElementwiseIndexMemo(arrayish) = _ElementwiseIndexMemo(
+    arrayish, IdDict{OpExpr, Bool}(), IdDict{OpExpr, _RemapShape}(),
+    IdDict{Tuple{ASTExpr, Tuple}, OpExpr}()
+)
+
 """
     _ResolveCtx
 
@@ -28,14 +43,21 @@ struct _ResolveCtx{L <: AbstractDict{String, Int}, C <: AbstractDict, G <: Abstr
     bound::Set{String}
     nest_loops::Bool
     guards::_ResolveGuards
+    elementwise::Union{Nothing, _ElementwiseIndexMemo}
 end
 
-# `rc` with some of its fields replaced; the guards stay shared.
+# A context starting outside elementwise index push-down.
+_ResolveCtx(array_var_info, var_map, const_arrays, pgather, memo, bound, nest_loops, guards) =
+    _ResolveCtx(array_var_info, var_map, const_arrays, pgather, memo, bound, nest_loops, guards, nothing)
+
+# A derived scope keeps the guards but starts with fresh elementwise lookups
+# unless the caller is entering push-down with the same bindings and arrays.
 _derive(
     rc::_ResolveCtx; memo::_MaybeMemo = rc.memo, bound::Set{String} = rc.bound,
-    nest_loops::Bool = rc.nest_loops, const_arrays::AbstractDict = rc.const_arrays
+    nest_loops::Bool = rc.nest_loops, const_arrays::AbstractDict = rc.const_arrays,
+    elementwise::Union{Nothing, _ElementwiseIndexMemo} = nothing
 ) = _ResolveCtx(
-    rc.array_var_info, rc.var_map, const_arrays, rc.pgather, memo, bound, nest_loops, rc.guards
+    rc.array_var_info, rc.var_map, const_arrays, rc.pgather, memo, bound, nest_loops, rc.guards, elementwise
 )
 
 # A context starting a resolve with no names bound and no guards in force.
