@@ -250,12 +250,16 @@ def _substitute(body: Any, bindings: dict[str, Any]) -> Any:
     def _leaf(s: str) -> Any:
         return bindings[s] if s in bindings else s  # spliced by reference
 
-    def _item(node: dict, key: str, value: Any, recurse) -> Any:
-        if key == "name" and node.get("op") == APPLY_OP:
-            return value
-        return recurse(value)
+    mark = _MARK_TEMPLATE_ORIGINS.get()
 
-    return _rewrite_json(body, on_str=_leaf, on_value=_item, share=True)
+    def _object(node: dict, recurse) -> Any:
+        apply = node.get("op") == APPLY_OP
+        mapped = {k: v if apply and k == "name" else recurse(v) for k, v in node.items()}
+        if mark:
+            _mark_substituted_exponent(node, mapped)
+        return mapped if any(v is not node.get(k) for k, v in mapped.items()) else node
+
+    return _rewrite_json(body, on_str=_leaf, on_object=_object, share=True)
 
 
 class _BodyView:
@@ -1018,6 +1022,20 @@ def marking_template_origins() -> Iterator[None]:
         _MARK_TEMPLATE_ORIGINS.reset(token)
 
 
+def _mark_substituted_exponent(node: dict, mapped: dict) -> None:
+    if node.get("op") != "^":
+        return
+    before, after = node.get("args"), mapped.get("args")
+    if (
+        isinstance(before, list)
+        and isinstance(after, list)
+        and len(before) == len(after) == 2
+        and not isinstance(before[1], (int, float))
+        and isinstance(after[1], (int, float))
+    ):
+        mapped["__esm_substituted_exponent"] = True
+
+
 def _expand(
     node: Any,
     templates: dict,
@@ -1091,6 +1109,8 @@ def _expand(
             if rv is not v:
                 changed = True
             out[k] = rv
+        if changed and mark:
+            _mark_substituted_exponent(node, out)
         return out if changed else node
 
     return _rewrite_json(node, on_object=_on_object, share=True)

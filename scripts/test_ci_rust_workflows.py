@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -6,6 +6,7 @@ python3 scripts/test_ci_rust_workflows.py
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -14,7 +15,8 @@ from pathlib import Path
 
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 def job_steps(workflow, job):
@@ -104,6 +106,14 @@ class RustWorkflows(unittest.TestCase):
         inputs = self.step(standard, "Restore Rust compiler cache")["with"]
         self.assertEqual(inputs, self.step(formal, "Restore Rust compiler cache")["with"])
         self.assertEqual(inputs["profile"], "dev-opt0")
+        for steps, build_name in (
+            (standard, "Build Rust conformance binaries"),
+            (formal, "Build Rust differential adapter"),
+        ):
+            command = self.step(steps, build_name)["run"]
+            self.assertIn("--workspace", command)
+            self.assertIn("--features earthsci-ast/conformance-adapters", command)
+            self.assertIn("--config 'profile.dev.package.earthsci-ast.opt-level=0'", command)
 
         action = WORKFLOWS.parent / "actions" / "rust-compiler-cache" / "action.yml"
         steps = yaml.safe_load(action.read_text())["runs"]["steps"]
@@ -139,19 +149,25 @@ class RustWorkflows(unittest.TestCase):
         scaling = self.step(steps, "Scaling tier (PR gates, PR sizes)")
         self.assertIn("--features conformance-adapters", scaling["run"])
 
+    def test_combined_wasm_suite_enables_js_field_access(self):
+        manifest = ROOT / "pkg/earthsci-ast-rs/wasm/Cargo.toml"
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
+        )
+        features = json.loads(metadata)["packages"][0]["features"]
+        self.assertIn("wasm", features.get("default", []))
+        self.assertIn("earthsci-ast/wasm", features["wasm"])
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")
         self.assertEqual(suite["if"], "matrix.rust == 'stable'")
         self.assertIn(
-            "cargo test --locked --target wasm32-unknown-unknown --features wasm --test wasm_suite",
-            suite["run"],
-        )
-        self.assertIn(
             "cargo test --locked --target wasm32-unknown-unknown "
-            "--manifest-path wasm/Cargo.toml --target-dir target --test integrator",
+            "--manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator",
             suite["run"],
         )
+        self.assertEqual(suite["run"].count("cargo test"), 1)
         for step in steps:
             self.assertNotRegex(
                 step.get("run", ""), r"(?m)^\s*cargo check[^\n]*--target wasm32-unknown-unknown\b"

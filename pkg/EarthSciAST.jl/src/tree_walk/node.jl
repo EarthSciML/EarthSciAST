@@ -152,13 +152,6 @@ struct _ConstGatherRef
     name::String          # its `const_arrays` registry name — diagnostics / identity
 end
 
-# A bounds-only read of an anonymous result. It shares the const-gather IR's
-# axis checks and uses a single true value with zero strides on every axis.
-struct _GatherBoundsRef
-    dims::Vector{Int}
-    name::String
-end
-
 # Resolve's marker for a live forcing gather at run-time subscripts or with
 # a deferred bounds error: the `index` node's `args`
 # are the resolved subscripts, and `_compile` lowers it to a `_NK_LIVE_GATHER`

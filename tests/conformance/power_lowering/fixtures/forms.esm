@@ -1,0 +1,675 @@
+{
+  "esm": "2.6.0",
+  "index_sets": {
+    "k": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "metadata": {
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "Every exponent the power-lowering pass rewrites, the exponents it keeps, and every place a power can sit (esm-libraries-spec \u00a72.5.14, \"Power lowering\").",
+    "license": "MIT",
+    "name": "PowerLoweringForms",
+    "tags": [
+      "conformance",
+      "power_lowering"
+    ]
+  },
+  "models": {
+    "Forms": {
+      "equations": [
+        {
+          "lhs": "x_p0_5",
+          "rhs": {
+            "args": [
+              "x",
+              0.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m0_5",
+          "rhs": {
+            "args": [
+              "x",
+              -0.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p1",
+          "rhs": {
+            "args": [
+              "x",
+              1
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m1",
+          "rhs": {
+            "args": [
+              "x",
+              -1
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p1_5",
+          "rhs": {
+            "args": [
+              "x",
+              1.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m1_5",
+          "rhs": {
+            "args": [
+              "x",
+              -1.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p2",
+          "rhs": {
+            "args": [
+              "x",
+              2
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m2",
+          "rhs": {
+            "args": [
+              "x",
+              -2
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p2_5",
+          "rhs": {
+            "args": [
+              "x",
+              2.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m2_5",
+          "rhs": {
+            "args": [
+              "x",
+              -2.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p3",
+          "rhs": {
+            "args": [
+              "x",
+              3
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m3",
+          "rhs": {
+            "args": [
+              "x",
+              -3
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p3_5",
+          "rhs": {
+            "args": [
+              "x",
+              3.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m3_5",
+          "rhs": {
+            "args": [
+              "x",
+              -3.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p4",
+          "rhs": {
+            "args": [
+              "x",
+              4
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m4",
+          "rhs": {
+            "args": [
+              "x",
+              -4
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p2_float",
+          "rhs": {
+            "args": [
+              "x",
+              2.0
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p0_25",
+          "rhs": {
+            "args": [
+              "x",
+              0.25
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p4_5",
+          "rhs": {
+            "args": [
+              "x",
+              4.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_m4_5",
+          "rhs": {
+            "args": [
+              "x",
+              -4.5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p5",
+          "rhs": {
+            "args": [
+              "x",
+              5
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p0",
+          "rhs": {
+            "args": [
+              "x",
+              0
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_p1_3",
+          "rhs": {
+            "args": [
+              "x",
+              {
+                "args": [
+                  1,
+                  3
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_pn",
+          "rhs": {
+            "args": [
+              "x",
+              "n"
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_pneg2",
+          "rhs": {
+            "args": [
+              "x",
+              {
+                "args": [
+                  2
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_pidx",
+          "rhs": {
+            "args": [
+              "x",
+              {
+                "args": [
+                  "s",
+                  1
+                ],
+                "op": "index"
+              }
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "x_pconst",
+          "rhs": {
+            "args": [
+              "x",
+              {
+                "args": [],
+                "op": "const",
+                "value": 2
+              }
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "computed",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "x",
+                  {
+                    "args": [
+                      "x"
+                    ],
+                    "op": "exp"
+                  }
+                ],
+                "op": "+"
+              },
+              3
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "nested",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "x",
+                      2
+                    ],
+                    "op": "^"
+                  },
+                  {
+                    "args": [
+                      {
+                        "args": [
+                          "s",
+                          1
+                        ],
+                        "op": "index"
+                      },
+                      0.5
+                    ],
+                    "op": "^"
+                  }
+                ],
+                "op": "*"
+              },
+              -2
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "in_exponent",
+          "rhs": {
+            "args": [
+              "x",
+              {
+                "args": [
+                  {
+                    "args": [
+                      "n",
+                      2
+                    ],
+                    "op": "^"
+                  },
+                  1
+                ],
+                "op": "+"
+              }
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "call",
+          "rhs": {
+            "args": [],
+            "bindings": {
+              "a": {
+                "args": [
+                  "x",
+                  2
+                ],
+                "op": "^"
+              }
+            },
+            "name": "cube_plus",
+            "op": "apply_operator"
+          }
+        },
+        {
+          "lhs": "in_faq",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [
+                    "s",
+                    "i"
+                  ],
+                  "op": "index"
+                },
+                2
+              ],
+              "op": "^"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "guarded",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "x",
+                  0
+                ],
+                "op": ">"
+              },
+              {
+                "args": [
+                  "x",
+                  -0.5
+                ],
+                "op": "^"
+              },
+              0
+            ],
+            "op": "ifelse"
+          }
+        }
+      ],
+      "operators": {
+        "cube_plus": {
+          "body": {
+            "args": [
+              {
+                "args": [
+                  "a",
+                  3
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "a",
+                  0.25
+                ],
+                "op": "^"
+              }
+            ],
+            "op": "+"
+          },
+          "params": [
+            "a"
+          ]
+        }
+      },
+      "variables": {
+        "call": {
+          "description": "An operator call stays a call; a power in its bindings is rewritten, and so is the definition's body.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "computed": {
+          "description": "A computed base is repeated as written.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "guarded": {
+          "description": "A power under an ifelse branch.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "in_exponent": {
+          "description": "A power inside a non-literal exponent is rewritten; the outer power is kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "in_faq": {
+          "description": "A power inside a contraction's body.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "n": {
+          "default": 2.0,
+          "description": "An exponent read from a parameter: not a literal, so not rewritten.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "nested": {
+          "description": "Powers in the base are rewritten first.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "s": {
+          "default": 1.0,
+          "description": "An array, read by `index` in a base and in an exponent.",
+          "shape": [
+            "k"
+          ],
+          "type": "parameter",
+          "units": "1"
+        },
+        "x": {
+          "default": 2.0,
+          "description": "The base.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "x_m0_5": {
+          "description": "x ^ -0.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m1": {
+          "description": "x ^ -1: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m1_5": {
+          "description": "x ^ -1.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m2": {
+          "description": "x ^ -2: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m2_5": {
+          "description": "x ^ -2.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m3": {
+          "description": "x ^ -3: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m3_5": {
+          "description": "x ^ -3.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m4": {
+          "description": "x ^ -4: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_m4_5": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p0": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p0_25": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p0_5": {
+          "description": "x ^ 0.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p1": {
+          "description": "x ^ 1: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p1_3": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p1_5": {
+          "description": "x ^ 1.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p2": {
+          "description": "x ^ 2: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p2_5": {
+          "description": "x ^ 2.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p2_float": {
+          "description": "x ^ 2.0: a float literal that is an integer is rewritten as 2.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p3": {
+          "description": "x ^ 3: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p3_5": {
+          "description": "x ^ 3.5: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p4": {
+          "description": "x ^ 4: rewritten.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p4_5": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_p5": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_pconst": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_pidx": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_pn": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "x_pneg2": {
+          "description": "Not rewritten: the exponent is not a literal multiple of one half between -4 and 4.",
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

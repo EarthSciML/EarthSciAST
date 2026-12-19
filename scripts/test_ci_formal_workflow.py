@@ -1,6 +1,7 @@
 """Test the Formal Lean workflow with PyYAML installed."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,12 +9,22 @@ from pathlib import Path
 
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "formal.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+MTIME_SCRIPT = Path("scripts/set-julia-precompile-mtimes.py")
 
 
 class FormalWorkflow(unittest.TestCase):
+    def test_julia_precompile_mtime_helper_triggers_formal(self):
+        workflow = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())
+        # PyYAML reads the unquoted `on` key as a boolean.
+        triggers = workflow[True]
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                self.assertIn(MTIME_SCRIPT.as_posix(), triggers[event]["paths"])
+
     def test_julia_precompile_input_mtimes_follow_content(self):
-        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["lean"]["steps"]
+        steps = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())["jobs"]["lean"]["steps"]
         set_mtimes = next(
             s for s in steps if s.get("name") == "Set stable mtimes for Julia precompile inputs"
         )
@@ -21,9 +32,23 @@ class FormalWorkflow(unittest.TestCase):
             s for s in steps if s.get("name") == "Instantiate Julia differential environment"
         )
         self.assertLess(steps.index(set_mtimes), steps.index(instantiate))
+        jobs = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())["jobs"]
+        for job, compile_step in (
+            ("julia-tests", "Run Julia tests"),
+            ("julia-checks", "Install Julia dependencies"),
+            ("standard-conformance-testing", "Install Julia dependencies"),
+        ):
+            with self.subTest(job=job):
+                job_steps = jobs[job]["steps"]
+                names = [step.get("name") for step in job_steps]
+                normalize = names.index(set_mtimes["name"])
+                self.assertLess(normalize, names.index(compile_step))
+                self.assertEqual(job_steps[normalize]["run"], set_mtimes["run"])
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / MTIME_SCRIPT.parent).mkdir()
+            shutil.copyfile(ROOT / MTIME_SCRIPT, root / MTIME_SCRIPT)
             package = root / "pkg" / "EarthSciAST.jl"
             inputs = (
                 "Project.toml",

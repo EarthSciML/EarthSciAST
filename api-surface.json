@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1082,
+    "symbols": 1085,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 383,
+      "julia": 385,
       "typescript": 242,
-      "python": 277,
-      "rust": 456,
-      "go": 477
+      "python": 279,
+      "rust": 458,
+      "go": 478
     },
     "by_tier": {
-      "extension": 765,
-      "stable": 317
+      "extension": 766,
+      "stable": 319
     }
   },
   "planned": [
@@ -1338,6 +1338,14 @@
       }
     },
     {
+      "name": "code_ic_invalid_argument",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeICInvalidArgument"
+      }
+    },
+    {
       "name": "code_ic_system_unbalanced",
       "kind": "constant",
       "tier": "extension",
@@ -1351,14 +1359,6 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeICSystemUnsolved"
-      }
-    },
-    {
-      "name": "code_ic_invalid_argument",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "CodeICInvalidArgument"
       }
     },
     {
@@ -1442,6 +1442,22 @@
       }
     },
     {
+      "name": "code_lift_over_invalid",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeLiftOverInvalid"
+      }
+    },
+    {
+      "name": "code_lift_over_unsupported",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeLiftOverUnsupported"
+      }
+    },
+    {
       "name": "code_makearray_region_inverted",
       "kind": "constant",
       "tier": "extension",
@@ -1449,6 +1465,7 @@
         "go": "CodeMakearrayRegionInverted"
       }
     },
+    {
       "name": "code_makearray_region_out_of_range",
       "kind": "constant",
       "tier": "extension",
@@ -1726,22 +1743,6 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeSubsystemIndexSetRenameUnsupportedMountForm"
-      }
-    },
-    {
-      "name": "code_lift_over_invalid",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "CodeLiftOverInvalid"
-      }
-    },
-    {
-      "name": "code_lift_over_unsupported",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "CodeLiftOverUnsupported"
       }
     },
     {
@@ -3511,6 +3512,14 @@
       }
     },
     {
+      "name": "error_assertion_coords_invalid",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorAssertionCoordsInvalid"
+      }
+    },
+    {
       "name": "error_assertion_rank_mismatch",
       "kind": "constant",
       "tier": "extension",
@@ -3571,6 +3580,14 @@
       }
     },
     {
+      "name": "error_duplicate_node_id",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorDuplicateNodeID"
+      }
+    },
+    {
       "name": "error_equation_count_mismatch",
       "kind": "constant",
       "tier": "extension",
@@ -3616,6 +3633,14 @@
       "tier": "extension",
       "bindings": {
         "go": "ErrorICInReactionSystem"
+      }
+    },
+    {
+      "name": "error_inline_array_shape_mismatch",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorInlineArrayShapeMismatch"
       }
     },
     {
@@ -5538,12 +5563,32 @@
       }
     },
     {
+      "name": "lower_powers",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "lower_powers",
+        "python": "lower_powers",
+        "rust": "lower_powers"
+      }
+    },
+    {
       "name": "lower_reactions_to_equations",
       "kind": "function",
       "tier": "stable",
       "bindings": {
         "julia": "lower_reactions_to_equations",
         "rust": "lower_reactions_to_equations"
+      }
+    },
+    {
+      "name": "lowers_exponent",
+      "kind": "function",
+      "tier": "stable",
+      "bindings": {
+        "julia": "lowers_exponent",
+        "python": "lowers_exponent",
+        "rust": "lowers_exponent"
       }
     },
     {
@@ -9620,6 +9665,14 @@
       }
     },
     {
+      "name": "xla_emit_error",
+      "kind": "error",
+      "tier": "extension",
+      "bindings": {
+        "rust": "XlaEmitError"
+      }
+    },
+    {
       "name": "xla_fragment",
       "kind": "type",
       "tier": "extension",
@@ -9649,38 +9702,6 @@
       "tier": "extension",
       "bindings": {
         "julia": "zarr_restart_state"
-      }
-    },
-    {
-      "name": "error_assertion_coords_invalid",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "ErrorAssertionCoordsInvalid"
-      }
-    },
-    {
-      "name": "error_duplicate_node_id",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "ErrorDuplicateNodeID"
-      }
-    },
-    {
-      "name": "error_inline_array_shape_mismatch",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "ErrorInlineArrayShapeMismatch"
-      }
-    },
-    {
-      "name": "xla_emit_error",
-      "kind": "error",
-      "tier": "extension",
-      "bindings": {
-        "rust": "XlaEmitError"
       }
     }
   ]

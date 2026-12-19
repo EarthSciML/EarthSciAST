@@ -1,0 +1,27 @@
+{
+  "category": "power_lowering",
+  "version": "1.0",
+  "description": "The power-lowering document pass (esm-libraries-spec 2.5.14, \"Power lowering\"). Each fixture is an INPUT document. A fixture with a \"golden\" key is a REWRITE fixture: bindings run lower_powers on the parsed input, deep-compare the result to the parsed golden (numbers by value, key order free) and compare the count of powers rewritten to \"fired\"; they also assert that lowering the golden again returns it unchanged with a count of 0, and that the input document is not mutated. A fixture with \"fires\": false must come back unchanged from lower_powers with a count of 0. Files are canonical JSON (sorted keys, 2-space indent).",
+  "fixtures": [
+    {
+      "id": "power_lowering/forms",
+      "input": "conformance/power_lowering/fixtures/forms.esm",
+      "golden": "conformance/power_lowering/golden/forms.lowered.json",
+      "fired": 26,
+      "tags": ["core", "power_lowering", "every_exponent", "nested", "operator_body", "faq", "ifelse"]
+    },
+    {
+      "id": "power_lowering/array_gather",
+      "input": "conformance/power_lowering/fixtures/array_gather.esm",
+      "golden": "conformance/power_lowering/golden/array_gather.lowered.json",
+      "fired": 1,
+      "tags": ["core", "power_lowering", "array_gather"]
+    },
+    {
+      "id": "power_lowering/keeps",
+      "input": "conformance/power_lowering/fixtures/keeps.esm",
+      "fires": false,
+      "tags": ["core", "power_lowering", "not_rewritten"]
+    }
+  ]
+}

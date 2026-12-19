@@ -202,11 +202,14 @@ jobs:
       # the newest depot through `restore-keys`, and saves a fresh one; the
       # old week's entry goes unread and GitHub evicts it after seven days.
       # Bump the cache version by hand to discard every depot at once.
-      - name: Cache key
+      - &julia-test-depot-key
+        name: Cache key
         id: depot-key
         run: |
-          echo "key=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-          echo "prefix=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
+          prefix="generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-"
+          echo "key=julia-depot-v4-${prefix}${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=julia-depot-v4-$prefix" >> "$GITHUB_OUTPUT"
+          echo "previous=julia-depot-v3-$prefix" >> "$GITHUB_OUTPUT"
 
       - name: Restore Julia depot
         id: julia-depot
@@ -222,6 +225,12 @@ jobs:
           key: ${{ steps.depot-key.outputs.key }}
           restore-keys: |
             ${{ steps.depot-key.outputs.prefix }}
+            ${{ steps.depot-key.outputs.previous }}
+
+      - &julia-precompile-mtimes
+        name: Set stable mtimes for Julia precompile inputs
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/set-julia-precompile-mtimes.py
 
       - name: Run Julia tests
         env:
@@ -321,11 +330,7 @@ jobs:
           version: '1'
 
       # Restore only: julia-tests owns this depot (same key) and saves it.
-      - name: Cache key
-        id: depot-key
-        run: |
-          echo "key=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-          echo "prefix=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
+      - *julia-test-depot-key
 
       - name: Restore Julia depot
         uses: actions/cache/restore@v6
@@ -340,6 +345,9 @@ jobs:
           key: ${{ steps.depot-key.outputs.key }}
           restore-keys: |
             ${{ steps.depot-key.outputs.prefix }}
+            ${{ steps.depot-key.outputs.previous }}
+
+      - *julia-precompile-mtimes
 
       - name: Install Julia dependencies
         run: |
@@ -632,14 +640,9 @@ jobs:
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
         run: |
-          # Builds only the library + tests/wasm_suite.rs (a wasm32-gated target),
-          # NOT the native-only unit/integration tests (filesystem / tempfiles /
-          # native s2 C++ kernel), which cannot compile for wasm32.
-          cargo test --locked --target wasm32-unknown-unknown --features wasm --test wasm_suite
-          # EarthSciIntegrator planning and running under wasm32. Its lock
-          # pins the same `wasm-bindgen` as this workspace's. Match the
-          # library workspace's test profile to reuse its compiled dependencies.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test integrator \
+          # The binding and integrator suites run against one build of the
+          # binding with its default solver and WASM features.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator \
             --config 'profile.test.package."*".opt-level=2' \
             --config 'profile.test.package.earthsci-ast.opt-level=1'
 
@@ -897,9 +900,10 @@ jobs:
           JULIA_VERSION_RESOLVED: ${{ steps.setup-julia.outputs.julia-version }}
           DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml') }}
         run: |
-          prefix="ast-standard-julia-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
-          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          prefix="$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
+          echo "prefix=ast-standard-julia-v2-$prefix" >> "$GITHUB_OUTPUT"
+          echo "previous=ast-standard-julia-v1-$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore Julia depot
         id: julia-cache
         uses: actions/cache/restore@v6
@@ -911,7 +915,11 @@ jobs:
             ~/.julia/compiled
             ~/.julia/scratchspaces
           key: ${{ steps.julia-cache-key.outputs.key }}
-          restore-keys: ${{ steps.julia-cache-key.outputs.prefix }}-
+          restore-keys: |
+            ${{ steps.julia-cache-key.outputs.prefix }}-
+            ${{ steps.julia-cache-key.outputs.previous }}-
+
+      - *julia-precompile-mtimes
 
       # Install dependencies for all languages
       - name: Install Julia dependencies
@@ -945,12 +953,13 @@ jobs:
       # Build the CLI and adapters in one workspace feature resolution. The
       # harness executes these binaries directly, so a package-specific
       # Cargo invocation cannot rebuild their shared dependencies.
+      # Match Formal's workspace resolution and binding optimization level
+      # so both jobs can reuse cached artifacts. Solver dependencies keep
+      # their dev-profile optimization.
       - name: Build Rust conformance binaries
         id: rust-build
         working-directory: pkg/earthsci-ast-rs
         run: |
-          # Use the same build profile and workspace resolution as Formal's
-          # differential adapter so the jobs can reuse cached dependencies.
           cargo build --locked --workspace \
             --config 'profile.dev.package.earthsci-ast.opt-level=0' \
             --features earthsci-ast/conformance-adapters \

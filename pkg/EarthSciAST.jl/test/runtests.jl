@@ -49,6 +49,7 @@ const GROUPS = [
         "corpus_fidelity_test.jl",
         "conformance_round_trip_test.jl",
         "conformance_pushdown_test.jl",
+        "conformance_power_lowering_test.jl",
         "run_esm_tests_test.jl",
         "wrt_default_omitted_test.jl",
         "units_fixture_consumption_test.jl",

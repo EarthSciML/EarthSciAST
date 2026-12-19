@@ -484,7 +484,12 @@ pub fn compile_kernels(
     let flat = match (prob.program_source.as_ref(), prob.strip_source.as_deref()) {
         (Some(source), _) => Arc::clone(&source.flat),
         (None, Some(file)) => {
-            Arc::new(crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?)
+            let mut flat =
+                crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?;
+            if prob.passes.on(crate::passes::Pass::PowerLowering) {
+                crate::power_lowering::lower_flattened(&mut flat);
+            }
+            Arc::new(flat)
         }
         (None, None) => {
             return Err(build_error(
@@ -877,7 +882,12 @@ fn value_or_map_kernel(
             "op": "D", "args": [s.name], "wrt": "t"
         }))
         .expect("a derivative node deserializes");
-        push_equation(&mut kflat, lhs, s.expr.clone());
+        let expr = if rhs.inner.passes.on(crate::passes::Pass::PowerLowering) {
+            crate::power_lowering::lower_expr(&s.expr, &mut 0)
+        } else {
+            s.expr.clone()
+        };
+        push_equation(&mut kflat, lhs, expr);
     }
     let writes: Vec<String> = synth.iter().map(|s| s.name.clone()).collect();
     let prog = RhsProgram::compile(
@@ -1040,6 +1050,47 @@ fn push_equation(flat: &mut FlattenedSystem, lhs: Expr, rhs: Expr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthesized_kernel_expressions_take_the_parents_power_switch() {
+        let doc = serde_json::json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Power kernel"},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "default": 1.0}},
+                "equations": [{"lhs": {"op": "D", "args": ["x"]}, "rhs": 0}]
+            }}
+        });
+        let specs = KernelSpec::list_from_json(&serde_json::json!([
+            {"name": "value", "outputs": [{"expr": {"op": "^", "args": ["M.x", 4]}}]},
+            {"name": "map", "outputs": [{"assign": "M.x", "from": {"op": "^", "args": ["M.x", 4]}}]},
+        ]))
+        .unwrap();
+        for on in [true, false] {
+            let prob = crate::esm_problem(
+                &doc,
+                (0.0, 1.0),
+                crate::ProblemOptions {
+                    passes: crate::PassSwitches::new()
+                        .with("power_lowering", on)
+                        .unwrap(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let set = compile_kernels(&prob, &specs).unwrap();
+            for kernel in set.kernels.iter() {
+                let flat = kernel.inner.prog.flattened();
+                let rhs = &flat.equations.last().unwrap().rhs;
+                assert_eq!(
+                    serde_json::to_value(rhs).unwrap()["op"],
+                    if on { "*" } else { "^" },
+                    "{}",
+                    kernel.name(),
+                );
+            }
+        }
+    }
 
     /// Every program of a kernel set reports the document's precision source,
     /// as [`rhs_program`] does (esm-spec §11.3.3).

@@ -49,7 +49,7 @@ import contextlib
 import copy
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -89,6 +89,7 @@ from .numpy_interpreter import (
 )
 from .parse import load_document, load_path, wire_old_spellings
 from .passes import document_pass_records, pass_switches, resolve_pushdown_switch
+from .power_lowering import lower_flattened
 from .pushdown_rewrite import (
     _inject_pushdown_aliases,
     _pushdown_coupling_pairs,
@@ -640,7 +641,9 @@ def esm_problem(
         registry code on ``.code``.
     """
     chosen_compiler = resolve_compiler(compiler)
-    pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, pass_switches(passes))
+    switches = pass_switches(passes)
+    pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
+    power_lowering = switches.get("power_lowering", True)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -664,6 +667,7 @@ def esm_problem(
             inspect=inspect,
             pushdown_rewrite=pushdown_rewrite,
             compiler=compiler,
+            passes=passes,
         )
     policy = CompilerPolicy(
         compiler=chosen_compiler,
@@ -690,6 +694,7 @@ def esm_problem(
             provider_factory=provider_factory,
             inspect=inspect,
             pushdown_rewrite=pushdown_rewrite,
+            power_lowering=power_lowering,
         )
 
 
@@ -783,6 +788,7 @@ def _esm_problem_under(
     provider_factory: Callable | None = None,
     inspect: BuildInspection | None = None,
     pushdown_rewrite: bool = False,
+    power_lowering: bool = True,
 ) -> EsmProblem:
     """The body of :func:`esm_problem`, with the compiler already resolved and
     its policy already installed. Split out so that every ``return`` and every
@@ -886,7 +892,6 @@ def _esm_problem_under(
         _refuse_reference_integrity_errors(file, base_path)
 
     flat = input if isinstance(input, FlattenedSystem) else flatten(file)
-
     # esm-spec §4.7.6.12: an ODE backend MUST reject a system with a surviving
     # spatial dimension. A spatial independent variable means an unlowered
     # spatial operator reached the build, so this surfaces the uniform
@@ -925,6 +930,18 @@ def _esm_problem_under(
     # per-cell `faq` here, after flatten, so an array a coupling feeds into a
     # parameter the component declared scalar is seen too.
     flat = lift_elementwise_applications(flat)
+
+    # Lift first so both the expansion provenance and the sharing of any
+    # repeated base survive into the evaluator.
+    if power_lowering:
+        if isinstance(input, FlattenedSystem):
+            # The caller can edit its flat system between builds. Copy the
+            # current fields without carrying over cached compilation products.
+            flat = copy.deepcopy(replace(flat, _infer_shapes_cache=None))
+        fired = lower_flattened(flat)
+        counts = {r.name: r.fired for r in policy.report.passes if r.ran}
+        counts["power_lowering"] = fired
+        policy.report.passes = document_pass_records(counts)
 
     # esm-spec §9.6.6 `unsupported_construct`: neither evaluator runs a discrete
     # event or solves an implicit equation, so refuse both here, for every route,

@@ -267,6 +267,32 @@ end
 
 @testset "compiler = :mtk (§5.8)" begin
 
+    @testset "power lowering is reported by the MTK build" begin
+        doc = Dict(
+            "esm" => "2.6.0",
+            "metadata" => Dict("name" => "MtkPower"),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict("x" => Dict("type" => "unknown", "default" => 1.0)),
+                    "equations" => [
+                        Dict(
+                            "lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"),
+                            "rhs" => Dict("op" => "^", "args" => Any["x", 2]),
+                        ),
+                    ],
+                )
+            ),
+        )
+        for on in (true, false)
+            prob = esm_problem(doc, (0.0, 1.0); compiler = :mtk, passes = Dict("power_lowering" => on))
+            records = compiler_report(prob).passes
+            @test [r.name for r in records] == [p.name for p in optimization_passes() if p.level === :document]
+            record = only(r for r in records if r.name == "power_lowering")
+            @test record.ran == on
+            @test record.fired == Int(on)
+        end
+    end
+
     # ── The plan this session takes: the AVAILABLE arm ──────────────────────
     #
     # Strict, and every right-hand-side tier off: this compiler emits none of
@@ -283,12 +309,12 @@ end
         @test _MTKC._compiler_plan(:mtk).setup_map_compile_once
     end
 
-    @testset "a decay reports the disabled document pass" begin
+    @testset "a decay reports disabled projection pushdown" begin
         doc = _mtkc_fixture("valid", "solver_block.esm")
         insp = _MTKC.BuildInspection()
         prob = esm_problem(doc, (0.0, 1.0); compiler = :mtk, inspect = insp)
         @test compiler_report(insp) === compiler_report(prob)
-        pass = only(compiler_report(prob).passes)
+        pass = only(r for r in compiler_report(prob).passes if r.name == "projection_pushdown")
         @test (pass.name, pass.level, pass.backend, pass.ran, pass.fired) ==
             ("projection_pushdown", :document, nothing, false, 0)
     end
