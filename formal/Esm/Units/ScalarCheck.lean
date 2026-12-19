@@ -497,7 +497,15 @@ private theorem pow_rational_scale (u : U) (q : ℚ) (x : Num) :
     Elem.pow (scaleValue u.scale.real x) (.fin (q : ℝ)) =
       scaleValue (u.rpow q).scale.real (Elem.pow x (.fin (q : ℝ))) := by
   cases x with
-  | nan => rfl
+  | nan =>
+    change numPow .nan (.fin (q : ℝ)) =
+      scaleValue (Scale.real (Scale.rpow u.scale q)) (numPow .nan (.fin (q : ℝ)))
+    by_cases hq : (q : ℝ) = 0
+    · have hq0 : q = 0 := by exact_mod_cast hq
+      subst hq0
+      simp [numPow, scaleValue, Scalar.mul, Num.lift₂, Scale.real_rpow]
+    · simp only [numPow, hq, ite_false]
+      rfl
   | fin x =>
     change realPow (u.scale.real * x) (q : ℝ) =
       scaleValue (Scale.real (Scale.rpow u.scale q)) (realPow x (q : ℝ))

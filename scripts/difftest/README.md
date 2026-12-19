@@ -15,27 +15,108 @@ also use their native compilers. TypeScript and Go have no simulator, so their
 participants evaluate the observed variable's defining equation with the
 binding's public scalar evaluator. The driver compares actual results
 and ignores the inline assertion's placeholder expectation. Arithmetic,
-comparisons, logical operations, extrema and conditionals use bit comparison.
-Two NaNs agree for propagation checks, with any sign or payload.
+comparisons, logical operations, extrema, conditionals and `sqrt` use bit
+comparison. Two NaNs agree for propagation checks, with any sign or payload.
 
 The scalar generator varies tree shape, arity, and parameters. Its inputs include
-subnormals, zero, and values near integer and binary64 boundaries. Unary
+subnormals, zero, values near integer and binary64 boundaries, and moderate
+values at which the elementary functions are finite and inexact. Unary
 negation constructs negative zero from integer zero, so the result survives
 the canonical number rule that normalizes integral-valued input floats.
 Arithmetic can produce infinities and NaNs from finite inputs. The sweep
 reports operation and edge coverage. Agreement here covers
-the generated static slice. Angle conversion, libm tolerances, and validator
-diagnostics have separate test surfaces.
+the generated static slice. Angle conversion and validator diagnostics have
+separate test surfaces.
+
+## Elementary functions
+
+The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
+`^` (with computed exponents or parameters holding small exponents) and
+`sqrt`, the functions the Lean evaluator computes with the platform math
+library. The power-lowering conformance fixtures cover the separate rewrite
+of small literal exponents. Only `sqrt` is
+correctly rounded. The others are within one ulp of the correctly rounded
+result, so two bindings' results may differ (esm-spec §4.2 "Accuracy"), and
+they cannot be compared bit for bit. A bound on the final result does not work either: one step in `exp`
+feeding `exp(a) - b` can change the result by any relative amount.
+
+Each application therefore defines its own variable (`lib_1 = exp(a)`,
+`result = lib_1 - b`), and every variable is an assertion. The comparison runs
+in two parts:
+
+1. If a participant's values of these variables equal Lean's, every value must
+   equal Lean's bit for bit.
+2. Otherwise Lean evaluates the document again with that participant's values
+   substituted for each reference to a function variable. Each function variable
+   keeps its own equation, so Lean computes the function at the participant's
+   operands. The participant's function results must then be within the
+   allowed number of binary64 steps of those values. Every other variable must
+   agree bit for bit with Lean's re-evaluation.
+
+The exact operations are thus checked bit for bit on the participant's own
+function results, however badly conditioned they are. Only the function
+results get a tolerance. The driver refuses a document that places a
+function anywhere else.
+
+The allowed number of steps is `0` for `sqrt`, `POW_STEPS` (12) for `^` and
+`LIBM_STEPS` (one) for the others. The spec lets each binding's result of
+these functions be one step from the correctly rounded value (esm-spec §4.2
+"Accuracy", ruled under `formal/QUESTIONS.md` Q-119), so two bindings may be
+two steps apart, and `^` 10 steps, so 20 between two bindings. The driver's
+bounds are tighter and cover the paths measured instead: every difference
+seen between a participant and glibc in the other functions has been one
+step, and for `^` the Rust XLA lane's spelled-out powers reach 8, glibc 1 and
+Julia 2. A sweep that trips the one-step bound without breaking the spec's
+two would show up as a disagreement to look at, not a conformance failure.
+
+Go's `math.Pow`, `math.Sin`, `math.Cos` and `math.Tan` are exempt from these
+bounds (CONFORMANCE §5.5.8, Q-123, open): `math.Pow` is up to 128 steps off,
+and the circular functions reduce their argument too imprecisely (`sin(π)` is
+7 steps off, `tan(1e22)` 2). A document that uses `^`, `sin`, `cos` or `tan`
+is not sent to a participant named `go` (`EXEMPT` in `scalar.py`), in a
+sweep and in a replay alike; the summary counts those documents. The Go
+binding's own `exp`, `log`, `log10` and `atan2` replace the standard
+library's, which were wrong at subnormal arguments, near overflow and in the
+sign of `atan2`.
+The Lean model's `Bin64` instance rounds the real function once, which is an
+idealisation, and the executable evaluator calls glibc. A NaN against a
+number never agrees. Infinities and signed zeros must match exactly when
+compared with another infinity or zero, respectively, and infinity never
+agrees with a finite value.
+
+At a pole, on overflow and outside their real domain these functions return
+the IEEE 754 / C99 Annex F values (esm-spec §4.2, ruled under Q-120), so the
+generator draws operands anywhere and every participant's values are
+compared; an error from a participant is a disagreement. The sweep reports
+`re-evaluated` for each group of assertions at a common test and sample time
+that Lean evaluated again with a participant's function results.
+
+`sign` is drawn with the exact operations: a zero returns itself and NaN
+stays NaN (esm-spec §4.2, Q-121).
 
 Pass `--shaped` to generate documents with static arrays. The shaped sweep
 allocates cases across seven families and compares every cell of the result.
-It covers filtered `faq` reductions, indirect gathers, transpose, reshape,
-concat, scalar broadcast, and overlapping `makearray` regions. Cases vary
-interval extents from one to four and use small integer inputs. Transpose is
-tested as a bare array definition, including singleton axes. The reshape and
-concat cases start at extent two and observe each transformed cell through a
-literal gather. The shaped results compare exactly in binary64, including the
-sign of zero.
+It covers filtered `faq` reductions with `+`, `*`, `min` and `max`, indirect
+gathers, transpose, reshape, concat, scalar broadcast of `+`, `-`, `*`, `min`
+and `max`, and overlapping `makearray` regions. Cases vary interval extents
+from one to four. Transpose is tested as a bare array definition, including
+singleton axes. The reshape and concat cases start at extent two and observe
+each transformed cell through a literal gather. The shaped results compare
+exactly in binary64, including the sign of zero.
+
+Array cells are small integers or edge values: NaN, both infinities, negative
+zero, the smallest subnormals and normals of both signs, and the largest
+double. JSON cannot spell the first four, so an array holding one of them is
+the `broadcast` of `/` over a numerator array and a denominator array
+(`0/0`, `±1/0`, `0/-1`). The filters (`>`, `<=`, `!=`) and reductions see these
+cells, so NaN is excluded by some filters and admitted by `!=`. Transposes,
+reshapes and concatenations carry them through. The indirect gather reads only
+the finite edge values, because Julia refuses a computed subscript into an
+array defined element-wise (`index reached _compile unresolved`), whatever its
+values. Lean, Python and Rust return the gathered cell. For the same reason a
+one-cell bare transpose reads only those values: Julia refuses a bare
+transpose of a one-cell array defined element-wise (`the result is rank 0 but
+got 2 subscripts`).
 
 Each participant stays alive for the sweep. Use `--adapter NAME=COMMAND` to
 add a participant. `--timeout` bounds each complete request and response.
@@ -98,6 +179,23 @@ The 1,200-case sweep with seed 20261026 shrank one disagreement to
 `min(+0, -0)`. The model returned positive zero and Python returned negative
 zero. The Lean model now returns negative zero for both operand orders.
 Replay `tests/differential/scalar/negative_zero_min.esm` to check those bits.
+
+The nightly-size shaped sweeps found that Python's array `min` and `max`
+returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
+`faq` reduction, which kept the first zero. Lean, Julia and Rust follow IEEE
+754-2019 `minimum` and `maximum`, which esm-spec §4.2 names and which order
+`-0` below `+0`. Python now does too. The replays are
+`tests/differential/shaped/broadcast_min_signed_zero.esm`,
+`faq_min_signed_zero.esm` and `faq_max_signed_zero.esm`.
+
+`tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
+of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
+takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
+`0^-1`, which Python once refused (Q-120). `pow_negative_two_julia.esm` is
+`c^-2`, where Julia's integer power is two steps from glibc's value.
+`sign_zero_and_nan.esm` checks
+`sign(-0)`, `sign(+0)` and `sign(NaN)`, where Python and Rust returned `+0`
+for `-0` and Rust returned `+0` for NaN.
 
 The first TypeScript and Go sweep shrank a disagreement to `-0 / -0`. Both
 evaluators raised an error for a zero denominator, where the other participants

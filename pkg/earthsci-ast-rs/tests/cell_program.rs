@@ -1541,3 +1541,61 @@ fn a_template_reads_a_whole_array_at_the_lanes_row() {
         .collect();
     assert_eq!(check_level_cells(&doc), expected);
 }
+
+/// An operator whose body reads an array parameter at a cell index it is
+/// passed (`at(dz, k) = dz[k]`) reads it at the cell, as a direct read does,
+/// with `dz` from the document and from the forcing buffer, at capacities
+/// below and above the number of levels. The Julia binding's
+/// cell_program_test.jl runs the same document.
+#[test]
+fn an_array_parameter_read_through_an_operator_is_read_at_the_cell() {
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let st = json!({"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.0});
+    let at = json!({"op": "apply_operator", "args": [], "name": "at",
+        "bindings": {"dz": "dz", "k": "k"}});
+    let dz: Vec<f64> = (1..=NLEV).map(|k| 10.0 * f64::from(k)).collect();
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "operator_parameter_read", "authors": ["test"]},
+        "index_sets": {"lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}},
+        "models": {"M": {
+            "operators": {"at": {"params": ["dz", "k"], "body": ix("dz", &["k"])}},
+            "variables": {"x": st, "y": st,
+                "dz": {"type": "parameter", "units": "1", "shape": ["lev"], "default": dz}},
+            "equations": [
+                deq("x", &["k", "b"], kb.clone(), at),
+                deq("y", &["k", "b"], kb.clone(), ix("dz", &["k"]))
+            ]
+        }}
+    });
+    let mut all = Vec::new();
+    for b in 1..=NBIN {
+        for k in 1..=NLEV {
+            all.push((k, b));
+        }
+    }
+    for arrays in [false, true] {
+        let prog = program_with(&d, arrays);
+        let n = prog.layout().u_len;
+        let c = evaluated_case(prog, vec![0.0; n]);
+        for capacity in [2, 4, 16] {
+            let cp = c
+                .prog
+                .cell_program(&sets(), capacity)
+                .expect("cell program");
+            for cells in [vec![(3, 2)], vec![(5, 3), (1, 1)], all.clone()] {
+                let du = eval_at(&c, &cp, &cells);
+                for &cell in &cells {
+                    for s in slots_on(&c.prog, cell) {
+                        assert_eq!(
+                            du[s].to_bits(),
+                            c.whole[s].to_bits(),
+                            "arrays {arrays} capacity {capacity} cell {cell:?} slot {s}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

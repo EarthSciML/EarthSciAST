@@ -148,24 +148,26 @@ describe('compileExpression / evaluateExpression — TS scalar runner', () => {
   })
 
   describe('error handling', () => {
-    it('divides by zero in IEEE binary64', () => {
-      expect(evaluateExpression({ op: '/', args: [1, 0] }, bindings)).toBe(Infinity)
+    it('returns IEEE 754 values at poles and outside the domain (esm-spec §4.2)', () => {
+      const ev = (op: string, ...args: number[]) =>
+        evaluateExpression({ op, args } as any, bindings)
+      expect(ev('/', 1, 0)).toBe(Infinity)
+      expect(ev('/', -1, 0)).toBe(-Infinity)
       expect(evaluateExpression({ op: '/', args: [1, { op: '-', args: [0] }] }, bindings)).toBe(
         -Infinity,
       )
-      expect(evaluateExpression({ op: '/', args: [0, 0] }, bindings)).toBeNaN()
-    })
-
-    it('throws for invalid log argument', () => {
-      expect(() => evaluateExpression({ op: 'log', args: [-1] }, bindings)).toThrow(
-        'log argument must be positive',
-      )
-    })
-
-    it('throws for invalid sqrt argument', () => {
-      expect(() => evaluateExpression({ op: 'sqrt', args: [-1] }, bindings)).toThrow(
-        'sqrt argument must be non-negative',
-      )
+      expect(ev('/', 0, 0)).toBeNaN()
+      expect(ev('log', 0)).toBe(-Infinity)
+      expect(ev('log', -1)).toBeNaN()
+      expect(ev('log10', -1)).toBeNaN()
+      expect(ev('sqrt', -1)).toBeNaN()
+      expect(ev('sin', Infinity)).toBeNaN()
+      expect(ev('^', 0, -1)).toBe(Infinity)
+      expect(ev('^', -1, 0.5)).toBeNaN()
+      expect(ev('^', -1, Infinity)).toBe(1)
+      expect(ev('^', 1, Infinity)).toBe(1)
+      expect(ev('^', 1, Number.NaN)).toBe(1)
+      expect(ev('^', Number.NaN, 0)).toBe(1)
     })
 
     it('throws `unlowered_operator` for an unregistered (open-tier) op', () => {

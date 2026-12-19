@@ -8,6 +8,7 @@
 import type { Expression, ExpressionNode, Model } from './types.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { evaluateExpression } from './codegen.js'
+import { ieeePow } from './op-registry.js'
 
 /**
  * The in-memory expression types. Defined once in the type barrel (`types.ts`)
@@ -288,8 +289,10 @@ export function simplify(expr: Expr): Expr {
           // x > 0, which cannot be assumed for a symbolic exponent.
 
           // Constant folding
+          // A non-finite power is left unfolded: no literal spells it.
           if (typeof simplifiedArgs[0] === 'number' && typeof simplifiedArgs[1] === 'number') {
-            return Math.pow(simplifiedArgs[0], simplifiedArgs[1])
+            const folded = ieeePow(simplifiedArgs[0], simplifiedArgs[1])
+            if (Number.isFinite(folded)) return folded
           }
         }
 
@@ -300,12 +303,16 @@ export function simplify(expr: Expr): Expr {
         // numeric. Folding goes through the official codegen runner so
         // we share one dispatch table with the per-call evaluator.
         if (simplifiedArgs.every((arg) => typeof arg === 'number')) {
+          // A pole or an out-of-domain operand evaluates to an infinity or
+          // NaN, which no literal spells, so such a constant stays unfolded.
           try {
             const tempBindings = new Map<string, number>()
-            return evaluateExpression(
+            const folded = evaluateExpression(
               { ...pre, args: simplifiedArgs as [Expression, ...Expression[]] },
               tempBindings,
             )
+            if (Number.isFinite(folded)) return folded
+            return { ...pre, args: simplifiedArgs as [Expression, ...Expression[]] }
           } catch {
             return { ...pre, args: simplifiedArgs as [Expression, ...Expression[]] }
           }

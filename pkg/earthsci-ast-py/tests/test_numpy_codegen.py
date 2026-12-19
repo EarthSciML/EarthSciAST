@@ -77,6 +77,18 @@ def _assert_bitwise(fast, ref):
     assert np.array_equal(fast.view(np.uint64), ref.view(np.uint64))
 
 
+@pytest.mark.parametrize(
+    "base, exponent, expected",
+    [(-0.0, -1.0, -np.inf), (10.0, 400.0, np.inf), (-8.0, 1.0 / 3.0, np.nan)],
+)
+def test_codegen_power_uses_ieee_values(base, exponent, expected):
+    body = ExprNode(op="^", args=["base", "exponent"])
+    evaluate = NC.compile_box_body(body, {})
+    assert evaluate is not None
+    ctx = _ctx(params={"base": base, "exponent": exponent})
+    np.testing.assert_equal(evaluate(ctx), expected)
+
+
 @pytest.fixture
 def u():
     return np.random.default_rng(7).standard_normal((8, 5))

@@ -259,6 +259,51 @@
       "note": "min/max (and the max/min faq reduction) return NaN when any argument is NaN, in every argument position (ruling 2026-10-26)."
     },
     {
+      "id": "spec.4.2.elementary-one-ulp",
+      "section": "4.2",
+      "quote": "`max` are exact. Every other function in the list above MUST be within one",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is within one binary64 step of the correctly rounded result where its result is finite and it is defined, so two bindings' results are at most two steps apart (rulings 2026-12-17 and 2026-12-18, Q-119)."
+    },
+    {
+      "id": "spec.4.2.elementary-admissible-result",
+      "section": "4.2",
+      "quote": "function is defined at its operands, a binding MUST return the correctly",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "An admissible result is the correctly rounded value or one of the binary64 values one step above or below it."
+    },
+    {
+      "id": "spec.4.2.pow-ten-ulps",
+      "section": "4.2",
+      "quote": "`^` MUST be within 10 ulps of the correctly rounded result, a looser bound",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt pending Q-123. Rust XLA CPU power with a subnormal operand or correctly rounded subnormal result is exempt."
+    },
+    {
+      "id": "spec.4.2.ieee-special-values",
+      "section": "4.2",
+      "quote": "`tan` and `^` MUST return the IEEE 754 value, as C99 Annex F gives it, and MUST",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "At poles, on overflow and outside the real domain, `/`, exp, log, log10, sqrt, sin, cos, tan and `^` give the IEEE 754 / C99 Annex F value and never raise (ruling 2026-12-18, Q-120). Julia's ModelingToolkit runner is exempt."
+    },
+    {
+      "id": "spec.4.2.sign-zero-and-nan",
+      "section": "4.2",
+      "quote": "`sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "sign(x) is -1 below zero, +1 above, the same signed zero at a zero, and NaN at NaN (ruling 2026-12-17, Q-121)."
+    },
+    {
       "id": "spec.4.2.const-empty-args",
       "section": "4.2",
       "quote": "`value` is any JSON value (number, integer, or nested array of numbers/integers); `args` MUST be empty `[]`.",
