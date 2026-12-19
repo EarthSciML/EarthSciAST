@@ -99,11 +99,11 @@ function _discrete_materialize_split(
 end
 
 # Dependency order over the discrete-materialize vars (a cache that gathers another
-# cache must fill AFTER it). Mirrors `_geom_setup_order`.
+# cache must fill AFTER it).
 function _discrete_fill_order(discrete_vars::Set{String}, reads)
+    deps = Dict(n => intersect(reads[n], discrete_vars) for n in discrete_vars)
     return _dependency_order(
-        collect(discrete_vars),
-        n -> intersect(reads[n], discrete_vars);
+        discrete_vars, deps;
         on_cycle = done -> throw(
             TreeWalkError(
                 "E_TREEWALK_DISCRETE_MATERIALIZE",

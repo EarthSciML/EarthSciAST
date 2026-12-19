@@ -11,6 +11,28 @@ using Test
 using EarthSciAST
 const _DM_ESS = EarthSciAST
 
+mutable struct _DMCountedReads
+    reads::Dict{String, Set{String}}
+    lookups::Int
+end
+
+function Base.getindex(r::_DMCountedReads, name::String)
+    r.lookups += 1
+    return r.reads[name]
+end
+
+@testset "discrete fill ordering reads each dependency set once" begin
+    caches = Set("cache_$i" for i in 1:32)
+    # Every cache depends on the next one in the set's iteration order.
+    names = collect(caches)
+    reads = _DMCountedReads(Dict(name => Set(["forcing"]) for name in names), 0)
+    for i in 1:(length(names) - 1)
+        push!(reads.reads[names[i]], names[i + 1])
+    end
+    @test _DM_ESS._discrete_fill_order(caches, reads) == reverse(names)
+    @test reads.lookups == length(names)
+end
+
 _dm_fixture() = joinpath(@__DIR__, "fixtures", "discrete_materialize.esm")
 
 # g[j] = sum_i W[i,j]*src[i]   (param-tainted -> discrete);  k[j] = sum_i W[i,j]*offset
