@@ -121,6 +121,34 @@ end
         @test [du_a[vm["M.c[$j]"]] for j in 1:N] == [1.0, 10.0, 3.0]   # analytic
     end
 
+    @testset "guarded periodic lookup over interleaved wet and dry cells" begin
+        n = 32
+        wet_id = _idx("wet_id", _v("j"))
+        body = _op(
+            "ifelse", _op(">", wet_id, _i(0)),
+            _idx("dz", _idx("wet_map", wet_id)), _n(0)
+        )
+        vars = Dict("c" => ESM.ModelVariable(ESM.UnknownVariable))
+        m = ESM.Model(
+            vars, [ESM.Equation(_ao1(_Didx("c", _v("j")), "j", 1, n), _ao1(body, "j", 1, n))]
+        )
+        # Dry cells have no wet-map entry. Wet cells exercise both in-range and wrapped reads.
+        built = ESM.Internal.build(
+            m;
+            initial_conditions = Dict("M.c[$j]" => 0.0 for j in 1:n),
+            const_arrays = Dict(
+                "wet_id" => repeat([1, 0, 2, 0], n ÷ 4),
+                "wet_map" => [1, 4], "dz" => [10.0, 20.0]
+            ),
+            const_array_boundaries = Dict("dz" => [:periodic])
+        )
+        du = zero(built.u0)
+        built.f!(du, built.u0, built.p, 0.0)
+        # Class merging can hide how many boxes the scan created.
+        @test built.report.stats.n_classmerge_in == 1
+        @test [du[built.var_map["M.c[$j]"]] for j in 1:n] == repeat([10.0, 0.0, 20.0, 0.0], n ÷ 4)
+    end
+
     @testset "regrid weight matrix D(y[j]) = Σ_i W[i,j]·x[i]" begin
         # 6 source cells → 3 target cells, each target averaging two neighbours.
         # Read along j at fixed i, row 3 of W is (0, 0.5, 0) — the corner
