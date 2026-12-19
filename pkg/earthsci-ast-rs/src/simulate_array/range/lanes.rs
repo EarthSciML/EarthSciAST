@@ -34,7 +34,7 @@ use super::{
 use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
 use crate::simulate::SimulateError;
-use crate::simulate_array::eval::{detect_prefix_scan, scan_window};
+use crate::simulate_array::eval::{detect_offset_prefix_scan, scan_window};
 use crate::simulate_array::tape::{
     CallInputs, ForcingView, Instr, RuleKind, TapeCtx, TapeProgram, TileLowering, ZeroDy,
     funcs_can_fault, rhs_rule_writes_plus_zero, run_tape_inputs,
@@ -1662,18 +1662,27 @@ impl Rewriter<'_> {
             .as_ref()?
             .iter()
             .find(|(k, _)| !outputs.contains(k))?;
-        let bounds = self.range_bounds(range)?;
         let term = f.expr.as_deref()?;
-        let scan = detect_prefix_scan(
+        let (scan, (c_lo, c_hi)) = detect_offset_prefix_scan(
             outputs,
-            output_ranges,
             std::slice::from_ref(contract),
-            Some(&[bounds]),
+            Some(&[self.range_bounds(range)?]),
             term,
             f.filter.as_deref(),
         )?;
+        let &(lo, hi) = output_ranges.get(scan.axis)?;
         let mut f = ExpressionNode::clone(f);
-        if !scan.inclusive {
+        if (lo, hi) != (c_lo, c_hi) {
+            let admits = |s| c_hi > s || (scan.inclusive && c_hi == s);
+            let reduce =
+                crate::faq::effective_reduce_kind(f.semiring.as_deref(), f.reduce.as_deref())
+                    .ok()?;
+            // Offset lowering needs at least one admitted term and uses a
+            // +0.0 gather ghost for empty suffixes.
+            if c_lo > c_hi || !admits(lo) || (!admits(hi) && reduce.identity().to_bits() != 0) {
+                return None;
+            }
+        } else if !scan.inclusive {
             // No suffix admits the low endpoint. Keep its term unevaluated,
             // as in the scalar filtered fold, even though Scan takes a full box.
             let reduce =
@@ -1681,7 +1690,7 @@ impl Rewriter<'_> {
                     .ok()?;
             let keep = op_node(
                 ">",
-                vec![Expr::Variable(contract.clone()), Expr::Integer(bounds.0)],
+                vec![Expr::Variable(contract.clone()), Expr::Integer(c_lo)],
             );
             f.expr = Some(Box::new(op_node(
                 "ifelse",

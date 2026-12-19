@@ -63,6 +63,23 @@ fn a_reverse_scan_observed_is_the_whole_domain_value_bit_for_bit() {
 }
 
 #[test]
+fn a_reverse_scan_from_layers_to_interfaces_uses_one_scan() {
+    let mut model = doc();
+    model["index_sets"]["interface"] = json!({"kind": "interval", "size": NION + 1});
+    let equations = &mut model["models"]["M"]["equations"];
+    let mut suffix = scan(">=");
+    suffix["ranges"]["s"] = json!({"from": "interface"});
+    suffix["reduce"] = json!("+");
+    equations[1]["rhs"] = suffix;
+    // Read both faces of each layer, including the empty suffix at the top.
+    equations[2]["rhs"]["expr"] = json!({
+        "op": "-", "args": [ix("R", &["k", "b", "c"]),
+            {"op": "index", "args": ["R", "k", "b", {"op": "+", "args": ["c", 1]}]}]
+    });
+    check_reverse_window(&model, true);
+}
+
+#[test]
 fn reflection_preserves_a_nested_contraction_that_shadows_the_outer_index() {
     let mut model = doc();
     // Reading s makes this a per-element window. The nested i runs over a
