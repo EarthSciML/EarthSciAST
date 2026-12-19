@@ -723,3 +723,66 @@ end
         @test _cp_bits(du[s]) == _cp_bits(whole[s])
     end
 end
+
+# An operator whose body reads an array parameter at a cell index it is
+# passed (`at(dz, k) = dz[k]`): the read is made by the caller (call.jl
+# `_tpl_with_lanes`, the binding `"\0lane\0k"`), so in a lane build it must be
+# made at the lane's cell, as a direct read `dz[k]` is. Before, it was made at
+# the lane's position in the chunk (`dz[1]` for the first lane, whatever its
+# cell), and a chunk larger than the levels did not build.
+@testset "cell_program: an array parameter read through an operator is read at the cell" begin
+    kb = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"))
+    st = Dict{String, Any}("type" => "unknown", "units" => "1", "shape" => ["lev", "bin"], "default" => 0.0)
+    at = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "at",
+        "bindings" => Dict("dz" => "dz", "k" => "k")
+    )
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "operator_parameter_read", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => _CP_NLEV),
+            "bin" => Dict("kind" => "interval", "size" => _CP_NBIN)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("at" => Dict("params" => Any["dz", "k"], "body" => _cp_ix("dz", "k"))),
+                "variables" => Dict(
+                    "x" => st, "y" => st,
+                    "dz" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["lev"],
+                        "default" => [10.0 * k for k in 1:_CP_NLEV]
+                    )
+                ),
+                "equations" => Any[
+                    _cp_deq("x", ["k", "b"], kb, at),
+                    _cp_deq("y", ["k", "b"], kb, _cp_ix("dz", "k")),
+                ]
+            )
+        )
+    )
+    all_cells = vec([(k, b) for k in 1:_CP_NLEV, b in 1:_CP_NBIN])
+    # `dz` from the document, and from the forcing buffer (an array a
+    # runtime hands over, as an observed of another operator is).
+    for runtime_array_parameters in (false, true)
+        prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = runtime_array_parameters)
+        prog = rhs_program(prob)
+        L = tile_layout(prog)
+        u = zeros(L.n_u)
+        aux = zeros(L.n_aux)
+        fs = default_forcing_set(prog)
+        whole = fill(NaN, L.n_u)
+        rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
+        @test sort!(unique(whole)) == [10.0 * k for k in 1:_CP_NLEV]
+        for chunk in (2, 4, 16)
+            cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+            ws = rhs_workspace(cp)
+            for cells in ([(3, 2)], [(5, 3), (1, 1)], all_cells)
+                du = fill(NaN, L.n_u)
+                rhs!(du, cp, ws, u, aux, prob.p, 0.0, fs, Int32[c[d] for d in 1:2, c in cells])
+                for c in cells, s in _cp_slots_on(L, c)
+                    @test _cp_bits(du[s]) == _cp_bits(whole[s])
+                end
+            end
+        end
+    end
+end

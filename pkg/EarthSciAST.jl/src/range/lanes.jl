@@ -593,6 +593,13 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
             fr.params[p] = set === nothing ? (:value, nothing) : (:cell, set)
         end
     end
+    # The reads the caller makes for the body (`"\0lane\0k"`, call.jl
+    # `_tpl_with_lanes`) are the caller's expressions, so they are rewritten at
+    # the call site like any: a read along a lane set at the lane's cell.
+    for p in collect(keys(newb))
+        startswith(p, _TPL_LANE) || continue
+        newb[p] = _lane_rewrite(spec, ctx, newb[p], sc, rule)
+    end
     # Only the array and cell bindings affect the body rewrite. Ordinary
     # binding values still belong to each individual call site.
     key = (name, Tuple(get(fr.params, p, nothing) for p in decl.params))
