@@ -30,6 +30,7 @@ import {
   isInlineModel,
 } from './expr-utils.js'
 import { isAffineTempUnit } from './unit-format.js'
+import { pointerToken } from '../json-pointer.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
@@ -127,6 +128,23 @@ export function validateEquationBalance(model: Model, modelPath: string): Struct
  * `_CLOSED_SHORT_AXES`.
  */
 const SPATIAL_COORDINATE_NAMES: readonly string[] = ['x', 'y', 'z']
+
+/**
+ * The conventional coordinate names an INITIALIZATION equation — any equation
+ * that mentions `ic`, on either side — may read undeclared (esm-spec §4.9.1
+ * clause (iii), §11.4.3): its sides are coordinate expressions, so
+ * `ic(u) ~ 2·lon`, `2·ic(u) ~ 2·lon` and `ic(u) + lon ~ 0` all read `lon` as a
+ * coordinate. Any other undeclared name there is still `undefined_variable`
+ * (`tests/invalid/undefined_variable_in_initialization_equation.esm`). The same
+ * list as Julia `_CONVENTIONAL_COORDINATE_NAMES`, Rust
+ * `CONVENTIONAL_COORDINATE_NAMES` and Go `conventionalCoordinateNames`.
+ */
+const INITIALIZATION_COORDINATE_NAMES: ReadonlySet<string> = new Set([
+  ...SPATIAL_COORDINATE_NAMES,
+  'lon',
+  'lat',
+  'lev',
+])
 
 /**
  * The independent (time) variable's name: the domain's `independent_variable`,
@@ -247,6 +265,75 @@ export function validateReservedModelNames(
         esmFile,
       ),
     )
+  }
+  return errors
+}
+
+/** The component maps whose keys a scoped reference walks, with a label each. */
+const DOTTED_KEY_TOP_LEVEL: ReadonlyArray<readonly [string, string]> = [
+  ['models', 'Model'],
+  ['reaction_systems', 'Reaction system'],
+  ['coupling_roles', 'Coupling role'],
+]
+const DOTTED_KEY_COMPONENT: ReadonlyArray<readonly [string, string]> = [
+  ['variables', 'Variable'],
+  ['species', 'Species'],
+  ['parameters', 'Parameter'],
+  ['subsystems', 'Subsystem'],
+]
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * `dotted_declaration_key` for every key that scoped references walk and that
+ * contains `.` (esm-spec §4.9.1.3): the top-level `models`, `reaction_systems`
+ * and `coupling_roles`, and each inline component's `variables`, `species`,
+ * `parameters` and `subsystems`, recursing into inline subsystems at any depth.
+ * A scoped reference is split on `.` and walked, so such a key cannot be
+ * reached and can collide with a path that can.
+ *
+ * Runs on the document AS AUTHORED, ahead of the schema gate: the schema's
+ * `ComponentKey` pattern refuses the same key, and a schema failure skips every
+ * structural check, but this finding must still be reported. Index sets,
+ * templates, data sources, enums and metaparameters legitimately carry dotted
+ * names (import prefixes) and are not checked.
+ */
+export function validateDottedDeclarationKeys(document: unknown): StructuralError[] {
+  const errors: StructuralError[] = []
+  if (!isPlainObject(document)) return errors
+  const check = (map: unknown, mapPath: string, label: string): void => {
+    if (!isPlainObject(map)) return
+    for (const name of Object.keys(map).sort()) {
+      if (!name.includes('.')) continue
+      errors.push({
+        path: `${mapPath}/${pointerToken(name)}`,
+        code: ERROR_CODES.DOTTED_DECLARATION_KEY,
+        message: `${label} key '${name}' contains '.', which a scoped reference cannot reach`,
+        details: { name },
+      })
+    }
+  }
+  const walkComponent = (component: unknown, path: string): void => {
+    // A `{ref}` mount carries no declarations until it is resolved.
+    if (!isPlainObject(component) || 'ref' in component) return
+    for (const [field, label] of DOTTED_KEY_COMPONENT) {
+      check(component[field], `${path}/${field}`, label)
+    }
+    const subsystems = component.subsystems
+    if (!isPlainObject(subsystems)) return
+    for (const name of Object.keys(subsystems).sort()) {
+      walkComponent(subsystems[name], `${path}/subsystems/${pointerToken(name)}`)
+    }
+  }
+  for (const [field, label] of DOTTED_KEY_TOP_LEVEL) {
+    const map = document[field]
+    check(map, `/${field}`, label)
+    if (field === 'coupling_roles' || !isPlainObject(map)) continue
+    for (const name of Object.keys(map).sort()) {
+      walkComponent(map[name], `/${field}/${pointerToken(name)}`)
+    }
   }
   return errors
 }
@@ -429,7 +516,12 @@ export function validateReferenceIntegrity(
   const errors: StructuralError[] = []
   const declaredVariables = declaredNamesFor(model, modelName, esmFile, isCoupled)
   let referenceNames: ReadonlySet<string> | undefined
-  const checkExpression = (expr: Expression, sitePath: string, boundSymbols: Set<string>): void => {
+  const checkExpression = (
+    expr: Expression,
+    sitePath: string,
+    boundSymbols: Set<string>,
+    coordinatesInScope: boolean,
+  ): void => {
     const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     for (const varRef of extractVariableReferences(expr)) {
@@ -448,7 +540,11 @@ export function validateReferenceIntegrity(
         }
         // `declaredVariables` is the COMPLETE declaration-site union (see
         // `declaredNamesFor`); `boundSymbols` adds the binders in scope HERE.
-      } else if (!declaredVariables.has(varRef) && !boundSymbols.has(varRef)) {
+      } else if (
+        !declaredVariables.has(varRef) &&
+        !boundSymbols.has(varRef) &&
+        !(coordinatesInScope && INITIALIZATION_COORDINATE_NAMES.has(varRef))
+      ) {
         // Local reference
         errors.push({
           path: sitePath,
@@ -476,8 +572,16 @@ export function validateReferenceIntegrity(
     for (const site of scope) {
       for (const symbol of collectIndexSymbols(site.expr)) boundSymbols.add(symbol)
     }
+    // esm-spec §4.9.1 clause (iii), §11.4.3: an initialization equation — any
+    // equation that mentions `ic`, on either side — may read a conventional
+    // coordinate name undeclared.
+    const coordinatesInScope =
+      scope.length === 2 &&
+      scope[0]!.path.endsWith('/lhs') &&
+      scope[1]!.path.endsWith('/rhs') &&
+      isInitializationEquation({ lhs: scope[0]!.expr, rhs: scope[1]!.expr })
     for (const site of scope) {
-      checkExpression(site.expr, site.path, boundSymbols)
+      checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
     }
   })
 

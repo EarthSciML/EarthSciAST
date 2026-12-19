@@ -59,6 +59,7 @@ import {
   validateRelationalNodesInContinuous,
   validateReservedDeclarationNames,
   validateReservedModelNames,
+  validateDottedDeclarationKeys,
   validateArrayDefaults,
   validateLhsRules,
 } from './model-checks.js'
@@ -619,6 +620,11 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
     // Validate against schema
     const schemaErrors = validateSchema(parsedData)
     schema_errors.push(...schemaErrors.map(convertSchemaError))
+
+    // esm-spec §4.9.1.3. A dotted component or declaration key fails the
+    // schema's `ComponentKey` pattern too, which skips every structural check
+    // below, so this one runs on the authored document ahead of that gate.
+    structural_errors.push(...validateDottedDeclarationKeys(parsedData))
 
     // Try structural validation by loading the data
     if (schema_errors.length === 0) {

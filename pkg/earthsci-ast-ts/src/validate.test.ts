@@ -1287,6 +1287,145 @@ describe('reserved declaration names (§4.9.1.1)', () => {
   })
 })
 
+describe('dotted declaration keys (§4.9.1.3)', () => {
+  const dotted = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'dotted_declaration_key')
+      .map((e) => [e.path, e.details])
+
+  const state = { type: 'unknown', units: '1', default: 0 }
+  const tendency = (name: string) => ({ lhs: { op: 'D', args: [name], wrt: 't' }, rhs: 0 })
+
+  it('reports every walked key, at any subsystem depth, despite the schema failure', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'dotted' },
+      models: {
+        'A.B': { variables: { c: state }, equations: [tendency('c')] },
+        M: {
+          variables: { 'x.y': state },
+          equations: [tendency('x.y')],
+          subsystems: {
+            'S.T': { variables: { a: state }, equations: [tendency('a')] },
+            S: {
+              variables: { 'a.b': state },
+              equations: [tendency('a.b')],
+              subsystems: { U: { variables: { 'p.q': state }, equations: [] } },
+            },
+          },
+        },
+      },
+      reaction_systems: {
+        R: {
+          species: { 'x.y': { units: 'mol/mol', default: 0 } },
+          parameters: { 'k.1': { units: '1', default: 1 } },
+          reactions: [],
+        },
+      },
+    })
+    expect(result.is_valid).toBe(false)
+    expect(result.schema_errors.length).toBeGreaterThan(0)
+    expect(dotted(result)).toEqual([
+      ['/models/A.B', { name: 'A.B' }],
+      ['/models/M/variables/x.y', { name: 'x.y' }],
+      ['/models/M/subsystems/S.T', { name: 'S.T' }],
+      ['/models/M/subsystems/S/variables/a.b', { name: 'a.b' }],
+      ['/models/M/subsystems/S/subsystems/U/variables/p.q', { name: 'p.q' }],
+      ['/reaction_systems/R/species/x.y', { name: 'x.y' }],
+      ['/reaction_systems/R/parameters/k.1', { name: 'k.1' }],
+    ])
+  })
+
+  it('covers coupling roles and leaves index sets alone', () => {
+    const roles = validate({
+      esm: '2.6.0',
+      metadata: { name: 'dotted-role' },
+      coupling_roles: { 'a.b': {} },
+      coupling: [],
+    })
+    expect(dotted(roles)).toEqual([['/coupling_roles/a.b', { name: 'a.b' }]])
+
+    const indexSets = validate({
+      esm: '2.6.0',
+      metadata: { name: 'dotted-index-set' },
+      index_sets: { 'coarse.x': { kind: 'interval', size: 2 } },
+      models: { M: { variables: { u: state }, equations: [tendency('u')] } },
+    })
+    expect(dotted(indexSets)).toEqual([])
+  })
+
+  it.each(['dotted_declaration_key_model.esm', 'dotted_declaration_key_variable.esm'])(
+    'reports the pinned finding for tests/invalid/%s',
+    (name) => {
+      const result = validateText(readFixture(`invalid/${name}`))
+      const pinned = name.endsWith('model.esm')
+        ? ['/models/A.B', { name: 'A.B' }]
+        : ['/models/M/variables/x.y', { name: 'x.y' }]
+      expect(dotted(result)).toEqual([pinned])
+    },
+  )
+})
+
+describe('coordinate symbols in initialization equations (§4.9.1 clause iii)', () => {
+  const file = (equations: unknown[], patch: Record<string, unknown> = {}) => ({
+    esm: '2.6.0',
+    metadata: { name: 'ic-coordinates' },
+    models: {
+      M: {
+        variables: { u: { type: 'unknown', units: '1' } },
+        equations: [{ lhs: { op: 'D', args: ['u'], wrt: 't' }, rhs: 0 }, ...equations],
+        ...patch,
+      },
+    },
+  })
+  const ic = { op: 'ic', args: ['u'] }
+
+  it('reads a conventional coordinate name as a coordinate in any equation mentioning ic', () => {
+    for (const equation of [
+      { lhs: ic, rhs: { op: '*', args: [2, 'lon'] } },
+      { lhs: { op: '*', args: [ic, 2] }, rhs: { op: '*', args: [2, 'lon'] } },
+      { lhs: { op: '+', args: [ic, 'lon'] }, rhs: 0 },
+    ]) {
+      expect(validate(file([equation])).structural_errors).toEqual([])
+    }
+  })
+
+  it('reads it so in the deprecated initialization_equations block too', () => {
+    const result = validate(
+      file([], { initialization_equations: [{ lhs: 'u', rhs: { op: '*', args: [2, 'lon'] } }] }),
+    )
+    expect(result.structural_errors).toEqual([])
+  })
+
+  it('still refuses it outside an initialization equation, and any other undeclared name', () => {
+    const other = validate(file([{ lhs: ic, rhs: { op: '*', args: [2, 'nope'] } }]))
+    expect(other.structural_errors.map((e) => [e.code, e.path])).toEqual([
+      ['undefined_variable', '/models/M/equations/1/rhs'],
+    ])
+    const outside = validate(
+      file([], {
+        variables: { u: { type: 'unknown', units: '1' }, w: { type: 'unknown', units: '1' } },
+        equations: [
+          { lhs: { op: 'D', args: ['u'], wrt: 't' }, rhs: 0 },
+          { lhs: 'w', rhs: { op: '*', args: [2, 'lon'] } },
+        ],
+      }),
+    )
+    expect(outside.structural_errors.map((e) => [e.code, e.path])).toEqual([
+      ['undefined_variable', '/models/M/equations/1/rhs'],
+    ])
+    const scoped = validate(file([{ lhs: ic, rhs: { op: '*', args: [2, 'Other.lon'] } }]))
+    expect(scoped.structural_errors.map((e) => e.code)).toEqual(['unresolved_scoped_ref'])
+  })
+
+  it('validates tests/valid/initial_conditions/coordinate_in_initialization_equation.esm', () => {
+    const result = validateText(
+      readFixture('valid/initial_conditions/coordinate_in_initialization_equation.esm'),
+    )
+    expect(result.is_valid).toBe(true)
+  })
+})
+
 /**
  * (h) Reference integrity applies to EVERY expression-bearing field, not just
  * `equations`.
@@ -1808,6 +1947,18 @@ describe('(h) reference integrity covers the non-model expression sites', () => 
     const c = scopedRefs(conn({ op: '*', args: ['TestModel.y', 'TestModel.undefined_xyz'] }))
     expect(c).toHaveLength(1)
     expect(c[0].path).toBe('/coupling/0/connector/equations/0/expression')
+    // esm-spec §10.3: a connector expression follows the §10.4 transform rule.
+    const connectorErrors = (expression: unknown) =>
+      validate(conn(expression)).structural_errors.filter(
+        (e) => e.path === '/coupling/0/connector/equations/0/expression',
+      )
+    expect(connectorErrors({ op: '*', args: ['TestModel.y', { op: 'sin', args: ['t'] }] })).toEqual(
+      [],
+    )
+    const bareConnector = connectorErrors({ op: '*', args: ['TestModel.y', 'p'] })
+    expect(bareConnector.map((e) => [e.code, e.details])).toEqual([
+      ['undefined_variable', { variable: 'p' }],
+    ])
   })
 })
 

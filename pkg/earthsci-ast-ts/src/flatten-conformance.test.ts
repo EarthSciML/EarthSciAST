@@ -454,6 +454,23 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect((caught as FlattenError).message).toContain('/coupling/0/transform')
   })
 
+  it('refuses a connector expression that reads a bare unscoped name (esm-spec §10.3)', () => {
+    let caught: unknown
+    try {
+      flatten(load('invalid/undefined_variable_in_connector_expression.esm'))
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(FlattenError)
+    expect((caught as FlattenError).code).toBe('undefined_variable')
+    expect((caught as FlattenError).details).toMatchObject({
+      pointer: '/coupling/0/connector/equations/0/expression',
+      variable: 'k',
+    })
+    // The independent variable stays legal bare.
+    expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
+  })
+
   it('refuses a declared index set that clashes with a synthetic lift axis', () => {
     const entry = corpus.refusals.find((r) =>
       r.fixture.endsWith('lift_synthetic_name_clash.esm'),
