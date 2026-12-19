@@ -180,6 +180,12 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_shared_operand"},
     )
 
+    def __getstate__(self) -> dict[str, Any]:
+        # The NumPy evaluator caches a process-local closure on the node.
+        state = self.__dict__.copy()
+        state.pop("_compiled_fn", None)
+        return state
+
     def __str__(self) -> str:
         """The expression as Typst math (``print_math`` under its own names)."""
         from ._show import show_expr
