@@ -99,17 +99,25 @@ fn assert_close(name: &str, got: &ArrayD<f64>, want: &[f64]) {
 
 #[test]
 fn prepare_pushdown_l1_matches_the_step0_oracle_with_presliced_gated_fetch() {
-    l1_against_the_oracle(false);
+    l1_against_the_oracle(false, false);
+}
+
+/// The document as one written from a flattened system spells it, every
+/// reference by its scoped name (`ISRM.conc_SOA` in model `ISRM`): the
+/// rewrite fires on it as on the local names.
+#[test]
+fn prepare_pushdown_l1_with_scoped_names() {
+    l1_against_the_oracle(false, true);
 }
 
 /// With no model selected, only the matched model's provider is gated, even
 /// when another model has a data-fed parameter with the same name.
 #[test]
 fn prepare_pushdown_l1_rewrites_its_model_in_a_whole_document_build() {
-    l1_against_the_oracle(true);
+    l1_against_the_oracle(true, false);
 }
 
-fn l1_against_the_oracle(with_bystander: bool) {
+fn l1_against_the_oracle(with_bystander: bool, scoped: bool) {
     let q = |n: &str| {
         if with_bystander {
             format!("ISRM.{n}")
@@ -252,6 +260,11 @@ fn l1_against_the_oracle(with_bystander: bool) {
     let mut doc: Value =
         serde_json::from_str(&std::fs::read_to_string(&fixture).expect("read pushdown_l1.esm"))
             .expect("parse pushdown_l1.esm");
+    if scoped {
+        let before = doc.clone();
+        doc = crate::pushdown_conformance::scoped(&doc, "ISRM");
+        assert_ne!(doc, before, "nothing to scope");
+    }
     if with_bystander {
         let mut other_sr = doc["models"]["ISRM"]["variables"]["SR_PrimaryPM25"].clone();
         other_sr["update"]["source"] = json!("OtherSR");

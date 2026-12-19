@@ -2409,6 +2409,16 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
     if !esm.is_object() || pushdown_record(esm).is_some() {
         return Ok(Cow::Borrowed(esm));
     }
+    // A model's references to its own variables by their scoped names read
+    // as the local names the recogniser matches.
+    if let Cow::Owned(local) = pd_local_names(esm) {
+        return Ok(
+            match desugar_pushdown_with_options(&local, model_name, options, model_alone)? {
+                Cow::Borrowed(_) => Cow::Borrowed(esm),
+                Cow::Owned(v) => Cow::Owned(v),
+            },
+        );
+    }
     if esm.get("models").and_then(Value::as_object).is_none() {
         return Ok(Cow::Borrowed(esm));
     }
@@ -2487,6 +2497,9 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
     if !esm.is_object() || pushdown_record(esm).is_some() {
         return Vec::new();
     }
+    if let Cow::Owned(local) = pd_local_names(esm) {
+        return pushdown_diagnostics(&local, model_name);
+    }
     let Some(mname) = pd_model_name(esm, model_name) else {
         return Vec::new();
     };
@@ -2494,6 +2507,99 @@ pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value>
         return Vec::new();
     };
     pd_analyze(model).map(|(_, d, _, _)| d).unwrap_or_default()
+}
+
+/// `doc` with each model's references to its own variables by their scoped
+/// names (`ISRM.conc` in model `ISRM`, as a document written from a flattened
+/// system spells every reference, on both sides of its equations) written as
+/// the local names (`conc`) the recogniser and the rewrite match; `doc` itself,
+/// borrowed, when no model has one. The two spellings name the same variable
+/// (esm-spec §4.3), so the document means the same. A model's `subsystems` are
+/// not entered: a scoped name there may name the parent's variable, which the
+/// local name would not. Nor is a variable whose local name is also an index
+/// symbol of the model's aggregates (a `ranges` key or an `output_idx` entry),
+/// which the local name would shadow.
+pub(crate) fn pd_local_names(doc: &Value) -> Cow<'_, Value> {
+    let Some(models) = doc.get("models").and_then(Value::as_object) else {
+        return Cow::Borrowed(doc);
+    };
+    let mut out: Option<Value> = None;
+    for (mname, m) in models {
+        let Some(vars) = m.get("variables").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut symbols = std::collections::BTreeSet::new();
+        pd_index_symbols(m, &mut symbols);
+        let local_of: HashMap<String, String> = vars
+            .keys()
+            .filter(|v| !symbols.contains(v.as_str()))
+            .map(|v| (format!("{mname}.{v}"), v.clone()))
+            .collect();
+        if !pd_has_scoped(m, &local_of) {
+            continue;
+        }
+        let doc = out.get_or_insert_with(|| doc.clone());
+        if let Some(model) = doc["models"][mname].as_object_mut() {
+            for (k, v) in model.iter_mut() {
+                if k != "subsystems" {
+                    pd_unscope(v, &local_of);
+                }
+            }
+        }
+    }
+    out.map_or(Cow::Borrowed(doc), Cow::Owned)
+}
+
+/// The index symbols of `x`'s aggregates: `ranges` keys and `output_idx`
+/// entries, outside `subsystems`.
+pub(crate) fn pd_index_symbols(x: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match x {
+        Value::Object(o) => {
+            for (k, v) in o {
+                match k.as_str() {
+                    "subsystems" => continue,
+                    "ranges" => {
+                        if let Some(r) = v.as_object() {
+                            out.extend(r.keys().cloned());
+                        }
+                    }
+                    "output_idx" => {
+                        if let Some(a) = v.as_array() {
+                            out.extend(a.iter().filter_map(Value::as_str).map(String::from));
+                        }
+                    }
+                    _ => {}
+                }
+                pd_index_symbols(v, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| pd_index_symbols(v, out)),
+        _ => {}
+    }
+}
+
+fn pd_has_scoped(x: &Value, local_of: &HashMap<String, String>) -> bool {
+    match x {
+        Value::String(s) => local_of.contains_key(s),
+        Value::Object(o) => o
+            .iter()
+            .any(|(k, v)| k != "subsystems" && pd_has_scoped(v, local_of)),
+        Value::Array(a) => a.iter().any(|v| pd_has_scoped(v, local_of)),
+        _ => false,
+    }
+}
+
+fn pd_unscope(x: &mut Value, local_of: &HashMap<String, String>) {
+    match x {
+        Value::String(s) => {
+            if let Some(l) = local_of.get(s.as_str()) {
+                *s = l.clone();
+            }
+        }
+        Value::Object(o) => o.values_mut().for_each(|v| pd_unscope(v, local_of)),
+        Value::Array(a) => a.iter_mut().for_each(|v| pd_unscope(v, local_of)),
+        _ => {}
+    }
 }
 
 /// The ONE detection entry point shared by [`desugar_pushdown`] (which then

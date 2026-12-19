@@ -54,7 +54,9 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
     # The analysis and the rewrite both read the esm 2.4.0 names (`operators`,
     # `apply_operator`); a document still in the old spellings is renamed first
     # (esm-spec §9.6.12), so its template-body containment is found.
-    doc = _wire_old_spellings(esm)
+    # A model's references to its own variables by their scoped names read as
+    # the local names the recogniser matches.
+    doc = _pd_local_names(_wire_old_spellings(esm))
     an = _pd_analyze(doc, model_name)
     an === nothing && return esm
     # RESIDUAL DIAGNOSTICS (CONFORMANCE_SPEC §5.5.7 "residual diagnostic"): a
@@ -147,8 +149,85 @@ join-shaped: "no join here" is not a defect.
 """
 function pushdown_diagnostics(esm::AbstractDict; model_name = nothing)
     _pushdown_record(esm) === nothing || return Dict{String, Any}[]
-    an = _pd_analyze(esm, model_name)
+    an = _pd_analyze(_pd_local_names(esm), model_name)
     return an === nothing ? Dict{String, Any}[] : an.diagnostics
+end
+
+"""
+    _pd_local_names(doc) -> AbstractDict
+
+`doc` with each model's references to its own variables by their scoped names
+(`ISRM.conc` in model `ISRM`, as a document written from a flattened system
+spells every reference, on both sides of its equations) written as the local
+names (`conc`) the recogniser and the rewrite match; `doc` itself when no model
+has one. The two spellings name the same variable (esm-spec §4.3), so the
+document means the same. A model's `subsystems` are not entered: a scoped name
+there may name the parent's variable, which the local name would not. Nor is a
+variable whose local name is also an index symbol of the model's aggregates
+(a `ranges` key or an `output_idx` entry), which the local name would shadow.
+"""
+function _pd_local_names(doc)
+    models = doc isa AbstractDict ? get(doc, "models", nothing) : nothing
+    models isa AbstractDict || return doc
+    out = nothing
+    for mname in collect(keys(models))
+        m = models[mname]
+        m isa AbstractDict || continue
+        vars = get(m, "variables", nothing)
+        vars isa AbstractDict || continue
+        prefix = string(mname, ".")
+        symbols = Set{String}()
+        _pd_index_symbols!(symbols, m)
+        local_of = Dict{String, String}(
+            prefix * string(v) => string(v) for v in keys(vars) if !(string(v) in symbols)
+        )
+        _pd_has_scoped(m, local_of) || continue
+        out === nothing && (out = _to_ordered(doc))
+        model = out["models"][string(mname)]
+        for (k, v) in model
+            k == "subsystems" && continue
+            model[k] = _pd_unscope(v, local_of)
+        end
+    end
+    return out === nothing ? doc : out
+end
+
+function _pd_index_symbols!(out, x)
+    if x isa AbstractDict
+        for (k, v) in x
+            key = string(k)
+            key == "subsystems" && continue
+            key == "ranges" && v isa AbstractDict && union!(out, (string(r) for r in keys(v)))
+            key == "output_idx" && v isa AbstractVector && union!(out, (string(r) for r in v if r isa AbstractString))
+            _pd_index_symbols!(out, v)
+        end
+    elseif x isa AbstractVector
+        foreach(v -> _pd_index_symbols!(out, v), x)
+    end
+    return out
+end
+
+function _pd_has_scoped(x, local_of)
+    x isa AbstractString && return haskey(local_of, x)
+    x isa AbstractDict && return any(_pd_has_scoped(v, local_of) for (k, v) in x if string(k) != "subsystems")
+    x isa AbstractVector && return any(_pd_has_scoped(v, local_of) for v in x)
+    return false
+end
+
+function _pd_unscope(x, local_of)
+    x isa AbstractString && return get(local_of, x, x)
+    if x isa AbstractDict
+        for (k, v) in x
+            x[k] = _pd_unscope(v, local_of)
+        end
+        return x
+    end
+    if x isa AbstractVector
+        for i in eachindex(x)
+            x[i] = _pd_unscope(x[i], local_of)
+        end
+    end
+    return x
 end
 
 # The ONE detection entry point shared by `desugar_pushdown` (which then emits)
