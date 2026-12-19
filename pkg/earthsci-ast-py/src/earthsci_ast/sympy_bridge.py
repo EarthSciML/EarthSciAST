@@ -757,8 +757,8 @@ def _compile_flat_rhs(
         Compiles for ``cse=True`` and ``cse=False`` are cached independently
         so flipping the flag does not invalidate the other.
     cache_owner:
-        The caller's flattened system, when provided. Reuse its cached
-        compile only if the AST passed to the compiler still matches.
+        The caller's flattened system, when provided. Store the compile on it
+        for repeated builds and on the transformed system for remake().
 
     Notes
     -----
@@ -780,25 +780,23 @@ def _compile_flat_rhs(
     if cached is not None and cached_key is None and owner is flat:
         return cached
 
-    # Power lowering can produce a fresh flat for each build. Snapshot the
-    # actual compiler inputs so an edited equation invalidates the cache on
-    # the caller's system. Defaults and overrides are bound after compilation.
-    key = None
-    if cache_owner is not None or cached_key is not None:
-        key = pickle.dumps(
-            (
-                tuple(flat.state_variables),
-                tuple(flat.parameters),
-                tuple(flat.observed_variables),
-                [(eq.lhs, eq.rhs) for eq in flat.equations],
-            ),
-            protocol=pickle.HIGHEST_PROTOCOL,
-        )
-        if key == cached_key:
-            # A Problem rebuilt with remake() starts from this working AST.
-            if owner is not flat:
-                setattr(flat, cache_attr, cached)
-            return cached
+    # Snapshot the transformed equations and ordered symbol names. The bytes
+    # capture in-place edits and preserve numeric types and shared subtrees.
+    # Defaults are read at build time and do not affect the compiled functions.
+    cache_key = pickle.dumps(
+        (
+            tuple(flat.state_variables),
+            tuple(flat.parameters),
+            tuple(flat.observed_variables),
+            [(eq.lhs, eq.rhs) for eq in flat.equations],
+        ),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+    if cache_key == cached_key:
+        # A Problem rebuilt with remake() starts from this working AST.
+        if owner is not flat:
+            setattr(flat, cache_attr, cached)
+        return cached
 
     (
         state_names,
@@ -943,7 +941,7 @@ def _compile_flat_rhs(
         algebraic_vector_func=algebraic_vector_func,
         observed_names=observed_names,
         observed_vector_func=observed_vector_func,
-        _cache_key=key,
+        _cache_key=cache_key,
     )
     try:
         setattr(flat, cache_attr, compiled)

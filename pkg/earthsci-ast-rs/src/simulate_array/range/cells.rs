@@ -176,6 +176,15 @@ impl RhsProgram {
             .filter(|(b, _)| writes.contains(b.name.as_str()))
             .map(|(_, c)| c.clone())
             .collect();
+        // A call gathers only the blocks the lane program may read: a
+        // Jacobian document's entries are states it writes and never reads.
+        let cap = lanes.capacity().max(1);
+        let read = |c: &CellCopy, at: usize| {
+            let lo = at + c.lane_offset * cap;
+            lanes.reads_any(lo..lo + c.column.len() * cap)
+        };
+        u.retain(|c| read(c, 0));
+        aux.retain(|c| read(c, lane.u_len));
         let sizes = super::index_set_sizes(self.inner.flat());
         Ok(CellProgram {
             extents: sets.iter().map(|s| sizes[s]).collect(),
@@ -349,3 +358,7 @@ impl CellProgram {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "cells_tests.rs"]
+mod tests;
