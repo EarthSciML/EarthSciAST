@@ -110,7 +110,7 @@ mod integrator {
     }
 
     #[test]
-    fn run_keeps_cell_groups_serial_as_the_grid_grows() {
+    fn native_commands_keep_cell_groups_serial_as_the_grid_grows() {
         use serde_json::json;
 
         for cells in [16, 128] {
@@ -146,27 +146,41 @@ mod integrator {
                     "group": ["cell"], "limits": [{"max": 0.125}], "resolution": "none"
                 }]}
             });
-            std::fs::write(dir.path().join("cells.esm"), model.to_string()).unwrap();
+            let model_path = dir.path().join("cells.esm");
+            std::fs::write(&model_path, model.to_string()).unwrap();
             let config_path = dir.path().join("run.json");
             std::fs::write(&config_path, config.to_string()).unwrap();
             let plan = plan_with_config(dir.path(), &config_path);
-            let profile_path = dir.path().join("profile.json");
-            let out = Command::new(env!("CARGO_BIN_EXE_esm"))
-                .arg("run")
-                .arg(plan)
-                .env("ESI_PROFILE", "1")
-                .env("ESI_PROFILE_JSON", &profile_path)
-                .output()
-                .expect("run esm");
-            assert!(out.status.success(), "{}", stderr(&out));
+            let run = ["run", plan.to_str().unwrap()];
+            let simulate = [
+                "simulate",
+                model_path.to_str().unwrap(),
+                "--backend",
+                "integrator",
+                "--run-config",
+                config_path.to_str().unwrap(),
+                "--time",
+                "1",
+            ];
+            for args in [run.as_slice(), simulate.as_slice()] {
+                let command = args[0];
+                let profile_path = dir.path().join(format!("{command}-profile.json"));
+                let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+                    .args(args)
+                    .env("ESI_PROFILE", "1")
+                    .env("ESI_PROFILE_JSON", &profile_path)
+                    .output()
+                    .expect("run esm");
+                assert!(out.status.success(), "esm {command}: {}", stderr(&out));
 
-            // A lock-step round means the cost-sorting scheduler ran.
-            // Check its counter at both sizes without relying on wall time.
-            let profile = read(&profile_path);
-            let subcycle = &profile["subcycles"][0];
-            assert_eq!(subcycle["groups"], cells);
-            assert_eq!(subcycle["invocations"], 4);
-            assert_eq!(subcycle["rounds"], 0, "{cells} cells");
+                // A lock-step round means the cost-sorting scheduler ran.
+                // Check its counter at both sizes without relying on wall time.
+                let profile = read(&profile_path);
+                let subcycle = &profile["subcycles"][0];
+                assert_eq!(subcycle["groups"], cells, "esm {command}, {cells} cells");
+                assert_eq!(subcycle["invocations"], 4, "esm {command}, {cells} cells");
+                assert_eq!(subcycle["rounds"], 0, "esm {command}, {cells} cells");
+            }
         }
     }
 

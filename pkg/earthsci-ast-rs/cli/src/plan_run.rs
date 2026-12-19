@@ -560,9 +560,6 @@ mod imp {
             output.is_some() && format == RunFormat::Json,
         )
         .map_err(fail)?;
-        // esm run uses one executor thread. Keep groups in order to avoid
-        // Integrator 0.9 sorting them by cost on every lock-step subcycle.
-        spec.set_lanes(1);
         let loaded = t0.elapsed().as_secs_f64();
         println!(
             "Loaded in {loaded:.1} s; integrating {} → {} s",
