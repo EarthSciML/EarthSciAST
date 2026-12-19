@@ -1705,6 +1705,30 @@ _rrt_eq_ab(body) = Dict(
     end
 end
 
+# An elementwise combination of whole arrays read at the lane's cell: the
+# build folds an elementwise array observed (`s = 2u`) into a template call's
+# binding as `index(2u, l)`, which the lane rewrite met with `u` bare and
+# refused ("it reads the whole array"; the chem column's tiny map). The index
+# pushes down to each array operand, as the whole-domain resolve pushes it;
+# an anonymous array, which broadcasts by position, is still refused.
+@testset "lanes read an elementwise combination of arrays at their own cells" begin
+    ESA, V, N = EarthSciAST, EarthSciAST.VarExpr, EarthSciAST.NumExpr
+    op(o, a...) = ESA.OpExpr(o, ESA.ASTExpr[a...])
+    spec = _rrt_lane_spec()
+    scope = ESA._LaneScope(
+        Dict("l" => "x"), "l", Dict{String, UnitRange{Int}}(), Dict{String, Any}("l" => Dict("from" => "x"))
+    )
+    ctx = (; arrays = Dict{String, Any}())
+    rewrite(e) = ESA.serialize_expression(ESA._lane_rewrite(spec, ctx, e, scope, "rule"))
+    at(e) = op("index", e, V("l"))
+    @test rewrite(at(op("*", N(2.0), V("u")))) == ESA.serialize_expression(op("*", N(2.0), at(V("u"))))
+    nested = op("ifelse", op(">", V("u"), N(1.0)), V("u"), op("*", N(2.0), V("u")))
+    @test rewrite(at(nested)) ==
+        ESA.serialize_expression(op("ifelse", op(">", at(V("u")), N(1.0)), at(V("u")), op("*", N(2.0), at(V("u")))))
+    anonymous = ESA.OpExpr("const", ESA.ASTExpr[]; value = [1.0, 2.0, 3.0])
+    @test _rrt_lane_refusal(() -> rewrite(at(op("+", V("u"), anonymous)))) === :refused
+end
+
 # The renaming of an array faq's output indices to the subscripts it is read
 # at, and where the faq sits in a `makearray` region (#780 review).
 @testset "lanes read an array faq at exactly its own cells" begin

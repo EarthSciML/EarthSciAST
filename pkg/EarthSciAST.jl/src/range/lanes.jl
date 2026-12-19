@@ -786,6 +786,26 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
             return OpExpr("index", idx)
         end
     end
+    if _index_target_kind(target) === _IT_ELEMENTWISE
+        # An elementwise combination of arrays read at the cell (an elementwise
+        # array observed the build folds into its reader): the index pushes
+        # down to each array operand, as the whole-domain build's resolve
+        # pushes it (`_resolve_index_of_elementwise`), and each read is then
+        # rewritten as any other. Anonymous arrays broadcast by position, which
+        # the whole-domain resolve does against the result's extents.
+        fa = target::OpExpr
+        memo = IdDict{OpExpr, Bool}()
+        leaf(n) = _lane_array_root(spec, n, sc) !== nothing || haskey(ctx.arrays, n) ||
+            haskey(spec.shapes, n) || haskey(spec.obs_shapes, n) || n in spec.whole
+        arrayish(a) = _index_pushdown_arrayish(a, leaf, memo)
+        if _anyof(arrayish, fa.args)
+            _mentions_anonymous_array(fa) && _lane_refuse(
+                rule, "it reads, at a cell, an elementwise combination with an anonymous array, which broadcasts by position"
+            )
+            pushed = ASTExpr[arrayish(a) ? OpExpr("index", ASTExpr[a, subs...]) : a for a in fa.args]
+            return _lane_rewrite(spec, ctx, reconstruct(fa; args = pushed), sc, rule)
+        end
+    end
     if _index_target_kind(target) === _IT_MAKEARRAY
         # An empty region holds no lane's element and its value is never read
         # (esm-spec §4.3.2), so the lane read leaves it out.
