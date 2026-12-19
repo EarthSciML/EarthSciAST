@@ -126,6 +126,37 @@ fn a_listed_contraction_is_folded_by_runs() {
 }
 
 #[test]
+fn sparse_listing_projects_only_the_output_axis_read_by_the_filter() {
+    let ranges = json!({"k": [1, 3], "i": [1, 2], "j": [1, 5]});
+    let rhs = json!({
+        "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 5]}, "reduce": "+",
+        "expr": idx(json!("u"), &[json!("i"), json!("k"), json!("j")]),
+        "filter": {"op": "==", "args": ["j", "k"]}
+    });
+    let doc = doc(
+        json!({
+            "u": {"type": "unknown", "shape": ["i", "k", "j"]},
+            "v": {"type": "unknown", "shape": ["k", "i"]}
+        }),
+        vec![
+            d_eq_over("u", &["i", "k", "j"], ranges, json!(0)),
+            d_eq_over("v", &["k", "i"], json!({"k": [1, 3], "i": [1, 2]}), rhs),
+        ],
+    );
+    with_kept_permille(FIXTURE_PERMILLE, || {
+        assert_eq!(fired(&doc, "sparse_contraction"), 1);
+        let mut compiled = compile(doc);
+        let state: Vec<f64> = (1..=compiled.state_variable_names().len())
+            .map(|i| i as f64)
+            .collect();
+        for on in [true, false] {
+            compiled.passes = PassSwitches::new().with("sparse_contraction", on).unwrap();
+            compare_tape_at(&compiled, &HashMap::new(), &state, 0.0);
+        }
+    });
+}
+
+#[test]
 fn special_values_keep_the_oracle_results_with_each_pass_on_and_off() {
     with_kept_permille(FIXTURE_PERMILLE, special_values_at_fixture_limit);
 }

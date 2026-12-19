@@ -40,6 +40,7 @@
 use super::known::{KNOWN_MAX_ELEMS, KnownBox};
 use super::tuples::{TupleList, TupleSpec};
 use super::*;
+use crate::simulate_array::tape::layout::rm_strides;
 
 /// The bounds of the `sparse_contraction` pass (tuning values, not
 /// switches).
@@ -136,11 +137,13 @@ enum Fate {
 }
 
 /// The analysed contraction: the term to lower at the kept tuples, and each
-/// tuple's fate over the box (output cells by tuples, row-major).
+/// tuple's fate over the analysis box (output cells by tuples, row-major).
 struct Analysis<'e> {
     term: &'e Expr,
     /// The filter the kept tuples still test (one the build does not know).
     filter: Option<&'e Expr>,
+    /// Output axes the known expressions do not read may have length one here.
+    shape: DimU,
     fates: Vec<Fate>,
     factors: Vec<Factor<'e>>,
     /// The loop symbols the known expressions that decided a fate read.
@@ -261,7 +264,8 @@ impl TapeBuilder<'_> {
         let ebx = LBox::new(&syms, blo, bshape);
         let an = self.analyse_over_reads(body, filter, reduce, &ebx, shape.len())?;
         let n = n_out * n_win;
-        let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count();
+        let broadcast = n / an.fates.len();
+        let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count() * broadcast;
         if kept == n || kept * 1000 > n * limits.max_kept_permille {
             return None;
         }
@@ -293,7 +297,7 @@ impl TapeBuilder<'_> {
             );
             exprs.push(guard);
         }
-        let lists = listed_once(&ebx, &an.fates, &positions, &reads_of);
+        let lists = listed_once(&ebx, &an.shape, &an.fates, &positions, &reads_of);
         let guarded: usize = lists.iter().map(|list| list.cols[0].len()).sum();
         // A guard that nearly repeats the whole fold is already too costly.
         // Allow one unit per output cell for the listed result's overhead.
@@ -307,7 +311,7 @@ impl TapeBuilder<'_> {
                 .zip(shape)
                 .map(|(&l, &s)| (l, l + s as i64 - 1))
                 .collect();
-            let list = listed(&ebx, n_out, n_win, |k| an.fates[k] == Fate::Keep);
+            let list = listed(&ebx, &an.shape, &an.fates, n_out, n_win, shape.len());
             let spec = TupleSpec {
                 idx_names: out_names,
                 ranges: &ranges,
@@ -366,8 +370,7 @@ impl TapeBuilder<'_> {
     /// [`Self::analyse_terms`] over `ebx`, done over the output axes the
     /// deciding known expressions read: the fates are the same along an
     /// output axis none of them reads, so they are found with that axis cut
-    /// to its first index and repeated along it. The first `n_outax` axes
-    /// of `ebx` are the output's.
+    /// to its first index. The first `n_outax` axes of `ebx` are the output's.
     fn analyse_over_reads<'e>(
         &self,
         body: &'e Expr,
@@ -391,12 +394,11 @@ impl TapeBuilder<'_> {
         if !cut.contains(&true) {
             return self.analyse_terms(body, filter, reduce, ebx);
         }
-        let mut rshape = cut_box(&cut);
         let mut found = self.analyse_box(
             body,
             filter,
             reduce,
-            &LBox::new(ebx.syms, ebx.lo.clone(), rshape.clone()),
+            &LBox::new(ebx.syms, ebx.lo.clone(), cut_box(&cut)),
         )?;
         if reads_cut(&found.0, &cut) {
             for d in 0..rank {
@@ -405,40 +407,18 @@ impl TapeBuilder<'_> {
             if !cut.contains(&true) {
                 return self.analyse_terms(body, filter, reduce, ebx);
             }
-            rshape = cut_box(&cut);
             found = self.analyse_box(
                 body,
                 filter,
                 reduce,
-                &LBox::new(ebx.syms, ebx.lo.clone(), rshape.clone()),
+                &LBox::new(ebx.syms, ebx.lo.clone(), cut_box(&cut)),
             )?;
             if reads_cut(&found.0, &cut) {
                 return self.analyse_terms(body, filter, reduce, ebx);
             }
         }
         let (an, any) = found;
-        if !any {
-            return None;
-        }
-        // The full box's fates, row-major, from the cut box's.
-        let n: usize = ebx.shape.iter().product();
-        let mut fates = Vec::with_capacity(n);
-        let mut idx = vec![0usize; rank];
-        for _ in 0..n {
-            let mut r = 0usize;
-            for d in 0..rank {
-                r = r * rshape[d] + if cut[d] { 0 } else { idx[d] };
-            }
-            fates.push(an.fates[r]);
-            for d in (0..rank).rev() {
-                idx[d] += 1;
-                if idx[d] < ebx.shape[d] {
-                    break;
-                }
-                idx[d] = 0;
-            }
-        }
-        Some(Analysis { fates, ..an })
+        any.then_some(an)
     }
 
     /// Each term's fate over `ebx` (module docs), or `None` when the build
@@ -564,6 +544,7 @@ impl TapeBuilder<'_> {
             Analysis {
                 term,
                 filter,
+                shape: ebx.shape.clone(),
                 fates,
                 factors,
                 reads,
@@ -690,18 +671,52 @@ fn guard_expr(factors: &[Factor<'_>], p: usize) -> Expr {
     g
 }
 
-/// The tuple list of the tuples `keep` admits over `ebx` (output cells by
-/// tuples, row-major), per output cell in the box's order.
-fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) -> TupleList {
+/// Gather the kept window positions once per analysed output cell, then
+/// repeat those runs over the cut axes in the full box's order.
+fn listed(
+    ebx: &LBox,
+    shape: &[usize],
+    fates: &[Fate],
+    n_out: usize,
+    n_win: usize,
+    n_outax: usize,
+) -> TupleList {
+    let mut kept_rows = Vec::with_capacity(fates.len() / n_win + 1);
+    let mut kept_windows = Vec::new();
+    kept_rows.push(0);
+    for row in fates.chunks_exact(n_win) {
+        kept_windows.extend(
+            row.iter()
+                .enumerate()
+                .filter_map(|(w, &f)| (f == Fate::Keep).then_some(w)),
+        );
+        kept_rows.push(kept_windows.len());
+    }
     let rank = ebx.shape.len();
     let mut rows = Vec::with_capacity(n_out + 1);
     rows.push(0u32);
     let mut cols: Vec<Vec<f64>> = vec![Vec::new(); rank];
+    let mut idx = DimU::from_elem(0, n_outax);
     for o in 0..n_out {
-        for k in (o * n_win..(o + 1) * n_win).filter(|&k| keep(k)) {
-            // The box position of `k`, row-major.
-            let mut r = k;
-            for d in (0..rank).rev() {
+        let mut r = o;
+        for d in (0..n_outax).rev() {
+            idx[d] = r % ebx.shape[d];
+            r /= ebx.shape[d];
+        }
+        let mut row = 0;
+        for d in 0..n_outax {
+            row = row * shape[d] + if shape[d] == 1 { 0 } else { idx[d] };
+        }
+        let windows = &kept_windows[kept_rows[row]..kept_rows[row + 1]];
+        for (d, col) in cols[..n_outax].iter_mut().enumerate() {
+            col.resize(
+                col.len() + windows.len(),
+                (ebx.lo[d] + idx[d] as i64) as f64,
+            );
+        }
+        for &w in windows {
+            let mut r = w;
+            for d in (n_outax..rank).rev() {
                 cols[d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
                 r /= ebx.shape[d];
             }
@@ -714,25 +729,37 @@ fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) 
 /// Per guard position of `positions`, one run of the tuples of `ebx` whose
 /// fate is that position's guard, each distinct value of the symbols its
 /// `reads` marks once, in the box's order: a rank-0 tuple list whose columns
-/// are every symbol of `ebx`. One pass over the box, counting its position
-/// rather than dividing at every element.
+/// are every symbol of `ebx`. Deduplicate over the analysis box before
+/// expanding the cut axes the guard actually reads.
 fn listed_once(
     ebx: &LBox,
+    shape: &[usize],
     fates: &[Fate],
     positions: &[u16],
     reads: &[Vec<bool>],
 ) -> Vec<TupleList> {
+    if positions.is_empty() {
+        return Vec::new();
+    }
     let rank = ebx.shape.len();
     let mut seen: Vec<Vec<bool>> = reads
         .iter()
         .map(|read| {
-            let n: usize = (0..rank)
-                .filter(|&d| read[d])
-                .map(|d| ebx.shape[d])
-                .product();
+            let n: usize = (0..rank).filter(|&d| read[d]).map(|d| shape[d]).product();
             vec![false; n]
         })
         .collect();
+    let strides = rm_strides(&ebx.shape);
+    let broadcasts: Vec<Vec<_>> = reads
+        .iter()
+        .map(|read| {
+            (0..rank)
+                .filter(|&d| read[d] && shape[d] != ebx.shape[d])
+                .map(|d| (strides[d] as usize, ebx.shape[d]))
+                .collect()
+        })
+        .collect();
+    let mut bases = vec![Vec::new(); positions.len()];
     let mut cols: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); rank]; positions.len()];
     let mut idx = vec![0usize; rank];
     for f in fates {
@@ -740,21 +767,35 @@ fn listed_once(
             let g = positions.binary_search(p).expect("a listed position");
             let mut key = 0usize;
             for d in (0..rank).filter(|&d| reads[g][d]) {
-                key = key * ebx.shape[d] + idx[d];
+                key = key * shape[d] + idx[d];
             }
             if !std::mem::replace(&mut seen[g][key], true) {
-                for d in 0..rank {
-                    cols[g][d].push((ebx.lo[d] + idx[d] as i64) as f64);
+                if broadcasts[g].is_empty() {
+                    for d in 0..rank {
+                        cols[g][d].push((ebx.lo[d] + idx[d] as i64) as f64);
+                    }
+                } else {
+                    bases[g].push((0..rank).map(|d| idx[d] * strides[d] as usize).sum());
                 }
             }
         }
-        // The next position of the box, row-major.
+        // The next position of the analysis box, row-major.
         for d in (0..rank).rev() {
             idx[d] += 1;
-            if idx[d] < ebx.shape[d] {
+            if idx[d] < shape[d] {
                 break;
             }
             idx[d] = 0;
+        }
+    }
+    for g in 0..positions.len() {
+        if !bases[g].is_empty() {
+            broadcast_guard(&bases[g], &broadcasts[g], 0, &mut |mut r| {
+                for d in (0..rank).rev() {
+                    cols[g][d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
+                    r /= ebx.shape[d];
+                }
+            });
         }
     }
     cols.into_iter()
@@ -766,4 +807,71 @@ fn listed_once(
             }
         })
         .collect()
+}
+
+/// Expand sorted full-box positions on the guard's cut axes. Group by the
+/// prefix before each expanded axis so the first representatives stay in
+/// full-box row-major order, even when cut and retained axes interleave.
+fn broadcast_guard(
+    bases: &[usize],
+    axes: &[(usize, usize)],
+    offset: usize,
+    push: &mut impl FnMut(usize),
+) {
+    if let Some((&(stride, len), rest)) = axes.split_first() {
+        let block = stride * len;
+        for group in bases.chunk_by(|a, b| a / block == b / block) {
+            for i in 0..len {
+                broadcast_guard(group, rest, offset + i * stride, push);
+            }
+        }
+    } else {
+        for &base in bases {
+            push(base + offset);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_fates_stay_compressed_until_tuple_listing() {
+        const N: usize = 512;
+        let inputs = ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &HashSet::new(),
+        };
+        let vars = IndexMap::from([(
+            "u".into(),
+            VarShape {
+                shape: vec![N],
+                origin: vec![1],
+                flat_offset: 0,
+            },
+        )]);
+        let consts = ConstArrayScope::default();
+        let builder = TapeBuilder::new(&vars, &[], Default::default(), &consts, &inputs);
+        let syms = ["i".into(), "j".into()];
+        let bx = LBox::new(
+            &syms,
+            [1, 1].into_iter().collect(),
+            [N, N].into_iter().collect(),
+        );
+        let filter = node("==", vec![Expr::Variable("j".into()), Expr::Integer(2)]);
+        let body = node(
+            "index",
+            vec![Expr::Variable("u".into()), Expr::Variable("i".into())],
+        );
+        let an = builder
+            .analyse_over_reads(&body, Some(&filter), ReduceKind::Sum, &bx, 1)
+            .unwrap();
+        assert_eq!(an.fates.len(), N);
+        let list = listed(&bx, &an.shape, &an.fates, N, N, 1);
+        assert_eq!(list.rows, (0..=N as u32).collect::<Vec<_>>());
+        assert_eq!(list.cols[0], (1..=N).map(|i| i as f64).collect::<Vec<_>>());
+        assert_eq!(list.cols[1], vec![2.0; N]);
+    }
 }
