@@ -6,7 +6,7 @@ ragged position repeats across parent rows and a derived position is not its
 member, so a key that names such a range — by its loop symbol or by the index
 set it draws — has no agreed value per position. A declared data column over
 such a range (a derived set's `member_factor`) is not a direct key: it compares
-its stored values and is never refused here. The adapter (`Adapter/Joins.lean`)
+its stored values and is never refused here. `Esm.Expr.Joins.resolve` (`JoinResolve.lean`)
 refuses a node for which `joinKeyKindFault` finds a key, before it resolves any
 join side. -/
 
@@ -75,5 +75,47 @@ theorem joinKeyKindFault_dataColumn (sets : Json) (ranges : List (String × Json
       (range.getObjValAs? String "from").toOption) :
     joinKeyKindFault sets ranges [key] = none := by
   simp [joinKeyKindFault, directKeySet, hsym, hdrawn]
+
+/-- A refusal always blames one of the node's keys, and that key names a ragged
+or derived range directly: a key whose `directKeySet` is `none`, such as a
+declared data column, is never the one blamed. -/
+theorem joinKeyKindFault_blames_direct (sets : Json) (ranges : List (String × Json))
+    (keys : List String) (key set kind : String)
+    (h : joinKeyKindFault sets ranges keys = some (key, set, kind)) :
+    key ∈ keys ∧ directKeySet ranges key = some set ∧ unkeyedKind sets set = some kind := by
+  unfold joinKeyKindFault at h
+  obtain ⟨k, hk, hsome⟩ := List.exists_of_findSome?_eq_some h
+  cases hd : directKeySet ranges k with
+  | none => simp [hd] at hsome
+  | some s =>
+    cases hu : unkeyedKind sets s with
+    | none => simp [hd, hu] at hsome
+    | some d =>
+      simp [hd, hu] at hsome
+      obtain ⟨rfl, rfl, rfl⟩ := hsome
+      exact ⟨hk, hd, hu⟩
+
+/-- A node none of whose keys names a range directly — every key a declared
+data column, say — is never refused, whatever kinds its ranges draw. -/
+theorem joinKeyKindFault_none_of_no_direct (sets : Json) (ranges : List (String × Json))
+    (keys : List String) (h : ∀ key ∈ keys, directKeySet ranges key = none) :
+    joinKeyKindFault sets ranges keys = none := by
+  cases hf : joinKeyKindFault sets ranges keys with
+  | none => rfl
+  | some f =>
+    obtain ⟨key, set, kind⟩ := f
+    obtain ⟨hk, hd, _⟩ := joinKeyKindFault_blames_direct sets ranges keys key set kind hf
+    simp [h key hk] at hd
+
+/-- In particular, keys that are neither range symbols nor index sets a range
+draws are never refused, however many there are. -/
+theorem joinKeyKindFault_dataColumns (sets : Json) (ranges : List (String × Json))
+    (keys : List String)
+    (h : ∀ key ∈ keys, ranges.lookup key = none ∧ key ∉ ranges.filterMap fun (_, range) =>
+      (range.getObjValAs? String "from").toOption) :
+    joinKeyKindFault sets ranges keys = none :=
+  joinKeyKindFault_none_of_no_direct sets ranges keys fun key hk => by
+    obtain ⟨hsym, hdrawn⟩ := h key hk
+    simp [directKeySet, hsym, hdrawn]
 
 end Esm.Expr

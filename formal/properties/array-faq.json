@@ -49,20 +49,28 @@
       "theorem": "Esm.Expr.faqFold_unmatched_right"
     },
     {
-      "id": "P-join-key-kind-direct-refused",
+      "id": "P-join-key-kind-resolve-refuses-direct",
       "clauses": ["conf.5.5.8.key-kind-refused"],
-      "statement": "For every document fragment (the index-set registry, a FAQ node's ranges and its on keys), if some key names a range over an index set declared ragged or derived directly, by the range symbol or by the index set's name, the key-kind check finds a fault. The adapter's Joins.resolve throws join_key_kind whenever the check finds one, before resolving any join side; that call is read from the code, not proven.",
-      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (keys : List String) (key set kind : String), key ∈ keys → Esm.Expr.directKeySet ranges key = some set → (sets.getObjValD set).getObjValAs? String \"kind\" = .ok kind → (kind = \"ragged\" ∨ kind = \"derived\") → (Esm.Expr.joinKeyKindFault sets ranges keys).isSome",
+      "statement": "For every scope and FAQ node whose join is an array of clauses, if some on key names a range over an index set declared ragged or derived directly (by the range symbol or the index set's name, read against the node's ranges in visiting order), the join resolution the static adapter runs returns the join_key_kind error, naming a blamed key, its index set and its kind, before resolving any join side.",
+      "lean_statement": "∀ (scope : Esm.Expr.Joins.Scope) (node : Lean.Json) (clauses : Array Lean.Json) (key set kind : String), node.getObjVal? \"join\" = .ok (.arr clauses) → key ∈ Esm.Expr.Joins.onKeys clauses.toList → Esm.Expr.directKeySet (Esm.Expr.Joins.visitOrder node (Esm.Expr.Joins.fields (node.getObjValD \"ranges\"))) key = some set → (scope.sets.getObjValD set).getObjValAs? String \"kind\" = .ok kind → (kind = \"ragged\" ∨ kind = \"derived\") → ∃ blamed blamedSet blamedKind : String, Esm.Expr.Joins.resolve scope node = .error s!\"join_key_kind: {blamed} names a range over {blamedKind} index set {blamedSet}\"",
       "status": "proven",
-      "theorem": "Esm.Expr.joinKeyKindFault_direct_isSome"
+      "theorem": "Esm.Expr.Joins.resolve_refuses_direct_key"
     },
     {
-      "id": "P-join-key-kind-data-column-allowed",
+      "id": "P-join-key-kind-data-columns-allowed",
       "clauses": ["conf.5.5.8.key-kind-refused", "conf.5.5.8.key-column-polymorphic"],
-      "statement": "A key that is neither a range symbol of the node nor an index set one of its ranges draws, such as a declared data column like a derived set's member_factor, is never refused by the key-kind check, whatever the kinds of the sets the ranges draw. That the adapter then resolves such a key as a data column is read from the code, not proven.",
-      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (key : String), ranges.lookup key = none → key ∉ ranges.filterMap (fun (_, range) => (range.getObjValAs? String \"from\").toOption) → Esm.Expr.joinKeyKindFault sets ranges [key] = none",
+      "statement": "For any list of keys none of which is a range symbol of the node or an index set one of its ranges draws, such as declared data columns like a derived set's member_factor, the key-kind check finds no fault, whatever the kinds of the sets the ranges draw.",
+      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (keys : List String), (∀ key ∈ keys, ranges.lookup key = none ∧ key ∉ ranges.filterMap (fun (_, range) => (range.getObjValAs? String \"from\").toOption)) → Esm.Expr.joinKeyKindFault sets ranges keys = none",
       "status": "proven",
-      "theorem": "Esm.Expr.joinKeyKindFault_dataColumn"
+      "theorem": "Esm.Expr.joinKeyKindFault_dataColumns"
+    },
+    {
+      "id": "P-join-key-kind-blames-direct-key",
+      "clauses": ["conf.5.5.8.key-kind-refused"],
+      "statement": "Whenever the key-kind check faults, the key it blames is one of the node's keys, names a ragged or derived range directly, and the reported set and kind are that range's. A key with no direct index set, such as a data column, is never blamed.",
+      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (keys : List String) (key set kind : String), Esm.Expr.joinKeyKindFault sets ranges keys = some (key, set, kind) → key ∈ keys ∧ Esm.Expr.directKeySet ranges key = some set ∧ Esm.Expr.unkeyedKind sets set = some kind",
+      "status": "proven",
+      "theorem": "Esm.Expr.joinKeyKindFault_blames_direct"
     }
   ],
   "superseded_properties": [
@@ -74,6 +82,24 @@
       "previous_theorem": "Esm.Expr.joinKeyKindFault_isSome",
       "superseded_by": ["P-join-key-kind-direct-refused", "P-join-key-kind-data-column-allowed"],
       "reason": "The follow-up ruling on Q-116 (formal/QUESTIONS.md, 2026-12-19) narrowed the refusal to the two direct spellings, the loop symbol and the index-set name. A declared data column over a ragged or derived range, such as a derived set's member_factor, is no longer refused: it compares its stored values. The old statement's joinKeySet also resolved such a column, so it states a refusal the spec no longer makes."
+    },
+    {
+      "id": "P-join-key-kind-direct-refused",
+      "clauses": ["conf.5.5.8.key-kind-refused"],
+      "statement": "For every document fragment (the index-set registry, a FAQ node's ranges and its on keys), if some key names a range over an index set declared ragged or derived directly, by the range symbol or by the index set's name, the key-kind check finds a fault. The adapter's Joins.resolve throws join_key_kind whenever the check finds one, before resolving any join side; that call is read from the code, not proven.",
+      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (keys : List String) (key set kind : String), key ∈ keys → Esm.Expr.directKeySet ranges key = some set → (sets.getObjValD set).getObjValAs? String \"kind\" = .ok kind → (kind = \"ragged\" ∨ kind = \"derived\") → (Esm.Expr.joinKeyKindFault sets ranges keys).isSome",
+      "previous_theorem": "Esm.Expr.joinKeyKindFault_direct_isSome",
+      "superseded_by": ["P-join-key-kind-resolve-refuses-direct"],
+      "reason": "The statement concluded only that the key-kind check finds a fault, close to restating that check's definition. The replacement proves the refusal against the adapter's join resolution itself (Esm.Expr.Joins.resolve, moved into Esm so it can be cited), which returns the join_key_kind error before resolving any side (independent proof review of PR #1110, 2026-12-19)."
+    },
+    {
+      "id": "P-join-key-kind-data-column-allowed",
+      "clauses": ["conf.5.5.8.key-kind-refused", "conf.5.5.8.key-column-polymorphic"],
+      "statement": "A key that is neither a range symbol of the node nor an index set one of its ranges draws, such as a declared data column like a derived set's member_factor, is never refused by the key-kind check, whatever the kinds of the sets the ranges draw. That the adapter then resolves such a key as a data column is read from the code, not proven.",
+      "lean_statement": "∀ (sets : Lean.Json) (ranges : List (String × Lean.Json)) (key : String), ranges.lookup key = none → key ∉ ranges.filterMap (fun (_, range) => (range.getObjValAs? String \"from\").toOption) → Esm.Expr.joinKeyKindFault sets ranges [key] = none",
+      "previous_theorem": "Esm.Expr.joinKeyKindFault_dataColumn",
+      "superseded_by": ["P-join-key-kind-data-columns-allowed", "P-join-key-kind-blames-direct-key"],
+      "reason": "The statement covered a single-key list only. The replacement covers any list of keys none of which is a range symbol or a drawn index set, and P-join-key-kind-blames-direct-key shows a refusal never blames such a key (independent proof review of PR #1110, 2026-12-19)."
     }
   ]
 }
