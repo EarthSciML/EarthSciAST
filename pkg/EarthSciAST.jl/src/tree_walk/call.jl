@@ -1987,22 +1987,23 @@ function _tpl_agg_called(tt::_TplTable, call::OpExpr)
 end
 
 # ---- Value operands -------------------------------------------------------------------
-# The operands of `e` read as VALUES: a call's bindings except the arrays its
-# body indexes (an array argument is a whole array, legitimately bare), every
-# other node's `args`. A walker asking "which values does this compute from"
+# The operands of `e` read as VALUES: a call's scalar, fixed, output and lane
+# bindings, or every other node's `args`. Unused bindings and whole-array
+# arguments are not scalar reads. A walker asking "which values does this compute from"
 # (the bare-array check) uses this; one asking "which names does it read" uses
 # `_operands` (frames.jl).
 function _value_operands(e::OpExpr)
     _tpl_is_call(e) || return e.args
-    ops = _call_operands(e)
+    b = e.bindings
+    b === nothing && return ASTExpr[]
     ct = _call_table()
-    ct === nothing && return ops
-    arrs = _tpl_array_slots((ct::_CallTable).tt, e.name)
-    (arrs === nothing || isempty(arrs)) && return ops
-    b = e.bindings::AbstractDict
+    ct === nothing && return _call_operands(e)
+    info = _tpl_call_info(ct.tt, e.name)
+    info === nothing && return _call_operands(e)
     return ASTExpr[
         b[k] for k in sort!(collect(keys(b)))
-            if !((startswith(k, _TPL_FREE) ? k : _TPL_ARG * k) in arrs)
+            if startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) ||
+                _tpl_binding_sentinel(k) in info.scalars || _tpl_binding_sentinel(k) in info.fixed
     ]
 end
 
