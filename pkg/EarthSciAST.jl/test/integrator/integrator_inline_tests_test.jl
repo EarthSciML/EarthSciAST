@@ -15,6 +15,20 @@ import SciMLBase
 
 const _IT_ALG = EarthSciIntegratorAlg()
 
+# Keep the inline test's problem, but let the real planner read a separate
+# fixture so its state layout can omit a cell.
+struct _ITPlanSource
+    path::String
+end
+
+function EarthSciAST._integrate_test(alg::_ITPlanSource, r::EarthSciAST._InlineTestSolve)
+    request = EarthSciAST._InlineTestSolve(
+        r.problem, r.saveat, r.reltol, r.abstol, r.file, alg.path,
+        r.model_name, r.test, r.parameter_overrides, r.initial_conditions, r.base_path, r.plans
+    )
+    return EarthSciAST._integrate_test(_IT_ALG, request)
+end
+
 _it_var(type, default; units = "1") =
     Dict{String, Any}("type" => type, "units" => units, "default" => default)
 _it_D(x) = Dict{String, Any}("op" => "D", "args" => Any[x], "wrt" => "t")
@@ -270,17 +284,14 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
-        # The default planner now advances this equation. Model an omitted
-        # cell explicitly to keep testing the guard against reusing its seed.
-        prob = esm_problem(p, (0.0, 1.0))
-        dofs = collect(eachindex(prob.u0))
-        dofs[prob.var_map["Decay.u[2]"]] = 0
-        operators = Dict("advance" => Dict("writes" => ["Decay.x", "Decay.u"]))
-        planned = (; plan = Dict("operators" => operators))
-        ext = Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt)
-        @test_throws "Decay.u[2], which has an equation that may change it" begin
-            ext._check_unwritten_states(prob, planned, dofs)
-        end
+        # The one-cell plan still writes Decay.u, but has no slot for Decay.u[2].
+        doc["index_sets"]["cell"]["size"] = 1
+        empty!(model["tests"])
+        plan_source = _it_write(dir, "one_cell.esm", doc)
+        result = only(run_inline_tests(p; alg = _ITPlanSource(plan_source)))
+        @test result.status == ERROR
+        @test occursin("Decay.u[2], which has an equation that may change it", result.message)
+        rm(plan_source)
         rm(p)
     end
 
