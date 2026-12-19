@@ -114,7 +114,8 @@ fn a_select_uniform_over_its_box_is_decided_and_others_are_kept() {
 
 #[test]
 fn a_listed_contraction_is_folded_by_runs() {
-    let (prog, _) = with_kept_permille(FIXTURE_PERMILLE, || oracle_ab(fixture("sparse_zero_first")));
+    let (prog, _) =
+        with_kept_permille(FIXTURE_PERMILLE, || oracle_ab(fixture("sparse_zero_first")));
     assert!(opcount(&prog, "SegReduce") > 0);
     // The whole box is folded only behind the jump taken when a dropped
     // term is NaN.

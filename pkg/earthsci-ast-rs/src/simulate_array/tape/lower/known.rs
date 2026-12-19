@@ -32,7 +32,11 @@ pub(super) enum KnownBox {
     One(f64),
     Each(Arc<Vec<f64>>),
     /// The box's index along one axis: `lo + (k / inner) % len`.
-    Axis { lo: i64, inner: usize, len: usize },
+    Axis {
+        lo: i64,
+        inner: usize,
+        len: usize,
+    },
     /// A known array read with loop indices and constants as subscripts,
     /// every read inside the array.
     Gather(Arc<Gather>),
@@ -235,9 +239,7 @@ impl TapeBuilder<'_> {
             .collect::<Option<_>>()?;
         // Subscripts that are loop indices or constants: the read is checked
         // by its ranges and kept as a rule, not evaluated over the box.
-        if subs
-            .iter()
-            .any(|s| matches!(s, KnownBox::Axis { .. }))
+        if subs.iter().any(|s| matches!(s, KnownBox::Axis { .. }))
             && subs
                 .iter()
                 .all(|s| matches!(s, KnownBox::Axis { .. } | KnownBox::One(_)))
@@ -317,12 +319,9 @@ impl TapeBuilder<'_> {
                     let lo = bx.lo[a];
                     (lo as f64, (lo + bx.shape[a] as i64 - 1) as f64)
                 } else {
-                    if self
-                        .rule
-                        .sweep
-                        .as_ref()
-                        .is_some_and(|sw| sw.binds.iter().any(|(b, _)| b == name) || sw.var == *name)
-                        || self.state_read_ix(name).is_some()
+                    if self.rule.sweep.as_ref().is_some_and(|sw| {
+                        sw.binds.iter().any(|(b, _)| b == name) || sw.var == *name
+                    }) || self.state_read_ix(name).is_some()
                     {
                         return None;
                     }
@@ -376,9 +375,16 @@ impl TapeBuilder<'_> {
             let b = self.range_rec(a, bx)?;
             acc = match bin {
                 BinCode::Add | BinCode::Sub | BinCode::Mul => {
-                    let (x, y) = if bin == BinCode::Sub { (acc, (b.1, b.0)) } else { (acc, b) };
+                    let (x, y) = if bin == BinCode::Sub {
+                        (acc, (b.1, b.0))
+                    } else {
+                        (acc, b)
+                    };
                     let c = [k(x.0, y.0), k(x.0, y.1), k(x.1, y.0), k(x.1, y.1)];
-                    (c.iter().copied().fold(f64::INFINITY, f64::min), c.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                    (
+                        c.iter().copied().fold(f64::INFINITY, f64::min),
+                        c.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    )
                 }
                 BinCode::Min => (acc.0.min(b.0), acc.1.min(b.1)),
                 BinCode::Max => (acc.0.max(b.0), acc.1.max(b.1)),

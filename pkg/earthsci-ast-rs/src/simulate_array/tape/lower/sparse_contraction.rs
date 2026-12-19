@@ -346,7 +346,8 @@ impl TapeBuilder<'_> {
                     init: 0.0,
                 };
                 let no_empty = DimI::new();
-                let g = b.lower_tuple_list(&any_spec, any_list, &no_empty, &DimU::new(), BinCode::Add)?;
+                let g =
+                    b.lower_tuple_list(&any_spec, any_list, &no_empty, &DimU::new(), BinCode::Add)?;
                 any_nan = Some(match any_nan {
                     None => g,
                     Some(a) => b.emit_bin(BinCode::Add, a, g)?,
@@ -357,7 +358,11 @@ impl TapeBuilder<'_> {
             };
             // Only when one is, the whole box folded as without the pass.
             b.lower_branchy(any_nan, true, |s, some_nan| {
-                if some_nan { dense(s) } else { Ok(kept_v.clone()) }
+                if some_nan {
+                    dense(s)
+                } else {
+                    Ok(kept_v.clone())
+                }
             })
         });
         let v = r.ok()?;

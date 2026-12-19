@@ -40,7 +40,13 @@ impl TapeBuilder<'_> {
             syms: bx.syms,
             lo: bx.lo.clone(),
             shape: (0..bx.shape.len())
-                .map(|d| if reads.contains(&bx.syms[d]) { bx.shape[d] } else { 1 })
+                .map(|d| {
+                    if reads.contains(&bx.syms[d]) {
+                        bx.shape[d]
+                    } else {
+                        1
+                    }
+                })
                 .collect(),
             cnames: bx.cnames,
             cvals: bx.cvals.clone(),
@@ -53,7 +59,9 @@ impl TapeBuilder<'_> {
         }
         // Bounds first: a condition they decide for every element needs no
         // element evaluated.
-        let mut taken = self.known_range(cond, &cbx).and_then(super::known::range_truth);
+        let mut taken = self
+            .known_range(cond, &cbx)
+            .and_then(super::known::range_truth);
         if taken.is_none() {
             // Then a few elements (the corners and the middle): a condition
             // that differs among them is not uniform.
@@ -100,6 +108,11 @@ fn samples(lo: &[i64], shape: &[usize]) -> Vec<DimI> {
         }
         out.push(at);
     }
-    out.push(lo.iter().zip(shape).map(|(&l, &s)| l + (s / 2) as i64).collect());
+    out.push(
+        lo.iter()
+            .zip(shape)
+            .map(|(&l, &s)| l + (s / 2) as i64)
+            .collect(),
+    );
     out
 }
