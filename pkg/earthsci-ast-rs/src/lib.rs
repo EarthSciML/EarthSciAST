@@ -225,6 +225,7 @@ pub(crate) mod pushdown_rewrite;
 // Native-only (drives `simulate_array`).
 /// Named, switchable optimization passes (esm-libraries-spec §2.5.14).
 pub(crate) mod passes;
+pub(crate) mod power_lowering;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod prepare;
 
@@ -388,6 +389,9 @@ pub use passes::{
     PassEffect, PassInfo, PassLevel, PassRecord, PassSwitchError, PassSwitches, UnknownPass,
     optimization_passes,
 };
+// The power-lowering document pass over a document's JSON (esm-libraries-spec
+// §2.5.14, "Power lowering"), as the conformance corpus pins it.
+pub use power_lowering::{lower_powers, lowers_exponent};
 pub use provider::{AxisSel, BuildProviderFactory, DataProvider, ProviderError};
 // A document's `data_sources` bound to readers (esm-spec §8.9), for every host.
 pub use data_binding::{BoundDocument, bind_data_sources};

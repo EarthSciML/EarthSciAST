@@ -66,6 +66,13 @@ const _PASSES = (
         nothing
     ),
     PassInfo(
+        "power_lowering", :document, (), true, :last_bits,
+        "a power whose exponent is a literal multiple of one half between -4 and 4 " *
+            "becomes multiplications, a division and a square root (esm-libraries-spec " *
+            "§2.5.14, \"Power lowering\")",
+        nothing
+    ),
+    PassInfo(
         "interning", :backend, _BOTH_FORMS, true, :nothing,
         "structurally identical sub-trees of the model become one object, so every " *
             "identity-memoized build stage shares their work",
@@ -126,9 +133,9 @@ What one pass did in one build: `name`, `level` (`:document` or `:backend`),
 `backend` (the backend a backend pass ran for, `:native` or `:xla`; `nothing`
 for a document pass), `ran` (whether it ran; a pass that ran may have found
 nothing to do) and `fired` (how often it changed something, in the pass's own
-unit: models rewritten, sub-trees merged, folds emitted, conditionals emitted to
-evaluate only their taken operand, prelude values tiered or shared, kernels
-merged away).
+unit: models rewritten, powers rewritten, sub-trees merged, folds emitted,
+conditionals emitted to evaluate only their taken operand, prelude values
+tiered or shared, kernels merged away).
 """
 struct PassRecord
     name::String

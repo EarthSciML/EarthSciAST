@@ -185,7 +185,6 @@ _array_name(n::AbstractString, array_var_info, pgather, const_arrays) =
 )
 
 function _resolve_index_op(expr::OpExpr, rc::_ResolveCtx)
-    expr.value isa _GatherBoundsRef && return expr
     array_var_info, const_arrays, pgather = rc.array_var_info, rc.const_arrays, rc.pgather
     isempty(expr.args) &&
         throw(TreeWalkError("E_TREEWALK_INDEX_EMPTY", "index op requires at least one arg"))
@@ -267,9 +266,9 @@ function _resolve_index_of_elementwise(fa::OpExpr, subs::Vector{ASTExpr}, rc::_R
         # written each operand's own subscripts.
         fshape = _mentions_anonymous_array(fa) ? _remap_operand_shape(fa, rc) : nothing
         rext = fshape === nothing || length(fshape[2]) != length(subs) ? nothing : fshape[2]
-        check, always_faults = rext === nothing ? (nothing, false) :
-            _resolve_gather_bounds(fa.op, subs, rext, rc)
-        always_faults && return check
+        check, outside = rext === nothing ? (nothing, false) :
+            _resolve_gather_bounds(subs, rext, rc)
+        outside && return NumExpr(0.0)
         _subs_for(a) = rext === nothing ? subs :
             something(_broadcast_operand_subs(a, subs, rext, rc), subs)
         pushed = ASTExpr[
@@ -289,22 +288,22 @@ function _resolve_index_of_elementwise(fa::OpExpr, subs::Vector{ASTExpr}, rc::_R
     return nothing
 end
 
-# Validate the result coordinate even where the selected operand broadcasts a
-# scalar or a singleton. Symbolic checks use the existing const-gather IR. A
-# constant out-of-range coordinate under a lazy guard uses the same IR so the
-# error occurs only if that read is taken.
-function _resolve_gather_bounds(op::String, subs::Vector{ASTExpr}, ext::Vector{Int}, rc::_ResolveCtx)
+# Check the result coordinate before reading any operand, including when an
+# operand broadcasts a scalar or singleton. The result has a zero ghost.
+function _resolve_gather_bounds(subs::Vector{ASTExpr}, ext::Vector{Int}, rc::_ResolveCtx)
     if !_anyof(a -> _subscript_is_runtime(a, rc.const_arrays), subs)
         indices = Int[_const_subscript_int(a, rc.const_arrays) for a in subs]
-        bad = findfirst(d -> !(1 <= indices[d] <= ext[d]), eachindex(ext))
-        bad === nothing && return (nothing, false)
-        name = "$(op) result"
-        _guarded_oob_deferred(rc) || _resolve_const_index_oob(:computed, name, bad, indices[bad], ext[bad])
-        rc.memo === nothing || (rc.memo.deferrals[] += 1)
-        return (OpExpr("index", ASTExpr[IntExpr(Int64(i)) for i in indices]; value = _GatherBoundsRef(ext, name)), true)
+        return (nothing, any(d -> !(1 <= indices[d] <= ext[d]), eachindex(ext)))
     end
-    indices = ASTExpr[_resolve_indices(a, rc) for a in subs]
-    return (OpExpr("index", indices; value = _GatherBoundsRef(ext, "$(op) result")), false)
+    # The interval is equivalent to rounding to nearest, ties away from
+    # zero, then testing 1 <= sub <= extent (as in a runtime gather).
+    bounds = ASTExpr[]
+    for d in eachindex(ext)
+        sub = _resolve_indices(subs[d], rc)
+        push!(bounds, OpExpr(">=", ASTExpr[sub, NumExpr(0.5)]))
+        push!(bounds, OpExpr("<", ASTExpr[sub, NumExpr(ext[d] + 0.5)]))
+    end
+    return (OpExpr("and", bounds), false)
 end
 
 # Expression-position INLINE `const` array literal:

@@ -289,7 +289,6 @@ _cse_field_key(e::OpExpr, f::Symbol, ops::Vector{Any}) =
 # subscripts, which are already part of the node's operand key.
 _cse_value_key(::Nothing) = nothing
 _cse_value_key(v::_ConstGatherRef) = (:const_gather, v.name, objectid(v.vals))
-_cse_value_key(v::_GatherBoundsRef) = (:gather_bounds, v.name, Tuple(v.dims))
 _cse_value_key(v::AbstractFloat) = (:float, reinterpret(UInt64, Float64(v)))
 _cse_value_key(v::AbstractArray) = (:array, size(v), Any[_cse_value_key(x) for x in v])
 _cse_value_key(v) = _emit_canonical_value(v)
