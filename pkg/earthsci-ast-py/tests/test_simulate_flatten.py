@@ -229,6 +229,23 @@ def test_sympy_cache_tracks_lowered_equations():
     assert r2.y[a_idx, -1] < r1.y[a_idx, -1] - 1e-3
 
 
+def test_sympy_cache_rebuilds_unsigned_rhs_after_equation_edit():
+    flat = flatten(_decay_file())
+    equation = next(eq for eq in flat.equations if eq.lhs.args == ["Decay.A"])
+    equation.rhs = ExprNode("*", [-1, "Decay.A"])
+
+    # Simulate legacy pre-population with callables but no AST signature.
+    legacy = _compile_flat_rhs(flat)
+    legacy._signature = None
+    equation.rhs.args[0] = -2
+
+    problem = esm_problem(flat, (0.0, 1.0), compiler="sympy")
+    result = solve(problem, alg="RK45", reltol=1e-8, abstol=1e-10)
+    assert result.retcode is ReturnCode.Success
+    assert result.y[result.vars.index("Decay.A"), -1] == pytest.approx(np.exp(-2))
+    assert flat._simulate_compile_cache is not legacy
+
+
 def test_compile_flat_rhs_returns_parametric_form():
     """_compile_flat_rhs returns vector functions taking states + parameters."""
     flat = flatten(_decay_file())

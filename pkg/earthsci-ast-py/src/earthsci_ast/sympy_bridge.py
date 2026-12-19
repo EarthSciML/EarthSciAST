@@ -611,10 +611,7 @@ def _observed_to_sympy_value_exprs(
     observed bodies.
 
     This is a separate function from :func:`_flat_to_sympy_rhs` to keep the
-    latter's tuple-return shape stable for external callers (the EarthSciModels
-    inline-test runner pre-populates ``flat._simulate_compile_cache`` by
-    unpacking :func:`_flat_to_sympy_rhs`'s return tuple — adding observed there
-    would break that contract).
+    latter's tuple-return shape stable for external callers.
 
     Returns
     -------
@@ -740,6 +737,10 @@ def _compile_flat_rhs(
 
     Notes
     -----
+    Cache entries must carry the signature captured at compile time. Callers
+    that used to pre-populate the cache manually can use this function to
+    build and store a signed entry for the AST they compile.
+
     Systems with zero state variables are supported when at least one
     observed variable has an algebraic body — ``rhs_vector_func`` is then
     ``None`` and only ``observed_vector_func`` is populated. solve()
@@ -748,22 +749,15 @@ def _compile_flat_rhs(
     every variable lands as an observed binding after MTK-style scalar
     elimination).
     """
-    # cse=True keeps the legacy cache attribute name so external callers
-    # (notably the EarthSciModels inline-test runner pre-population path
-    # documented above _observed_to_sympy_value_exprs) continue to work.
+    # cse=True keeps the legacy cache attribute name for external callers.
     cache_attr = "_simulate_compile_cache" if cse else "_simulate_compile_cache_no_cse"
     owner = flat if cache_owner is None else cache_owner
     signature = _rhs_signature(flat)
     cached = getattr(owner, cache_attr, None)
-    if cached is not None:
-        # A caller may have pre-populated the legacy cache for its own AST.
-        cached_signature = getattr(cached, "_signature", None) or (
-            signature if owner is flat else _rhs_signature(owner)
-        )
-        if cached_signature == signature:
-            if owner is not flat:
-                setattr(flat, cache_attr, cached)
-            return cached
+    if getattr(cached, "_signature", None) == signature:
+        if owner is not flat:
+            setattr(flat, cache_attr, cached)
+        return cached
 
     (
         state_names,
