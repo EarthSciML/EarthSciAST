@@ -293,21 +293,27 @@ nothing read from it is known. A rule that names which array parameters a host
 will set (and bakes the rest) would change what is known without any change
 to the passes.
 
-**`static_select`.** An `ifelse` over a box whose condition is known is decided
-when the program is built. A condition that is the same for every element
-lowers only the operand it takes. Otherwise the box is cut, along the axis
-with the fewest runs and then within each run, into boxes on which the
-condition is uniform; an operand that is itself an `ifelse` with a known
-condition is followed into its own boxes; each operand is lowered over its
-own boxes only; one `Assemble` writes the pieces into the result (as a
-`makearray` does). Every element is computed by the operand the select gives
-it, by the same instructions, so every value keeps its bits (`may_change =
-nothing`), NaN payloads included. The untaken operand is not computed at an
-element, as the oracle does not compute it either. A select is cut into at
-most `ESS_STATIC_SELECT_MAX_PIECES` pieces (a tuning bound, default 32); a
-piece that cannot be lowered on its own box leaves the select to the general
-lowering. The pass does not change the program an accelerator runs: it is
+**`static_select`.** An `ifelse` over a box whose condition is known and the
+same for every element of the box is decided when the program is built: only
+the operand it takes is lowered, by the instructions the select would have
+run there, so every value keeps its bits (`may_change = nothing`), NaN
+payloads included. The untaken operand is not computed, as the oracle does
+not compute it either. A condition that differs across the box leaves the
+select to the general lowering. The condition is looked at only over the axes
+it reads (it is the same along the others): first through bounds on what it
+reads (a loop index's range, the least and largest entry of a table it reads),
+which decide most conditions on indices without visiting an element; then at
+the corners and the middle, where a condition that differs is given up; and
+only then at every element. The pass does not change the program an accelerator runs: it is
 listed only for `tape`, and the XLA emitter keeps the select.
+
+Cutting a non-uniform box into boxes on which the condition is uniform, each
+lowered on its own and written into the result by one `Assemble`, was
+measured and is not part of the pass: over the whole column it made the
+documents 1 to 9% faster, but at the one-cell calls the integrator makes it
+made them up to 25% slower, because every piece is instructions of its own.
+It would pay if the pieces ran inside one fused group, adding no
+instructions.
 
 **`sparse_contraction`.** A sum or product over static ranges is lowered over
 its whole box (output cells by tuples) and folded. The pass lists instead, when
@@ -324,8 +330,40 @@ is left out when:
   every `x`, NaN included.
 
 A minimum or maximum is never listed (a NaN term decides it), nor a fold from
-the top of its window. A contraction is listed only when it keeps at most half
-its terms (`ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE`, a tuning bound).
+the top of its window.
+
+A contraction is listed only when it keeps at most 3% of its terms
+(`ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE`, a tuning value, default 30 per
+mille). A listed term costs more than a term of the dense fold (its indices
+are read from the list, and runs are short), so a contraction that keeps much
+of its box gains nothing and makes the build slower. The value comes from the
+chemistry column's documents with the tables baked, at the whole column,
+relative to both passes off (median of the fastest call over repetitions;
+`static_select` on in every column):
+
+| Document | 3% | 10% | 20% | 50% | repeat spread |
+|---|---|---|---|---|---|
+| electrolyte formation (`form_elec.map`) | −44% | −42% | −41% | −29% | 5% |
+| ASTEM right-hand side | −22% | −22% | −19% | −5% | 18% |
+| MESA frozen residual | −18% | −11% | −12% | +7% | 11% |
+| ASTEM Jacobian | 0% | −4% | −9% | +1% | 1% |
+| MESA Jacobian | +5% | +7% | +1% | +24% | 5% |
+
+At 3% no document is slower beyond its repeat spread. In the MESA Jacobian
+the pass lists 14 sums per program at 3%: the electrolyte sum (2.9% of its
+terms kept, the rest behind a guard) and small sums of products of two tables
+(3 to 40 terms kept, no guard). Taken one at a time, none changes the time of
+a call beyond the repeat spread; at 50% the sums that keep 20 to 45% of their
+terms are listed too, and those make it 24% slower.
+
+The analysis costs build time, so it is bounded. Loop indices and reads of a
+known array at loop indices and constants are rules evaluated where needed,
+not arrays the size of the box; an expression is first evaluated at one
+element, and one that reads a run-time value there is not evaluated over the
+box; and a contraction is first analysed at eight of its output cells, and one
+whose sampled cells keep more than twice the limit is not analysed over its
+whole box (the sample only decides whether to look further; the limit is
+applied to the whole box).
 
 What the results keep (`may_change = nan_payload`): every finite and infinite
 result has the same bits. A sum's fold starts from `+0`, and under
@@ -338,12 +376,21 @@ are summed again in a guard: per output cell, the product before the zero
 times zero, then each later factor the build does not know by its own step
 (`(p * 0) * u / v`); known factors that cannot make it NaN are left out, and a
 term with a known factor that can is kept. The guard is `+0`, or NaN where a
-dropped term was NaN. At every call it is first summed once across all cells,
-over each distinct value of the indices it reads (for a table `S[i, j]` times
+dropped term was NaN. At every call it is summed once across all cells, over
+each distinct value of the indices it reads (for a table `S[i, j]` times
 `u[j]`, once per `j`, not once per `(i, j)`). Only when that sum is NaN does a
-jump, as a scalar `ifelse` takes, lead to the guard summed per output cell,
-and the result is `kept + guard`. A NaN result stays a NaN; its sign and
-payload are not kept.
+jump, as a scalar `ifelse` takes, lead to the contraction folded over its
+whole box as without the pass, which is then the result; otherwise the result
+is the kept sum. A NaN result stays a NaN; its sign and payload are not
+promised. A backend without data-dependent control flow (an accelerator's
+static program) would compute both and select by the guard sum, with the same
+results; the pass is listed only for `tape`.
+
+The fallback was first a per-cell sum of the guards over a second list. That
+list held, in the electrolyte sums of the MESA documents, twelve times as many
+tuples as the kept terms, and made most of the pass's build time and memory;
+folding the whole box behind the jump needs no list and is what the program
+does without the pass.
 
 **Where they find work in the chemistry column.** With run-time array
 parameters on, as the integrator builds its documents, the stoichiometric and

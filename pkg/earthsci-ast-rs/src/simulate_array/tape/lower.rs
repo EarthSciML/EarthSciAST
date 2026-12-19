@@ -196,6 +196,8 @@ mod known;
 mod rules;
 mod scatter;
 mod sparse_contraction;
+#[cfg(test)]
+pub(crate) use sparse_contraction::{set_kept_permille, with_kept_permille};
 mod standalone;
 mod static_select;
 mod tuples;

@@ -23,12 +23,28 @@ use crate::simulate_array::eval::{BinCode, UnCode, binary_kernel_of, unary_kerne
 /// The largest box the analysis evaluates.
 pub(super) const KNOWN_MAX_ELEMS: usize = 1 << 20;
 
-/// A value the build knows over a box: one value for every element, or the
-/// values row-major over the box.
+/// A value the build knows over a box: one value for every element, the
+/// values row-major over the box, or a rule that gives element `k`'s value
+/// without storing the box (a loop index, a read of a known array at loop
+/// indices), so that a large box costs no memory until values are combined.
 #[derive(Clone, Debug)]
 pub(super) enum KnownBox {
     One(f64),
     Each(Arc<Vec<f64>>),
+    /// The box's index along one axis: `lo + (k / inner) % len`.
+    Axis { lo: i64, inner: usize, len: usize },
+    /// A known array read with loop indices and constants as subscripts,
+    /// every read inside the array.
+    Gather(Arc<Gather>),
+}
+
+/// See [`KnownBox::Gather`].
+#[derive(Debug)]
+pub(super) struct Gather {
+    vals: Arc<Vec<f64>>,
+    /// Per array axis: the row-major stride in `vals`, the box axis's
+    /// `inner` and `len`, and the array position of the box index 0.
+    dims: Vec<(usize, usize, usize, i64)>,
 }
 
 impl KnownBox {
@@ -38,14 +54,14 @@ impl KnownBox {
         match self {
             KnownBox::One(x) => *x,
             KnownBox::Each(v) => v[k],
-        }
-    }
-
-    /// Every element's value, `n` of them.
-    pub(super) fn values(&self, n: usize) -> Vec<f64> {
-        match self {
-            KnownBox::One(x) => vec![*x; n],
-            KnownBox::Each(v) => v.to_vec(),
+            KnownBox::Axis { lo, inner, len } => (lo + ((k / inner) % len) as i64) as f64,
+            KnownBox::Gather(g) => {
+                let mut p = 0usize;
+                for &(stride, inner, len, at0) in &g.dims {
+                    p += (at0 + ((k / inner) % len) as i64) as usize * stride;
+                }
+                g.vals[p]
+            }
         }
     }
 }
@@ -60,7 +76,28 @@ impl TapeBuilder<'_> {
         if n > KNOWN_MAX_ELEMS {
             return None;
         }
+        // First at the box's first element alone: what reads a run-time
+        // value, or reads outside its array there, is not known over the box
+        // either, and is declined without evaluating the box.
+        if n > 1 {
+            self.known_at(e, bx, &bx.lo)?;
+        }
         self.known_rec(e, bx, n)
+    }
+
+    /// The value of `e` at the one element `at` of `bx`, when the build knows
+    /// it there.
+    pub(super) fn known_at(&self, e: &Expr, bx: &LBox, at: &[i64]) -> Option<f64> {
+        let one = LBox {
+            syms: bx.syms,
+            lo: at.iter().copied().collect(),
+            shape: bx.shape.iter().map(|_| 1).collect(),
+            cnames: bx.cnames,
+            cvals: bx.cvals.clone(),
+            tuple: 0,
+            visit: bx.visit.clone(),
+        };
+        Some(self.known_rec(e, &one, 1)?.at(0))
     }
 
     fn known_rec(&self, e: &Expr, bx: &LBox, n: usize) -> Option<KnownBox> {
@@ -79,12 +116,12 @@ impl TapeBuilder<'_> {
         if let Some(a) = bx.syms.iter().position(|s| s == name) {
             // The index along axis `a`, row-major over the box.
             let inner: usize = bx.shape[a + 1..].iter().product();
-            let len = bx.shape[a];
-            let lo = bx.lo[a];
-            let v: Vec<f64> = (0..n)
-                .map(|k| (lo + ((k / inner) % len) as i64) as f64)
-                .collect();
-            return Some(KnownBox::Each(Arc::new(v)));
+            let (len, lo) = (bx.shape[a], bx.lo[a]);
+            return Some(if len == 1 || n <= 1 {
+                KnownBox::One(lo as f64)
+            } else {
+                KnownBox::Axis { lo, inner, len }
+            });
         }
         if self
             .rule
@@ -196,6 +233,32 @@ impl TapeBuilder<'_> {
             .iter()
             .map(|s| self.known_rec(s, bx, n))
             .collect::<Option<_>>()?;
+        // Subscripts that are loop indices or constants: the read is checked
+        // by its ranges and kept as a rule, not evaluated over the box.
+        if subs
+            .iter()
+            .any(|s| matches!(s, KnownBox::Axis { .. }))
+            && subs
+                .iter()
+                .all(|s| matches!(s, KnownBox::Axis { .. } | KnownBox::One(_)))
+        {
+            let mut dims = Vec::with_capacity(subs.len());
+            let mut stride = 1usize;
+            for d in (0..subs.len()).rev() {
+                let (lo, inner, len) = match subs[d] {
+                    KnownBox::Axis { lo, inner, len } => (lo, inner, len),
+                    KnownBox::One(x) if x.fract() == 0.0 => (x as i64, 1, 1),
+                    _ => return None,
+                };
+                let at0 = lo - origin[d];
+                if at0 < 0 || at0 + len as i64 > shape[d] as i64 {
+                    return None;
+                }
+                dims.push((stride, inner, len, at0));
+                stride *= shape[d];
+            }
+            return Some(KnownBox::Gather(Arc::new(Gather { vals, dims })));
+        }
         let pos = |k: usize| -> Option<usize> {
             let mut p = 0usize;
             for (d, s) in subs.iter().enumerate() {
@@ -222,10 +285,228 @@ impl TapeBuilder<'_> {
     }
 }
 
+/// Bounds `[lo, hi]` on a value over a box (both finite, `lo <= hi`).
+type Range = (f64, f64);
+
+impl TapeBuilder<'_> {
+    /// Bounds on the value of `e` at every element of `bx`, from the bounds
+    /// of what it reads, when the build knows them: every element's value is
+    /// in the range. Cheaper than [`TapeBuilder::known_over_box`] (no
+    /// element is visited), and `None` more often: an operator it does not
+    /// bound, a value that is not finite, or a divisor that may be zero.
+    ///
+    /// The bounds are exact for what is computed: the executor's rounding is
+    /// monotone, so a sum, difference or product of values within bounds is
+    /// within the same operation of the bounds; a comparison is `[1, 1]` or
+    /// `[0, 0]` only when the bounds decide it for every element.
+    pub(super) fn known_range(&self, e: &Expr, bx: &LBox) -> Option<Range> {
+        if bx.tuple != 0 || crate::precision::is_f32() {
+            return None;
+        }
+        self.range_rec(e, bx)
+    }
+
+    fn range_rec(&self, e: &Expr, bx: &LBox) -> Option<Range> {
+        let r = match e {
+            Expr::Number(x) => (*x, *x),
+            Expr::Integer(x) => (*x as f64, *x as f64),
+            Expr::Variable(name) => {
+                if let Some(v) = bx.cbind(name) {
+                    (v as f64, v as f64)
+                } else if let Some(a) = bx.syms.iter().position(|s| s == name) {
+                    let lo = bx.lo[a];
+                    (lo as f64, (lo + bx.shape[a] as i64 - 1) as f64)
+                } else {
+                    if self
+                        .rule
+                        .sweep
+                        .as_ref()
+                        .is_some_and(|sw| sw.binds.iter().any(|(b, _)| b == name) || sw.var == *name)
+                        || self.state_read_ix(name).is_some()
+                    {
+                        return None;
+                    }
+                    match self.known_array(name)? {
+                        (shape, _, vals) if shape.is_empty() => (vals[0], vals[0]),
+                        _ => return None,
+                    }
+                }
+            }
+            Expr::Operator(node) => self.range_op(node, bx)?,
+        };
+        (r.0.is_finite() && r.1.is_finite() && r.0 <= r.1).then_some(r)
+    }
+
+    fn range_op(&self, node: &ExpressionNode, bx: &LBox) -> Option<Range> {
+        if node.expr.is_some() {
+            return None;
+        }
+        let args = &node.args;
+        let op = node.op.as_str();
+        match op {
+            "index" => return self.range_index(node, bx),
+            "ifelse" if args.len() == 3 => {
+                let c = self.range_rec(&args[0], bx)?;
+                return match truth(c) {
+                    Some(t) => self.range_rec(&args[if t { 1 } else { 2 }], bx),
+                    None => {
+                        let a = self.range_rec(&args[1], bx)?;
+                        let b = self.range_rec(&args[2], bx)?;
+                        Some((a.0.min(b.0), a.1.max(b.1)))
+                    }
+                };
+            }
+            "-" if args.len() == 1 => {
+                let a = self.range_rec(&args[0], bx)?;
+                return Some((-a.1, -a.0));
+            }
+            "not" if args.len() == 1 => {
+                let a = self.range_rec(&args[0], bx)?;
+                return Some(bool_range(truth(a).map(|t| !t)));
+            }
+            _ => {}
+        }
+        let bin = BinCode::of(op);
+        if args.len() < 2 {
+            return None;
+        }
+        let k = binary_kernel_of(bin);
+        let mut acc = self.range_rec(&args[0], bx)?;
+        for a in &args[1..] {
+            let b = self.range_rec(a, bx)?;
+            acc = match bin {
+                BinCode::Add | BinCode::Sub | BinCode::Mul => {
+                    let (x, y) = if bin == BinCode::Sub { (acc, (b.1, b.0)) } else { (acc, b) };
+                    let c = [k(x.0, y.0), k(x.0, y.1), k(x.1, y.0), k(x.1, y.1)];
+                    (c.iter().copied().fold(f64::INFINITY, f64::min), c.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                }
+                BinCode::Min => (acc.0.min(b.0), acc.1.min(b.1)),
+                BinCode::Max => (acc.0.max(b.0), acc.1.max(b.1)),
+                BinCode::Lt => bool_range(decide(acc.1 < b.0, acc.0 >= b.1)),
+                BinCode::Le => bool_range(decide(acc.1 <= b.0, acc.0 > b.1)),
+                BinCode::Gt => bool_range(decide(acc.0 > b.1, acc.1 <= b.0)),
+                BinCode::Ge => bool_range(decide(acc.0 >= b.1, acc.1 < b.0)),
+                BinCode::Eq => bool_range(decide(
+                    acc.0 == acc.1 && b.0 == b.1 && acc.0 == b.0,
+                    acc.1 < b.0 || acc.0 > b.1,
+                )),
+                BinCode::Ne => bool_range(decide(
+                    acc.1 < b.0 || acc.0 > b.1,
+                    acc.0 == acc.1 && b.0 == b.1 && acc.0 == b.0,
+                )),
+                BinCode::And => bool_range(match (truth(acc), truth(b)) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                }),
+                BinCode::Or => bool_range(match (truth(acc), truth(b)) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                }),
+                _ => return None,
+            };
+            if !(acc.0.is_finite() && acc.1.is_finite()) {
+                return None;
+            }
+        }
+        Some(acc)
+    }
+
+    /// Bounds on a known array read at subscripts with integer bounds: the
+    /// least and largest value over every position the bounds allow, each
+    /// inside the array.
+    fn range_index(&self, node: &ExpressionNode, bx: &LBox) -> Option<Range> {
+        let Some(Expr::Variable(name)) = node.args.first() else {
+            return None;
+        };
+        let (shape, origin, vals) = self.known_array(name)?;
+        let subs = &node.args[1..];
+        if subs.len() != shape.len() || shape.is_empty() {
+            return None;
+        }
+        let mut lo = Vec::with_capacity(subs.len());
+        let mut len = Vec::with_capacity(subs.len());
+        for (d, s) in subs.iter().enumerate() {
+            let (a, b) = self.range_rec(s, bx)?;
+            if a.fract() != 0.0 || b.fract() != 0.0 {
+                return None;
+            }
+            let (a, b) = (a as i64 - origin[d], b as i64 - origin[d]);
+            if a < 0 || b >= shape[d] as i64 {
+                return None;
+            }
+            lo.push(a as usize);
+            len.push((b - a + 1) as usize);
+        }
+        let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut idx = vec![0usize; len.len()];
+        loop {
+            let mut p = 0usize;
+            for d in 0..idx.len() {
+                p = p * shape[d] + lo[d] + idx[d];
+            }
+            let v = vals[p];
+            if !v.is_finite() {
+                return None;
+            }
+            min = min.min(v);
+            max = max.max(v);
+            let mut d = idx.len();
+            loop {
+                if d == 0 {
+                    return Some((min, max));
+                }
+                d -= 1;
+                idx[d] += 1;
+                if idx[d] < len[d] {
+                    break;
+                }
+                idx[d] = 0;
+            }
+        }
+    }
+}
+
+/// Whether every value in `r` is nonzero (`Some(true)`), every one is zero
+/// (`Some(false)`), or the bounds do not say.
+pub(super) fn range_truth(r: Range) -> Option<bool> {
+    truth(r)
+}
+
+fn truth(r: Range) -> Option<bool> {
+    if r.0 > 0.0 || r.1 < 0.0 {
+        Some(true)
+    } else if r.0 == 0.0 && r.1 == 0.0 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A comparison's bounds: `[1, 1]` when always true, `[0, 0]` when never.
+fn decide(always: bool, never: bool) -> Option<bool> {
+    if always {
+        Some(true)
+    } else if never {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn bool_range(t: Option<bool>) -> Range {
+    match t {
+        Some(true) => (1.0, 1.0),
+        Some(false) => (0.0, 0.0),
+        None => (0.0, 1.0),
+    }
+}
+
 fn map1(a: &KnownBox, n: usize, f: impl Fn(f64) -> f64) -> KnownBox {
     match a {
         KnownBox::One(x) => KnownBox::One(f(*x)),
-        KnownBox::Each(v) => KnownBox::Each(Arc::new((0..n).map(|k| f(v[k])).collect())),
+        _ => KnownBox::Each(Arc::new((0..n).map(|k| f(a.at(k))).collect())),
     }
 }
 

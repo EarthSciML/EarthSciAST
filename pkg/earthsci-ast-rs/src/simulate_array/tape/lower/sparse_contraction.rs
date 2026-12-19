@@ -28,12 +28,11 @@
 //! its known zero kept (`(p * 0) * u ...`, `p` the product before the zero
 //! and `u` the factors after it the build does not know, known factors that
 //! cannot make it NaN left out): `+0`, or NaN when the term was NaN. At every
-//! call the guard is first summed once over each distinct value of the
-//! indices it reads, across all cells; only when that sum is NaN (a jump, as
-//! a scalar `ifelse` takes) is it summed per output cell, once per distinct
-//! value of the contracted indices it reads, and the result is
-//! `kept + guard`. A result that is NaN stays NaN; which NaN it is (its sign
-//! and payload) is not kept.
+//! call the guard is summed once over each distinct value of the indices it
+//! reads, across all cells; only when that sum is NaN (a jump, as a scalar
+//! `ifelse` takes) is the contraction folded over its whole box, as without
+//! the pass, and that is the result. A result that is NaN stays NaN; which
+//! NaN it is (its sign and payload) is not promised.
 //!
 //! A minimum or maximum is not listed (a NaN term decides it), nor a fold
 //! from the top of its window, nor a box larger than the analysis evaluates.
@@ -53,8 +52,39 @@ pub(super) struct SparseLimits {
     pub(super) max_guards: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The limits the tests on this thread build with, in place of the
+    /// tuned ones (the test documents are a few dozen terms, far from the
+    /// boxes the tuning is for).
+    static TEST_KEPT_PERMILLE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with the kept-share limit `permille` on this thread.
+#[cfg(test)]
+pub(crate) fn with_kept_permille<T>(permille: usize, f: impl FnOnce() -> T) -> T {
+    let before = TEST_KEPT_PERMILLE.with(|c| c.replace(Some(permille)));
+    let out = f();
+    TEST_KEPT_PERMILLE.with(|c| c.set(before));
+    out
+}
+
+/// Build with the kept-share limit `permille` on this thread from now on
+/// (each test runs on a thread of its own).
+#[cfg(test)]
+pub(crate) fn set_kept_permille(permille: usize) {
+    TEST_KEPT_PERMILLE.with(|c| c.set(Some(permille)));
+}
+
 impl SparseLimits {
     pub(super) fn get() -> SparseLimits {
+        #[cfg(test)]
+        if let Some(p) = TEST_KEPT_PERMILLE.with(|c| c.get()) {
+            return SparseLimits {
+                max_kept_permille: p,
+                max_guards: 4,
+            };
+        }
         static LIMITS: std::sync::OnceLock<SparseLimits> = std::sync::OnceLock::new();
         *LIMITS.get_or_init(|| {
             let num = |k: &str, d: usize| {
@@ -64,12 +94,19 @@ impl SparseLimits {
                     .unwrap_or(d)
             };
             SparseLimits {
-                max_kept_permille: num("ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE", 500),
+                max_kept_permille: num("ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE", 30),
                 max_guards: num("ESS_SPARSE_CONTRACTION_MAX_GUARDS", 4),
             }
         })
     }
 }
+
+/// The output cells a contraction is first analysed at, evenly spaced, and
+/// how far over the kept-share limit those cells may be before the whole
+/// box is not analysed at all (the sample decides only whether the build
+/// looks further; the limit is applied to the whole box).
+const SCREEN_CELLS: usize = 8;
+const SCREEN_MARGIN: usize = 2;
 
 /// One step of a product folded left: `first`, then `* f` or `/ f`.
 #[derive(Clone, Copy, PartialEq)]
@@ -151,7 +188,7 @@ fn is_literal(e: &Expr, x: f64) -> bool {
 }
 
 /// The free names `e` reads (variables, and index subscripts).
-fn free_names(e: &Expr, out: &mut Vec<String>) {
+pub(super) fn free_names(e: &Expr, out: &mut Vec<String>) {
     match e {
         Expr::Variable(v) => {
             if !out.contains(v) {
@@ -187,6 +224,7 @@ impl TapeBuilder<'_> {
         filter: Option<&Expr>,
         reduce: ReduceKind,
         combine_op: BinCode,
+        dense: &mut dyn FnMut(&mut Self) -> LResult<LV>,
     ) -> Option<LV> {
         if !self.passes.on(Pass::SparseContraction)
             || !matches!(reduce, ReduceKind::Sum | ReduceKind::Product)
@@ -212,11 +250,36 @@ impl TapeBuilder<'_> {
         blo.extend(window.lo.iter().copied());
         let mut bshape: DimU = shape.clone();
         bshape.extend(win.iter().copied());
+        let limits = SparseLimits::get();
+        // A first look at a few output cells: a sum whose sampled cells keep
+        // well over the limit is not analysed over its whole box.
+        if n_out > 2 * SCREEN_CELLS {
+            let (mut kept, mut seen) = (0usize, 0usize);
+            for s in 0..SCREEN_CELLS {
+                let o = s * n_out / SCREEN_CELLS + n_out / (2 * SCREEN_CELLS);
+                let mut r = o;
+                let mut slo = blo.clone();
+                let mut sshape = bshape.clone();
+                for d in (0..shape.len()).rev() {
+                    slo[d] = lo[d] + (r % shape[d]) as i64;
+                    sshape[d] = 1;
+                    r /= shape[d];
+                }
+                let sbx = LBox::new(&syms, slo, sshape);
+                seen += n_win;
+                kept += match self.analyse_terms(body, filter, reduce, &sbx) {
+                    Some(an) => an.fates.iter().filter(|f| **f == Fate::Keep).count(),
+                    None => n_win,
+                };
+            }
+            if kept * 1000 > seen * SCREEN_MARGIN * limits.max_kept_permille {
+                return None;
+            }
+        }
         let ebx = LBox::new(&syms, blo, bshape);
         let an = self.analyse_terms(body, filter, reduce, &ebx)?;
         let n = n_out * n_win;
         let kept = an.fates.iter().filter(|f| **f == Fate::Keep).count();
-        let limits = SparseLimits::get();
         if kept == n || kept * 1000 > n * limits.max_kept_permille {
             return None;
         }
@@ -235,14 +298,23 @@ impl TapeBuilder<'_> {
         if positions.len() > limits.max_guards {
             return None;
         }
+        // Each guard's once-per-call list (module docs).
+        let mut guards = Vec::with_capacity(positions.len());
+        for &p in &positions {
+            let guard = guard_expr(&an.factors, p as usize);
+            let mut reads = Vec::new();
+            free_names(&guard, &mut reads);
+            let all_read: Vec<bool> = syms.iter().map(|c| reads.contains(c)).collect();
+            let any_list = listed_once(&ebx, |k| an.fates[k] == Fate::Guarded(p), &all_read);
+            guards.push((guard, any_list));
+        }
         let r = self.attempt(|b| {
             let ranges: Vec<(i64, i64)> = lo
                 .iter()
                 .zip(shape)
                 .map(|(&l, &s)| (l, l + s as i64 - 1))
                 .collect();
-            let n_o = shape.len();
-            let list = listed(&ebx, n_o, n_out, n_win, |k| an.fates[k] == Fate::Keep, None);
+            let list = listed(&ebx, n_out, n_win, |k| an.fates[k] == Fate::Keep);
             let spec = TupleSpec {
                 idx_names: out_names,
                 ranges: &ranges,
@@ -255,17 +327,12 @@ impl TapeBuilder<'_> {
                 init: reduce.identity(),
             };
             b.tuples_held = b.tuples_held.saturating_add(kept as u64);
-            let mut acc = b.lower_tuple_list(&spec, list, lo, shape, combine_op)?;
-            for &p in &positions {
-                let guard = guard_expr(&an.factors, p as usize);
-                let mut reads = Vec::new();
-                free_names(&guard, &mut reads);
-                let guarded = |k: usize| an.fates[k] == Fate::Guarded(p);
-                // First, once per call, whether any of these dropped terms is
-                // NaN: the guard summed once over each distinct value of the
-                // indices it reads, across every cell.
-                let all_read: Vec<bool> = syms.iter().map(|c| reads.contains(c)).collect();
-                let any_list = listed_once(&ebx, guarded, &all_read);
+            let kept_v = b.lower_tuple_list(&spec, list, lo, shape, combine_op)?;
+            // Once per call, whether any dropped term is NaN: each guard
+            // summed once over each distinct value of the indices it reads,
+            // across every cell.
+            let mut any_nan: Option<LV> = None;
+            for (guard, any_list) in std::mem::take(&mut guards) {
                 b.tuples_held = b.tuples_held.saturating_add(any_list.cols[0].len() as u64);
                 let any_spec = TupleSpec {
                     idx_names: &[],
@@ -279,27 +346,19 @@ impl TapeBuilder<'_> {
                     init: 0.0,
                 };
                 let no_empty = DimI::new();
-                let any_nan =
-                    b.lower_tuple_list(&any_spec, any_list, &no_empty, &DimU::new(), BinCode::Add)?;
-                // Only then, cell by cell: `+0` where none of a cell's dropped
-                // terms is NaN, NaN where one is.
-                let read: Vec<bool> = window.names.iter().map(|c| reads.contains(c)).collect();
-                let g = b.lower_branchy(any_nan, true, |s, some_nan| {
-                    if !some_nan {
-                        return Ok(LV::Lit(0.0));
-                    }
-                    let list = listed(&ebx, n_o, n_out, n_win, guarded, Some(&read));
-                    s.tuples_held = s.tuples_held.saturating_add(list.cols[0].len() as u64);
-                    let spec = TupleSpec {
-                        body: &guard,
-                        filter: None,
-                        ..spec
-                    };
-                    s.lower_tuple_list(&spec, list, lo, shape, BinCode::Add)
-                })?;
-                acc = b.emit_bin(BinCode::Add, acc, g)?;
+                let g = b.lower_tuple_list(&any_spec, any_list, &no_empty, &DimU::new(), BinCode::Add)?;
+                any_nan = Some(match any_nan {
+                    None => g,
+                    Some(a) => b.emit_bin(BinCode::Add, a, g)?,
+                });
             }
-            Ok(acc)
+            let Some(any_nan) = any_nan else {
+                return Ok(kept_v);
+            };
+            // Only when one is, the whole box folded as without the pass.
+            b.lower_branchy(any_nan, true, |s, some_nan| {
+                if some_nan { dense(s) } else { Ok(kept_v.clone()) }
+            })
         });
         let v = r.ok()?;
         self.sparse_contractions += 1;
@@ -492,47 +551,19 @@ fn guard_expr(factors: &[Factor<'_>], p: usize) -> Expr {
 }
 
 /// The tuple list of the tuples `keep` admits over `ebx` (output cells by
-/// tuples, row-major; its first `n_o` axes the output's), per output cell in
-/// the box's order. With `read`, a cell lists a tuple only once per distinct
-/// value of the contracted symbols `read` marks.
-fn listed(
-    ebx: &LBox,
-    n_o: usize,
-    n_out: usize,
-    n_win: usize,
-    keep: impl Fn(usize) -> bool,
-    read: Option<&[bool]>,
-) -> TupleList {
+/// tuples, row-major), per output cell in the box's order.
+fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) -> TupleList {
     let nd = ebx.shape.len();
     let mut rows = Vec::with_capacity(n_out + 1);
     rows.push(0u32);
     let mut cols: Vec<Vec<f64>> = vec![Vec::new(); nd];
-    let mut seen: std::collections::HashSet<Vec<i64>> = Default::default();
-    let mut idx = vec![0i64; nd];
     for o in 0..n_out {
-        seen.clear();
-        for t in 0..n_win {
-            let k = o * n_win + t;
-            if !keep(k) {
-                continue;
-            }
+        for k in (o * n_win..(o + 1) * n_win).filter(|&k| keep(k)) {
             // The box position of `k`, row-major.
             let mut r = k;
             for d in (0..nd).rev() {
-                idx[d] = ebx.lo[d] + (r % ebx.shape[d]) as i64;
+                cols[d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
                 r /= ebx.shape[d];
-            }
-            if let Some(read) = read {
-                let key: Vec<i64> = (0..nd - n_o)
-                    .filter(|&c| read[c])
-                    .map(|c| idx[n_o + c])
-                    .collect();
-                if !seen.insert(key) {
-                    continue;
-                }
-            }
-            for d in 0..nd {
-                cols[d].push(idx[d] as f64);
             }
         }
         rows.push(cols[0].len() as u32);
@@ -547,16 +578,19 @@ fn listed_once(ebx: &LBox, keep: impl Fn(usize) -> bool, read: &[bool]) -> Tuple
     let nd = ebx.shape.len();
     let n: usize = ebx.shape.iter().product();
     let mut cols: Vec<Vec<f64>> = vec![Vec::new(); nd];
-    let mut seen: std::collections::HashSet<Vec<i64>> = Default::default();
+    let mut seen = vec![false; (0..nd).filter(|&d| read[d]).map(|d| ebx.shape[d]).product()];
     let mut idx = vec![0i64; nd];
     for k in (0..n).filter(|&k| keep(k)) {
         let mut r = k;
+        let mut key = 0usize;
         for d in (0..nd).rev() {
             idx[d] = ebx.lo[d] + (r % ebx.shape[d]) as i64;
             r /= ebx.shape[d];
         }
-        let key: Vec<i64> = (0..nd).filter(|&d| read[d]).map(|d| idx[d]).collect();
-        if seen.insert(key) {
+        for d in (0..nd).filter(|&d| read[d]) {
+            key = key * ebx.shape[d] + (idx[d] - ebx.lo[d]) as usize;
+        }
+        if !std::mem::replace(&mut seen[key], true) {
             for d in 0..nd {
                 cols[d].push(idx[d] as f64);
             }

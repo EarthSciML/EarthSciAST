@@ -151,6 +151,39 @@ impl<'m> TapeBuilder<'m> {
         if wshape.contains(&0) {
             return Ok(self.emit_fill(&LV::Lit(identity), &bx.shape, &bx.lo, Cadence::Const));
         }
+        // The contraction folded over its whole box.
+        let mut dense = |s: &mut Self| -> LResult<LV> {
+            let plan = PromotedPlan::new(
+                PromotedKind::PerCell,
+                bx.syms,
+                &bx.lo,
+                &bx.shape,
+                (0..bx.shape.len()).map(|k| bx.visit_axis(k) as u8),
+                &spec.contract_names,
+                &wlo,
+                &wshape,
+                false,
+            );
+            plan.check()?;
+            let skip = match spec.reduce {
+                ReduceKind::Sum => -0.0,
+                other => other.identity(),
+            };
+            // A fault here would sort by the promoted box's cells, which do
+            // not place it among the enclosing box's own faults: refused
+            // instead.
+            let notes = s.fault.notes;
+            s.lower_promoted(plan, combine_op, identity, false, |s, ebx| {
+                let term = s.lower_filtered(spec.body, spec.filter, ebx, LV::Lit(skip))?;
+                if s.fault.notes != notes {
+                    bail_tape!(
+                        "fault: a fail-closed fault inside a rank-0 output that reads its \
+                         enclosing box"
+                    );
+                }
+                Ok(term)
+            })
+        };
         {
             let whi: SmallVec<[i64; 4]> = wlo
                 .iter()
@@ -173,39 +206,13 @@ impl<'m> TapeBuilder<'m> {
                     spec.filter,
                     spec.reduce,
                     combine_op,
+                    &mut dense,
                 )
             {
                 return Ok(v);
             }
         }
-        let plan = PromotedPlan::new(
-            PromotedKind::PerCell,
-            bx.syms,
-            &bx.lo,
-            &bx.shape,
-            (0..bx.shape.len()).map(|k| bx.visit_axis(k) as u8),
-            &spec.contract_names,
-            &wlo,
-            &wshape,
-            false,
-        );
-        plan.check()?;
-        let skip = match spec.reduce {
-            ReduceKind::Sum => -0.0,
-            other => other.identity(),
-        };
-        // A fault here would sort by the promoted box's cells, which do not
-        // place it among the enclosing box's own faults: refused instead.
-        let notes = self.fault.notes;
-        self.lower_promoted(plan, combine_op, identity, false, |s, ebx| {
-            let term = s.lower_filtered(spec.body, spec.filter, ebx, LV::Lit(skip))?;
-            if s.fault.notes != notes {
-                bail_tape!(
-                    "fault: a fail-closed fault inside a rank-0 output that reads its enclosing box"
-                );
-            }
-            Ok(term)
-        })
+        dense(self)
     }
 
     /// The state array `lv` copies element for element, when the instruction
@@ -544,20 +551,24 @@ impl<'m> TapeBuilder<'m> {
             lo: &clo[..nc],
             hi: &chi[..nc],
         };
+        // The contraction folded over its whole box.
+        let mut dense = |s: &mut Self| -> LResult<LV> {
+            match s.attempt(|b| b.lower_contracted_box(c, lo, shape, &window, combine_op)) {
+                Ok(v) => Ok(v),
+                Err(first) => {
+                    let r = s.lower_contracted_unrolled(c, lo, shape, &window, combine_op);
+                    after_decline(Some(first), r)
+                }
+            }
+        };
         if !folds_from_the_top(idx_names, contract_names, filter)
             && let Some(v) = self.try_sparse_contraction(
-                idx_names, lo, shape, &window, c.body, filter, reduce, combine_op,
+                idx_names, lo, shape, &window, c.body, filter, reduce, combine_op, &mut dense,
             )
         {
             return Ok(v);
         }
-        match self.attempt(|b| b.lower_contracted_box(c, lo, shape, &window, combine_op)) {
-            Ok(v) => Ok(v),
-            Err(first) => {
-                let r = self.lower_contracted_unrolled(c, lo, shape, &window, combine_op);
-                after_decline(Some(first), r)
-            }
-        }
+        dense(self)
     }
 
     /// The looped form of a static contraction. The term is lowered ONCE over
