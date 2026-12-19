@@ -813,6 +813,93 @@ impl Instr {
         }
     }
 
+    /// Visit the position in the parameter vector of every parameter this
+    /// instruction reads: its [`Operand::Param`] operands, wherever
+    /// [`Instr::for_each_read`] finds operands, and a lane program's
+    /// per-lane parameter inputs. A parameter is visited once per read.
+    pub(crate) fn for_each_param(&self, t: &SlotTables, mut f: impl FnMut(u32)) {
+        let mut op = |o: &Operand| {
+            if let Operand::Param(p) = o {
+                f(*p);
+            }
+        };
+        match self {
+            Instr::Bin { a, b, .. } => {
+                op(a);
+                op(b);
+            }
+            Instr::Un { a, .. } | Instr::Neg { a, .. } => op(a),
+            Instr::Select { cond, a, b, .. } => {
+                op(cond);
+                op(a);
+                op(b);
+            }
+            Instr::IndexGather { idx, .. } => op(idx),
+            Instr::Call { call, .. } => {
+                for sc in &t.calls[*call as usize].scalars {
+                    op(sc);
+                }
+            }
+            Instr::Lanes { spec } => {
+                let ls = &t.lanes[*spec as usize];
+                for inp in &ls.inputs {
+                    if inp.kind == LaneKind::Param {
+                        for l in 0..ls.lanes as usize {
+                            op(&Operand::Param(inp.ix.at(l)));
+                        }
+                    }
+                }
+                for sc in &ls.scalars {
+                    op(sc);
+                }
+            }
+            Instr::Count { x, .. } => op(x),
+            Instr::Fill { v, .. } => op(v),
+            Instr::Copy { a, .. } => op(a),
+            Instr::Region { src, .. } => op(src),
+            Instr::Assemble { table, .. } => {
+                for (src, _) in &t.assemblies[*table as usize].parts {
+                    op(src);
+                }
+            }
+            Instr::DataGather { spec, .. } => {
+                for s in &t.data_gathers[*spec as usize].subs {
+                    op(s);
+                }
+            }
+            Instr::ScalarRead { spec, .. } => {
+                for s in &t.scalar_reads[*spec as usize].subs {
+                    op(s);
+                }
+            }
+            Instr::JmpIfZero { cond, .. } => op(cond),
+            Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
+            Instr::FaultScan { spec } => {
+                for c in &t.fault_scans[*spec as usize].cands {
+                    c.operands().for_each(&mut op);
+                }
+            }
+            Instr::Fused { spec } => {
+                for sc in &t.fused[*spec as usize].scalars {
+                    op(sc);
+                }
+            }
+            Instr::Gather { .. }
+            | Instr::LoadElem { .. }
+            | Instr::Reduce { .. }
+            | Instr::Scan { .. }
+            | Instr::TableGather { .. }
+            | Instr::Reshape { .. }
+            | Instr::SegReduce { .. }
+            | Instr::Ramp { .. }
+            | Instr::ConstArray { .. }
+            | Instr::LoadForcing { .. }
+            | Instr::Fault { .. }
+            | Instr::Export { .. }
+            | Instr::DyWrite { .. } => {}
+        }
+    }
+
     /// Visit every slot this instruction READS, mutably and in
     /// [`Instr::for_each_read`]'s order, so a pass can rename what it reads.
     /// A read held in a program table (a `dy` write's slot, a fused group's
@@ -3695,6 +3782,10 @@ pub(crate) struct TapeProgram {
     /// inside the functions it calls included (`crate::passes`). Read by the
     /// build report, never by the executor.
     pub(crate) pass_counts: crate::passes::PassCounts,
+    /// What the pass `kept_reach` recorded: the inputs each part of the kept
+    /// sections depends on ([`super::kept_reach`]). `None` when the pass did
+    /// not run, and the executor then runs a kept section again whole.
+    pub(crate) kept_reach: Option<super::kept_reach::KeptReach>,
 }
 
 /// Per function program of `funcs`, in id order: whether running it can

@@ -76,6 +76,9 @@ mod interp_template_tests;
 mod ir;
 #[cfg(test)]
 mod keep_reads_tests;
+mod kept_reach;
+#[cfg(test)]
+mod kept_reach_tests;
 mod layout;
 mod lower;
 #[cfg(test)]
@@ -126,13 +129,13 @@ mod xla_pow;
 pub use census::{BranchUse, CondDepends, SelectCensus, SelectUse, TapeCensus};
 pub(crate) use census::{census as tape_census, select_census};
 pub(crate) use exec::SelectProbe;
-#[cfg(test)]
-pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{
     CallInputs, ForcingView, TapeCtx, ZeroDy, run_tape_call, run_tape_inputs,
 };
 #[cfg(feature = "xla")]
 pub(crate) use exec::{forcing_len, load_forcing_slot};
+#[cfg(test)]
+pub(crate) use exec::{reach_runs, section_primes};
 pub(crate) use ir::*;
 /// The promoted-box budget, for tests that size a contraction past it.
 #[doc(hidden)]

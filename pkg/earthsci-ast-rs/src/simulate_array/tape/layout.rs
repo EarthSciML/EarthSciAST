@@ -244,6 +244,8 @@ fn reverse(prog: &mut TapeProgram) {
         call_batches: _,
         // A record of the build, with no axes.
         pass_counts: _,
+        // Built after every pass that moves instructions.
+        kept_reach: _,
     } = prog;
 
     // Instructions: the axis fields that live inline.
