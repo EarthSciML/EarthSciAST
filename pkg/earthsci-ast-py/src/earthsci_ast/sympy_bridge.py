@@ -25,6 +25,7 @@ and are re-imported here so existing ``sympy_bridge`` imports keep working.
 
 from __future__ import annotations
 
+import pickle
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -689,9 +690,12 @@ class _CompiledRhs:
     algebraic_vector_func: Callable | None
     observed_names: list[str] = field(default_factory=list)
     observed_vector_func: Callable | None = None
+    _cache_key: bytes | None = field(default=None, repr=False, compare=False)
 
 
-def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
+def _compile_flat_rhs(
+    flat: FlattenedSystem, cse: bool = True, *, cache_owner: FlattenedSystem | None = None
+) -> _CompiledRhs:
     """Compile (and cache) the RHS of a FlattenedSystem to numpy callables.
 
     The compile step (`_flat_to_sympy_rhs` + vector ``sp.lambdify`` with
@@ -715,7 +719,10 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
         to bypass SymPy's construction-time canonical rewrites (e.g. the
         ``cse=False`` non-finite-derivative regression captured by esm-5gk).
         Compiles for ``cse=True`` and ``cse=False`` are cached independently
-        on ``flat`` so flipping the flag does not invalidate the other.
+        so flipping the flag does not invalidate the other.
+    cache_owner:
+        The caller's flattened system, when provided. Reuse its cached
+        compile only if the AST passed to the compiler still matches.
 
     Notes
     -----
@@ -731,9 +738,31 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
     # (notably the EarthSciModels inline-test runner pre-population path
     # documented above _observed_to_sympy_value_exprs) continue to work.
     cache_attr = "_simulate_compile_cache" if cse else "_simulate_compile_cache_no_cse"
-    cached = getattr(flat, cache_attr, None)
-    if cached is not None:
+    owner = flat if cache_owner is None else cache_owner
+    cached = getattr(owner, cache_attr, None)
+    cached_key = getattr(cached, "_cache_key", None)
+    if cached is not None and cached_key is None and owner is flat:
         return cached
+
+    # Power lowering can produce a fresh flat for each build. Snapshot the
+    # actual compiler inputs so an edited equation invalidates the cache on
+    # the caller's system. Defaults and overrides are bound after compilation.
+    key = None
+    if cache_owner is not None or cached_key is not None:
+        key = pickle.dumps(
+            (
+                tuple(flat.state_variables),
+                tuple(flat.parameters),
+                tuple(flat.observed_variables),
+                [(eq.lhs, eq.rhs) for eq in flat.equations],
+            ),
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
+        if key == cached_key:
+            # A Problem rebuilt with remake() starts from this working AST.
+            if owner is not flat:
+                setattr(flat, cache_attr, cached)
+            return cached
 
     (
         state_names,
@@ -878,9 +907,12 @@ def _compile_flat_rhs(flat: FlattenedSystem, cse: bool = True) -> _CompiledRhs:
         algebraic_vector_func=algebraic_vector_func,
         observed_names=observed_names,
         observed_vector_func=observed_vector_func,
+        _cache_key=key,
     )
     try:
         setattr(flat, cache_attr, compiled)
+        if owner is not flat:
+            setattr(owner, cache_attr, compiled)
     except (AttributeError, TypeError):
         # FlattenedSystem instances are dataclasses without __slots__, so
         # attribute assignment normally succeeds. Fall back to no-cache if
