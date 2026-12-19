@@ -398,19 +398,19 @@ impl TapeBuilder<'_> {
         // Selects whose other operand is the identity, peeled while their
         // conditions are known.
         let mut term = body;
-        while let Expr::Operator(nd) = term
-            && nd.op == "ifelse"
-            && nd.args.len() == 3
-            && nd.expr.is_none()
+        while let Expr::Operator(op) = term
+            && op.op == "ifelse"
+            && op.args.len() == 3
+            && op.expr.is_none()
         {
-            let (keep_when, rest) = if is_literal(&nd.args[2], identity) {
-                (true, &nd.args[1])
-            } else if is_literal(&nd.args[1], identity) {
-                (false, &nd.args[2])
+            let (keep_when, rest) = if is_literal(&op.args[2], identity) {
+                (true, &op.args[1])
+            } else if is_literal(&op.args[1], identity) {
+                (false, &op.args[2])
             } else {
                 break;
             };
-            let Some(c) = self.known_over_box(&nd.args[0], ebx) else {
+            let Some(c) = self.known_over_box(&op.args[0], ebx) else {
                 break;
             };
             for (k, fate) in fates.iter_mut().enumerate() {
@@ -449,11 +449,11 @@ impl TapeBuilder<'_> {
                 }
             }
             ReduceKind::Product => {
-                if let Expr::Operator(nd) = term
-                    && matches!(nd.op.as_str(), "^" | "pow")
-                    && nd.args.len() == 2
-                    && nd.expr.is_none()
-                    && let Some(e) = self.known_over_box(&nd.args[1], ebx)
+                if let Expr::Operator(op) = term
+                    && matches!(op.op.as_str(), "^" | "pow")
+                    && op.args.len() == 2
+                    && op.expr.is_none()
+                    && let Some(e) = self.known_over_box(&op.args[1], ebx)
                 {
                     for (k, fate) in fates.iter_mut().enumerate() {
                         if *fate == Fate::Keep && e.at(k) == 0.0 {
@@ -558,15 +558,15 @@ fn guard_expr(factors: &[Factor<'_>], p: usize) -> Expr {
 /// The tuple list of the tuples `keep` admits over `ebx` (output cells by
 /// tuples, row-major), per output cell in the box's order.
 fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) -> TupleList {
-    let nd = ebx.shape.len();
+    let rank = ebx.shape.len();
     let mut rows = Vec::with_capacity(n_out + 1);
     rows.push(0u32);
-    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); nd];
+    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); rank];
     for o in 0..n_out {
         for k in (o * n_win..(o + 1) * n_win).filter(|&k| keep(k)) {
             // The box position of `k`, row-major.
             let mut r = k;
-            for d in (0..nd).rev() {
+            for d in (0..rank).rev() {
                 cols[d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
                 r /= ebx.shape[d];
             }
@@ -580,23 +580,29 @@ fn listed(ebx: &LBox, n_out: usize, n_win: usize, keep: impl Fn(usize) -> bool) 
 /// symbols `read` marks once, in the box's order: a rank-0 tuple list whose
 /// columns are every symbol of `ebx`.
 fn listed_once(ebx: &LBox, keep: impl Fn(usize) -> bool, read: &[bool]) -> TupleList {
-    let nd = ebx.shape.len();
+    let rank = ebx.shape.len();
     let n: usize = ebx.shape.iter().product();
-    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); nd];
-    let mut seen = vec![false; (0..nd).filter(|&d| read[d]).map(|d| ebx.shape[d]).product()];
-    let mut idx = vec![0i64; nd];
+    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); rank];
+    let mut seen = vec![
+        false;
+        (0..rank)
+            .filter(|&d| read[d])
+            .map(|d| ebx.shape[d])
+            .product()
+    ];
+    let mut idx = vec![0i64; rank];
     for k in (0..n).filter(|&k| keep(k)) {
         let mut r = k;
         let mut key = 0usize;
-        for d in (0..nd).rev() {
+        for d in (0..rank).rev() {
             idx[d] = ebx.lo[d] + (r % ebx.shape[d]) as i64;
             r /= ebx.shape[d];
         }
-        for d in (0..nd).filter(|&d| read[d]) {
+        for d in (0..rank).filter(|&d| read[d]) {
             key = key * ebx.shape[d] + (idx[d] - ebx.lo[d]) as usize;
         }
         if !std::mem::replace(&mut seen[key], true) {
-            for d in 0..nd {
+            for d in 0..rank {
                 cols[d].push(idx[d] as f64);
             }
         }
