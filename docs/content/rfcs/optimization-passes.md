@@ -87,7 +87,9 @@ in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
-finishes it.
+finishes it. `kept_reach` (§4.3) was added later still; it runs last, after the
+slab is colored, because it reads which values keep their storage across
+sections.
 
 ### 2.4 Switches
 
@@ -154,6 +156,7 @@ when it ran in any of them, with the firings summed.
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
+| `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -266,6 +269,46 @@ nothing: the cells of a chunk rarely agree on a select's side, so few spans
 are skipped, and the condition checks and the changed operation order cost
 9 to 19 percent on two of the column's documents. It stays registered so
 that it can be switched on and measured.
+
+### 4.3 Running a kept section again only as far as a change reaches (`kept_reach`)
+
+A tape's CONST section (values of the parameters alone) and SEGMENT section
+(values of the parameters and the forcing) are computed once and kept across
+calls. Without the pass the executor runs both again, whole, whenever any
+value of the parameter vector it is handed differs by a bit from the last
+call's, and runs the SEGMENT section again, whole, when the forcing epoch
+moves. A host that binds a parameter to a step size (EarthSciIntegrator's
+`bind_dt`) changes that parameter at nearly every call, and so paid for every
+kept instruction at every call, including in documents that never read it.
+
+**What the build records.** After the slab is colored, the pass divides the
+kept sections into parts: one instruction, or the instructions that execute as
+one (a recurrence sweep with its body, a branch with both its regions, a batch
+of calls). It records direct edges from parameters and SEGMENT forcing to
+the parts that read them, and from slot definitions to the later parts that
+read them. It also records the parts that must run
+again with it: the part defining a value it reads whose storage is recycled
+(a value whose life lies inside one section shares its storage, so it is gone
+after the call), and the other parts defining a slot it defines (a branch's
+two definitions). The table lives on the `TapeProgram` (`kept_reach`).
+
+**What the executor does.** It keeps the values of the parameters the kept
+sections read and compares only those. When some differ, or the forcing epoch
+moved, it follows the edges from the changed inputs. It runs the reached parts
+and the parts they must run with in program order, and keeps every other
+part's values; a change no kept part reads runs nothing again. The choice of
+parts is made once per set of changed inputs and kept by the executor (a few
+sets). The parts run are a subset of the program's own sequence in its order,
+so each reads what it read in a whole run and every value keeps its bits. The
+tables refilled from the kept sections (folded gathers' positions, compacted
+chains) are all refilled after first priming. After partial replay or a cached
+forcing epoch restore, only tables reading the slots written or restored are
+refilled. With exports active the sections run whole, so that every `Export`
+publishes.
+
+The pass is on by default for `tape` and absent for `xla`: the tape keeps its
+instructions and shape, and the decision is made between calls, outside the
+kernels.
 
 ## 5. Tests
 
