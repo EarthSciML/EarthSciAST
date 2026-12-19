@@ -146,8 +146,26 @@ class RustWorkflows(unittest.TestCase):
 
     def test_rust_scaling_gate_enables_constructor_validation(self):
         steps = job_steps("conformance-testing", "rust-tests")
+        build = self.step(steps, "Build Rust scaling adapter")
         scaling = self.step(steps, "Scaling tier (PR gates, PR sizes)")
-        self.assertIn("--features conformance-adapters", scaling["run"])
+        self.assertLess(
+            steps.index(self.step(steps, "Save Rust compiler cache")), steps.index(build)
+        )
+        self.assertIn("--locked --release --features conformance-adapters", build["run"])
+        self.assertEqual(build["env"]["RUSTFLAGS"], "-C llvm-args=-align-loops=64")
+        self.assertIn("target/release/earthsci-scaling-adapter-rust", scaling["run"])
+        self.assertIn("--hosted --require pr", scaling["run"])
+
+        restore = self.step(steps, "Restore Rust scaling adapter")
+        save = self.step(steps, "Save Rust scaling adapter")
+        self.assertEqual(restore["with"], save["with"])
+        self.assertEqual(
+            restore["with"]["path"],
+            "pkg/earthsci-ast-rs/target/release/earthsci-scaling-adapter-rust",
+        )
+        self.assertIn("github.event_name == 'push'", save["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
 
     def test_combined_wasm_suite_enables_js_field_access(self):
         manifest = ROOT / "pkg/earthsci-ast-rs/wasm/Cargo.toml"
