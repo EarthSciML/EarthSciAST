@@ -57,6 +57,11 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
     # A model's references to its own variables by their scoped names read as
     # the local names the recogniser matches.
     doc = _pd_local_names(_wire_old_spellings(esm))
+    return _desugar_pushdown(esm, doc, model_name, base_path)
+end
+
+# Return the original document when the normalized input does not yield a rewrite.
+function _desugar_pushdown(esm, doc, model_name, base_path)
     an = _pd_analyze(doc, model_name)
     an === nothing && return esm
     # RESIDUAL DIAGNOSTICS (CONFORMANCE_SPEC §5.5.7 "residual diagnostic"): a
@@ -156,7 +161,7 @@ end
 """
     _pd_local_names(doc) -> AbstractDict
 
-`doc` with each model's references to its own variables by their scoped names
+`doc` with each model's equation references to its own variables by their scoped names
 (`ISRM.conc` in model `ISRM`, as a document written from a flattened system
 spells every reference, on both sides of its equations) written as the local
 names (`conc`) the recogniser and the rewrite match; `doc` itself when no model
@@ -181,12 +186,18 @@ function _pd_local_names(doc)
         local_of = Dict{String, String}(
             prefix * string(v) => string(v) for v in keys(vars) if !(string(v) in symbols)
         )
-        _pd_has_scoped(m, local_of) || continue
-        out === nothing && (out = _to_ordered(doc))
-        model = out["models"][string(mname)]
-        for (k, v) in model
-            k == "subsystems" && continue
-            model[k] = _pd_unscope(v, local_of)
+        for key in ("equations", "initialization_equations")
+            eqs = _raw_get(m, key)
+            _is_array(eqs) || continue
+            any(
+                _pd_has_scoped(_raw_get(eq, side), local_of)
+                    for eq in eqs for side in ("lhs", "rhs")
+            ) || continue
+            out === nothing && (out = _to_ordered(doc))
+            for eq in out["models"][string(mname)][key], side in ("lhs", "rhs")
+                _raw_haskey(eq, side) || continue
+                eq[side] = _pd_unscope(eq[side], local_of)
+            end
         end
     end
     return out === nothing ? doc : out
@@ -209,25 +220,16 @@ end
 
 function _pd_has_scoped(x, local_of)
     x isa AbstractString && return haskey(local_of, x)
-    x isa AbstractDict && return any(_pd_has_scoped(v, local_of) for (k, v) in x if string(k) != "subsystems")
-    x isa AbstractVector && return any(_pd_has_scoped(v, local_of) for v in x)
-    return false
+    _is_object(x) && _raw_get(x, "op") != "enum" || return false
+    found = false
+    _raw_foreach_child(x) do child
+        found = found || _pd_has_scoped(child, local_of)
+    end
+    return found
 end
 
 function _pd_unscope(x, local_of)
-    x isa AbstractString && return get(local_of, x, x)
-    if x isa AbstractDict
-        for (k, v) in x
-            x[k] = _pd_unscope(v, local_of)
-        end
-        return x
-    end
-    if x isa AbstractVector
-        for i in eachindex(x)
-            x[i] = _pd_unscope(x[i], local_of)
-        end
-    end
-    return x
+    return _rewrite_expr!(x, name -> get(local_of, name, name); skip = node -> _raw_get(node, "op") == "enum")
 end
 
 # The ONE detection entry point shared by `desugar_pushdown` (which then emits)
@@ -933,8 +935,10 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
         facs === nothing && continue
         Aname, Ename = facs
         av = get(vars, Aname, nothing)
+        # A full-grid inline default cannot follow the compacted axis.
         (
-            av !== nothing && av.type == ParameterVariable && av.shape !== nothing &&
+            av !== nothing && av.type == ParameterVariable && !is_inline_array(av.default) &&
+                av.shape !== nothing &&
                 length(av.shape) == 2 && av.shape[1] == c_set && av.shape[2] == r_set
         ) || continue
         ev = get(vars, Ename, nothing); ev === nothing && continue
@@ -985,6 +989,9 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
     sort!(diags; by = d -> (d["variable"], d["consumer"], d["array"]))
     unique!(d -> (d["variable"], d["consumer"], d["array"]), diags)
     isempty(conc_specs) && return (nothing, diags)
+    # The forward observeds also change shape. Keep the whole plan on the
+    # original grid if any of their defaults would still span that grid.
+    any(b -> is_inline_array(vars[b.name].default), forward) && return (nothing, diags)
     # Deterministic plan order (cross-language goldens): `vars` is a
     # hash-ordered Dict, so the collection order of `A_names` above is a Julia
     # implementation detail. It leaks into the emitted document only through

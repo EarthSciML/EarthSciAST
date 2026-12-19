@@ -85,8 +85,8 @@ use crate::parse::LoadOptions;
 pub use crate::provider::AxisSel;
 use crate::provider::DataProvider;
 use crate::pushdown_rewrite::{
-    GateAxis, ProviderGate, desugar_pushdown_with_options, pushdown_coupling_pairs,
-    pushdown_provider_gates,
+    GateAxis, ProviderGate, desugar_pushdown_normalized, desugar_pushdown_with_options,
+    pd_read_document, pushdown_coupling_pairs, pushdown_provider_gates,
 };
 use crate::simulate::{KeyMatch, KeyResolver, SimulateError, Spelling, is_scalar_parameter};
 use crate::simulate_array::{
@@ -1536,10 +1536,11 @@ fn desugar_pushdown_for_build<'a>(
                 .map_err(|e| err(e.0));
         }
     };
+    let normalized = pd_read_document(doc);
     let mut fired: Vec<(&str, JsonValue)> = Vec::new();
     for m in models {
-        if let std::borrow::Cow::Owned(d) =
-            desugar_pushdown_with_options(doc, Some(m), options, false).map_err(|e| err(e.0))?
+        if let Some(d) = desugar_pushdown_normalized(&normalized, Some(m), options, false)
+            .map_err(|e| err(e.0))?
         {
             fired.push((m.as_str(), d));
         }

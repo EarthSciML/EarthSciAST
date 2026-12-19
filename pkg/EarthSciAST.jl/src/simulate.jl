@@ -1081,9 +1081,11 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
         return desugar_pushdown(raw; model_name, base_path)
     end
+    _pushdown_record(raw) === nothing || return raw
+    doc = _pd_local_names(_wire_old_spellings(raw))
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name, base_path)
+        rewritten = _desugar_pushdown(raw, doc, name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1679,7 +1681,8 @@ function _esm_problem(
         input, rewritten = _pushdown_input(input, req.model_name, metaparams, req.base_path)
         document_passes["projection_pushdown"] = Int(rewritten !== nothing)
         if rewritten !== nothing
-            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
+            pd_gates = _pushdown_provider_gates(rewritten, providers)
+            for (k, gate) in pd_gates
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1702,11 +1705,32 @@ function _esm_problem(
         string(k) for d in (req.const_arrays, req.param_arrays, providers)
             if d !== nothing for k in keys(d)
     )
+    pruned_providers = Set{String}()
+    select_flat = req.select_flat
+    if select_flat !== nothing && any(t -> t.gate !== nothing, values(traits))
+        select_flat = function (flat)
+            # Compare before and after selection so a gate publishing directly
+            # to the const registry can still supply fields without declarations.
+            targets_parameter(gate, params) = any(
+                name -> any(k -> _matches_const_factor(k, name), keys(params)),
+                gate.applies_to
+            )
+            targeted = [
+                k for (k, t) in traits
+                    if t.gate !== nothing && targets_parameter(t.gate, flat.parameters)
+            ]
+            selected = _select_flat_hook(req.select_flat, flat)
+            for k in targeted
+                targets_parameter(traits[k].gate, selected.parameters) || push!(pruned_providers, k)
+            end
+            return selected
+        end
+    end
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = req.base_path,
         supplied_names = supplied, strip_taken = strip_taken,
         model_name = req.pushdown_rewrite ? nothing : req.model_name,
-        select_flat = req.select_flat
+        select_flat
     )
     prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
     # The state spellings an `operator_compose` renaming match DELETED (issue
@@ -1722,6 +1746,7 @@ function _esm_problem(
             prep, _routable_provider_keys(traits);
             model_name = req.model_name
         )
+    union!(provider_shadowed, pruned_providers)
     _refuse_provider_registry_overlap(
         provider_targets, prep,
         "const_arrays" => req.const_arrays, "param_arrays" => req.param_arrays;
@@ -1932,7 +1957,7 @@ function _sample_providers(
     )
     for (rawk, prov) in req.providers
         k = String(rawk)
-        # A key that lost to an exact key for the same parameter is not read
+        # Skip pruned gates and keys that lost to an exact key
         # (esm-spec §6.6.2, as for `parameter_overrides`).
         k in provider_shadowed && continue
         tk = get(provider_targets, k, k)

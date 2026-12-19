@@ -115,6 +115,7 @@ fn prepare_pushdown_l1_with_scoped_names() {
 #[test]
 fn prepare_pushdown_l1_rewrites_its_model_in_a_whole_document_build() {
     l1_against_the_oracle(true, false);
+    l1_against_the_oracle(true, true);
 }
 
 fn l1_against_the_oracle(with_bystander: bool, scoped: bool) {

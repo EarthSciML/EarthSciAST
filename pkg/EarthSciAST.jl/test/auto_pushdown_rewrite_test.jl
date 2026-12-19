@@ -466,6 +466,9 @@ end
         )
         @test EA._pd_local_names(other)["models"]["Other"]["equations"][1]["rhs"] == "ISRM.fact"
         @test EA._pd_local_names(other)["models"]["ISRM"]["equations"][1]["lhs"] == "E_VOC"
+        whole = EA._desugar_pushdown_for_build(other, nothing, pwd())
+        @test whole !== other
+        @test whole == EA.desugar_pushdown(other; model_name = "ISRM")
 
         prob, m = build_scoped(sd)
         record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
@@ -478,6 +481,33 @@ end
         for name in obs_names
             @test observed_field(prob, "ISRM.$name") == observed_field(clean, "ISRM.$name")
         end
+    end
+
+    @testset "scoped names with inline matrices" begin
+        d = scoped_doc()
+        for name in PATHS
+            d["models"]["ISRM"]["variables"][name]["default"] =
+                [collect(fullSR[name][1, cell, :]) for cell in 1:GRID]
+        end
+        @test EA.desugar_pushdown(d) === d
+        prob = EA.esm_problem(
+            d, (0.0, 0.0);
+            const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca),
+            passes = "projection_pushdown=on"
+        )
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+    end
+
+    @testset "scoped names with an inline binning default" begin
+        d = scoped_doc()
+        d["models"]["ISRM"]["variables"]["E_VOC"]["default"] = zeros(GRID)
+        @test EA.desugar_pushdown(d) === d
+        arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca)
+        for name in PATHS
+            arrays["ISRM.$name"] = fullSR[name][1, :, :]
+        end
+        prob = EA.esm_problem(d, (0.0, 0.0); const_arrays = arrays, passes = "projection_pushdown=on")
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
     end
 
     @testset "a selection made after flattening" begin
@@ -500,6 +530,26 @@ end
             @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
             @test observed_field(prob, "ISRM.deathsK") ≈ oracle_deaths(RR_K)
             @test_throws Exception observed_field(prob, "ISRM.deathsL")
+        end
+        @testset "selection removes all targets of a provider-declared gate" begin
+            d = scoped_doc()
+            model = d["models"]["ISRM"]
+            model["variables"]["kept"] = Dict("type" => "unknown")
+            push!(model["equations"], Dict("lhs" => "ISRM.kept", "rhs" => 7.0))
+            function keep_independent(flat)
+                @test all(name -> haskey(flat.parameters, "ISRM.$name"), PATHS)
+                @test haskey(flat.index_sets, SET)
+                keep = [eq.lhs isa EA.VarExpr && eq.lhs.name == "ISRM.kept" for eq in flat.equations]
+                return EA.FlattenedSystem(
+                    flat; equations = flat.equations[keep],
+                    equation_contributions = flat.equation_contributions[keep],
+                    observed_variables = filter(p -> first(p) == "ISRM.kept", flat.observed_variables),
+                    parameters = empty(flat.parameters), index_sets = empty(flat.index_sets)
+                )
+            end
+            prob, m = build_scoped(d; select_flat = keep_independent)
+            @test observed_field(prob, "ISRM.kept") == 7.0
+            @test isempty(m.calls)
         end
         # A flattened input is past the rewrite point, as before.
         flat = EA.flatten(EA.load_document(clean_doc(); base_path = pwd()))
