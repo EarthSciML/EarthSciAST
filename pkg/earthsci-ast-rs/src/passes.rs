@@ -114,7 +114,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 13] = [
+    pub(crate) const ALL: [Pass; 14] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::ValueNumbering,
@@ -153,7 +153,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 13] = [
+pub const PASSES: [PassInfo; 14] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
