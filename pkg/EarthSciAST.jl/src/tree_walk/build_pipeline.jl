@@ -1170,9 +1170,9 @@ function _assemble_rhs(
         scalar = rhs.section, fused_scans = sealed.fused_scans,
         nst = n_total > n_states ? n_states : 0,
         observed = _rhs_observed(
-            n_total, n_states, Tuple(sealed.levels), Tuple(sealed.const_levels),
-            Tuple(sealed.forcing_levels), Tuple(sealed.time_levels), forcing_epoch,
-            Tuple(sealed.lane_levels), _range_lane_epoch(_range_spec_now())
+            n_total, n_states, sealed.levels, sealed.const_levels,
+            sealed.forcing_levels, sealed.time_levels, forcing_epoch,
+            sealed.lane_levels, _range_lane_epoch(_range_spec_now())
         ),
         refill = discrete_refill
     )
