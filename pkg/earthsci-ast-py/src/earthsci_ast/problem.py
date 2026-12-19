@@ -1104,6 +1104,7 @@ def _esm_problem_under(
     build: _NumpyRhsBuild | None = None
     scalar_build: _ScalarRhsBuild | None = None
     scalar_build_error: Exception | None = None
+    compile_cache_owner = input if isinstance(input, FlattenedSystem) else flat
     if engine == "array":
         build = _build_numpy_rhs(
             flat,
@@ -1154,7 +1155,9 @@ def _esm_problem_under(
         # the calls that really do need the SymPy tier — `solve`, `init` —
         # surface it with this cause attached instead of meeting it again blind.
         try:
-            scalar_build = _build_scalar_rhs(flat, p, u0, cse=cse, t0=tspan[0])
+            scalar_build = _build_scalar_rhs(
+                flat, p, u0, cse=cse, t0=tspan[0], cache_owner=compile_cache_owner
+            )
         except Exception as exc:  # noqa: BLE001 — recorded below, raised by solve()
             if getattr(exc, "code", None) is not None:
                 # A DIAGNOSTIC this binding chose to emit — an unbalanced system,
@@ -1165,7 +1168,9 @@ def _esm_problem_under(
             scalar_build = None
             scalar_build_error = exc
     elif engine == "scalar":
-        scalar_build = _build_scalar_rhs(flat, p, u0, cse=cse, t0=tspan[0])
+        scalar_build = _build_scalar_rhs(
+            flat, p, u0, cse=cse, t0=tspan[0], cache_owner=compile_cache_owner
+        )
     # The loader- and discrete-provider engines rebuild the right-hand side at
     # every cadence boundary — a refreshed forcing changes the const-hoisted
     # geometry the build folds in — so their compile belongs to the segment, not
