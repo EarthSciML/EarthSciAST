@@ -338,17 +338,8 @@ jobs:
   # Julia: the direct StableHLO emitter's own test file, then the compiled_rhs
   # tier's Julia compiled producer.
   #
-  # Where the time goes: on a COLD depot, overwhelmingly Reactant -- resolving
-  # it, downloading its XLA runtime artifacts, and precompiling it -- and after
-  # that, one XLA compile per fixture. A warm depot (julia-actions/cache) skips
-  # the first of those entirely; only the compiles remain.
-  #
-  # timeout-minutes: 120 is deliberately generous rather than tuned. A cold run
-  # killed mid-precompile leaves nothing in the cache, so the next run is cold
-  # too and the job never converges. Better to let the first one finish long.
-  # These steps were rehearsed against an already-warm depot, so the cold
-  # figure here is a budget, not a measurement -- tighten it once real runs
-  # have reported.
+  # Save the resolved dependency graph with the depot so an exact hit can use
+  # the package images built against that graph.
   # ---------------------------------------------------------------------------
   julia-xla:
     name: Julia direct StableHLO backend
@@ -365,6 +356,8 @@ jobs:
     env:
       ESM_TEST_REACTANT: '1'
       ESM_COMPILED_RHS_REACTANT_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/test/reactant
+      # Share package images across hosted runners with different CPUs.
+      JULIA_CPU_TARGET: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -381,7 +374,7 @@ jobs:
           JULIA_VERSION_RESOLVED: ${{ steps.setup-reactant-julia.outputs.julia-version }}
           PROJECTS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/reactant/Project.toml') }}
         run: |
-          prefix="ast-reactant-depot-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED-$PROJECTS"
+          prefix="ast-reactant-depot-v2-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED-$PROJECTS"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=$prefix-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore Reactant depot
@@ -394,19 +387,39 @@ jobs:
             ~/.julia/registries
             ~/.julia/compiled
             ~/.julia/scratchspaces
+            pkg/EarthSciAST.jl/test/reactant/Manifest.toml
           key: ${{ steps.reactant-key.outputs.key }}
           restore-keys: ${{ steps.reactant-key.outputs.prefix }}-
 
       # Both CI consumers of Reactant run in this project. The compiled RHS
       # adapter's standalone project remains available to local users.
       - name: Instantiate the Reactant test and adapter environment
+        id: reactant-setup
+        env:
+          REFRESH_REACTANT_MANIFEST: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reactant-depot.outputs.cache-hit != 'true' }}
+          JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
-          julia --project=pkg/EarthSciAST.jl/test/reactant -e '
+          project=pkg/EarthSciAST.jl/test/reactant
+          # The first main run of each week resolves fresh versions. PRs can
+          # reuse last week's manifest while the new snapshot is being built.
+          if [[ "$REFRESH_REACTANT_MANIFEST" == true ]]; then
+            rm -f "$project/Manifest.toml"
+          fi
+          julia --project="$project" -e '
             using Pkg
-            Pkg.develop(path="pkg/EarthSciAST.jl")
+            # A restored manifest points to this checkout via ../..
+            if !isfile(joinpath(dirname(Base.active_project()), "Manifest.toml"))
+              Pkg.develop(path="pkg/EarthSciAST.jl")
+            end
             Pkg.instantiate()
             Pkg.precompile()
           '
+      - name: Save Reactant depot
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reactant-setup.outcome == 'success' && steps.reactant-depot.outcome == 'success' && steps.reactant-depot.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *reactant-depot
+          key: ${{ steps.reactant-key.outputs.key }}
 
       - name: Reactant test suite
         env:
@@ -414,14 +427,6 @@ jobs:
           JULIA_NUM_THREADS: '2'
           XLA_FLAGS: --xla_cpu_prefer_vector_width=128
         run: julia --project=pkg/EarthSciAST.jl/test/reactant pkg/EarthSciAST.jl/test/reactant/runtests.jl
-      - name: Save Reactant depot
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reactant-depot.outcome == 'success' && steps.reactant-depot.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: *reactant-depot
-          key: ${{ steps.reactant-key.outputs.key }}
-
-
       - name: compiled_rhs harness self-test
         run: python3 scripts/run-compiled-rhs-conformance.py --self-test
 
