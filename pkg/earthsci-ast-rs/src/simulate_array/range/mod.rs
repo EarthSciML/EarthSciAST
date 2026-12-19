@@ -583,7 +583,7 @@ struct ProgramInner {
     flat: Option<Arc<FlattenedSystem>>,
     model: Arc<ProgramModel>,
     compiler: Compiler,
-    runtime_array_parameters: bool,
+    runtime_array_parameters: crate::RuntimeArrayParameters,
     /// The optimization-pass switches the program was built under: the
     /// Problem's, which every program cut from it ([`RhsProgram::select`],
     /// tiles, lanes, cells, kernels) builds under too.
@@ -834,7 +834,7 @@ fn rhs_program_built(
         compiler,
         None,
         ForcingSource::Problem(&forcing),
-        prob.runtime_array_parameters,
+        prob.runtime_array_parameters.clone(),
         document_source,
         prob.compiler_report().passes(),
         Some(c),
@@ -974,7 +974,7 @@ impl RhsProgram {
         compiler: Compiler,
         writes: Option<&[String]>,
         forcing: ForcingSource,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         document_precision_source: PrecisionSource,
         passes: PassSwitches,
         document: &[PassRecord],
@@ -986,7 +986,7 @@ impl RhsProgram {
         };
         let mut compiled = ArrayCompiled::from_flattened_shaped(
             &flat,
-            runtime_array_parameters,
+            runtime_array_parameters.clone(),
             inherited,
             compiler,
         )?;
@@ -1013,7 +1013,7 @@ impl RhsProgram {
         compiler: Compiler,
         writes: Option<&[String]>,
         forcing: ForcingSource,
-        runtime_array_parameters: bool,
+        runtime_array_parameters: crate::RuntimeArrayParameters,
         document_precision_source: PrecisionSource,
         document: &[PassRecord],
         original: Option<&ArrayCompiled>,
@@ -1077,7 +1077,7 @@ impl RhsProgram {
             pass_records.extend(xla.iter().copied());
         }
         let model = ProgramModel::from_compiled(compiled);
-        let array_params: HashSet<String> = if runtime_array_parameters {
+        let array_params: HashSet<String> = if runtime_array_parameters.any() {
             model
                 .forcing_decls
                 .keys()
@@ -1479,7 +1479,7 @@ impl RhsProgram {
             self.inner.compiler,
             Some(&writes),
             ForcingSource::Parent(&self.inner),
-            self.inner.runtime_array_parameters,
+            self.inner.runtime_array_parameters.clone(),
             self.inner.document_precision_source,
             self.inner.passes,
             &self.inner.pass_records,
@@ -1691,7 +1691,7 @@ impl RhsProgram {
                 id: next_program_id(),
                 flat: None,
                 compiler: Compiler::Native,
-                runtime_array_parameters: false,
+                runtime_array_parameters: crate::RuntimeArrayParameters::None,
                 passes: c.passes,
                 pass_records: tape.pass_counts.backend_records("tape"),
                 tape: Some(tape),
@@ -2299,7 +2299,7 @@ mod tests {
                 (0.0, 1.0),
                 ProblemOptions {
                     compiler: Some(Compiler::Native),
-                    runtime_array_parameters,
+                    runtime_array_parameters: runtime_array_parameters.into(),
                     ..Default::default()
                 },
             )

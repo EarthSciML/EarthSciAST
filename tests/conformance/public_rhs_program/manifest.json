@@ -416,6 +416,69 @@
    }
   },
   {
+   "id": "runtime_array_parameters_named",
+   "kind": "array_parameters",
+   "document": "../shaped_parameter_broadcast/fixtures/shaped_parameter_scalar_default.esm",
+   "options": {
+    "runtime_array_parameters": [
+     "Column.scale"
+    ]
+   },
+   "n_states": 8,
+   "state_layout": [
+    {
+     "name": "Column.phi",
+     "offset": 0,
+     "shape": [
+      4
+     ]
+    },
+    {
+     "name": "Column.theta",
+     "offset": 4,
+     "shape": [
+      4
+     ]
+    }
+   ],
+   "parameters": [],
+   "forcing_slots": [
+    {
+     "name": "Column.scale",
+     "shape": [
+      4
+     ],
+     "kind": "array_parameter"
+    }
+   ],
+   "replace_slot": "Column.scale",
+   "stale_control": {
+    "rust": false,
+    "julia": false
+   },
+   "baked_twin": {
+    "options": {
+     "runtime_array_parameters": false
+    },
+    "parameters": [],
+    "forcing_slots": []
+   },
+   "covers": [
+    2,
+    4,
+    5
+   ],
+   "note": "The same document with only one shaped parameter named as a run-time input: it is the one ArrayParameter slot, the other is baked as with the option off, and at the default forcing set the program equals its baked twin bit for bit.",
+   "default_forcing": {
+    "Column.scale": [
+     1.0,
+     2.0,
+     3.0,
+     4.0
+    ]
+   }
+  },
+  {
    "id": "fault_state_gather",
    "kind": "fault",
    "document": "fixtures/fault_state_gather.esm",

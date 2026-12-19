@@ -158,7 +158,7 @@ pub fn remake(prob: &EsmProblem, changes: &Remake) -> Result<EsmProblem, Simulat
         #[cfg(not(target_arch = "wasm32"))]
         provider_keys: prob.provider_keys.clone(),
         program_source: prob.program_source.clone(),
-        runtime_array_parameters: prob.runtime_array_parameters,
+        runtime_array_parameters: prob.runtime_array_parameters.clone(),
         stripped: Rc::clone(&prob.stripped),
         strip_source: prob.strip_source.clone(),
     })
