@@ -987,10 +987,6 @@ fn same_params(last: &[f64], params: &[f64]) -> bool {
 /// chains' tuples), after those sections ran.
 fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec) {
     exec.scratch.fscratch.sections_ran();
-    #[cfg(not(target_arch = "wasm32"))]
-    for p in &mut exec.peers {
-        p.fscratch.sections_ran();
-    }
     let slab = resolve::Slab::new(&mut exec.slab, &exec.slot_off, &prog.tables.slots);
     // SAFETY: the sections ran on this thread, and nothing else touches the
     // slab between calls.

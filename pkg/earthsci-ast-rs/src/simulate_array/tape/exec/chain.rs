@@ -437,7 +437,7 @@ pub(super) unsafe fn run_chain(
     let seg_dst = slab.slot(*out);
     let (group, workers) = match ch.fused {
         Some(spec) => {
-            let (g, _cursor, w) = unsafe { resolve_fused(spec as usize, cx, fscratch) };
+            let (g, _cursor, w) = unsafe { resolve_fused(spec as usize, cx, fscratch, true) };
             (Some(g), w)
         }
         None => (None, &mut fscratch.workers),

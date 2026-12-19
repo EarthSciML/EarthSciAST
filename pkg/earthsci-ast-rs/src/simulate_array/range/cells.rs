@@ -507,3 +507,67 @@ fn run_batch(
 }
 
 impl CellProgram {}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use crate::{Compiler, ProblemOptions, esm_problem, rhs_program};
+    use serde_json::json;
+
+    #[test]
+    fn smaller_batches_dispatch_at_the_smallest_capacity() {
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "batch_capacity"},
+            "index_sets": {"cells": {"kind": "interval", "size": 16}},
+            "models": {"M": {
+                "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 1.0}},
+                "equations": [{
+                    "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                    "rhs": {"op": "-", "args": ["u"]}
+                }]
+            }}
+        });
+        let file = crate::parse::load_string(&doc.to_string()).unwrap();
+        let problem = esm_problem(
+            &file,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let prog = rhs_program(&problem).unwrap();
+        let cp = prog.cell_program(&["cells".into()], 16).unwrap();
+        let forcing = prog.default_forcing();
+        for n in 1..=16 {
+            let cells: Vec<i32> = (1..=n).collect();
+            let mut ws = cp.new_workspace();
+            let mut du = [0.0; 16];
+            cp.eval_cells_into(
+                &[1.0; 16],
+                &[],
+                &[],
+                0.0,
+                &forcing,
+                &cells,
+                &mut du,
+                &mut ws,
+            )
+            .unwrap();
+
+            // A single batch writes into exactly one workspace. This model
+            // has one state element per lane, so the buffer length is its width.
+            let mut used = std::iter::once(&ws.main)
+                .chain(ws.smaller.iter().flatten())
+                .filter(|batch| batch.du[0] == -1.0);
+            let expected = match n {
+                1 => 1,
+                2..=4 => 4,
+                _ => 16,
+            };
+            assert_eq!(used.next().unwrap().du.len(), expected, "{n} cells");
+            assert!(used.next().is_none(), "{n} cells ran more than one batch");
+        }
+    }
+}

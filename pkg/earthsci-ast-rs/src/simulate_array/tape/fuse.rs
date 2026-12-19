@@ -1978,41 +1978,44 @@ pub(super) fn allocate_registers(
 // Reads kept across calls.
 // ---------------------------------------------------------------------------
 
-/// Mark every whole-read gather of a fused
-/// group whose source is a slot the CONST or SEGMENT section defines
-/// ([`ChunkGather::invariant`]), so the executor reads its box when those
-/// sections run rather than at every execution of the group. Nothing in the
-/// CONTINUOUS section writes such a slot, so the box it would read is the
-/// same until they run again. A function's body is left alone: its frames
-/// run its build-time section once, and a frame's sections are not what
-/// the executor's prime counts. Part of fusion, not a pass of its own: it
-/// changes no instruction, only lets the executor skip work it repeated.
-/// Returns how many it marked.
-pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) -> usize {
+/// Keep whole reads in CONTINUOUS groups only when their slots were
+/// produced by setup and are never written in CONTINUOUS. In particular,
+/// a setup group can write a gather's source in its own pre-reduction.
+/// Limit retained boxes to the same element budget as one whole read.
+pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
     if prog.is_function {
-        return 0;
+        return;
     }
-    let mut marked = 0;
-    let TapeProgram { fused, tables, .. } = prog;
-    for fs in fused.iter_mut() {
-        for inp in fs.inputs.iter_mut() {
+    let continuous = prog.section_range(Cadence::Continuous);
+    let (setup, body) = prog.instrs.split_at(continuous.start);
+    let tables = prog.slot_tables();
+    let mut primed = vec![false; prog.tables.slots.len()];
+    for ins in setup {
+        ins.for_each_def(&tables, |s| primed[s as usize] = true);
+    }
+    for ins in body {
+        ins.for_each_def(&tables, |s| primed[s as usize] = false);
+    }
+    let mut remaining = WHOLE_READ_MAX_ELEMS;
+    for ins in body {
+        let Instr::Fused { spec } = ins else { continue };
+        let fs = &mut prog.fused[*spec as usize];
+        let n_elems = fs.n_elems();
+        for inp in &mut fs.inputs {
             let SrcRef::Slot(s) = inp.src else {
                 continue;
             };
-            let setup = matches!(
-                tables.slots[s as usize].cadence,
-                Cadence::Const | Cadence::Segment
-            );
             if let Some(g) = inp.gather.as_deref_mut()
                 && g.whole
-                && setup
+                && primed[s as usize]
+                && n_elems <= remaining
+                && !g.invariant
             {
                 g.invariant = true;
-                marked += 1;
+                remaining -= n_elems;
             }
         }
     }
-    marked
 }
 
 pub(super) fn fuse_program(prog: &mut TapeProgram, cfg: SuperopCfg, taken_branch: bool) {
