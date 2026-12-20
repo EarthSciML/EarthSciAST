@@ -517,8 +517,22 @@ fn cell_share(n: usize, lead: usize, w: usize, ways: usize, at: *const f64) -> (
     (cut(w), cut(w + 1))
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLD_TUPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tuples visited by sum-of-products folds across all shares of the calling
+/// thread's jobs, since the last reset.
+#[cfg(test)]
+pub(super) fn take_fold_tuples() -> usize {
+    FOLD_TUPLES.with(|n| n.take())
+}
+
 /// Run every share of `job` on the pool.
 unsafe fn run_job(workers: &mut FusedWorkers, job: &Job) {
+    #[cfg(test)]
+    let tuples = std::sync::atomic::AtomicUsize::new(0);
     workers.run_with_workers(job.ways, &|w, fregs, cursor| {
         let (c0, c1) = cell_share(job.n_out, job.lead, w, job.ways, job.seg_dst);
         if c0 >= c1 {
@@ -530,6 +544,11 @@ unsafe fn run_job(workers: &mut FusedWorkers, job: &Job) {
         let (mask, init) = (job.seg_mask, job.init);
         if let Some(sp) = &job.sop {
             unsafe { sp.run(rows, mask, init, dst) };
+            #[cfg(test)]
+            tuples.fetch_add(
+                (rows[rows.len() - 1] - rows[0]) as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(g) = &job.fused {
                 unsafe { cell_window(g, fregs, cursor, c0, c1) };
             }
@@ -567,6 +586,8 @@ unsafe fn run_job(workers: &mut FusedWorkers, job: &Job) {
             b0 = b1;
         }
     });
+    #[cfg(test)]
+    FOLD_TUPLES.with(|n| n.set(n.get() + tuples.into_inner()));
 }
 
 impl Job<'_> {

@@ -3,11 +3,12 @@
 //! size), must reproduce the serial call's `dy` to the bit.
 
 use super::super::taped;
+use super::chain::take_fold_tuples;
 use super::par::force_split;
 use super::pool::{dispatches, with_test_pool};
 use crate::simulate_array::ArrayCompiled;
 use crate::{Compiler, ProblemOptions, Rhs, esm_problem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn fixtures() -> Vec<PathBuf> {
@@ -144,7 +145,7 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
     };
     let prob = esm_problem(&doc, (0.0, 1.0), opts).expect("regrid builds");
     let c = prob.debug_array_compiled().expect("a right-hand side");
-    let (prog, _) = taped(c.build_tape(&std::collections::HashSet::new()));
+    let prog = c.strict_tape(&HashSet::new()).expect("the native tape");
     assert!(
         prog.prepared().seg_chains[0]
             .compact
@@ -159,12 +160,13 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
         .find(|p| p.ends_with("atol"))
         .expect("an atol parameter")
         .clone();
-    let cases = [1e-12, 0.6].map(|a| {
+    // Each pair of target strips has one full overlap and two half overlaps.
+    let cases = [(1e-12, 48), (0.6, 16)].map(|(a, pairs)| {
         let p = HashMap::from([(atol.clone(), a)]);
         let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
-        (a, c.debug_resolve_params(&p), oracle)
+        (a, pairs, c.debug_resolve_params(&p), oracle)
     });
-    assert_ne!(cases[0].2, cases[1].2, "the cutoff changes the RHS");
+    assert_ne!(cases[0].3, cases[1].3, "the cutoff changes the RHS");
     with_test_pool(|| {
         for ways in [1, 3] {
             let mut scratch = c
@@ -173,12 +175,18 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
             let mut stats = crate::simulate_array::RhsStats::default();
             let mut dy = vec![0.0; n];
             // An atol of 0.6 drops every half overlap; going back re-admits them.
-            for (a, params, oracle) in [&cases[0], &cases[1], &cases[0]] {
+            for (a, pairs, params, oracle) in [&cases[0], &cases[1], &cases[0]] {
                 force_split(Some(ways));
                 for _ in 0..2 {
                     let before = dispatches();
+                    take_fold_tuples();
                     c.debug_eval_rhs_into(&state, 0.0, params, &mut dy, &mut scratch, &mut stats);
                     assert_eq!(dispatches() > before, ways > 1, "atol {a}, {ways} wide");
+                    assert_eq!(
+                        take_fold_tuples(),
+                        *pairs,
+                        "atol {a}, {ways} wide: pairs visited by the fold"
+                    );
                     for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
                         assert_eq!(
                             x.to_bits(),
