@@ -297,13 +297,17 @@ impl TapeBuilder<'_> {
             );
             exprs.push(guard);
         }
-        let lists = listed_once(&ebx, &an.shape, &an.fates, &positions, &reads_of);
-        let guarded: usize = lists.iter().map(|list| list.cols[0].len()).sum();
         // A guard that nearly repeats the whole fold is already too costly.
         // Allow one unit per output cell for the listed result's overhead.
-        if guarded != 0 && guarded + n_out >= n {
-            return None;
-        }
+        let guard_budget = (n - n_out).saturating_sub(1);
+        let lists = listed_once(
+            &ebx,
+            &an.shape,
+            &an.fates,
+            &positions,
+            &reads_of,
+            guard_budget,
+        )?;
         let mut guards: Vec<(Expr, TupleList)> = exprs.into_iter().zip(lists).collect();
         let r = self.attempt(|b| {
             let ranges: Vec<(i64, i64)> = lo
@@ -730,16 +734,18 @@ fn listed(
 /// fate is that position's guard, each distinct value of the symbols its
 /// `reads` marks once, in the box's order: a rank-0 tuple list whose columns
 /// are every symbol of `ebx`. Deduplicate over the analysis box before
-/// expanding the cut axes the guard actually reads.
+/// expanding the cut axes the guard actually reads. Decline if the expanded
+/// tuple count exceeds the budget, before building any coordinate columns.
 fn listed_once(
     ebx: &LBox,
     shape: &[usize],
     fates: &[Fate],
     positions: &[u16],
     reads: &[Vec<bool>],
-) -> Vec<TupleList> {
+    guard_budget: usize,
+) -> Option<Vec<TupleList>> {
     if positions.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let rank = ebx.shape.len();
     let mut seen: Vec<Vec<bool>> = reads
@@ -760,7 +766,6 @@ fn listed_once(
         })
         .collect();
     let mut bases = vec![Vec::new(); positions.len()];
-    let mut cols: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); rank]; positions.len()];
     let mut idx = vec![0usize; rank];
     for f in fates {
         if let Fate::Guarded(p) = f {
@@ -770,13 +775,7 @@ fn listed_once(
                 key = key * shape[d] + idx[d];
             }
             if !std::mem::replace(&mut seen[g][key], true) {
-                if broadcasts[g].is_empty() {
-                    for d in 0..rank {
-                        cols[g][d].push((ebx.lo[d] + idx[d] as i64) as f64);
-                    }
-                } else {
-                    bases[g].push((0..rank).map(|d| idx[d] * strides[d] as usize).sum());
-                }
+                bases[g].push((0..rank).map(|d| idx[d] * strides[d] as usize).sum());
             }
         }
         // The next position of the analysis box, row-major.
@@ -788,25 +787,33 @@ fn listed_once(
             idx[d] = 0;
         }
     }
-    for g in 0..positions.len() {
-        if !bases[g].is_empty() {
-            broadcast_guard(&bases[g], &broadcasts[g], 0, &mut |mut r| {
+    let counts: Vec<usize> = bases
+        .iter()
+        .zip(&broadcasts)
+        .map(|(bases, axes)| bases.len() * axes.iter().map(|&(_, len)| len).product::<usize>())
+        .collect();
+    if counts.iter().sum::<usize>() > guard_budget {
+        return None;
+    }
+    let lists = bases
+        .iter()
+        .zip(&broadcasts)
+        .zip(counts)
+        .map(|((bases, axes), count)| {
+            let mut cols: Vec<_> = (0..rank).map(|_| Vec::with_capacity(count)).collect();
+            broadcast_guard(bases, axes, 0, &mut |mut r| {
                 for d in (0..rank).rev() {
-                    cols[g][d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
+                    cols[d].push((ebx.lo[d] + (r % ebx.shape[d]) as i64) as f64);
                     r /= ebx.shape[d];
                 }
             });
-        }
-    }
-    cols.into_iter()
-        .map(|cols| {
-            let m = cols[0].len() as u32;
             TupleList {
-                rows: vec![0, m],
+                rows: vec![0, count as u32],
                 cols,
             }
         })
-        .collect()
+        .collect();
+    Some(lists)
 }
 
 /// Expand sorted full-box positions on the guard's cut axes. Group by the
@@ -873,5 +880,39 @@ mod tests {
         assert_eq!(list.rows, (0..=N as u32).collect::<Vec<_>>());
         assert_eq!(list.cols[0], (1..=N).map(|i| i as f64).collect::<Vec<_>>());
         assert_eq!(list.cols[1], vec![2.0; N]);
+    }
+
+    #[test]
+    fn guard_budget_counts_broadcasts_after_deduplication() {
+        const N: usize = 1024;
+        let syms = ["i".into(), "j".into()];
+        let bx = LBox::new(
+            &syms,
+            [1, 1].into_iter().collect(),
+            [N, N].into_iter().collect(),
+        );
+        let fates = vec![Fate::Guarded(0); N];
+        // The guard of 0 * (x[i] / y[j]) reads both axes, even though the
+        // same fate holds for every i. Its expanded list fills the box.
+        assert!(
+            listed_once(
+                &bx,
+                &[1, N],
+                &fates,
+                &[0],
+                &[vec![true, true]],
+                N * N - N - 1
+            )
+            .is_none()
+        );
+        // A guard reading only i has one base after deduplication, so its
+        // broadcast fits a budget of exactly N tuples.
+        let lists = listed_once(&bx, &[1, N], &fates, &[0], &[vec![true, false]], N).unwrap();
+        assert_eq!(lists[0].rows, [0, N as u32]);
+        assert_eq!(
+            lists[0].cols[0],
+            (1..=N).map(|i| i as f64).collect::<Vec<_>>()
+        );
+        assert_eq!(lists[0].cols[1], vec![1.0; N]);
     }
 }
