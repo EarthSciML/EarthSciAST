@@ -1018,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator"
 version = "0.9.0"
-source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=2af2266701320c8197b3a283e4e50bad039b2b02#2af2266701320c8197b3a283e4e50bad039b2b02"
 dependencies = [
  "earthsci-ast",
  "earthsci-astdiff",
@@ -1038,7 +1038,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator-planner"
 version = "0.9.0"
-source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=2af2266701320c8197b3a283e4e50bad039b2b02#2af2266701320c8197b3a283e4e50bad039b2b02"
 dependencies = [
  "earthsci-ast",
  "earthsci-astdiff",
@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator-solvers"
 version = "0.9.0"
-source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=2af2266701320c8197b3a283e4e50bad039b2b02#2af2266701320c8197b3a283e4e50bad039b2b02"
 dependencies = [
  "serde",
  "serde_json",

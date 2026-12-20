@@ -250,12 +250,14 @@ function _register_inline_array_parameters(
     end
     if runtime isa Set{String}
         unknown = sort!([n for n in runtime if !(n in kept_named)])
-        isempty(unknown) || throw(ArgumentError(
-            "runtime_array_parameters names " * join(("'$n'" for n in unknown), ", ") *
-                (length(unknown) == 1 ? ", which is" : ", which are") *
-                " not a shaped parameter with a value and no `update` in this model " *
-                "(API_SPEC §5.8)"
-        ))
+        isempty(unknown) || throw(
+            ArgumentError(
+                "runtime_array_parameters names " * join(("'$n'" for n in unknown), ", ") *
+                    (length(unknown) == 1 ? ", which is" : ", which are") *
+                    " not a shaped parameter with a value and no `update` in this model " *
+                    "(API_SPEC §5.8)"
+            )
+        )
     end
     if !isempty(live_additions)
         # A live parameter becomes a buffer (a program's forcing slot), not const

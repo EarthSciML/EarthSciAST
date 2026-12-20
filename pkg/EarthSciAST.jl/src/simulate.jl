@@ -1081,9 +1081,11 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
         return desugar_pushdown(raw; model_name, base_path)
     end
+    _pushdown_record(raw) === nothing || return raw
+    doc = _pd_local_names(_wire_old_spellings(raw))
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name, base_path)
+        rewritten = _desugar_pushdown(raw, doc, name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1360,7 +1362,10 @@ Keywords (API_SPEC §5.8):
   `compiler_report(prob).passes` says which ran and how often each fired.
 
 Julia extension-seam keywords (allowed by §2.5.2; not stable API): `const_arrays`,
-`param_arrays` (forwarded to the build), `inspect` (a fresh
+`param_arrays` (forwarded to the build), `select_flat` (a function from the
+flattened system to the [`FlattenedSystem`](@ref) to build, applied right after
+flattening: a selection of the flattened equations that still gets the document
+passes that run before flattening, such as `projection_pushdown`), `inspect` (a fresh
 [`BuildInspection`](@ref) the build fills; one record per call),
 `materialize_out` (a caller-owned [`DiscreteMaterializer`](@ref)), `seed_ic!` (an
 `(u0, var_map) -> nothing` hook run after `u0`; see
@@ -1404,6 +1409,7 @@ function esm_problem(
         # ---- Julia extension seam (§2.5.2) ----
         const_arrays::AbstractDict = Dict{String, Any}(),
         param_arrays::AbstractDict = Dict{String, Any}(),
+        select_flat = nothing,
         inspect::Union{Nothing, BuildInspection} = nothing,
         materialize_out::Union{Nothing, DiscreteMaterializer} = nothing,
         pushdown_rewrite::Bool = false,
@@ -1432,11 +1438,19 @@ function esm_problem(
         _runtime_arrays(runtime_array_parameters), const_arrays, param_arrays, inspect,
         materialize_out,
         pushdown_rewrite, program_build, seed_ic!, sinks, snapshot, pre_write,
-        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches, ieee_math
+        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches, ieee_math,
+        select_flat
     )
     # Every build this call starts applies the pass switches to its plan.
     return _with_pass_switches(switches) do
         classes = _strip_classes(strip)
+        select_flat === nothing || (isempty(classes) && compiler !== :mtk) || throw(
+            SimulateError(
+                "esm_problem: select_flat serves the build of the flattened system; " *
+                    "it does not combine with `strip` or compiler = :mtk",
+                ERROR_CODES.INVALID_ARGUMENT
+            )
+        )
         isempty(classes) || return _stripped_problem(input, req, classes)
         _refuse_program_build_request(req)
         # `:mtk` builds a ModelingToolkit `System` rather than this package's own
@@ -1492,6 +1506,8 @@ struct _ProblemRequest
     # The optimization-pass switches (passes.jl), validated.
     passes::Dict{String, Bool}
     ieee_math::Bool
+    # The caller's selection of the flattened system (`select_flat`), or nothing.
+    select_flat::Any
 end
 
 function _refuse_program_build_request(req::_ProblemRequest)
@@ -1692,7 +1708,8 @@ function _esm_problem(
         input, rewritten = _pushdown_input(input, req.model_name, metaparams, req.base_path)
         document_passes["projection_pushdown"] = Int(rewritten !== nothing)
         if rewritten !== nothing
-            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
+            pd_gates = _pushdown_provider_gates(rewritten, providers)
+            for (k, gate) in pd_gates
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1715,10 +1732,44 @@ function _esm_problem(
         string(k) for d in (req.const_arrays, req.param_arrays, providers)
             if d !== nothing for k in keys(d)
     )
+    select_flat = req.select_flat
+    if select_flat !== nothing && any(t -> t.gate !== nothing, values(traits))
+        select_flat = function (flat)
+            # A gated provider is fetched at the members of the derived sets
+            # it gates on. A selection that removes such a set leaves the
+            # provider nothing to be fetched at, and which of its fields the
+            # rest of the selection still reads cannot be told from the
+            # gate: refused, never pruned.
+            # The callback may mutate the input's index sets in place.
+            gated_sets = Tuple{String, String}[]
+            for k in sort!(collect(keys(traits)))
+                gate = traits[k].gate
+                gate === nothing && continue
+                for ax in gate.axes
+                    ax isa _GatedAxis || continue
+                    haskey(flat.index_sets, ax.set) && push!(gated_sets, (k, ax.set))
+                end
+            end
+            selected = _select_flat_hook(req.select_flat, flat)
+            for (k, set) in gated_sets
+                haskey(selected.index_sets, set) && continue
+                throw(
+                    SimulateError(
+                        "esm_problem: select_flat removed the index set '$set' the " *
+                            "gated provider '$k' is fetched at; a selection made after " *
+                            "flattening keeps every set a provider of the build gates on",
+                        ERROR_CODES.INVALID_ARGUMENT
+                    )
+                )
+            end
+            return selected
+        end
+    end
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = req.base_path,
         supplied_names = supplied, strip_taken = strip_taken,
-        model_name = req.pushdown_rewrite ? nothing : req.model_name
+        model_name = req.pushdown_rewrite ? nothing : req.model_name,
+        select_flat
     )
     prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
     # The state spellings an `operator_compose` renaming match DELETED (issue

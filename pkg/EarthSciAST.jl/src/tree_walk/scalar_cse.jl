@@ -145,9 +145,9 @@ const _PGATHER_KEY_NAME = "__pgather"
 # distinctness witness (`name` → the buffer it was seen bound to).
 struct _PGatherKeyCtx
     memo::IdDict{OpExpr, ASTExpr}
-    seen::Dict{String, Vector{Float64}}
+    seen::Dict{String, _GatherBuffer}
 end
-_PGatherKeyCtx() = _PGatherKeyCtx(IdDict{OpExpr, ASTExpr}(), Dict{String, Vector{Float64}}())
+_PGatherKeyCtx() = _PGatherKeyCtx(IdDict{OpExpr, ASTExpr}(), Dict{String, _GatherBuffer}())
 
 # The key identity `(name, lin)` is only injective if `name` names ONE buffer. That
 # holds by construction today; check it anyway, because the failure mode of a broken

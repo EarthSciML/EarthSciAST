@@ -18,10 +18,10 @@ exclude = ["wasm"]
 # crate is not at), and a crate published from the workspace never carries it.
 [patch.crates-io]
 earthsci-ast = { path = "." }
-# The published 0.9.0 still passes a bool to ProblemOptions. Keep the runner
-# and planner on the same upstream revision with named runtime array slots.
-earthsci-integrator = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
-earthsci-integrator-planner = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
+# The 0.9.0 release still initializes runtime_array_parameters with a bool.
+# Pin the planner and runner together until a release supports RuntimeArrayParameters.
+earthsci-integrator = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "2af2266701320c8197b3a283e4e50bad039b2b02" }
+earthsci-integrator-planner = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "2af2266701320c8197b3a283e4e50bad039b2b02" }
 
 [package]
 name = "earthsci-ast"
