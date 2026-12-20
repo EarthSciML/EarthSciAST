@@ -113,6 +113,16 @@ struct FuncKey {
     precision: crate::precision::Precision,
 }
 
+/// The key and operands produced by lowering the call's bindings.
+struct CallArguments {
+    key: FuncKey,
+    arrays: Vec<SrcRef>,
+    scalars: Vec<Operand>,
+    arr_lvs: Vec<LV>,
+    sc_lvs: Vec<LV>,
+    cadence: Cadence,
+}
+
 /// What a finished function returns, in the caller's terms.
 #[derive(Clone, Debug)]
 pub(super) struct FuncResult {
@@ -460,6 +470,131 @@ impl<'m> TapeBuilder<'m> {
         let inst = ops
             .instance_of_node(node)
             .map_err(|e| Bail::new(e.to_string()))?;
+        let Some(r) = crate::operator_refs::reference_node(node) else {
+            bail_tape!("operator reference without a name");
+        };
+        let CallArguments {
+            key,
+            arrays,
+            scalars,
+            arr_lvs,
+            sc_lvs,
+            cadence,
+        } = self.lower_call_arguments(&inst, &r, bx, wholesale, ops, name)?;
+        let funcs = Rc::clone(&self.funcs);
+        let known = funcs.borrow().by_key.get(&key).cloned();
+        let (func, res) = match known {
+            Some(Some(f)) => f,
+            Some(None) => bail_tape!(
+                "operator reference `{name}`: its definition reaches itself (esm-spec §9.7.3)"
+            ),
+            None => {
+                funcs.borrow_mut().by_key.insert(key.clone(), None);
+                let built = self.build_function(&inst, &key, bx);
+                let mut t = funcs.borrow_mut();
+                match built {
+                    Ok(Built::Function(prog, res)) => {
+                        let text = (fingerprint(&prog, &mut t.payloads), key.precision);
+                        t.held.push(Arc::clone(&inst));
+                        if let Some(same) = t.by_program.get(&text).cloned() {
+                            t.by_key.insert(key, Some(same.clone()));
+                            same
+                        } else {
+                            let id = tape_index(t.progs.len(), "functions")?;
+                            let can_fault = prog.can_fault_with(&t.faults);
+                            t.faults.push(can_fault);
+                            t.progs.push(*prog);
+                            t.by_program.insert(text, (id, res.clone()));
+                            t.by_key.insert(key, Some((id, res.clone())));
+                            (id, res)
+                        }
+                    }
+                    Ok(Built::Value(v)) => {
+                        // No instruction: the body is a literal, the time, or
+                        // one of its arguments returned whole.
+                        t.by_key.remove(&key);
+                        drop(t);
+                        return Ok(match v {
+                            Passthrough::Lit(x) => LV::Lit(x),
+                            Passthrough::Time => LV::Time,
+                            Passthrough::Array(k) => arr_lvs[k].clone(),
+                            Passthrough::Scalar(k) => sc_lvs[k].clone(),
+                        });
+                    }
+                    Err(b) => {
+                        t.by_key.remove(&key);
+                        return Err(b);
+                    }
+                }
+            }
+        };
+        if let Some(txn) = guarded_txn
+            && funcs.borrow().faults[func as usize]
+        {
+            // The function's fault scan sees its whole box without the
+            // caller's condition. Lower its bound body in the caller so
+            // that only reached cells can fault, in the caller's order.
+            self.sub_rollback(txn);
+            let body = specialize_reference(&inst, r);
+            self.held_exprs.push(body.clone());
+            return if wholesale {
+                self.lower_wholesale(&body)
+            } else {
+                self.lower_expr(&body, bx)
+            };
+        }
+        // The same function over the same arguments (by identity: the same
+        // source slots and views, the same scalar operands) at the same
+        // precision computes the same values: a call computed
+        // unconditionally before is read instead.
+        let key: CallKey = (
+            func,
+            arrays.clone(),
+            scalars.iter().map(Operand::key).collect(),
+            crate::precision::active(),
+        );
+        if let Some(&(out, scalar)) = self.call_memo.get(&key) {
+            let lv = if scalar {
+                LV::Scalar(out)
+            } else {
+                LV::Arr(out)
+            };
+            return Ok(self.call_value_at_cell(lv, bx));
+        }
+        let call = tape_index(self.tables.calls.len(), "calls")?;
+        self.tables.calls.push(CallSpec {
+            func,
+            arrays,
+            scalars,
+        });
+        let sec = self.placement(cadence);
+        let out = self.new_slot(&res.shape, &res.origin, res.scalar, sec);
+        self.emit(Instr::Call { call, out }, sec);
+        // Only a call every later read is sure to follow: not one inside a
+        // conditional branch or a recurrence body.
+        if !self.in_branch() && self.rule.sweep.is_none() {
+            self.call_memo.insert(key, (out, res.scalar));
+        }
+        let lv = if res.scalar {
+            LV::Scalar(out)
+        } else {
+            LV::Arr(out)
+        };
+        Ok(self.call_value_at_cell(lv, bx))
+    }
+
+    /// Prepare the bindings in the caller. Keeping these temporaries in a
+    /// separate frame leaves room to recursively lower nested function bodies.
+    fn lower_call_arguments(
+        &mut self,
+        inst: &Arc<CallInstance>,
+        r: &Reference<'_>,
+        bx: &LBox,
+        wholesale: bool,
+        ops: &Instances,
+        name: &str,
+    ) -> LResult<CallArguments> {
+        let empty_syms: [String; 0] = [];
         // A loop symbol of the tuple list the call is inside: a column of
         // build-time data over the list.
         let is_col =
@@ -489,9 +624,6 @@ impl<'m> TapeBuilder<'m> {
         let abx = if bx.tuple != 0 { &arg_box } else { bx };
         // The columns of the list the instance reads.
         let mut cols_read: Vec<String> = Vec::new();
-        let Some(r) = crate::operator_refs::reference_node(node) else {
-            bail_tape!("operator reference without a name");
-        };
         // The loop symbols the expansion would bind around a binding: those
         // the instance body binds and those of the bodies it reaches.
         let mut binders: HashSet<String> = inst.binders().clone();
@@ -762,7 +894,7 @@ impl<'m> TapeBuilder<'m> {
                 .collect()
         });
         let key = FuncKey {
-            instance: Arc::as_ptr(&inst) as usize,
+            instance: Arc::as_ptr(inst) as usize,
             wholesale,
             params,
             syms: bx.syms.to_vec(),
@@ -771,106 +903,14 @@ impl<'m> TapeBuilder<'m> {
             tuple,
             precision: crate::precision::active(),
         };
-        let funcs = Rc::clone(&self.funcs);
-        let known = funcs.borrow().by_key.get(&key).cloned();
-        let (func, res) = match known {
-            Some(Some(f)) => f,
-            Some(None) => bail_tape!(
-                "operator reference `{name}`: its definition reaches itself (esm-spec §9.7.3)"
-            ),
-            None => {
-                funcs.borrow_mut().by_key.insert(key.clone(), None);
-                let built = self.build_function(&inst, &key, bx);
-                let mut t = funcs.borrow_mut();
-                match built {
-                    Ok(Built::Function(prog, res)) => {
-                        let text = (fingerprint(&prog, &mut t.payloads), key.precision);
-                        t.held.push(Arc::clone(&inst));
-                        if let Some(same) = t.by_program.get(&text).cloned() {
-                            t.by_key.insert(key, Some(same.clone()));
-                            same
-                        } else {
-                            let id = tape_index(t.progs.len(), "functions")?;
-                            let can_fault = prog.can_fault_with(&t.faults);
-                            t.faults.push(can_fault);
-                            t.progs.push(*prog);
-                            t.by_program.insert(text, (id, res.clone()));
-                            t.by_key.insert(key, Some((id, res.clone())));
-                            (id, res)
-                        }
-                    }
-                    Ok(Built::Value(v)) => {
-                        // No instruction: the body is a literal, the time, or
-                        // one of its arguments returned whole.
-                        t.by_key.remove(&key);
-                        drop(t);
-                        return Ok(match v {
-                            Passthrough::Lit(x) => LV::Lit(x),
-                            Passthrough::Time => LV::Time,
-                            Passthrough::Array(k) => arr_lvs[k].clone(),
-                            Passthrough::Scalar(k) => sc_lvs[k].clone(),
-                        });
-                    }
-                    Err(b) => {
-                        t.by_key.remove(&key);
-                        return Err(b);
-                    }
-                }
-            }
-        };
-        if let Some(txn) = guarded_txn
-            && funcs.borrow().faults[func as usize]
-        {
-            // The function's fault scan sees its whole box without the
-            // caller's condition. Lower its bound body in the caller so
-            // that only reached cells can fault, in the caller's order.
-            self.sub_rollback(txn);
-            let body = specialize_reference(&inst, r);
-            self.held_exprs.push(body.clone());
-            return if wholesale {
-                self.lower_wholesale(&body)
-            } else {
-                self.lower_expr(&body, bx)
-            };
-        }
-        // The same function over the same arguments (by identity: the same
-        // source slots and views, the same scalar operands) at the same
-        // precision computes the same values: a call computed
-        // unconditionally before is read instead.
-        let key: CallKey = (
-            func,
-            arrays.clone(),
-            scalars.iter().map(Operand::key).collect(),
-            crate::precision::active(),
-        );
-        if let Some(&(out, scalar)) = self.call_memo.get(&key) {
-            let lv = if scalar {
-                LV::Scalar(out)
-            } else {
-                LV::Arr(out)
-            };
-            return Ok(self.call_value_at_cell(lv, bx));
-        }
-        let call = tape_index(self.tables.calls.len(), "calls")?;
-        self.tables.calls.push(CallSpec {
-            func,
+        Ok(CallArguments {
+            key,
             arrays,
             scalars,
-        });
-        let sec = self.placement(cadence);
-        let out = self.new_slot(&res.shape, &res.origin, res.scalar, sec);
-        self.emit(Instr::Call { call, out }, sec);
-        // Only a call every later read is sure to follow: not one inside a
-        // conditional branch or a recurrence body.
-        if !self.in_branch() && self.rule.sweep.is_none() {
-            self.call_memo.insert(key, (out, res.scalar));
-        }
-        let lv = if res.scalar {
-            LV::Scalar(out)
-        } else {
-            LV::Arr(out)
-        };
-        Ok(self.call_value_at_cell(lv, bx))
+            arr_lvs,
+            sc_lvs,
+            cadence,
+        })
     }
 
     /// Read a rank-0 call result as a scalar at a recurrence cell, as the
