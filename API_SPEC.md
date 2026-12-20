@@ -1136,8 +1136,11 @@ check.
 | backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
 
 A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
-backends a backend pass exists for), `default_on`, `may_change` (`nothing` or
-`last_bits`) and `summary`. A `PassRecord` carries `name`, `level`, `backend`
+backends a backend pass exists for), `default_on`, `may_change` (`nothing`,
+`last_bits` for document passes, or `nan_payload` for backend passes) and
+`summary`. A pass declaring `nan_payload` may change a NaN result's sign and
+payload. NaNs stay NaN and every finite and infinite result keeps its bits.
+A `PassRecord` carries `name`, `level`, `backend`
 (the backend it ran for; none for a document pass), `ran` and `fired`.
 
 A program built from a Problem carries its own records, in the same form and

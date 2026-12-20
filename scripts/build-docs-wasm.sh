@@ -6,7 +6,7 @@
 #   docs/static/wasm/      earthsci_ast.js + earthsci_ast_bg.wasm (+ .d.ts):
 #                          the browser build, crate `earthsci-ast-wasm`
 #                          (pkg/earthsci-ast-rs/wasm/: the Rust binding's
-#                          `wasm` API plus EarthSciIntegrator's plan and run),
+#                          `wasm` API),
 #                          for `wasm-pack --target web` (an ES module; call its
 #                          default export `init()` before any other export).
 #                          Served at /ast/wasm/ (latest release) and
@@ -24,11 +24,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 static="$root/docs/static"
 
 # --- the Rust binding -------------------------------------------------------
+"$root/scripts/check-browser-wasm-deps.sh"
 rm -rf "$static/wasm"
 # getrandom (through faer's rand) needs its wasm backend selected by cfg.
 RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\"" \
   wasm-pack build "$root/pkg/earthsci-ast-rs/wasm" --release --target web \
-  --out-dir "$static/wasm" --out-name earthsci_ast --no-pack
+  --out-dir "$static/wasm" --out-name earthsci_ast --no-pack --locked
 rm -f "$static/wasm/.gitignore"
 cat >"$static/wasm/README.md" <<'README'
 # EarthSciAST in the browser and in Node
@@ -59,19 +60,8 @@ Then, for example:
     const eta = sol.field("eta");                   // same layout
     sol.free(); prob.free();  // wasm handles are not garbage collected
 
-EarthSciIntegrator: plan a run configuration (EarthSciIntegrator
-spec/run-config.md) against a model, then run the plan. The model must be one
-document with no data-fed parameters.
-
-    const plan = esm.IntegratorPlan.plan(runConfigText, modelText);
-    // The states at the start and every macro-step boundary; for each, its
-    // index sets and one array per time, column-major (first index fastest).
-    const { time, index_sets, states, stats } = plan.run();
-    const { shape, values } = states["Decay.u"];
-    const files = plan.files();  // the plan directory: { "plan.json": ..., ... }
-    plan.free();
-    // A plan made elsewhere (`esm plan`), from its files' text:
-    const again = esm.IntegratorPlan.fromFiles(files);
+The 0.22.0 browser bundle omits `IntegratorPlan` while EarthSciIntegrator
+requires EarthSciAST 0.21.
 README
 wasm="$static/wasm/earthsci_ast_bg.wasm"
 echo "built $wasm ($(wc -c <"$wasm" | tr -d ' ') bytes, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped)"

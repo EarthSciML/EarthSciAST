@@ -16,7 +16,7 @@
 //!   what `native` runs) and the XLA emitter (`"xla"`, which lowers a tape
 //!   built without the passes that only prepare the tape executor's fused
 //!   groups and lane programs). A pass may change what a backend does at run
-//!   time as well as what it builds, as long as every value keeps its bits;
+//!   time as well as what it builds, subject to its declared result effect;
 //!   its build-time decisions then live in the program it hands that backend's
 //!   executor (for the tape, in [`crate::simulate_array::tape`]'s program
 //!   tables). A backend a pass does not list never runs it, so a pass made for
@@ -60,14 +60,18 @@ pub enum PassEffect {
     /// The last bits of a value. Only a document pass may say this, because
     /// every compiler then computes from the same rewritten tree.
     LastBits,
+    /// Which NaN a NaN result is: every value that is not NaN keeps its bits,
+    /// and a NaN stays a NaN, but its sign and payload may differ.
+    NanPayload,
 }
 
 impl PassEffect {
-    /// `"nothing"` or `"last_bits"`.
+    /// `"nothing"`, `"last_bits"`, or `"nan_payload"`.
     pub fn as_str(self) -> &'static str {
         match self {
             PassEffect::Nothing => "nothing",
             PassEffect::LastBits => "last_bits",
+            PassEffect::NanPayload => "nan_payload",
         }
     }
 }
@@ -100,6 +104,8 @@ pub(crate) enum Pass {
     PowerLowering,
     ValueNumbering,
     CountFold,
+    StaticSelect,
+    SparseContraction,
     ConstDedup,
     ScanReads,
     StateLayout,
@@ -115,11 +121,13 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 15] = [
+    pub(crate) const ALL: [Pass; 17] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::ValueNumbering,
         Pass::CountFold,
+        Pass::StaticSelect,
+        Pass::SparseContraction,
         Pass::ConstDedup,
         Pass::ScanReads,
         Pass::StateLayout,
@@ -155,7 +163,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 15] = [
+pub const PASSES: [PassInfo; 17] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -192,6 +200,27 @@ pub const PASSES: [PassInfo; 15] = [
         may_change: PassEffect::Nothing,
         summary: "a rank-0 `faq` summing `ifelse(axis[k] REL x, 1, 0)` is lowered to one \
                   count of the axis window instead of the fold",
+    },
+    PassInfo {
+        name: "static_select",
+        level: PassLevel::Backend,
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "a select whose condition is known when the program is built (indices, \
+                  literals, arrays the build knows) and uniform across its box lowers \
+                  only the selected operand",
+    },
+    PassInfo {
+        name: "sparse_contraction",
+        level: PassLevel::Backend,
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::NanPayload,
+        summary: "a sum or product over a range lists, when the program is built, only the \
+                  terms a factor known then does not make the reduction's identity (a zero \
+                  factor of a sum, a zero exponent of a product, a filter or select to the \
+                  identity), and keeps a sum's infinite and NaN results with a guard",
     },
     PassInfo {
         name: "const_dedup",
@@ -613,12 +642,12 @@ mod tests {
                 .iter()
                 .all(|p| p.level == PassLevel::Backend)
         );
-        // A backend pass never changes a result.
+        // A backend pass never changes a value that is not NaN.
         assert!(
             PASSES
                 .iter()
                 .filter(|p| p.level == PassLevel::Backend)
-                .all(|p| p.may_change == PassEffect::Nothing)
+                .all(|p| p.may_change != PassEffect::LastBits)
         );
     }
 
