@@ -2,6 +2,7 @@ package esm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -221,6 +222,19 @@ func ValidateText(jsonStr string, opts ...LoadOption) *ValidationResult {
 
 	file, err := LoadString(jsonStr, opts...)
 	if err != nil {
+		var loadErr *ExpressionTemplateError
+		if errors.As(err, &loadErr) && loadErr.Code == ErrorDuplicateComponentKey {
+			var view map[string]any
+			if json.Unmarshal([]byte(jsonStr), &view) == nil {
+				if findings := rawDuplicateComponentKeyErrors(view); len(findings) > 0 {
+					return &ValidationResult{
+						SchemaErrors:     []SchemaError{},
+						StructuralErrors: findings,
+						UnitWarnings:     []UnitWarning{},
+					}
+				}
+			}
+		}
 		// Schema-clean text that still will not parse: a resolution failure
 		// (an unresolved §4.7 subsystem ref, an unexpandable template import).
 		// It is a defect in the document, reported in the structural channel
@@ -2750,11 +2764,18 @@ func dottedFileKeyErrors(file *ESMFile) []StructuralError {
 // ambiguous. Generic, like dottedKeyErrors, so the load-time check over raw
 // decoded JSON and the check over a parsed document share it.
 func duplicateComponentKeyErrors[M, R any](models map[string]M, systems map[string]R) []StructuralError {
-	var errs []StructuralError
-	for _, name := range sortedKeys(systems) {
-		if _, shared := models[name]; !shared {
-			continue
+	if len(models) == 0 || len(systems) == 0 {
+		return nil
+	}
+	var shared []string
+	for name := range systems {
+		if _, ok := models[name]; ok {
+			shared = append(shared, name)
 		}
+	}
+	sort.Strings(shared)
+	var errs []StructuralError
+	for _, name := range shared {
 		errs = append(errs, StructuralError{
 			Path: "/reaction_systems/" + jsonPointerToken(name),
 			Code: ErrorDuplicateComponentKey,
@@ -2769,7 +2790,16 @@ func duplicateComponentKeyErrors[M, R any](models map[string]M, systems map[stri
 // duplicateComponentKeyError is the first duplicateComponentKeyErrors finding
 // as the error a load or flatten refuses with, or nil when there is none.
 func duplicateComponentKeyError[M, R any](models map[string]M, systems map[string]R) error {
-	errs := duplicateComponentKeyErrors(models, systems)
+	return firstDuplicateComponentKeyError(duplicateComponentKeyErrors(models, systems))
+}
+
+func rawDuplicateComponentKeyErrors(view map[string]any) []StructuralError {
+	models, _ := view["models"].(map[string]any)
+	systems, _ := view["reaction_systems"].(map[string]any)
+	return duplicateComponentKeyErrors(models, systems)
+}
+
+func firstDuplicateComponentKeyError(errs []StructuralError) error {
 	if len(errs) == 0 {
 		return nil
 	}

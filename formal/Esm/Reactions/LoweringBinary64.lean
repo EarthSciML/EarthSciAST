@@ -64,9 +64,9 @@ theorem rateLaw_mapCoeff (ops₁ : CoeffOps C) (ops₂ : CoeffOps D) (f : C → 
 
 theorem term_mapCoeff (ops₁ : CoeffOps C) (ops₂ : CoeffOps D) (f : C → D) (emit : Emit D R T)
     (name : String) (reaction : Reaction C R) (agree : Agree ops₁ ops₂ f name reaction) :
-    term ops₁ (emit.comap f) name reaction = term ops₂ emit name (reaction.mapCoeff f) := by
-  simp only [term]
-  rw [← agree.netCarries, agree.isZero, agree.isOne,
+    term ops₁ (emit.comap f) name (prepare ops₁ (emit.comap f) reaction) =
+      term ops₂ emit name (prepare ops₂ emit (reaction.mapCoeff f)) := by
+  simp only [term, prepare, ← agree.netCarries, agree.isZero, agree.isOne,
     rateLaw_mapCoeff ops₁ ops₂ f emit reaction agree.substrateOne]
   rfl
 
@@ -76,11 +76,12 @@ species, the lowering emits the same tree for it with either. -/
 theorem speciesRhs_mapCoeff (ops₁ : CoeffOps C) (ops₂ : CoeffOps D) (f : C → D)
     (emit : Emit D R T) (reactions : List (Reaction C R)) (name : String)
     (agree : ∀ reaction ∈ reactions, Agree ops₁ ops₂ f name reaction) :
-    speciesRhs ops₁ (emit.comap f) reactions name =
-      speciesRhs ops₂ emit (reactions.map (Reaction.mapCoeff f)) name := by
-  have same : reactions.filterMap (term ops₁ (emit.comap f) name) =
-      (reactions.map (Reaction.mapCoeff f)).filterMap (term ops₂ emit name) := by
-    rw [List.filterMap_map]
+    speciesRhs ops₁ (emit.comap f) (reactions.map (prepare ops₁ (emit.comap f))) name =
+      speciesRhs ops₂ emit ((reactions.map (Reaction.mapCoeff f)).map (prepare ops₂ emit)) name := by
+  have same : (reactions.map (prepare ops₁ (emit.comap f))).filterMap (term ops₁ (emit.comap f) name) =
+      ((reactions.map (Reaction.mapCoeff f)).map (prepare ops₂ emit)).filterMap
+        (term ops₂ emit name) := by
+    simp only [List.filterMap_map, Function.comp_apply]
     exact List.filterMap_congr fun reaction inReactions =>
       term_mapCoeff ops₁ ops₂ f emit name reaction (agree reaction inReactions)
   simp only [speciesRhs, same]
@@ -229,8 +230,10 @@ lowers, for every species, to the same tree under the binary64 model of
 §4.6.2 rule 2 as under exact decimal arithmetic. -/
 theorem speciesRhs_binary64_eq_exact (emit : Emit ℝ R T) (reactions : List (Reaction Dec R))
     (name : String) (exact : ∀ reaction ∈ reactions, ExactInBinary64 reaction) :
-    speciesRhs Dec.ops (emit.comap toReal) reactions name =
-      speciesRhs binary64Ops emit (reactions.map (Reaction.mapCoeff toReal)) name :=
+    speciesRhs Dec.ops (emit.comap toReal)
+        (reactions.map (prepare Dec.ops (emit.comap toReal))) name =
+      speciesRhs binary64Ops emit
+        ((reactions.map (Reaction.mapCoeff toReal)).map (prepare binary64Ops emit)) name :=
   speciesRhs_mapCoeff _ _ _ emit reactions name fun reaction inReactions =>
     agree_of_exact name reaction (exact reaction inReactions)
 

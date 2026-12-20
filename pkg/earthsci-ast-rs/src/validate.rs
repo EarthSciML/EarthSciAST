@@ -440,7 +440,9 @@ pub fn validate_text(json_str: &str, base_path: Option<&std::path::Path>) -> Val
             // later load stage: one record carries the refusal, keyed by its
             // diagnostic code when it has one.
             let mut schema_errors = crate::parse::collect_schema_errors(&json_value);
-            if schema_errors.is_empty() {
+            if schema_errors.is_empty()
+                && e.code() != Some(crate::diagnostic::codes::DUPLICATE_COMPONENT_KEY)
+            {
                 schema_errors.push(SchemaError {
                     path: "".to_string(),
                     message: format!("Failed to load ESM file: {e}"),

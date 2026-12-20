@@ -629,10 +629,11 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
     // esm-spec §4.9.1.4: a model and a reaction system sharing a key. The
     // schema cannot see it, but it sits with its §4.9.1.3 sibling so the
     // finding does not depend on the rest of the document loading.
-    structural_errors.push(...validateDuplicateComponentKeys(parsedData))
+    const collisions = validateDuplicateComponentKeys(parsedData)
+    structural_errors.push(...collisions)
 
-    // Try structural validation by loading the data
-    if (schema_errors.length === 0) {
+    // The loader refuses a shared namespace before resolving components.
+    if (schema_errors.length === 0 && collisions.length === 0) {
       try {
         // Schema validation already ran above; collect unit warnings
         // from the load pipeline instead of re-running validateUnits.

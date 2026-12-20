@@ -97,6 +97,14 @@ private def required (value : Option Json) (detail : String) : Except String Jso
   | some value => .ok value
   | none => .error detail
 
+/-- §4.9.1.4: models and reaction systems share one top-level namespace. -/
+def checkComponentKeys (document : Json) : Except Failure Unit := do
+  let models := entries document "models"
+  if let some (name, _) := (entries document "reaction_systems").find?
+      (fun (name, _) => models.any (·.1 == name)) then
+    let token := (name.replace "~" "~0").replace "/" "~1"
+    throw ⟨"duplicate_component_key", s!"/reaction_systems/{token}"⟩
+
 private def readDocument (source : Source) : IO (Except Failure Json) := do
   try
     let input ← IO.FS.readFile source.path
@@ -104,8 +112,10 @@ private def readDocument (source : Source) : IO (Except Failure Json) := do
       | some "md" => required (Esm.Document.Source.Md.parseMd input) "invalid ESM Markdown"
       | some "typ" => required (Esm.Document.Source.Typ.parseTyp input) "invalid ESM Typst"
       | _ => OrderedJson.parse input
-    return parsed.map (Doc.spellRules false · (omitFaqDefaults := false))
-      |>.mapError (fun error => readError s!"{source.path}: {error}")
+    return do
+      let raw ← parsed.mapError (fun error => readError s!"{source.path}: {error}")
+      checkComponentKeys raw
+      pure (Doc.spellRules false raw (omitFaqDefaults := false))
   catch error => return .error (readError s!"{source.path}: {error}")
 
 private def selectComponent (source : Source) (document edge : Json) (expected : Option Kind) :
@@ -522,6 +532,7 @@ each external file and the coupling roots it receives in its lexical
 vocabulary before splicing a selected component. -/
 def resolve (source : FilePath) (document : Json) (lowerMounted : Option LowerMounted := none)
     (additions : Additions := []) : IO (Except Failure Json) := do
+  if let .error error := checkComponentKeys document then return .error error
   let path ← try IO.FS.realPath source
     catch error => return .error (readError s!"{source}: {error}")
   let action : Loader Json := do

@@ -2824,13 +2824,13 @@ def _require_scoped_names(expr: Expr, pointer: str, what: str, independent_varia
 
     A ``variable_map`` Expression transform and a ``couple`` connector
     expression read the coupled systems by fully-scoped reference; only a loop
-    symbol the expression binds, the independent variable and the ``_var``
-    placeholder may be bare. Any other bare name would survive into the
+    symbol the expression binds and the independent variable may be bare.
+    Any other bare name would survive into the
     flattened system naming nothing, so it is ``undefined_variable`` at the
     expression's pointer -- the code and pointer validation reports.
     """
     for name in iter_free_names(expr):
-        if "." not in name and name not in (independent_variable, "_var"):
+        if "." not in name and name != independent_variable:
             raise VariableMapTransformError(
                 pointer,
                 f"{what} reads '{name}', which is not fully scoped (`System.var`), "

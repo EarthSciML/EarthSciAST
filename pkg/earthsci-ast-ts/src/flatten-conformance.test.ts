@@ -37,7 +37,13 @@ import {
 } from './flatten.js'
 import { updateRules } from './classification.js'
 import { canonicalJson, loadFixture, numberKinds, readFixture } from './test-helpers.js'
-import type { AffectEquation, ContinuousEvent, DiscreteEvent, Expression } from './types.js'
+import type {
+  AffectEquation,
+  ContinuousEvent,
+  DiscreteEvent,
+  EsmFile,
+  Expression,
+} from './types.js'
 
 // --- the corpus's JSON shape -------------------------------------------------
 
@@ -471,10 +477,20 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
   })
 
+  it('creates an additive connector tendency with the renamed clock', () => {
+    const result = flatten(load('valid/coupling_connector_renamed_clock.esm'))
+    expect(result.equations).toHaveLength(2)
+    expect(result.equations[1]).toMatchObject({
+      lhs: { op: 'D', args: ['B.v'], wrt: 'clock' },
+      rhs: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+    })
+  })
+
   it('refuses a model and a reaction system that share a key (esm-spec §4.9.1.4)', () => {
     let caught: unknown
     try {
-      flatten(load('invalid/duplicate_component_key.esm'))
+      const doc: EsmFile = JSON.parse(readFixture('invalid/duplicate_component_key.esm'))
+      flatten(doc)
     } catch (e) {
       caught = e
     }

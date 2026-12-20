@@ -2923,9 +2923,6 @@ fn refuse_parameter_definitions(
 ///   gets the implicit symbol, never the declared quantity;
 /// * a declaration key containing `.` (`dotted_declaration_key`, esm-spec
 ///   §4.9.1.3), which no scoped reference can reach;
-/// * a key naming both a model and a reaction system
-///   (`duplicate_component_key`, esm-spec §4.9.1.4), which leaves a scoped
-///   reference's first segment ambiguous;
 /// * an `ic` equation among a reaction system's `constraint_equations`
 ///   (`ic_in_reaction_system`, esm-spec §11.4.1), which no evaluator applies.
 ///
@@ -2945,9 +2942,7 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
     if let Some(e) = crate::structural::dotted_declaration_key_errors(file).first() {
         return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.3"));
     }
-    if let Some(e) = crate::structural::duplicate_component_key_errors(file).first() {
-        return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.4"));
-    }
+    crate::flatten::check_component_keys(file).map_err(|e| SimulateError::Compile(e.into()))?;
     if let Some(systems) = &file.reaction_systems {
         for (rs_name, rs) in systems {
             for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {

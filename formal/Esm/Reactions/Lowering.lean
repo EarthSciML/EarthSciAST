@@ -62,18 +62,24 @@ def sideSum (ops : CoeffOps C) (name : String) (side : List (Entry C)) : C :=
 def net (ops : CoeffOps C) (name : String) (reaction : Reaction C R) : C :=
   ops.sub (sideSum ops name reaction.products) (sideSum ops name reaction.substrates)
 
+/-- Prepare a reaction's immutable rate tree for reuse across species. -/
+def prepare (ops : CoeffOps C) (emit : Emit C R T) (reaction : Reaction C R) :
+    Reaction C R × T :=
+  (reaction, rateLaw ops emit reaction)
+
 /-- Rule 3: no term for a zero coefficient, the rate law itself for one,
 otherwise the coefficient times the rate law. -/
-def term (ops : CoeffOps C) (emit : Emit C R T) (name : String) (reaction : Reaction C R) :
+def term (ops : CoeffOps C) (emit : Emit C R T) (name : String) (prepared : Reaction C R × T) :
     Option T :=
+  let (reaction, rate) := prepared
   let c := net ops name reaction
   if ops.isZero c then none
-  else if ops.isOne c then some (rateLaw ops emit reaction)
-  else some (emit.product [emit.coefficient c, rateLaw ops emit reaction])
+  else if ops.isOne c then some rate
+  else some (emit.product [emit.coefficient c, rate])
 
 /-- Rule 4: the terms in reaction order; one term is the right-hand side, two
 or more one n-ary sum, none no equation. -/
-def speciesRhs (ops : CoeffOps C) (emit : Emit C R T) (reactions : List (Reaction C R))
+def speciesRhs (ops : CoeffOps C) (emit : Emit C R T) (reactions : List (Reaction C R × T))
     (name : String) : Option T :=
   match reactions.filterMap (term ops emit name) with
   | [] => none

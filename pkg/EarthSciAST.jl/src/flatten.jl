@@ -1469,6 +1469,59 @@ end
 # FlattenedSystem → runnable single-model ESM document
 # ========================================
 
+# A single-model export needs local keys. Freshen each dotted name against
+# existing declarations, free names, and binders before changing any references.
+function _export_variable_renames(flat, variables, equations)
+    renames = Dict{String, String}()
+    dotted = [n for n in keys(variables) if occursin('.', n)]
+    isempty(dotted) && return renames
+
+    used = Set{String}(keys(variables))
+    union!(used, String.(flat.independent_variables), keys(flat.index_sets))
+    push!(used, _indep_var(flat), "_var")
+    function reserve(expr)
+        foreach_subexpr_once(expr) do e
+            if e isa VarExpr
+                push!(used, e.name)
+            elseif e isa OpExpr
+                union!(used, _bound_symbols(e))
+                e.wrt === nothing || push!(used, e.wrt)
+                e.dim === nothing || push!(used, e.dim)
+            end
+        end
+        _join_read_names!(used, expr)
+        return expr
+    end
+    for eq in equations
+        reserve(eq.lhs)
+        reserve(eq.rhs)
+    end
+    for v in values(variables)
+        _map_variable_sites(reserve, v)
+    end
+    _walk_json(flat.template_registry) do key, value
+        key === nothing || push!(used, key)
+        value isa AbstractString && push!(used, String(value))
+        return true
+    end
+    for index_set in values(flat.index_sets), factor in
+            (index_set.offsets, index_set.values, index_set.member_factor)
+        factor === nothing || push!(used, factor)
+    end
+    for original in dotted
+        base = replace(original, "." => "__")
+        key = base
+        suffix = 2
+        while key in used
+            key = "$(base)_$suffix"
+            suffix += 1
+        end
+        push!(used, key)
+        renames[original] = key
+    end
+    return renames
+end
+
 """
     flattened_to_esm(flat::FlattenedSystem; name="Flattened", esm_version=SCHEMA_VERSION) -> Dict{String,Any}
 
@@ -1490,6 +1543,9 @@ The single model collects:
 
 `equation_contributions` is NOT carried: the `.esm` format has no slot for
 per-term provenance (esm-libraries-spec §4.7.5), so it is a documented loss.
+Qualified variable names become local keys by replacing dots with double
+underscores and adding a numeric suffix where needed to avoid collisions.
+References use those same keys throughout the exported document.
 """
 function flattened_to_esm(
         flat::FlattenedSystem;
@@ -1498,7 +1554,7 @@ function flattened_to_esm(
     )::Dict{String, Any}
     sname = String(name)
 
-    variables = Dict{String, Any}()
+    declarations = OrderedDict{String, ModelVariable}()
     # Order: states, parameters, observeds. `state_variables` and
     # `observed_variables` are NOT disjoint — esm-libraries-spec §4.7.5 step 4
     # files a materialized arrayed observed in both — but the two maps hold the
@@ -1506,7 +1562,7 @@ function flattened_to_esm(
     # first and the merge stays unambiguous. `parameters` is disjoint from both.
     for partition in (flat.state_variables, flat.parameters, flat.observed_variables)
         for (k, v) in partition
-            variables[k] = serialize_model_variable(v)
+            declarations[k] = v
         end
     end
 
@@ -1517,23 +1573,25 @@ function flattened_to_esm(
     # would make the reconstituted document lose its `u0`: the tree-walk build's
     # `_split_ic_equations` reads `ic` out of the document's `equations`, and
     # without this every field-IC'd state silently seeds to its bare `default`.
-    equations = Any[serialize_equation(eq) for eq in flat.equations]
+    equations = copy(flat.equations)
     for (state, rhs) in flat.field_ics
         push!(
-            equations, serialize_equation(
-                Equation(OpExpr("ic", ASTExpr[VarExpr(state)]), rhs)
-            )
+            equations, Equation(OpExpr("ic", ASTExpr[VarExpr(state)]), rhs)
         )
     end
 
     # The other initialization equations (esm-spec §11.4.3) are `ic` equations
     # a document spells in `equations` too.
-    for eq in flat.initialization_equations
-        push!(equations, serialize_equation(eq))
-    end
+    append!(equations, flat.initialization_equations)
+    renames = _export_variable_renames(flat, declarations, equations)
+    rename(name) = get(renames, name, name)
+    rewrite(expr) = _rename_variables(expr, renames)
     model = Dict{String, Any}(
-        "variables" => variables,
-        "equations" => equations,
+        "variables" => Dict{String, Any}(
+            rename(k) => serialize_model_variable(_map_variable_sites(rewrite, v))
+                for (k, v) in declarations
+        ),
+        "equations" => Any[serialize_equation(eq) for eq in _map_equation_sides(rewrite, equations)],
     )
     # esm-spec §9.6.4 Option B: surviving `apply_expression_template` references
     # in the equations resolve against the merged registry — emit it as the
@@ -1542,22 +1600,40 @@ function flattened_to_esm(
     # `EsmFile.component_templates` and the impl entry expands with site
     # recording). Absent for every reference-free system.
     if !isempty(flat.template_registry)
-        model["operators"] =
-            OrderedDict{String, Any}(String(k) => v for (k, v) in flat.template_registry)
+        unchanged = Dict{String, String}()
+        model["operators"] = OrderedDict{String, Any}(
+            k => (isempty(renames) ? v : _rename_decl(v, renames, unchanged, unchanged))
+                for (k, v) in flat.template_registry
+        )
     end
 
     doc = Dict{String, Any}(
         "esm" => String(esm_version),
         "metadata" => Dict{String, Any}("name" => sname),
-        "models" => Dict{String, Any}(sname => model),
+        "models" => Dict{String, Any}(replace(sname, "." => "__") => model),
     )
     # esm-spec v0.8.0: the index-set registry is document-scoped — emit it as a
     # sibling of `models` so the reconstituted document validates and both the
     # typed (`coerce_esm_file`) and value-invention front-doors resolve it.
     if !isempty(flat.index_sets)
-        doc["index_sets"] = Dict{String, Any}(
-            k => serialize_index_set(v) for (k, v) in flat.index_sets
-        )
+        factor_scope = _ragged_factor_scope(flat.index_sets, declarations)
+        index_sets = Dict{String, Any}()
+        for (k, v) in flat.index_sets
+            spec = serialize_index_set(v)
+            for field in ("offsets", "values")
+                factor = get(spec, field, nothing)
+                factor === nothing || (spec[field] = rename(get(factor_scope, factor, factor)))
+            end
+            if v.member_factor !== nothing
+                factor = v.member_factor
+                aliases = _const_factor_aliases((; variables = declarations), factor)
+                delete!(aliases, factor)
+                spec["member_factor"] = rename(length(aliases) == 1 && !haskey(declarations, factor) ?
+                    only(aliases) : factor)
+            end
+            index_sets[k] = spec
+        end
+        doc["index_sets"] = index_sets
     end
     if flat.domain !== nothing
         # v0.8.0: single top-level `domain` object shared by the document; a

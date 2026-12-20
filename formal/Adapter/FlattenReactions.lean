@@ -89,8 +89,9 @@ private def json : Esm.Reactions.Lowering.Emit Float Json (Except String Json) w
   product factors := return op "*" (← factors.mapM id)
   sum terms := return op "+" (← terms.mapM id)
 
-private def derivedEquation (reactions : List (Esm.Reactions.Lowering.Reaction Float Json)) (name : String) :
-    Except String (Option Json) := do
+private def derivedEquation
+    (reactions : List (Esm.Reactions.Lowering.Reaction Float Json × Except String Json))
+    (name : String) : Except String (Option Json) := do
   let some rhs := Esm.Reactions.Lowering.speciesRhs binary64 json reactions name | return none
   let lhs := set (op "D" [.str name]) "wrt" (.str "t")
   return some (.obj [("lhs", lhs), ("rhs", ← rhs)])
@@ -132,9 +133,10 @@ def lower (component : Json) : Except String (Json × List String) := do
     if speciesNames.contains name then throw s!"duplicate species and parameter name '{name}'"
   let reactions ← reactions.zipIdx.mapM fun (reaction, index) =>
     (readReaction speciesNames reaction).mapError fun msg => s!"reaction {index + 1}: {msg}"
+  let prepared := reactions.map (Esm.Reactions.Lowering.prepare binary64 json)
   let derived ← declaredSpecies.filterMapM fun (name, reservoir, _) => do
     if reservoir then return none
-    derivedEquation reactions name
+    derivedEquation prepared name
   let constraints ← match get component "constraint_equations" with
     | none => pure []
     | some (.arr equations) => pure equations

@@ -43,7 +43,8 @@ class TestStructuralValidation:
             ("undefined_variable", "/coupling/0/transform")
         ]
 
-    def test_connector_expression_follows_the_transform_rule(self):
+    @pytest.mark.parametrize("name", ["k", "_var"])
+    def test_connector_expression_follows_the_transform_rule(self, name):
         """esm-spec §10.3: a connector expression reads the coupled systems by
         scoped reference, exactly as a transform does (§10.4). A bare ``k``
         meaning ``A.k`` is ``undefined_variable`` at the expression; the
@@ -53,12 +54,13 @@ class TestStructuralValidation:
                 FIXTURES_ROOT / "invalid" / "undefined_variable_in_connector_expression.esm"
             ).read_text()
         )
+        doc["coupling"][0]["connector"]["equations"][0]["expression"]["args"][1] = name
         findings = validate_text(json.dumps(doc)).structural_errors
         assert [(e.code, e.path, e.details) for e in findings] == [
             (
                 "undefined_variable",
                 "/coupling/0/connector/equations/0/expression",
-                {"variable": "k"},
+                {"variable": name},
             )
         ]
         aggregate = {

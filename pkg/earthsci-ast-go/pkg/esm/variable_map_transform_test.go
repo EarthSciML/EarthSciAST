@@ -467,3 +467,24 @@ func TestFlatten_CoupleConnectorExpressionScoping(t *testing.T) {
 		t.Fatalf("bare name: got %v, want undefined_variable at /coupling/0/connector/equations/0/expression", err)
 	}
 }
+
+func TestFlatten_CoupleConnectorCreatesTendencyWithRenamedClock(t *testing.T) {
+	file, err := LoadPath("../../../../tests/valid/coupling_connector_renamed_clock.esm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 2 {
+		t.Fatalf("expected two tendencies, got %v", flat.Equations)
+	}
+	eq := flat.Equations[1]
+	if got := vmCanonJSON(t, eq.LHS); got != `{"args":["B.v"],"op":"D","wrt":"clock"}` {
+		t.Errorf("connector tendency LHS = %s", got)
+	}
+	if got := vmCanonJSON(t, eq.RHS); got != `{"args":["A.u",{"args":["clock"],"op":"sin"}],"op":"*"}` {
+		t.Errorf("connector tendency RHS = %s", got)
+	}
+}

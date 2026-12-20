@@ -1098,6 +1098,15 @@ func TestDuplicateComponentKeyIsRejected(t *testing.T) {
 	assert.Equal(t, ErrorDuplicateComponentKey, etErr.Code)
 	assert.Equal(t, "/reaction_systems/X", etErr.Path)
 
+	textResult := ValidateText(string(raw))
+	assert.False(t, textResult.IsValid)
+	assert.Empty(t, textResult.SchemaErrors)
+	require.Len(t, textResult.StructuralErrors, 1)
+	finding := textResult.StructuralErrors[0]
+	assert.Equal(t, ErrorDuplicateComponentKey, finding.Code)
+	assert.Equal(t, "/reaction_systems/X", finding.Path)
+	assert.Equal(t, map[string]any{"name": "X"}, finding.Details)
+
 	file := &ESMFile{
 		Models: map[string]Model{
 			"X": {Variables: map[string]ModelVariable{"u": {Type: "unknown"}}},
@@ -1124,6 +1133,17 @@ func TestDuplicateComponentKeyIsRejected(t *testing.T) {
 	var coded DiagnosticError
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, ErrorDuplicateComponentKey, coded.DiagnosticCode())
+}
+
+func TestDuplicateComponentKeyScanDoesNotAllocateForDistinctKeys(t *testing.T) {
+	models := map[string]Model{"A": {}}
+	systems := map[string]ReactionSystem{"B": {}, "C": {}}
+	allocations := testing.AllocsPerRun(10, func() {
+		if findings := duplicateComponentKeyErrors(models, systems); len(findings) != 0 {
+			t.Fatalf("distinct keys produced findings: %v", findings)
+		}
+	})
+	assert.Zero(t, allocations)
 }
 
 // TestCoordinateInInitializationEquation pins esm-spec §4.9.1 clause (iii): a

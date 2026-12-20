@@ -93,6 +93,16 @@ def check_invalid_documents(adapter):
         assert code in codes, (name, code, codes)
 
 
+def check_duplicate_component_load_refusal(adapter):
+    path = TESTS / "invalid/duplicate_component_key.esm"
+    result = run(adapter, "rewrite-templates", "--document", path)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert json.loads(result.stderr) == {
+        "code": "duplicate_component_key",
+        "detail": "/reaction_systems/X",
+    }
+
+
 def check_scoped_refusals(adapter):
     # §10.4: a transform that never reads its source.
     expect_failure(
@@ -143,6 +153,34 @@ def check_initialization_coordinates(adapter):
         result = run(adapter, "flatten", path)
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout)["field_ics"] == [{"target": "M.u", "rhs": lon}]
+
+
+def check_scoped_legacy_initialization(adapter):
+    def derivative(name):
+        return {"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": 0}
+
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "ScopedLegacyInitialization"},
+        "models": {
+            "A": {
+                "variables": {"u": {"type": "unknown"}},
+                "equations": [derivative("u")],
+                "initialization_equations": [{"lhs": "u", "rhs": "B.v"}],
+            },
+            "B": {
+                "variables": {"v": {"type": "unknown", "default": 1}},
+                "equations": [derivative("v")],
+            },
+        },
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "scoped_legacy_init.esm", document)
+        output = flatten(adapter, path)
+    assert output["field_ics"] == [], output["field_ics"]
+    assert [(eq["lhs"], eq["rhs"]) for eq in output["initialization_equations"]] == [
+        ({"op": "ic", "args": ["A.u"]}, {"op": "ic", "args": ["B.v"]})
+    ]
 
 
 def check_reaction_mount(adapter):
@@ -425,8 +463,10 @@ def main():
     check_expanded_transform_provenance(args.adapter)
     check_coupled_mount(args.adapter)
     check_invalid_documents(args.adapter)
+    check_duplicate_component_load_refusal(args.adapter)
     check_scoped_refusals(args.adapter)
     check_initialization_coordinates(args.adapter)
+    check_scoped_legacy_initialization(args.adapter)
     for case in (
         "autocatalytic_reaction",
         "basic_partition",

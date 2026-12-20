@@ -73,14 +73,14 @@ end
 
     @testset "the flattened producer materialises the golden support set" begin
         flat = ESS.flatten(ESS.load_path(OVERLAP_FIXTURE))
-        # The ISRM L1 geometry, keyed by the FLATTENED names.
+        # The ISRM L1 geometry, keyed by the exported local names.
         ca = Dict{String, Any}(
-            "ISRM.W" => [0.0, 2.0, 4.0, 0.0, 2.0, 4.0, 0.0, 2.0, 4.0],
-            "ISRM.E" => [2.0, 4.0, 6.0, 2.0, 4.0, 6.0, 2.0, 4.0, 6.0],
-            "ISRM.S" => [0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0],
-            "ISRM.N" => [2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 6.0, 6.0, 6.0],
-            "ISRM.X" => [1.0, 3.0, 1.0, 5.0, 1.5],
-            "ISRM.Y" => [1.0, 1.0, 3.0, 5.0, 1.5],
+            "ISRM__W" => [0.0, 2.0, 4.0, 0.0, 2.0, 4.0, 0.0, 2.0, 4.0],
+            "ISRM__E" => [2.0, 4.0, 6.0, 2.0, 4.0, 6.0, 2.0, 4.0, 6.0],
+            "ISRM__S" => [0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0],
+            "ISRM__N" => [2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 6.0, 6.0, 6.0],
+            "ISRM__X" => [1.0, 3.0, 1.0, 5.0, 1.5],
+            "ISRM__Y" => [1.0, 1.0, 3.0, 5.0, 1.5],
         )
         # Round-trip the flattened system back into a document (the front door
         # the value-invention engine consumes) and materialise it.

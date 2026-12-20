@@ -436,7 +436,10 @@ impl<'a> ModelCtx<'a> {
             // A binder either side introduces is in scope on both: an indexed
             // definition `w[k+1] ~ faq{k}(…)` subscripts its LHS with the
             // RHS's loop index.
-            let mut eq_bound = HashSet::new();
+            let mut eq_bound = CONVENTIONAL_COORDINATE_NAMES
+                .map(str::to_string)
+                .into_iter()
+                .collect();
             collect_bound_symbols(&equation.lhs, &mut eq_bound);
             collect_bound_symbols(&equation.rhs, &mut eq_bound);
             for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
@@ -602,18 +605,20 @@ impl<'a> ModelCtx<'a> {
         // the empty set: walk once on that assumption, and collect the binders
         // and walk again only when the walk meets a binding node (or an `enum`
         // node, whose subtree it does not enter).
-        let no_binders = HashSet::new();
+        let mut eq_bound = HashSet::new();
+        if crate::initialization::is_initialization_equation(equation) {
+            eq_bound.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
+        }
         let mut found = Vec::new();
         let mut seen = self.ref_walk();
         for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
             let path = format!("{eq_path}/{field}");
-            self.check_refs_seen(expr, &path, eq_idx, &no_binders, &mut found, &mut seen);
+            self.check_refs_seen(expr, &path, eq_idx, &eq_bound, &mut found, &mut seen);
         }
         if !seen.binder && !seen.enum_node {
             errors.append(&mut found);
             return seen.faq;
         }
-        let mut eq_bound = HashSet::new();
         let mut faq = false;
         collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound, &mut faq);
         collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound, &mut faq);
@@ -1716,8 +1721,8 @@ fn document_declared_names(esm_file: &EsmFile) -> HashSet<String> {
     names
 }
 
-/// The spatial coordinate names an explicit initial condition's right-hand
-/// side may read without declaring them (Julia `_CONVENTIONAL_COORDINATE_NAMES`,
+/// The spatial coordinate names either side of an initialization
+/// equation may read without declaring them (Julia `_CONVENTIONAL_COORDINATE_NAMES`,
 /// Go `conventionalCoordinateNames`).
 const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "lev"];
 
@@ -1736,10 +1741,8 @@ const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "
 /// 2. **Spatial coordinate names** — §11.4. A checker resolves as a coordinate
 ///    any free symbol that is (i) a key of `index_sets`, (ii) the `dim` field of
 ///    ANY node that carries one (resolved STRUCTURALLY, by field — no op name
-///    carries a privileged status, so this is not keyed on an op-name
-///    list), or (iii) a free conventional axis name on either side of an
-///    initialization equation — any equation that mentions `ic` — which §11.4
-///    *defines* to be a coordinate expression.
+///    carries a privileged status, so this is not keyed on an op-name list).
+///    Conventional names read by initialization equations are scoped locally.
 ///
 /// 3. **`_var`** — §6.4, the operator-model placeholder, legal wherever a state
 ///    variable is legal (equation LHS/RHS, a continuous event's
@@ -1780,32 +1783,11 @@ fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String> {
         symbols.extend(names);
     }
 
-    // (2ii) + (2iii): walk every expression in the document once, collecting the
-    // `dim` field of every node that carries one (structurally, by field) and
-    // the free symbols of each `ic` RHS. Both are document-scoped: a coordinate
-    // named by `{op: integral, dim: "x"}` in one model is the same axis `x` that
-    // another model's initial condition may reference.
+    // (2ii): named axes are shared throughout the document. Conventional
+    // coordinates read by initialization equations are scoped to those equations.
     if let Some(models) = &esm_file.models {
         for model in models.values() {
             for eq in &model.equations {
-                // An initialization equation — ANY equation that mentions
-                // `ic`, on either side, not only an explicit `ic(u) ~ …`
-                // (§11.4.3, §4.9.1 (iii)) — reads a COORDINATE EXPRESSION: a
-                // free conventional axis name on either side names a spatial
-                // coordinate, so `ic(u) ~ 2·lon`, `2·ic(u) ~ 2·lon` and
-                // `ic(u) + lon ~ 0` all read `lon` as one. Any other free
-                // name is an undefined variable, which a migrated
-                // `initialization_equations` entry must still report
-                // (esm-spec §11.4.4), as the Julia and Go checkers do.
-                if crate::initialization::is_initialization_equation(eq) {
-                    let mut bare = HashSet::new();
-                    collect_bare_symbols(&eq.lhs, &mut bare);
-                    collect_bare_symbols(&eq.rhs, &mut bare);
-                    symbols.extend(
-                        bare.into_iter()
-                            .filter(|s| CONVENTIONAL_COORDINATE_NAMES.contains(&s.as_str())),
-                    );
-                }
                 collect_coordinate_symbols(&eq.lhs, &mut symbols);
                 collect_coordinate_symbols(&eq.rhs, &mut symbols);
             }
@@ -2159,19 +2141,18 @@ pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec
 /// ([`duplicate_component_key_errors`]) and the load's walk of the document as
 /// read ([`duplicate_component_key_errors_json`]).
 fn check_duplicate_component_keys<'a>(
-    model_keys: impl IntoIterator<Item = &'a str>,
+    has_model: impl Fn(&str) -> bool,
     reaction_system_keys: impl IntoIterator<Item = &'a str>,
 ) -> Vec<StructuralError> {
-    let models: HashSet<&str> = model_keys.into_iter().collect();
     let mut found: Vec<&str> = reaction_system_keys
         .into_iter()
-        .filter(|k| models.contains(k))
+        .filter(|k| has_model(k))
         .collect();
     found.sort_unstable();
     found
         .into_iter()
         .map(|name| StructuralError {
-            path: format!("/reaction_systems/{name}"),
+            path: format!("/reaction_systems/{}", pointer_token(name)),
             code: StructuralErrorCode::DuplicateComponentKey,
             message: format!(
                 "Reaction system key '{name}' is also a model key; top-level models and \
@@ -2191,8 +2172,11 @@ pub(crate) fn duplicate_component_key_errors(esm_file: &EsmFile) -> Vec<Structur
     let (Some(models), Some(systems)) = (&esm_file.models, &esm_file.reaction_systems) else {
         return Vec::new();
     };
+    if models.is_empty() {
+        return Vec::new();
+    }
     check_duplicate_component_keys(
-        models.keys().map(String::as_str),
+        |name| models.contains_key(name),
         systems.keys().map(String::as_str),
     )
 }
@@ -2201,13 +2185,17 @@ pub(crate) fn duplicate_component_key_errors(esm_file: &EsmFile) -> Vec<Structur
 /// load's post-schema structural checks: the schema cannot relate the keys of
 /// two maps, so the load refuses the document with these findings.
 pub(crate) fn duplicate_component_key_errors_json(doc: &serde_json::Value) -> Vec<StructuralError> {
-    let keys = |field: &str| {
-        doc.get(field)
-            .and_then(serde_json::Value::as_object)
-            .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>())
-            .unwrap_or_default()
+    let map = |field| doc.get(field).and_then(serde_json::Value::as_object);
+    let (Some(models), Some(systems)) = (map("models"), map("reaction_systems")) else {
+        return Vec::new();
     };
-    check_duplicate_component_keys(keys("models"), keys("reaction_systems"))
+    if models.is_empty() {
+        return Vec::new();
+    }
+    check_duplicate_component_keys(
+        |name| models.contains_key(name),
+        systems.keys().map(String::as_str),
+    )
 }
 
 /// One `array_default_without_shape` finding, at the offending `default` field.

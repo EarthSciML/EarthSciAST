@@ -1179,7 +1179,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "A model and a reaction system sharing a top-level key is duplicate_component_key at /reaction_systems/<key> (Q-131 ruling 2026-12-19); the Lean flatten adapter refuses it, scored on tests/invalid/duplicate_component_key.esm."
+      "note": "A model and a reaction system sharing a top-level key is duplicate_component_key at /reaction_systems/<key> (Q-131 ruling 2026-12-19); the Lean loader refuses it before component resolution, scored with rewrite-templates --document on tests/invalid/duplicate_component_key.esm."
     },
     {
       "id": "spec.4.9.1.4.refused-at-load",

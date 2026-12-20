@@ -2629,8 +2629,6 @@ def _check_coupling_expressions(
         from .expr_walk import iter_free_names
 
         for ref in iter_free_names(expr):
-            if ref == "_var":
-                continue
             if "." not in ref:
                 if ref != independent:
                     errors.append(

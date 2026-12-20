@@ -98,6 +98,33 @@ V(n) = E.VarExpr(n); N(x) = E.NumExpr(x)
         @test du[vmap["A.y"]] ≈ 20.0
     end
 
+    @testset "export keeps colliding local keys distinct" begin
+        doc = Dict(
+            "esm" => E.SCHEMA_VERSION, "metadata" => Dict("name" => "Collision"),
+            "models" => Dict(
+                "A" => Dict(
+                    "variables" => Dict("B__x" => Dict("type" => "unknown")),
+                    "equations" => [Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["B__x"], "wrt" => "t"),
+                        "rhs" => "A__B.x"
+                    )]
+                ),
+                "A__B" => Dict(
+                    "variables" => Dict("x" => Dict("type" => "parameter", "default" => 1)),
+                    "equations" => []
+                )
+            )
+        )
+        flat = E.flatten(E.load_document(doc))
+        model = E.load_document(E.flattened_to_esm(flat)).models["Flattened"]
+        @test length(model.variables) == 2
+        target = only(model.equations).lhs.args[1].name
+        source = only(model.equations).rhs.name
+        @test target != source
+        @test model.variables[target].type == E.UnknownVariable
+        @test model.variables[source].default == 1
+    end
+
     @testset "deep observed chain resolves through the build (no pre-inline)" begin
         # esm 1.0.0 §6.3: each link of the chain is an `unknown` whose DEFINING
         # equation is a bare-variable-LHS entry of the model's `equations`.

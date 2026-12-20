@@ -231,10 +231,10 @@ theorem eval_term (env : Env Num) (rate : Reaction Dec Ast → ℝ) (state : Str
     (name : String) (reaction : Reaction Dec Ast)
     (rateLaw : eval (rateLaw Dec.ops astEmit reaction) env =
       .ok (.num (.fin (rateLawValue rate state reaction)))) :
-    match term Dec.ops astEmit name reaction with
+    match term Dec.ops astEmit name (prepare Dec.ops astEmit reaction) with
     | none => termValue rate state name reaction = 0
     | some t => eval t env = .ok (.num (.fin (termValue rate state name reaction))) := by
-  unfold term termValue
+  simp only [term, prepare, termValue]
   by_cases zero : Dec.ops.isZero (net Dec.ops name reaction) = true
   · simp only [zero, ite_true]
     rw [(Dec.isZero_iff _).1 zero]
@@ -256,7 +256,7 @@ private theorem terms_eval (env : Env Num) (rate : Reaction Dec Ast → ℝ) (st
       .ok (.num (.fin (rateLawValue rate state r)))) :
     ∃ values : List ℝ,
       List.Forall₂ (fun a v => eval a env = .ok (.num (.fin v)))
-        (reactions.filterMap (term Dec.ops astEmit name)) values ∧
+        ((reactions.map (prepare Dec.ops astEmit)).filterMap (term Dec.ops astEmit name)) values ∧
       values.sum = tendency rate state name reactions := by
   induction reactions with
   | nil => exact ⟨[], .nil, by simp [tendency]⟩
@@ -268,8 +268,8 @@ private theorem terms_eval (env : Env Num) (rate : Reaction Dec Ast → ℝ) (st
       simp [tendency, termValue]
     rw [unfoldTendency, ← total]
     revert head
-    rw [List.filterMap_cons]
-    cases term Dec.ops astEmit name reaction with
+    rw [List.map_cons, List.filterMap_cons]
+    cases term Dec.ops astEmit name (prepare Dec.ops astEmit reaction) with
     | none => intro zero; exact ⟨values, evaluated, by simp [zero]⟩
     | some t =>
       intro evaluatedHead
@@ -286,14 +286,14 @@ theorem speciesRhs_eval (env : Env Num) (rate : Reaction Dec Ast → ℝ) (state
     (bound : ∀ r ∈ reactions, ∀ e ∈ r.substrates,
       env.lookup e.species = some (.num (.fin (state e.species))) ∧ 0 ≤ state e.species)
     (positive : ∀ r ∈ reactions, ∀ e ∈ r.substrates, 0 < e.coefficient.value) :
-    match speciesRhs Dec.ops astEmit reactions name with
+    match speciesRhs Dec.ops astEmit (reactions.map (prepare Dec.ops astEmit)) name with
     | none => tendency rate state name reactions = 0
     | some rhs => eval rhs env = .ok (.num (.fin (tendency rate state name reactions))) := by
   obtain ⟨values, evaluated, total⟩ := terms_eval env rate state name reactions fun r hr =>
     eval_rateLaw env rate state r (rates r hr) (bound r hr) (positive r hr)
   rw [← total]
   unfold speciesRhs
-  cases terms : reactions.filterMap (term Dec.ops astEmit name) with
+  cases terms : (reactions.map (prepare Dec.ops astEmit)).filterMap (term Dec.ops astEmit name) with
   | nil =>
     rw [terms] at evaluated
     cases evaluated

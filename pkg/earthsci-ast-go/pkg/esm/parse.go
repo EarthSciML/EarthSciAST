@@ -423,9 +423,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 			}
 		}
 		// esm-spec §4.9.1.4: models and reaction systems share one namespace.
-		models, _ := view["models"].(map[string]any)
-		systems, _ := view["reaction_systems"].(map[string]any)
-		if err := duplicateComponentKeyError(models, systems); err != nil {
+		if err := firstDuplicateComponentKeyError(rawDuplicateComponentKeyErrors(view)); err != nil {
 			return nil, err
 		}
 	}

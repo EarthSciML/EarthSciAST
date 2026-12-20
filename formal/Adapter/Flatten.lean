@@ -1,6 +1,7 @@
 import Adapter.FlattenReactions
 import Adapter.FlattenTendencies
 import Adapter.Rewrite
+import Esm.Document.Source.InitMigration
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
 The adapter operates on the ordered, resolved document and expands operator
@@ -56,23 +57,9 @@ private def checkWalkedKeys (path field : String) (keys : List String) : Except 
   if let some key := keys.find? (·.contains '.') then
     throw ⟨"dotted_declaration_key", s!"{path}{field}/{key}"⟩
 
-/-- The §11.4.4 rewrite of a deprecated `initialization_equations` entry:
-each read of one of the model's unknowns `w` becomes `ic(w)` and each `D(w)`
-becomes `ic(D(w))`; parameters, `t` and coordinate names stay. -/
-private partial def migrateInitialization (unknowns : List String) : Json → Json
-  | .str name =>
-    if unknowns.contains name then .obj [("op", .str "ic"), ("args", .arr [.str name])] else .str name
-  | node@(.obj _) =>
-    if (get node "op" >>= string?) == some "ic" then node
-    else if (get node "op" >>= string?) == some "D" then .obj [("op", .str "ic"), ("args", .arr [node])]
-    else match get node "args" with
-      | some (.arr args) => set node "args" (.arr (args.map (migrateInitialization unknowns)))
-      | _ => node
-  | value => value
-
 /-- A model's `equations`, with its deprecated `initialization_equations` moved in
 (§11.4.4). The parameter-default and no-time-derivative rewrites are not modelled. -/
-private def modelEquations (path : String) (node : Json) (decls : Entries) :
+private def modelEquations (root : Json) (path : String) (node : Json) :
     Except Failure (List Json) := do
   let equations ← readList node "equations"
   let initialization ← readList node "initialization_equations"
@@ -81,19 +68,16 @@ private def modelEquations (path : String) (node : Json) (decls : Entries) :
     ((get equation "lhs").bind (get · "op") >>= string?) == some "D"
   unless equations.any isDerivative do
     throw (unsupported s!"{path}: initialization_equations of a model with no time derivative")
-  let unknowns := decls.filterMap fun (name, declaration) =>
-    if (get declaration "type" >>= string?) == some "unknown" then some name else none
-  let parameters := decls.filterMap fun (name, declaration) =>
-    if (get declaration "type" >>= string?) == some "parameter" then some name else none
+  let isUnknown := Esm.Document.Source.InitMigration.namesUnknown root node
+  let wrap := Esm.Document.Source.InitMigration.wrap isUnknown
   let migrated ← initialization.mapM fun equation => do
-    if let some (.str name) := get equation "lhs" then
-      if parameters.contains name then
-        throw (unsupported s!"{path}: initial value of parameter {name}")
-    return set (set equation "lhs" (migrateInitialization unknowns ((get equation "lhs").getD .null)))
-      "rhs" (migrateInitialization unknowns ((get equation "rhs").getD .null))
+    if let some name := Esm.Document.Source.InitMigration.paramTarget node true equation then
+      throw (unsupported s!"{path}: initial value of parameter {name}")
+    return set (set equation "lhs" (wrap ((get equation "lhs").getD .null)))
+      "rhs" (wrap ((get equation "rhs").getD .null))
   return equations ++ migrated
 
-private partial def readComponent (path : String) (reaction : Bool) (node : Json) :
+private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
     Except Failure (List Component) := do
   for field in ["variables", "species", "parameters", "subsystems"] do
     checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
@@ -120,9 +104,9 @@ private partial def readComponent (path : String) (reaction : Bool) (node : Json
     | _ => throw (invalid s!"{scopedName path name} has an invalid shape")
     if let some (.arr _) := get declaration "default" then
       throw (unsupported s!"{scopedName path name} has an array default")
-  let equations ← if reaction then readList model "equations" else modelEquations path model decls
+  let equations ← if reaction then readList model "equations" else modelEquations root path model
   let children ← (← readEntries node "subsystems").mapM fun (name, child) =>
-    readComponent (scopedName path name) ((get child "species").isSome) child
+    readComponent root (scopedName path name) ((get child "species").isSome) child
   return ⟨path, decls, equations, participants⟩ :: children.flatten
 
 private structure Variable where
@@ -538,13 +522,11 @@ def flatten (document authored : Json) : Except Failure Json := do
   checkWalkedKeys "" "/models" (models.map Prod.fst)
   checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
   checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
-  -- §4.9.1.4 (Q-131): `models` and `reaction_systems` share one namespace.
-  if let some (name, _) := reactions.find? (fun (name, _) => models.any (·.1 == name)) then
-    throw ⟨"duplicate_component_key", s!"/reaction_systems/{name}"⟩
+  SubsystemMounts.checkComponentKeys document
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
-  let modelComponents ← models.mapM fun (name, node) => readComponent name false node
-  let reactionComponents ← reactions.mapM fun (name, node) => readComponent name true node
+  let modelComponents ← models.mapM fun (name, node) => readComponent document name false node
+  let reactionComponents ← reactions.mapM fun (name, node) => readComponent document name true node
   let components := modelComponents.flatten ++ reactionComponents.flatten
   let decls : List Variable := components.flatMap fun component =>
     component.decls.map fun (name, declaration) => ⟨scopedName component.path name, component.path, declaration⟩

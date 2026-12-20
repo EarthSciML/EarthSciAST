@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { validate, validateText } from './validate.js'
+import { loadString } from './parse.js'
 import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
@@ -1358,10 +1359,16 @@ describe('dotted declaration keys (§4.9.1.3)', () => {
     'reports the pinned finding for tests/invalid/%s',
     (name) => {
       const result = validateText(readFixture(`invalid/${name}`))
-      const pinned = name.endsWith('model.esm')
-        ? ['/models/A.B', { name: 'A.B' }]
-        : ['/models/M/variables/x.y', { name: 'x.y' }]
-      expect(dotted(result)).toEqual([pinned])
+      const [path, key] = name.endsWith('model.esm')
+        ? ['/models/A.B', 'A.B']
+        : ['/models/M/variables/x.y', 'x.y']
+      expect(dotted(result)).toEqual([[path, { name: key }]])
+      expect(() => loadString(readFixture(`invalid/${name}`))).toThrow(
+        expect.objectContaining({
+          code: 'dotted_declaration_key',
+          details: { name: key, pointer: path },
+        }),
+      )
     },
   )
 })
@@ -1376,6 +1383,14 @@ describe('a model and a reaction system sharing a key (§4.9.1.4)', () => {
     const result = validateText(readFixture('invalid/duplicate_component_key.esm'))
     expect(result.is_valid).toBe(false)
     expect(duplicate(result)).toEqual([['/reaction_systems/X', { name: 'X' }]])
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors).toHaveLength(1)
+    expect(() => loadString(readFixture('invalid/duplicate_component_key.esm'))).toThrow(
+      expect.objectContaining({
+        code: 'duplicate_component_key',
+        details: { name: 'X', pointer: '/reaction_systems/X' },
+      }),
+    )
   })
 
   it('reports every shared key and nothing for distinct keys', () => {

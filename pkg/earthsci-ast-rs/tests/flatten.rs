@@ -1591,6 +1591,23 @@ fn couple_connector_expression_may_read_the_independent_variable() {
     flatten(&file).expect("a connector expression may read `t` bare");
 }
 
+#[test]
+fn couple_connector_creates_tendency_with_renamed_clock() {
+    let source = include_str!("../../../tests/valid/coupling_connector_renamed_clock.esm");
+    let file = earthsci_ast::load_string(source).expect("document loads");
+    let flat = flatten(&file).expect("connector supplies the target's tendency");
+    assert_eq!(flat.equations.len(), 2);
+    let eq = &flat.equations[1];
+    assert_eq!(
+        serde_json::to_value(&eq.lhs).unwrap(),
+        serde_json::json!({"op":"D", "args":["B.v"], "wrt":"clock"})
+    );
+    assert_eq!(
+        serde_json::to_value(&eq.rhs).unwrap(),
+        serde_json::json!({"op":"*", "args":["A.u", {"op":"sin", "args":["clock"]}]})
+    );
+}
+
 /// esm-libraries-spec §4.7.2: a multiplicative factor scales the target's ODE
 /// right-hand side — the last `D(to, t)` equation — even when a bare `to ~ …`
 /// equation comes after it in document order.

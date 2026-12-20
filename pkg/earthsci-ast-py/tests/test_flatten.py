@@ -538,17 +538,27 @@ def test_flatten_variable_map_unresolved_to_endpoint_raises():
     assert "Wrap.gain" in str(exc.value)
 
 
-def test_flatten_refuses_bare_name_in_connector_expression():
-    """esm-spec §10.3: a bare ``k`` in a connector expression names nothing in
+@pytest.mark.parametrize("name", ["k", "_var"])
+def test_flatten_refuses_bare_name_in_connector_expression(name):
+    """esm-spec §10.3: a bare name in a connector expression names nothing in
     the flattened system, so flatten refuses it with the code and pointer
     validate() reports, rather than emitting a bare name."""
     file = load_path(FIXTURES_ROOT / "valid" / "coupling_connector_independent_variable.esm")
     flatten(file)
-    file.coupling[0].connector.equations[0].expression.args[1] = "k"
+    file.coupling[0].connector.equations[0].expression.args[1] = name
     with pytest.raises(VariableMapTransformError) as exc:
         flatten(file)
     assert exc.value.code == "undefined_variable"
     assert exc.value.pointer == "/coupling/0/connector/equations/0/expression"
+
+
+def test_connector_creates_tendency_with_renamed_clock():
+    file = load_path(FIXTURES_ROOT / "valid" / "coupling_connector_renamed_clock.esm")
+    eq = flatten(file).equations[1]
+    assert _serialize_expression(eq.lhs) == {"op": "D", "args": ["B.v"], "wrt": "clock"}
+    assert _serialize_expression(eq.rhs) == {
+        "op": "*", "args": ["A.u", {"op": "sin", "args": ["clock"]}],
+    }
 
 
 def test_validate_inline_variable_map_target_after_loading():

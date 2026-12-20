@@ -2299,6 +2299,11 @@ fn a_model_and_reaction_system_sharing_a_key_is_rejected_at_load() {
     let fixture = include_str!("../../../tests/invalid/duplicate_component_key.esm");
     let result = validate_text(fixture, None);
     assert!(!result.is_valid);
+    assert!(
+        result.schema_errors.is_empty(),
+        "{:?}",
+        result.schema_errors
+    );
     let found: Vec<(String, String)> = result
         .structural_errors
         .iter()
@@ -2333,11 +2338,17 @@ fn a_model_and_reaction_system_sharing_a_key_is_rejected_at_load() {
 fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
     let mut file = load_string(include_str!("../../../tests/valid/minimal_chemistry.esm"))
         .expect("fixture loads");
-    let name = file
+    let systems = file
         .reaction_systems
-        .as_ref()
-        .and_then(|m| m.keys().next().cloned())
+        .as_mut()
+        .expect("fixture has reaction systems");
+    let system = systems
+        .values()
+        .next()
+        .cloned()
         .expect("fixture has a reaction system");
+    let name = "a/b".to_string();
+    systems.insert(name.clone(), system);
     let models = file.models.as_mut().expect("fixture has a model");
     let model = models
         .values()
@@ -2351,7 +2362,11 @@ fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_bu
         .filter(|e| matches!(e.code, StructuralErrorCode::DuplicateComponentKey))
         .map(|e| e.path)
         .collect();
-    assert_eq!(found, vec![format!("/reaction_systems/{name}")]);
+    assert_eq!(found, ["/reaction_systems/a~1b"]);
+
+    let refusal = earthsci_ast::flatten(&file).expect_err("flatten must refuse the collision");
+    assert_eq!(refusal.code(), Some("duplicate_component_key"));
+    assert!(refusal.to_string().contains("/reaction_systems/a~1b"));
 
     let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
         panic!("a model and a reaction system sharing a key must be refused at build");
@@ -2653,6 +2668,37 @@ fn a_coordinate_in_any_initialization_equation_validates() {
         r.is_valid,
         "{:?} {:?}",
         r.schema_errors, r.structural_errors
+    );
+}
+
+#[test]
+fn initialization_coordinates_do_not_enter_other_models() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/valid/initial_conditions/coordinate_in_initialization_equation.esm"
+    ))
+    .unwrap();
+    doc["models"]["Other"] = serde_json::json!({
+        "variables": {"v": {"type": "unknown", "units": "1"}},
+        "equations": [{"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": "lon"}]
+    });
+    let result = validate_text(&doc.to_string(), None);
+    let undefined: Vec<_> = result
+        .structural_errors
+        .iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
+        .map(|e| e.path.as_str())
+        .collect();
+    assert_eq!(undefined, ["/models/Other/equations/0/rhs"]);
+
+    doc["index_sets"] = serde_json::json!({"lon": {"kind": "interval", "size": 2}});
+    let result = validate_text(&doc.to_string(), None);
+    assert!(
+        result
+            .structural_errors
+            .iter()
+            .all(|e| e.code.as_str() != "undefined_variable"),
+        "{:?}",
+        result.structural_errors
     );
 }
 
