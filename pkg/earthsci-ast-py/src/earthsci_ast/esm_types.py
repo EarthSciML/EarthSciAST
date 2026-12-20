@@ -180,6 +180,10 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_shared_operand"},
     )
 
+    def __getstate__(self) -> dict[str, Any]:
+        """Serialize AST fields without the interpreter's runtime caches."""
+        return {name: getattr(self, name) for name in _EXPR_WIRE_ORDER}
+
     def __str__(self) -> str:
         """The expression as Typst math (``print_math`` under its own names)."""
         from ._show import show_expr
