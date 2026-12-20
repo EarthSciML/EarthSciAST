@@ -196,7 +196,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node)
         # The aliased flat buffer at a build-fixed offset, as the walker's arm
         # reads it; the tab container is `Vector{Float64}`, so the element type
         # is concrete without the walker's type assert.
-        buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
+        buf = _cg_tab!(ctx, nd.payload::_GatherBuffer)
         return :($buf[$(_cg_geo!(ctx, nd.idx, (nd, :idx)))])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)
@@ -913,7 +913,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         if nd.kind === _NK_LIVE_GATHER
             offs = _ac_live_gather_entries(kc, cg, children)
             offs === nothing || return :(
-                $(_cg_tab!(ctx, cg.flat))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
+                $(_cg_tab!(ctx, cg.shadow === nothing ? cg.flat : cg.shadow))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
             )
         else
             pre = _ac_const_gather_entries(kc, cg, children)

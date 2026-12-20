@@ -99,11 +99,11 @@ function _discrete_materialize_split(
 end
 
 # Dependency order over the discrete-materialize vars (a cache that gathers another
-# cache must fill AFTER it). Mirrors `_geom_setup_order`.
-function _discrete_fill_order(discrete_vars::Set{String}, discrete_defs)
+# cache must fill AFTER it).
+function _discrete_fill_order(discrete_vars::Set{String}, reads)
+    deps = Dict(n => intersect(reads[n], discrete_vars) for n in discrete_vars)
     return _dependency_order(
-        collect(discrete_vars),
-        n -> intersect(_referenced_var_names(discrete_defs[n]), discrete_vars);
+        discrete_vars, deps;
         on_cycle = done -> throw(
             TreeWalkError(
                 "E_TREEWALK_DISCRETE_MATERIALIZE",
@@ -206,11 +206,22 @@ function _build_discrete_materializer!(
         cs::_CompileScope, p::Union{Nothing, NamedTuple}, n_states::Int
     )
     isempty(discrete_vars) && return nothing
-    order = _discrete_fill_order(discrete_vars, discrete_defs)
+    # Resolve scalar observeds before finding dependencies. This includes
+    # parameter and cache reads inherited through an inlined scalar observed.
+    fill_defs = Dict(
+        n => (isempty(resolved_obs) ? discrete_defs[n] : _sub_preserving(discrete_defs[n], resolved_obs))
+            for n in discrete_vars
+    )
+    reads = Dict(n => _referenced_var_names(def) for (n, def) in fill_defs)
+    order = _discrete_fill_order(discrete_vars, reads)
     caches = Dict{String, Array{Float64}}()
     cells_of = Dict{String, Tuple{Vector{String}, Vector{Vector{Int}}}}()
-    # 1. Allocate + register EVERY cache first, so a fill body that gathers another
-    #    discrete cache resolves to a pgather over it (values filled later, in order).
+    flats = Vector{Float64}[]
+    # Only parameter-dependent fills get shadow buffers, in dependency order.
+    shadow_slots = Int[]
+    shadow_buffers = _DCacheBuffer[]
+    # Register all primal buffers first so the fill definitions can resolve
+    # live gathers. Attach the shadow handles as each upstream fill is built.
     for name in order
         rhs = discrete_defs[name]
         (rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op)) ||
@@ -236,8 +247,10 @@ function _build_discrete_materializer!(
         dims = isempty(rngs) ? Int[1] : Int[length(r) for r in rngs]
         cache = zeros(Float64, dims...)
         caches[name] = cache
-        cs.pgather[name] = _PGatherArray(vec(cache), collect(size(cache)), true)
+        flat = vec(cache)
+        cs.pgather[name] = _PGatherArray(flat, collect(size(cache)), true)
         cells_of[name] = (idx_names, rngs)
+        push!(flats, flat)
     end
     uz = zeros(Float64, n_states)
     pp = isnothing(p) ? NamedTuple() : p
@@ -248,9 +261,9 @@ function _build_discrete_materializer!(
     #    `index(other_discrete, i)` stays a pgather over that cache (other discrete
     #    vars are excluded from `resolved_obs`).
     fills = Any[]                         # one per var, in dependency order
-    for name in order
+    for (k, name) in enumerate(order)
         rop = discrete_defs[name]::OpExpr
-        rop_res = isempty(resolved_obs) ? rop : _sub_preserving(rop, resolved_obs)
+        rop_res = fill_defs[name]
         rop_res isa OpExpr ||
             throw(
             TreeWalkError(
@@ -258,8 +271,18 @@ function _build_discrete_materializer!(
                 "discrete-cadence var '$name' resolved to a non-faq expression"
             )
         )
+        reads_parameters = any(reads[name]) do n
+            haskey(cs.param_index, Symbol(n)) ||
+                (haskey(cs.pgather, n) && cs.pgather[n].flat isa _DCacheBuffer)
+        end
+        if reads_parameters
+            pg = cs.pgather[name]
+            buffer = _DCacheBuffer(flats[k], name, nothing)
+            cs.pgather[name] = _PGatherArray(buffer, pg.dims, true)
+            push!(shadow_slots, k)
+            push!(shadow_buffers, buffer)
+        end
         idx_names, rngs = cells_of[name]
-        cvec = vec(caches[name])
         if compiled && !isempty(idx_names)
             # The cadence cut is CHECKED, not assumed (see
             # `_check_discrete_fill_state_free`). Here it is checked on the
@@ -269,7 +292,7 @@ function _build_discrete_materializer!(
             _check_discrete_def_state_free(rop_res, name, state_names)
             push!(
                 fills, _compile_discrete_fill(
-                    name, rop, Int[length(r) for r in rngs], cvec, resolved_obs, cs
+                    name, rop, Int[length(r) for r in rngs], resolved_obs, cs
                 )
             )
             continue
@@ -278,7 +301,7 @@ function _build_discrete_materializer!(
         # at each refill as the right-hand side's scalar equations are.
         if isempty(idx_names)
             node = _discrete_cell_node(name, rop_res, (), cs)
-            push!(fills, _scalar_discrete_fill(cvec, node, uz))
+            push!(fills, _scalar_discrete_fill(node, uz))
             _record_rule!(name, :observed, :scalar)
             continue
         end
@@ -309,19 +332,27 @@ function _build_discrete_materializer!(
             (lin[idx_tuple...], cell_node(idx_tuple))
                 for idx_tuple in Iterators.product(rngs...)
         ]
-        push!(fills, _percell_discrete_fill(lic, cvec, cell_fills, uz))
+        push!(fills, _percell_discrete_fill(lic, cell_fills, uz))
         _record_rule!(name, :observed, :discrete_percell)
     end
     # 3. `materialize!`: every fill into its cache, in dependency order, with the
-    #    `p` given (by default the one the caches already hold).
+    #    `p` given (by default the one the caches already hold). Each fill
+    #    writes the buffer it is handed: the cache here, the cache's shadow of
+    #    the parameters' value type in `fill_shadows!`.
     filled_p = Ref{Any}(pp)
     stamp = Ref{Any}(_pstamp(pp))
     epoch = mut.epoch
     # The build's forcing epoch as the last fill left it.
     filled_epoch = Ref{UInt64}(0)
-    function materialize!(q = filled_p[])
-        for fill in fills
-            fill(q)
+    function materialize!(q = filled_p[], force = true)
+        if force || filled_epoch[] !== _epoch_value(epoch)
+            for k in eachindex(fills)
+                fills[k](q, flats[k])
+            end
+        else
+            for k in shadow_slots
+                fills[k](q, flats[k])
+            end
         end
         filled_p[] = q
         stamp[] = _pstamp(q)
@@ -337,8 +368,17 @@ function _build_discrete_materializer!(
     mut.caches = caches
     mut.materialize! = materialize!
     mut.var_order = order
-    refill = _DiscreteRefill{typeof(pp), typeof(materialize!)}(stamp, materialize!, epoch, filled_epoch)
-    mut.refresh! = () -> refill(nothing)
+    function fill_shadows!(vecs::Vector{Vector{S}}, q) where {S}
+        for (i, k) in enumerate(shadow_slots)
+            fills[k](q, vecs[i])
+        end
+        return nothing
+    end
+    refill = _DiscreteRefill(
+        stamp, materialize!, epoch, filled_epoch, shadow_buffers, Any[], fill_shadows!
+    )
+    mut.refresh! = () -> _refresh_forcing!(refill)
+    mut.refill! = q -> refill(q)
     return refill
 end
 
@@ -359,33 +399,31 @@ function _discrete_cell_node(name::String, rop_res::OpExpr, idx_tuple, cs::_Comp
     return node
 end
 
-# The fills of one cache. Every node was CHECKED state-free, so the zero `u` /
-# `t = 0` passed to `_eval_node` is provably never read; `p` carries the scalar
-# params a fill may use. A rank-0 field is one node; a per-cell one walks a
-# node per cell, which takes a license.
-function _scalar_discrete_fill(cvec::Vector{Float64}, node::_Node, uz::Vector{Float64})
-    return function (p)
-        @inbounds cvec[1] = _eval_node(node, uz, p, 0.0)
+# The fills of one cache, each `(p, out)`: the cache's values at `p` into `out`
+# (the cache, or its shadow of `p`'s value type). Every node was CHECKED
+# state-free, so the zero `u` / `t = 0` passed to `_eval_node` is provably never
+# read; `p` carries the scalar params a fill may use. A rank-0 field is one
+# node; a per-cell one walks a node per cell, which takes a license.
+function _scalar_discrete_fill(node::_Node, uz::Vector{Float64})
+    return function (p, out::AbstractVector)
+        @inbounds out[1] = _eval_node(node, uz, p, 0.0)
         return nothing
     end
 end
 
 struct _PercellDiscreteFill{C}
     license::_PerCellLicense
-    cvec::Vector{Float64}
     cell_fills::C
     uz::Vector{Float64}
 end
-function (f::_PercellDiscreteFill)(p)
+function (f::_PercellDiscreteFill)(p, out::AbstractVector)
     @inbounds for (l, node) in f.cell_fills
-        f.cvec[l] = _eval_node(node, f.uz, p, 0.0)
+        out[l] = _eval_node(node, f.uz, p, 0.0)
     end
     return nothing
 end
-_percell_discrete_fill(
-    lic::_PerCellLicense, cvec::Vector{Float64}, cell_fills,
-    uz::Vector{Float64}
-) = _PercellDiscreteFill(lic, cvec, cell_fills, uz)
+_percell_discrete_fill(lic::_PerCellLicense, cell_fills, uz::Vector{Float64}) =
+    _PercellDiscreteFill(lic, cell_fills, uz)
 
 # The base names of every continuous state `var_map` lays out: its scalars and
 # the arrays `array_var_info` names. A `StateLayout` answers the scalars
@@ -441,12 +479,13 @@ end
 # (`_materialized_fill_equation`, the route a materialized array observed's fill
 # takes) through `_compile_derivative_equations`, over a layout whose only block
 # is the cache itself, so the cascade's output slots ARE the cache's column-major
-# cells and its kernels write the cache in place. Returns a `() -> nothing` that
-# runs the fill. The cascade labels its report row and its refusals by the
+# cells and its kernels write the cache in place. Returns a `(p, out) -> nothing`
+# that runs the fill into `out` (the cache, or its shadow), computing in `out`'s
+# element type. The cascade labels its report row and its refusals by the
 # variable's own name, and the row is filed as an observed.
 function _compile_discrete_fill(
         name::String, def::OpExpr, dims::Vector{Int},
-        cvec::Vector{Float64}, resolved_obs::Dict{String, ASTExpr}, cs::_CompileScope
+        resolved_obs::Dict{String, ASTExpr}, cs::_CompileScope
     )
     nd = length(dims)
     blk = name => (ones(Int, nd), copy(dims))
@@ -460,7 +499,7 @@ function _compile_discrete_fill(
     lv = _with_own_slot_tables() do
         _compile_fill_level(
             (name,), :dynamic, _ -> feqs, _ -> nothing, resolved_obs, own,
-            length(cvec); label_by_name = true
+            prod(dims); label_by_name = true
         )
     end
     if rec !== nothing
@@ -483,5 +522,8 @@ function _compile_discrete_fill(
             section_label = label
         ),
     )
-    return p -> (_fill_obs_levels!(levels, cvec, p, 0.0, Float64); nothing)
+    return function (p, out::Vector{T}) where {T}
+        _fill_obs_levels!(levels, out, p, 0.0, T)
+        return nothing
+    end
 end
