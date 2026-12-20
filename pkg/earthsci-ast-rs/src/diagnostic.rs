@@ -577,6 +577,10 @@ diagnostic_code_registry! {
     INVALID_BROADCAST_FN = "invalid_broadcast_fn" => InvalidBroadcastFn;
     /// A `join.on` key of a type the join cannot compare.
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type" => JoinKeyInvalidType;
+    /// A `join.on` key naming a ragged or derived range directly (its loop
+    /// symbol or the index set), which has no agreed key value per position
+    /// (CONFORMANCE_SPEC §5.5.8).
+    JOIN_KEY_KIND = "join_key_kind" => JoinKeyKind;
     /// A `join.on` key whose range symbol the document does not determine —
     /// its index set is drawn by more than one of the node's ranges and the
     /// clause names no `syms` (CONFORMANCE_SPEC §5.5.8).
@@ -976,6 +980,7 @@ mod error_code_tests {
             "invalid_broadcast_fn",
             "invalid_enums_block",
             "join_key_invalid_type",
+            "join_key_kind",
             "join_side_ambiguous",
             "join_syms_unknown_symbol",
             "kernel_output_unresolved",

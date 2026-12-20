@@ -270,6 +270,7 @@ jobs:
       run: |
         python3 formal/scripts/test_static_array_assertions.py
         python3 formal/scripts/test_ragged_faq.py
+        (cd formal && lake env lean scripts/RaggedJoin.lean)
         for tier in faq_pointwise_filter array_expression_forms broadcast_alignment static_array_semantics; do
           python3 scripts/run-inline-tests-conformance.py \
             --manifest "tests/conformance/$tier/manifest.json" \

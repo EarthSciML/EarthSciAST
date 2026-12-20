@@ -33,6 +33,11 @@ const (
 	// RFC semiring-faq-unified-ir §5.3 / §5.7 rule 1; CONFORMANCE_SPEC §5.5.1.
 	CodeJoinKeyInvalidType = "join_key_invalid_type"
 
+	// CodeJoinKeyKind: an `on` key naming a ragged or derived range directly
+	// (loop symbol or index-set name), which has no agreed key value per position
+	// (CONFORMANCE_SPEC §5.5.8).
+	CodeJoinKeyKind = "join_key_kind"
+
 	// CodeJoinSideAmbiguous: an `on` key for which the DOCUMENT does not
 	// determine a range symbol -- its index set is drawn by more than one of the
 	// node's ranges and the clause names no `syms` (CONFORMANCE_SPEC §5.5.8).
@@ -130,6 +135,7 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 			}
 			s.checkAggregateJoinKeys(node, fieldPath, modelName, seen)
 			s.checkAggregateJoinSides(node, varShapes, fieldPath, modelName, seen)
+			s.checkAggregateJoinKeyKinds(node, fieldPath, modelName, seen)
 			s.checkAggregateUndefinedIndexSet(node, fieldPath, modelName, seen)
 			s.checkAggregateRaggedValuesGathered(node, model, aliases, fieldPath, modelName, seen)
 			s.checkAggregateRelationalInContinuous(node, stateVars, fieldPath, modelName, seen)
@@ -693,6 +699,80 @@ func (s *structuralScan) checkAggregateJoinSides(node ExprNode, varShapes map[st
 						"index_set":               setName,
 						"candidate_range_symbols": cands,
 						"model":                   modelName,
+					},
+				})
+				return
+			}
+		}
+	}
+}
+
+// checkAggregateJoinKeyKinds reports join_key_kind (CONFORMANCE_SPEC §5.5.8):
+// an `on` key that names DIRECTLY a range drawing a RAGGED or DERIVED index set,
+// by its loop symbol or by the index set's name. A ragged position repeats
+// across parent rows and a derived position is not its member, so neither
+// spelling has one agreed key value per position. A declared data column over
+// such a range (a derived set's `member_factor`) compares its stored values and
+// is not refused. Checked with or without `syms`.
+func (s *structuralScan) checkAggregateJoinKeyKinds(node ExprNode, fieldPath, modelName string, seen map[string]bool) {
+	if s.file == nil || len(node.Join) == 0 || len(node.Ranges) == 0 {
+		return
+	}
+	drawn := make(map[string]bool)
+	for rangeKey := range node.Ranges {
+		if name := rangeFromName(node.Ranges[rangeKey]); name != "" {
+			drawn[name] = true
+		}
+	}
+	for _, clause := range node.Join {
+		cm, ok := clause.(map[string]any)
+		if !ok {
+			continue
+		}
+		onList, _ := cm["on"].([]any)
+		for _, pair := range onList {
+			pl, ok := pair.([]any)
+			if !ok || len(pl) != 2 {
+				continue
+			}
+			for i, el := range pl {
+				key, ok := el.(string)
+				if !ok || key == "" {
+					continue
+				}
+				setName := ""
+				if spec, isRange := node.Ranges[key]; isRange {
+					setName = rangeFromName(spec)
+				} else if drawn[key] {
+					setName = key
+				}
+				iset, declared := s.file.IndexSets[setName]
+				if setName == "" || !declared || (iset.Kind != "ragged" && iset.Kind != "derived") {
+					continue
+				}
+				dedup := "join_key_kind|" + fieldPath
+				if seen[dedup] {
+					return
+				}
+				seen[dedup] = true
+				side := "left"
+				if i == 1 {
+					side = "right"
+				}
+				s.addErr(StructuralError{
+					Path: fieldPath,
+					Code: CodeJoinKeyKind,
+					Message: fmt.Sprintf(
+						"Aggregate join key '%s' is read at a range over %s index set '%s', which has no agreed "+
+							"key value per position; write the equality as a filter "+
+							"(`index(<member factor>, <symbol>) == <other symbol>`) or key on a declared data column",
+						key, iset.Kind, setName),
+					Details: map[string]any{
+						"join_key":       key,
+						"side":           side,
+						"index_set":      setName,
+						"index_set_kind": iset.Kind,
+						"model":          modelName,
 					},
 				})
 				return

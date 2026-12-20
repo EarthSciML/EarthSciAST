@@ -69,7 +69,7 @@ from .compiler import (
     use_policy,
 )
 from .elementwise_lift import lift_elementwise_applications
-from .error_handling import CALLBACK_UNREGISTERED, FLOAT32_UNSUPPORTED
+from .error_handling import CALLBACK_UNREGISTERED, FLOAT32_UNSUPPORTED, JOIN_KEY_KIND
 from .errors import MissingDataError
 from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children
@@ -84,6 +84,7 @@ from .flatten import (
 from .json_walk import decode_document
 from .numpy_interpreter import (
     _EVALUABLE_CORE_OPS,
+    JoinKeyKindError,
     UnevaluableOperatorError,
     UnreachableSpatialOperatorError,
 )
@@ -1925,14 +1926,18 @@ _BUILD_REFUSED_VALIDATION_CODES = frozenset(
 
 
 def _refuse_reference_integrity_errors(file: EsmFile, base_path: str | None) -> None:
-    """Refuse the first reference-integrity finding ``validate`` reports for
-    ``file``, with the validator's code, pointer and message."""
+    """Refuse invalid references or direct join keys reported by ``validate``
+    with the validator's code, pointer and message."""
     from .validation import validate
 
     for e in validate(file, base_path=base_path).structural_errors:
         # An inline test's references are the test runner's to report (esm-spec
         # §6.6); the build does not evaluate them.
-        if e.code in _BUILD_REFUSED_VALIDATION_CODES and "/tests/" not in (e.path or ""):
+        if "/tests/" in (e.path or ""):
+            continue
+        if e.code == JOIN_KEY_KIND:
+            raise JoinKeyKindError(f"{e.code}: {e.path}: {e.message}")
+        if e.code in _BUILD_REFUSED_VALIDATION_CODES:
             raise SimulationError(f"[{e.code}] {e.path}: {e.message} (esm-libraries-spec §2.5.2)")
 
 
@@ -2213,11 +2218,17 @@ def _assert_no_unlowered_operator(flat: FlattenedSystem) -> None:
     """
     registry = getattr(flat, "template_registry", None)
     for eq in flat.equations:
-        _walk_for_unlowered(eq.lhs, structural_derivative_ok=True, registry=registry)
-        _walk_for_unlowered(eq.rhs, structural_derivative_ok=False, registry=registry)
+        _walk_for_unlowered(
+            eq.lhs, structural_derivative_ok=True, registry=registry, index_sets=flat.index_sets
+        )
+        _walk_for_unlowered(
+            eq.rhs, structural_derivative_ok=False, registry=registry, index_sets=flat.index_sets
+        )
         _refuse_array_valued_bool_and_or(eq.rhs)
     for _target, rhs in flat.field_ics:
-        _walk_for_unlowered(rhs, structural_derivative_ok=False, registry=registry)
+        _walk_for_unlowered(
+            rhs, structural_derivative_ok=False, registry=registry, index_sets=flat.index_sets
+        )
 
 
 def _refuse_array_valued_bool_and_or(expr: Any) -> None:
@@ -2260,6 +2271,7 @@ def _walk_for_unlowered(
     structural_derivative_ok: bool,
     inside_faq: bool = False,
     registry: Any = None,
+    index_sets: dict[str, Any] | None = None,
 ) -> None:
     """Raise on the first non-evaluable-core node in ``expr`` (pre-order).
 
@@ -2287,12 +2299,21 @@ def _walk_for_unlowered(
         )
     elif op in _FRONT_DOOR_UNEVALUABLE_OPS and not inside_faq and not structural_derivative_ok:
         raise UnevaluableOperatorError(op)
+    if expr.join and index_sets:
+        # A caller-supplied flattened system can bypass document validation.
+        from .structural_checks import _check_join_key_kinds
+
+        def refuse(code, _pointer, message, _details):
+            raise JoinKeyKindError(f"{code}: {message}")
+
+        _check_join_key_kinds(expr.ranges or {}, expr.join, index_sets, "", refuse)
     for child in iter_children(expr):
         _walk_for_unlowered(
             child,
             structural_derivative_ok=structural_derivative_ok,
             inside_faq=inside_faq or op == "faq",
             registry=registry,
+            index_sets=index_sets,
         )
 
 

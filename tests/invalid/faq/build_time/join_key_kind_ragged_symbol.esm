@@ -1,0 +1,160 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "join_key_kind_ragged_symbol",
+    "description": "INVALID: a `join.on` key that is the loop symbol `k` of a RAGGED range (CONFORMANCE_SPEC.md §5.5.8 `join_key_kind`). `k` binds the position within each parent row, so a position repeats across rows; with lengths [2, 1, 0] and member rows [[4, 2], [3, 0], [0, 0]], comparing members would give [20, 9, 0] and comparing positions [8, 3, 0]. The explicit filter `index(values, i, k) == j` gives the member-based answer.\n\nThe ruling (formal/QUESTIONS.md Q-116, CONFORMANCE_SPEC.md §5.5.8): a ragged position repeats across parent rows and a derived position is not its member, so neither range has one agreed key value per position, and a key read at either is refused with `join_key_kind`. The defect is decidable from this ONE document (the node's `ranges`, the document `index_sets` and the declared shapes), so `validate()` MUST report it in every binding. The author writes the explicit filter instead, `index(values, i, k) == j` here, or keys on a computed column over an interval; both give the member-based answer.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "faq",
+      "join",
+      "invalid",
+      "build-time",
+      "ragged"
+    ]
+  },
+  "index_sets": {
+    "parents": {
+      "kind": "interval",
+      "size": 3
+    },
+    "slots": {
+      "kind": "interval",
+      "size": 2
+    },
+    "ids": {
+      "kind": "interval",
+      "size": 4
+    },
+    "row_members": {
+      "kind": "ragged",
+      "of": [
+        "parents"
+      ],
+      "offsets": "lengths",
+      "values": "values"
+    }
+  },
+  "models": {
+    "JoinKeyKind": {
+      "variables": {
+        "lengths": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "parents"
+          ],
+          "description": "offsets: each parent row's length."
+        },
+        "values": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "parents",
+            "slots"
+          ],
+          "description": "values: each parent row's members, padded with 0."
+        },
+        "weighted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "parents"
+          ],
+          "description": "Would sum member * matching ID per parent. Never reached: the document is rejected."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "lengths",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              2,
+              1,
+              0
+            ]
+          }
+        },
+        {
+          "lhs": "values",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [
+                4,
+                2
+              ],
+              [
+                3,
+                0
+              ],
+              [
+                0,
+                0
+              ]
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "weighted",
+              "i"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "semiring": "sum_product",
+            "ranges": {
+              "i": {
+                "from": "parents"
+              },
+              "k": {
+                "from": "row_members",
+                "of": [
+                  "i"
+                ]
+              },
+              "j": {
+                "from": "ids"
+              }
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "k",
+                    "j"
+                  ]
+                ]
+              }
+            ],
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "values",
+                    "i",
+                    "k"
+                  ]
+                },
+                "j"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

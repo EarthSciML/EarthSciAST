@@ -1,0 +1,19 @@
+{
+  "fixture": "member_factor_join_key",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "matched",
+      "actual": 16.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "filtered",
+      "actual": 16.0
+    }
+  ]
+}

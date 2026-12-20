@@ -199,6 +199,22 @@ end
 # (`_combine_with_reducer`, and the explicit `rhs_zerobar` literal in
 # `_compile_faq_percell!`) — e.g. an emission record outside the grid sums
 # to 0 under `(+, 0)`.
+# Contracted iterators come from integer ranges. A unit stride (including a
+# ragged row's active prefix) gives the rank directly. Search stepped ranges
+# in their own direction, without walking a dense axis for each output cell.
+function _aggregate_axis_rank(it, value::Int)
+    isempty(it) && return 0
+    lo, hi = first(it), last(it)
+    if lo <= value <= hi
+        rank = hi - lo == length(it) - 1 ? value - lo + 1 : searchsortedfirst(it, value)
+    elseif hi <= value <= lo
+        rank = lo - hi == length(it) - 1 ? lo - value + 1 : searchsortedfirst(it, value; rev = true)
+    else
+        return 0
+    end
+    return rank <= length(it) && it[rank] == value ? rank : 0
+end
+
 function _foreach_aggregate_term_gated(
         emit!::F, body::_AggBody,
         contract_names::Vector{String}, contract_iters, gates, filt,
@@ -228,19 +244,17 @@ function _foreach_aggregate_term_gated(
             # The input iterators fix the order within each axis, including
             # descending and stepped ranges. A match outside that frame is
             # outside the product too.
-            rank1 = Dict(v => i for (i, v) in enumerate(contract_iters[1]))
-            rank2 = Dict(v => i for (i, v) in enumerate(contract_iters[2]))
-            ordered = first_is_l ? identity : reverse
-            pairs = filter(plan[4]) do p
-                a, b = ordered(p)
-                haskey(rank1, a) && haskey(rank2, b)
+            ranked = Tuple{Int, Int, Tuple{Int, Int}}[]
+            for p in plan[4]
+                a, b = first_is_l ? p : reverse(p)
+                i = _aggregate_axis_rank(contract_iters[1], a)
+                i == 0 && continue
+                j = _aggregate_axis_rank(contract_iters[2], b)
+                j == 0 && continue
+                push!(ranked, (i, j, p))
             end
-            sort!(
-                pairs; by = p -> begin
-                    a, b = ordered(p)
-                    (rank1[a], rank2[b])
-                end
-            )
+            sort!(ranked; by = row -> (row[1], row[2]))
+            [row[3] for row in ranked]
         else
             sort(plan[4]; by = first_is_l ? reverse : identity)
         end

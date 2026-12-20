@@ -193,6 +193,8 @@ class StaticArrayAssertions(unittest.TestCase):
             "self_join_index_set_key_ambiguous": "join_side_ambiguous",
             "self_join_three_ranges_ambiguous": "join_side_ambiguous",
             "self_join_syms_unknown_symbol": "join_syms_unknown_symbol",
+            "join_key_kind_derived_index_set": "join_key_kind",
+            "join_key_kind_ragged_symbol": "join_key_kind",
         }
         documents = []
         for fixture in cases:
@@ -200,8 +202,11 @@ class StaticArrayAssertions(unittest.TestCase):
             [model] = document["models"].values()
             document["models"] = {"Probe": model}
             # Use a static assertion to request the same RHS as the corpus
-            # fixture. Its join scope and expected structural fault are intact.
+            # fixture, reduced to a scalar. Its join scope and expected
+            # structural fault are intact.
+            model["variables"].setdefault("count", {"type": "unknown", "units": "1"})
             model["equations"][-1]["lhs"] = "count"
+            model["equations"][-1]["rhs"]["output_idx"] = []
             model["tests"] = [
                 {"id": "probe", "assertions": [{"variable": "count", "time": 0, "expected": 0}]}
             ]

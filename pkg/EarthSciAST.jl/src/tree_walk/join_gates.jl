@@ -242,11 +242,44 @@ function _validated_key_datum(v, col_name::String, pos = nothing)
     end
 end
 
+# `join_key_kind` (CONFORMANCE_SPEC §5.5.8): a DIRECT key — the loop symbol
+# `sym` or the index set it draws — over a RAGGED or DERIVED set has no agreed
+# key value per position (a ragged position repeats across parent rows, and a
+# derived position is not its member), so it is refused. A data column over such
+# a range (a derived set's `member_factor`) compares its stored values and is
+# not refused. `validate()` reports the same code at load
+# (`_check_join_key_kind!`).
+function _refuse_direct_key_kind(
+        key::String, sym::String, ranges::AbstractDict, index_sets::AbstractDict
+    )
+    spec = get(ranges, sym, nothing)
+    spec isa IndexSetRef || return nothing
+    is = get(index_sets, spec.from, nothing)
+    (is !== nothing && is.kind in ("ragged", "derived")) || return nothing
+    throw(
+        TreeWalkError(
+            ERROR_CODES.JOIN_KEY_KIND,
+            "join key '$key' is read at range '$sym' over $(is.kind) index set " *
+                "'$(spec.from)', which has no agreed key value per position; " *
+                "write the equality as a filter " *
+                "(`index(<member factor>, $sym) == <other symbol>`) or key on a declared " *
+                "data column (CONFORMANCE_SPEC §5.5.8)"
+        )
+    )
+end
+
 # The 1-based range positions iterated for a join-key symbol — the loop-variable
 # values the expansion will see (categorical / interval `{from}` resolve to
-# `1:size`; a dense `[lo,hi]` tuple expands to `lo:hi`). Runs on the ORIGINAL
+# `1:size`; a derived set to one position per producer member; a ragged
+# key column to the largest slot position across its parent rows; a dense `[lo,hi]` tuple expands to `lo:hi`). Runs on the ORIGINAL
 # (pre-index-set-resolution) ranges so the `{from}` reference is still present.
-function _join_key_positions(sym::String, ranges::AbstractDict, index_sets::AbstractDict)
+function _join_key_positions(
+        sym::String, ranges::AbstractDict, index_sets::AbstractDict,
+        const_arrays::AbstractDict = Dict{String, Any}(),
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
+        var_shapes::AbstractDict = Dict{String, Vector{String}}(),
+        obs_defs::AbstractDict = Dict{String, ASTExpr}()
+    )
     spec = get(ranges, sym, nothing)
     spec === nothing && throw(
         TreeWalkError(
@@ -273,6 +306,28 @@ function _join_key_positions(sym::String, ranges::AbstractDict, index_sets::Abst
                 )
             )
             return collect(1:Int(is.size))
+        elseif is.kind == "derived"
+            return collect(_expand_int_range(
+                _resolve_one_index_set_ref(spec, index_sets, derived_extents)
+            ))
+        elseif is.kind == "ragged"
+            # Key codes are shared by slot position. Expansion still uses
+            # each parent's own length to decide which slots it visits.
+            scope = _ragged_factor_scope(index_sets, var_shapes)
+            bound = _resolve_one_index_set_ref(spec, index_sets, derived_extents, scope)
+            offsets = ((bound[2]::OpExpr).args[1]::VarExpr).name
+            lengths = get(const_arrays, offsets, nothing)
+            if lengths === nothing
+                literal = _constant_operand(get(obs_defs, offsets, nothing))
+                literal === nothing && throw(
+                    TreeWalkError(
+                        "E_TREEWALK_JOIN_UNKNOWN_KEY",
+                        "ragged join range '$sym' has no build-time offsets data for '$offsets'"
+                    )
+                )
+                lengths = _constant_array_values(literal)
+            end
+            return collect(1:round(Int, maximum(lengths; init = 0)))
         else
             throw(
                 TreeWalkError(
@@ -633,7 +688,8 @@ function _resolve_join_gates_for(
         vi_maps = _EMPTY_VI_MAPS,
         const_arrays::AbstractDict = Dict{String, Any}(),
         var_shapes::AbstractDict = Dict{String, Vector{String}}(),
-        obs_defs::AbstractDict = Dict{String, ASTExpr}()
+        obs_defs::AbstractDict = Dict{String, ASTExpr}(),
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS
     )
     node.join === nothing && return nothing
     ranges = node.ranges === nothing ? Dict{String, Any}() : node.ranges
@@ -695,11 +751,11 @@ function _resolve_join_gates_for(
             for (lkey, rkey) in clause
                 sym_l, pos_l, vals_l = _join_key_sym_pos_vals(
                     lkey, ranges, index_sets,
-                    sym_to_set, vi_maps, const_arrays, var_shapes, obs_defs, pick_l, order
+                    sym_to_set, vi_maps, const_arrays, var_shapes, obs_defs, pick_l, order, derived_extents
                 )
                 sym_r, pos_r, vals_r = _join_key_sym_pos_vals(
                     rkey, ranges, index_sets,
-                    sym_to_set, vi_maps, const_arrays, var_shapes, obs_defs, pick_r, order
+                    sym_to_set, vi_maps, const_arrays, var_shapes, obs_defs, pick_r, order, derived_extents
                 )
                 push!(resolved, (sym_l, sym_r, pos_l, pos_r, vals_l, vals_r))
             end
@@ -777,6 +833,7 @@ function _resolve_join_in_expr(
         const_arrays::AbstractDict = Dict{String, Any}(),
         var_shapes::AbstractDict = Dict{String, Vector{String}}(),
         obs_defs::AbstractDict = Dict{String, ASTExpr}(),
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
         memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
     )
     # Memoized by identity and identity-preserving, as `_resolve_isr` is: a
@@ -785,11 +842,11 @@ function _resolve_join_in_expr(
     cached = get(memo, expr, nothing)
     cached === nothing || return cached
     out = map_children(
-        x -> _resolve_join_in_expr(x, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, memo),
+        x -> _resolve_join_in_expr(x, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, derived_extents, memo),
         expr
     )
     if _is_faq_op(expr.op) && expr.join !== nothing
-        gates = _resolve_join_gates_for(expr, index_sets, vi_maps, const_arrays, var_shapes, obs_defs)
+        gates = _resolve_join_gates_for(expr, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, derived_extents)
         out = reconstruct(out::OpExpr; join_gates = gates)
     end
     memo[expr] = out
@@ -800,6 +857,7 @@ _resolve_join_in_expr(
     const_arrays::AbstractDict = Dict{String, Any}(),
     var_shapes::AbstractDict = Dict{String, Vector{String}}(),
     obs_defs::AbstractDict = Dict{String, ASTExpr}(),
+    derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
     memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
 ) = expr
 
@@ -808,11 +866,12 @@ _resolve_join_in_eq(
     const_arrays::AbstractDict = Dict{String, Any}(),
     var_shapes::AbstractDict = Dict{String, Vector{String}}(),
     obs_defs::AbstractDict = Dict{String, ASTExpr}(),
+    derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
     memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
 ) =
     Equation(
-    _resolve_join_in_expr(eq.lhs, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, memo),
-    _resolve_join_in_expr(eq.rhs, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, memo);
+    _resolve_join_in_expr(eq.lhs, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, derived_extents, memo),
+    _resolve_join_in_expr(eq.rhs, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, derived_extents, memo);
     _comment = eq._comment
 )
 
@@ -829,12 +888,13 @@ function _resolve_join_gates(
         vi_maps = _EMPTY_VI_MAPS,
         const_arrays::AbstractDict = Dict{String, Any}(),
         var_shapes::AbstractDict = Dict{String, Vector{String}}(),
-        obs_defs::AbstractDict = Dict{String, ASTExpr}()
+        obs_defs::AbstractDict = Dict{String, ASTExpr}(),
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS
     )
     any(_eq_has_join, eqs) || return eqs
     memo = IdDict{OpExpr, ASTExpr}()
     return Equation[
-        _resolve_join_in_eq(eq, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, memo)
+        _resolve_join_in_eq(eq, index_sets, vi_maps, const_arrays, var_shapes, obs_defs, derived_extents, memo)
             for eq in eqs
     ]
 end

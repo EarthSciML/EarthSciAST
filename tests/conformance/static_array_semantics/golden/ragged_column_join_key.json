@@ -1,0 +1,43 @@
+{
+  "fixture": "ragged_column_join_key",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "weighted",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "weighted",
+      "actual": 12.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "weighted",
+      "actual": 0.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "filtered",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "filtered",
+      "actual": 12.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "filtered",
+      "actual": 0.0
+    }
+  ]
+}

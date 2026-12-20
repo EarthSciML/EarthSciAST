@@ -510,8 +510,8 @@ fn depth_64_chain_lowers_on_a_two_mib_stack() {
                 esm_problem(&file, (0.0, 1.0), options).expect("compile the depth-64 model");
             let solution =
                 solve(&problem, &SolveOptions::default()).expect("solve the depth-64 model");
-            let y =
-                observed_trajectory(&problem, &solution, "m.y").expect("read the nested observed");
+            let y = observed_trajectory(&problem, &solution, "m.y")
+                .expect("read the nested observed m.y");
             assert_eq!(y[0], 1.0); // y = 2*u and u starts at 0.5.
         })
         .expect("start worker with a 2 MiB stack")
