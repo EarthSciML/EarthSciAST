@@ -413,6 +413,91 @@ function _recur_unconditional_reach(defs, roots)
     return live
 end
 
+# Non-observed equations seed RHS reachability. Builds that own an initial
+# state also seed from explicit `ic` and initialization system equations.
+function _array_obs_root_equations(model, equations, include_initialization)
+    active = (
+        eq for eq in equations if !(eq.lhs isa VarExpr) &&
+            (include_initialization || !_is_ic_node(eq.lhs))
+    )
+    return Iterators.flatten((active, include_initialization ? model.initialization_equations : ()))
+end
+
+# A call that receives a whole array needs its producer to have a buffer when
+# the consumer is reachable from the RHS (or the initial-state build).
+function _whole_array_call_observeds(root_equations, graph::_DefGraph, roots, candidates)
+    required = Set{String}()
+    calls = _call_table()
+    (calls === nothing || isempty(candidates)) && return required
+    seen = IdDict{OpExpr, Nothing}()
+    function inspect(body)
+        return _foreach_subexpr_once(body, seen) do e
+            _tpl_is_call(e) && e.bindings !== nothing || return
+            slots = _call_array_slots(calls.tt, e)
+            slots === nothing && return
+            for (k, v) in e.bindings
+                if v isa VarExpr && v.name in candidates && _tpl_binding_sentinel(k) in slots
+                    push!(required, v.name)
+                end
+            end
+        end
+    end
+    frontier = String[n for n in roots]
+    for eq in root_equations
+        inspect(eq.rhs)
+        append!(frontier, _referenced_var_names(eq.lhs))
+        append!(frontier, _referenced_var_names(eq.rhs))
+    end
+    live = Set{String}()
+    while !isempty(frontier)
+        name = pop!(frontier)
+        (name in live || !haskey(graph.defs, name)) && continue
+        push!(live, name)
+        inspect(graph.defs[name])
+        append!(frontier, graph.reads[name])
+    end
+    return required
+end
+
+# A whole-array argument can be filled eagerly by the interpreter when its
+# producer is a numeric FAQ over fixed integer ranges with only state gathers.
+# State gathers have zero ghosts. Parameter and observed reads can fail in
+# cells the template never reads, so leave those producers at their read sites.
+function _eager_interpreter_call_array(producer, state_ranks, tt::_TplTable)
+    producer isa OpExpr && _is_faq_op(producer.op) || return false
+    producer.ranges !== nothing && producer.expr_body !== nothing || return false
+    (
+        producer.filter === nothing && producer.join === nothing &&
+            producer.join_gates === nothing && producer.distinct !== true &&
+            producer.semiring === nothing && producer.reduce in (nothing, "+", "*")
+    ) || return false
+    all(values(producer.ranges)) do range
+        range isa IndexSetRef && return _tpl_iset_extent(tt, range) !== nothing
+        return range isa AbstractVector && length(range) == 2 && _is_const_int_range(range)
+    end || return false
+    indices = keys(producer.ranges)
+    isindex(e) = e isa IntExpr || (e isa VarExpr && e.name in indices)
+    function safe(e)
+        (e isa NumExpr || isindex(e)) && return true
+        e isa OpExpr && _tpl_structless(e) || return false
+        if e.op == "index"
+            length(e.args) >= 2 || return false
+            target = e.args[1]
+            return target isa VarExpr && !(target.name in indices) &&
+                get(state_ranks, target.name, 0) == length(e.args) - 1 &&
+                all(isindex, @view(e.args[2:end]))
+        end
+        if e.op == "^"
+            # Also safe with ieee_math disabled.
+            length(e.args) == 2 || return false
+            power = e.args[2]
+            return power isa IntExpr && power.value >= 0 && safe(e.args[1])
+        end
+        return e.op in ("+", "-", "*", "exp") && all(safe, e.args)
+    end
+    return safe(producer.expr_body)
+end
+
 # Candidate set: the promoted array observeds (post cadence cut) that are not
 # read by a discrete-cadence fill. `discrete_defs_refs` is the set of names
 # reachable from the discrete fills through the observed definitions.
@@ -456,15 +541,8 @@ function _collect_materialized_array_obs(
     if !inline
         frontier = String[n for n in roots]
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
-        for eq in equations
-            eq.lhs isa VarExpr && continue  # an observed definition, not a root
-            !include_initialization && _is_ic_node(eq.lhs) && continue
+        for eq in _array_obs_root_equations(model, equations, include_initialization)
             seed(eq.lhs); seed(eq.rhs)
-        end
-        if include_initialization
-            for eq in model.initialization_equations
-                seed(eq.lhs); seed(eq.rhs)
-            end
         end
         while !isempty(frontier)
             n = pop!(frontier)

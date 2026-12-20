@@ -602,10 +602,13 @@ struct _CGUnitCtx
     ocolid::IdDict{Any, Int}
     ocols::IdDict{Any, Vector{_ConstGatherArray}}
     member::Symbol
+    # A literal whose value differs between members but is an integer in
+    # every one: the range of those integers (`_cg_int_span`).
+    hspans::IdDict{Any, Tuple{Int, Int}}
 end
 _CGUnitCtx(holes, locals, loops, share) = _CGUnitCtx(
     holes, locals, loops, share, IdDict{Any, Symbol}(), IdDict{Any, Int}(),
-    IdDict{Any, Vector{_ConstGatherArray}}(), :_cgnomember
+    IdDict{Any, Vector{_ConstGatherArray}}(), :_cgnomember, IdDict{Any, Tuple{Int, Int}}()
 )
 
 # The member's array where it differs between members.
@@ -660,6 +663,8 @@ function _cg_span_literal(kc::_CGUnitCtx, nd::_Node)
     h = get(kc.holes, nd, nothing)
     return h isa Float64 ? h : nothing
 end
+_cg_span_hole(kc, nd::_Node) = nothing
+_cg_span_hole(kc::_CGUnitCtx, nd::_Node) = get(kc.hspans, nd, nothing)
 
 function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
     _cg_budget!(ctx)
@@ -691,7 +696,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
         v === nothing || return v
         return :(_cgcache[$(kc.holes[nd])])
     elseif k === _NK_PARAM_GATHER
-        buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
+        buf = _cg_tab!(ctx, nd.payload::_GatherBuffer)
         return :($buf[$(kc.holes[nd])])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)
@@ -783,6 +788,7 @@ struct _ScLayout
     fcol::Vector{Int}
     nfcol::Int
     ftab::Vector{Float64}
+    fspans::Vector{Union{Nothing, Tuple{Int, Int}}} # integer span per varying float column
     obake::Vector{Bool}
     ocol::Vector{Int}
     otab::Vector{Vector{_ConstGatherArray}}   # per varying column, the members' arrays
@@ -836,6 +842,10 @@ function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{In
     end
     nfcol = length(fcols)
     ftab = Vector{Float64}(undef, M * nfcol)
+    fspans = Vector{Union{Nothing, Tuple{Int, Int}}}(undef, nfcol)
+    for (c, col) in fvals
+        fspans[c] = _cg_table_int_span(col)
+    end
     for (c, col) in fvals, m in 1:M
         ftab[(m - 1) * nfcol + c] = col[m]
     end
@@ -860,7 +870,7 @@ function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{In
         end
         ocol[h] = c
     end
-    return _ScLayout(ibake, icol, nicol, itab, fbake, fcol, nfcol, ftab, obake, ocol, otab)
+    return _ScLayout(ibake, icol, nicol, itab, fbake, fcol, nfcol, ftab, fspans, obake, ocol, otab)
 end
 
 # Emit one item: a `let` block looping over this chunk's share of the class's
@@ -914,8 +924,13 @@ function _sc_emit_item!(
         fexpr[h] = L.fbake[h] ? C.fh[h] : :($ftv[$bfv + $(L.fcol[h])])
     end
     holes = _NodeMap{Any}()
+    hspans = IdDict{Any, Tuple{Int, Int}}()
     for (nd, h) in rec
         holes[nd] = h > 0 ? iexpr[h] : fexpr[-h]
+        if h < 0 && !L.fbake[-h] && nd isa _Node && nd.kind === _NK_LITERAL
+            sp = L.fspans[L.fcol[-h]]
+            sp === nothing || (hspans[nd] = sp)
+        end
     end
     # Each statement's own store/out hole, in statement order: they are the
     # holes the tree walk did not record (`nothing` node).
@@ -924,7 +939,8 @@ function _sc_emit_item!(
     ns = length(U.slots)
     kc = _CGUnitCtx(
         holes, Dict{Int, Any}(), IdDict{Any, Symbol}(), _CGShareKeys(),
-        IdDict{Any, Symbol}(), IdDict{Any, Int}(), IdDict{Any, Vector{_ConstGatherArray}}(), jv
+        IdDict{Any, Symbol}(), IdDict{Any, Int}(), IdDict{Any, Vector{_ConstGatherArray}}(), jv,
+        hspans
     )
     # The member's own constant arrays, one local per varying column.
     ocolv = Symbol[]

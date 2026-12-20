@@ -761,12 +761,15 @@ passes ran. `docs/content/rfcs/optimization-passes.md` is the design note.
   tree. A document pass is applied to the document as written: a template or
   operator reference stays a reference, and a pass that rewrites a template
   rewrites its definition once.
-- A **backend pass** changes how ONE backend executes a program and never what
-  it computes: every value it produces keeps its bits. A backend pass belongs
+- A **backend pass** changes how ONE backend executes a program. Every result
+  keeps its bits unless the pass declares `nan_payload`. A pass that declares
+  `nan_payload` MAY change the sign and payload of a NaN result. NaN results
+  MUST remain NaN, and finite and infinite results MUST keep every bit,
+  including the sign of zeros and infinities. A backend pass belongs
   to the backends that implement it — a binding's backends are, for example, its
   tape executor, its native compiler and its XLA emitter — and nothing requires
   every backend to implement it. A backend pass MAY act at run time (skip work
-  no cell of a batch needs, for example) as long as the bits do not change; the
+  no cell of a batch needs, for example) under the same result guarantees. The
   decision it makes at build time is then kept in the program the build hands
   that backend's executor, never in process state. The backend passes and their
   defaults are per binding and per backend, and each binding lists them.

@@ -196,7 +196,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node)
         # The aliased flat buffer at a build-fixed offset, as the walker's arm
         # reads it; the tab container is `Vector{Float64}`, so the element type
         # is concrete without the walker's type assert.
-        buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
+        buf = _cg_tab!(ctx, nd.payload::_GatherBuffer)
         return :($buf[$(_cg_geo!(ctx, nd.idx, (nd, :idx)))])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)
@@ -765,7 +765,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
             let
                 local $cv = 0
                 for $kv in $lo:$st:$hi
-                    $cv += $(test(ae)) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
+                    $cv += $(test(:(_value($ae)))) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
                 end
                 Float64($cv)
             end
@@ -821,7 +821,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
         _tally_cascade!(ascending ? :count_fold_search : :count_fold_sorted)
         return quote
             let
-                local $xv = $xe
+                local $xv = _value($xe)
                 local $tv = $tab
                 $search
             end
@@ -830,7 +830,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
     _tally_cascade!(:count_fold_linear)
     return quote
         let
-            local $xv = $xe
+            local $xv = _value($xe)
             $(linear_count())
         end
     end
@@ -913,7 +913,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         if nd.kind === _NK_LIVE_GATHER
             offs = _ac_live_gather_entries(kc, cg, children)
             offs === nothing || return :(
-                $(_cg_tab!(ctx, cg.flat))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
+                $(_cg_tab!(ctx, cg.shadow === nothing ? cg.flat : cg.shadow))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
             )
         else
             pre = _ac_const_gather_entries(kc, cg, children)
@@ -937,7 +937,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         # did not throw: a region of its own (`_cg_lazy_operand`).
         sub = if cs === nothing
             se = d == 1 ? _cg_emit(ctx, kc, children[d]) : _cg_emit_region(ctx, kc, children[d])
-            inside ? :(unsafe_trunc(Int, $se)) : :(_runtime_sub($se))
+            span !== nothing ? :(unsafe_trunc(Int, $se)) : :(_runtime_sub($se))
         else
             cs[1]
         end
@@ -961,6 +961,8 @@ end
 # the nest's scalar spine always, under the scalar tier's class emission only
 # when every member of the class agrees on it.
 const _CG_SPAN_MAX = 1 << 40
+const _CG_CALL_SPAN_LIMIT = 256
+const _CGCallSpanMemo = Dict{Tuple{_CallTarget, Tuple}, Union{Nothing, Tuple{Int, Int}}}
 
 _cg_span_literal(kc, nd::_Node) = nothing
 _cg_span_literal(kc::_CGScalarCtx, nd::_Node) = nd.literal
@@ -970,20 +972,82 @@ _cg_span_counter(kc::_CGCallCtx, ref) =
     haskey(kc.loops, ref) ? get(kc.spans, ref, nothing) : nothing
 _cg_span_counter(kc::_CGScalarCtx, ref) =
     haskey(kc.loops, ref) ? get(kc.spans, ref, nothing) : nothing
+# A kernel's per-cell value that is a subscript: a constant whose table
+# holds only integers (`_AK_CONST_BOX`), or the cell's own index on an axis
+# of its box (`_AK_LOOP_IDX`). Both are the kernel's own unless tiles share
+# code, where they are data of the tile.
+_cg_span_access(kc, nd::_Node) = nothing
+function _cg_span_access(kc::_CGKernCtx, nd::_Node)
+    sb = kc.subst
+    (sb !== nothing && haskey(sb, nd.idx)) && return nothing
+    a = kc.K.acc[nd.idx]
+    _range_shared_code(_range_spec_now()) && return nothing
+    a.kind === _AK_CONST_BOX && return _cg_table_int_span(a.arr)
+    if a.kind === _AK_LOOP_IDX
+        # The box's own index along `dim` (`_cg_mi`): its range, or the 1 a
+        # dimension past the box's rank reads.
+        cs = kc.K.cells
+        (_is_outs(cs) || _is_cellless(cs)) && return nothing
+        d = a.dim
+        d > length(cs.strides) && return (1, 1)
+        r = cs.ranges[d]
+        return isempty(r) ? nothing : (first(r), last(r))
+    end
+    return nothing
+end
+function _cg_table_int_span(arr)
+    arr isa AbstractVector{Float64} || return nothing
+    lo, hi = typemax(Int), typemin(Int)
+    for v in arr
+        (isinteger(v) && abs(v) <= _CG_SPAN_MAX) || return nothing
+        lo = min(lo, Int(v)); hi = max(hi, Int(v))
+    end
+    return lo <= hi ? (lo, hi) : nothing
+end
 
-function _cg_int_span(kc, nd::_Node, inner = nothing)
+# A call's argument, when the range of the call's result is worked out at a
+# site (`_NK_CALL` below): the integers that site passes there.
+_cg_span_arg(kc, nd::_Node) = nothing
+_cg_span_arg(kc::_CGCallCtx, nd::_Node) =
+    1 <= nd.idx <= length(kc.argspans) ? kc.argspans[nd.idx] : nothing
+
+function _cg_int_span(kc, nd::_Node, inner = nothing, calls = Ref{Union{Nothing, _CGCallSpanMemo}}(nothing))
     k = nd.kind
     sp = if k === _NK_LITERAL
         v = _cg_span_literal(kc, nd)
+        v === nothing && return _cg_span_hole(kc, nd)
         (v isa Float64 && isinteger(v) && abs(v) <= _CG_SPAN_MAX) || return nothing
         (Int(v), Int(v))
     elseif k === _NK_LOOPVAR
         s = inner === nothing ? nothing : get(inner, nd.payload, nothing)
         s === nothing ? _cg_span_counter(kc, nd.payload) : s
+    elseif k === _NK_ARG
+        _cg_span_arg(kc, nd)
+    elseif k === _NK_ACCESS
+        _cg_span_access(kc, nd)
+    elseif k === _NK_CALL
+        # A call returning a subscript (a clamped neighbour index): its body's
+        # range at the ranges of the arguments this site passes.
+        site = nd.payload::_CallSite
+        # A target's proof depends only on its argument spans. Share it
+        # across call sites in this query, including unsuccessful proofs.
+        memo = calls[]
+        memo === nothing && (calls[] = memo = _CGCallSpanMemo())
+        spans = Any[_cg_int_span(kc, c, inner, calls) for c in nd.children]
+        all(isnothing, spans) && return nothing
+        key = (site.target, Tuple(spans))
+        cached = get(memo, key, missing)
+        cached === missing || return cached
+        # Reserve the entry before descending so active proofs also count.
+        # A query past the limit leaves the gather's runtime checks in place.
+        length(memo) < _CG_CALL_SPAN_LIMIT || return nothing
+        memo[key] = nothing
+        _count!(:cg_call_span)
+        memo[key] = _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body, nothing, calls)
     elseif k === _NK_CONTRACTION
         sd = (isinteger(nd.literal) && abs(nd.literal) <= _CG_SPAN_MAX) ?
             (Int(nd.literal), Int(nd.literal)) : nothing
-        (nd.op === :+ && sd !== nothing) ? _cg_span_sum(kc, sd, nd.children, inner) : nothing
+        (nd.op === :+ && sd !== nothing) ? _cg_span_sum(kc, sd, nd.children, inner, calls) : nothing
     elseif k === _NK_CONTRACTION_LOOP
         spec = nd.payload::_ContractLoop
         rng = spec.lo:spec.step:spec.hi
@@ -991,7 +1055,7 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
         isempty(rng) && return (0, 0)
         env = inner === nothing ? IdDict{Any, Tuple{Int, Int}}() : copy(inner)
         env[spec.ref] = extrema((first(rng), last(rng)))
-        b = _cg_int_span(kc, nd.children[1], env)
+        b = _cg_int_span(kc, nd.children[1], env, calls)
         b === nothing && return nothing
         n = length(rng)
         max(abs(b[1]), abs(b[2])) <= div(_CG_SPAN_MAX, n) || return nothing
@@ -999,27 +1063,27 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
     elseif k === _NK_OP
         op, ch = nd.op, nd.children
         if op === :ifelse && length(ch) == 3
-            y = _cg_int_span(kc, ch[2], inner)
+            y = _cg_int_span(kc, ch[2], inner, calls)
             y === nothing && return nothing
-            z = _cg_int_span(kc, ch[3], inner)
+            z = _cg_int_span(kc, ch[3], inner, calls)
             z === nothing ? nothing : (min(y[1], z[1]), max(y[2], z[2]))
         elseif op === :+ && !isempty(ch)
-            _cg_span_sum(kc, (0, 0), ch, inner)
+            _cg_span_sum(kc, (0, 0), ch, inner, calls)
         elseif (op === :- && length(ch) == 1) || (op === :neg && length(ch) == 1)
-            a = _cg_int_span(kc, ch[1], inner)
+            a = _cg_int_span(kc, ch[1], inner, calls)
             a === nothing ? nothing : (-a[2], -a[1])
         elseif op === :- && length(ch) >= 2
-            acc = _cg_int_span(kc, ch[1], inner)
+            acc = _cg_int_span(kc, ch[1], inner, calls)
             for c in @view ch[2:end]
                 acc === nothing && break
-                b = _cg_int_span(kc, c, inner)
+                b = _cg_int_span(kc, c, inner, calls)
                 acc = b === nothing ? nothing : (acc[1] - b[2], acc[2] - b[1])
             end
             acc
         elseif (op === :max || op === :min) && !isempty(ch)
             acc = nothing
             for c in ch
-                a = _cg_int_span(kc, c, inner)
+                a = _cg_int_span(kc, c, inner, calls)
                 a === nothing && return nothing
                 acc = acc === nothing ? a : op === :max ?
                     (max(acc[1], a[1]), max(acc[2], a[2])) :
@@ -1036,9 +1100,9 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
     return sp
 end
 
-function _cg_span_sum(kc, acc::Tuple{Int, Int}, ch, inner)
+function _cg_span_sum(kc, acc::Tuple{Int, Int}, ch, inner, calls)
     for c in ch
-        a = _cg_int_span(kc, c, inner)
+        a = _cg_int_span(kc, c, inner, calls)
         a === nothing && return nothing
         acc = (acc[1] + a[1], acc[2] + a[2])
         max(abs(acc[1]), abs(acc[2])) <= _CG_SPAN_MAX || return nothing
@@ -1660,7 +1724,7 @@ function _ac_emit_gated(
             $(seek...)
             for $ev in $sego[$cv]:($sego[$cv + 1] - 1)
                 $(obinds...)
-                if $gx != 0
+                if _value($gx) != 0
                     $kv += 1
                     $(copies...)
                 end

@@ -10,29 +10,84 @@
 # (`notify_forcing_refresh!`, which the refresh callback calls), and the caches
 # are stale when it has moved since their last fill. (The refresh
 # callback refills them itself, through its `post_refresh` hook, so the call
-# after it finds them current.) A `p` of another type than the build's — dual
-# numbers, for a derivative with respect to parameters — leaves the caches at
-# their `p`: they hold Float64 values and cannot carry a derivative; a moved
-# epoch still refills them, with that `p`. `DiscreteMaterializer.refresh!` is
-# that second method, for a reader that has no `p` of its own.
+# after it finds them current.)
+#
+# A `p` whose value type is not `Float64` — dual numbers, for a derivative with
+# respect to parameters — is answered by the caches' shadows of that value type
+# (discrete_shadow.jl): the `Float64` caches are first brought to the primal of
+# `p`, then the shadows of its value type are filled from `p` when they were
+# filled for another `p` (partials included) or before the forcing last moved.
+# A shadow fill does not move the epoch: every tier that reads a shadow stamps
+# the `p` it was filled for, partials included, and the fill of the `Float64`
+# caches before it moves the epoch whenever the forcing or the primal did.
+# `DiscreteMaterializer.refresh!` brings the `Float64` caches up to the forcing
+# for a reader that has no `p` of its own; `DiscreteMaterializer.refill!(p)` is
+# this refill, for one that has.
 #
 # The refill writes the caches in place from inside `f!`. That makes it no less
 # safe to share across threads than the rest of `f!`, which writes the build's
 # prelude scratch and observed buffers on every call: one build's `f!` must not
 # be called concurrently.
-struct _DiscreteRefill{P, F}
+struct _DiscreteRefill{F, FS}
     stamp::Base.RefValue{Any}
     materialize!::F
     epoch::_ForcingEpoch
     filled_epoch::Base.RefValue{UInt64}
+    buffers::Vector{_DCacheBuffer}
+    sets::Vector{Any}
+    fill_shadows!::FS
 end
 @inline _discrete_forcing_current(g::_DiscreteRefill) =
     g.filled_epoch[] === _epoch_value(g.epoch)
-@inline function (g::_DiscreteRefill{P})(p::P) where {P}
-    (_pstamp_same(g.stamp[], p) && _discrete_forcing_current(g)) || g.materialize!(p)
+# The `Float64` caches, for a `p` whose value type is `Float64`. A
+# parameter-free build's `p` is `nothing` or the empty NamedTuple its fills
+# take, which are the same parameters.
+@inline function _refill_f64!(g::_DiscreteRefill, p)
+    q = _discrete_fill_p(p)
+    if !_discrete_forcing_current(g) || (!isempty(g.buffers) && !_pstamp_same(g.stamp[], q))
+        g.materialize!(q, false)
+    end
     return nothing
 end
-@inline function (g::_DiscreteRefill)(p)
+@inline _discrete_fill_p(::Nothing) = NamedTuple()
+@inline _discrete_fill_p(p) = p
+# A call at value type `T`: at `T === Float64` the `Float64` caches, chosen by
+# dispatch, else by the parameters' own value type.
+@inline (g::_DiscreteRefill)(p, ::Type{Float64}) = _refill_f64!(g, p)
+@inline (g::_DiscreteRefill)(p, ::Type{T}) where {T} = _refill_s!(g, p, _dcache_type(p))
+@inline (g::_DiscreteRefill)(p) = _refill_s!(g, p, _dcache_type(p))
+@inline _refill_s!(g::_DiscreteRefill, p, ::Type{Float64}) = _refill_f64!(g, p)
+@noinline function _refill_s!(g::_DiscreteRefill, p, ::Type{S}) where {S}
+    if !_discrete_forcing_current(g) || (!isempty(g.buffers) && !_pprimal_same(g.stamp[], p))
+        g.materialize!(_pprimal(p), false)
+    end
+    isempty(g.buffers) && return nothing
+    set = _shadow_set!(g.sets, g.buffers, S)
+    # Select buffers before the first fill so downstream fills can gather
+    # their upstream values. The same vectors are reused for this type.
+    if first(g.buffers).active !== first(set.vecs)
+        for i in eachindex(g.buffers)
+            g.buffers[i].active = set.vecs[i]
+        end
+    end
+    set.filled && set.filled_epoch === _epoch_value(g.epoch) &&
+        _pstamp_same(set.stamp, p) && return nothing
+    try
+        g.fill_shadows!(set.vecs, p)
+    catch
+        for b in g.buffers
+            b.active = nothing
+        end
+        set.filled = false
+        rethrow()
+    end
+    set.filled = true
+    set.stamp = _pstamp_reuse(set.stamp, p)
+    set.filled_epoch = _epoch_value(g.epoch)
+    return nothing
+end
+# The `Float64` caches brought up to the forcing, at the `p` they hold.
+@inline function _refresh_forcing!(g::_DiscreteRefill)
     _discrete_forcing_current(g) || g.materialize!()
     return nothing
 end

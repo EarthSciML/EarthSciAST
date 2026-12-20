@@ -150,7 +150,7 @@ function _acc_merge_nodes_uncached(
         # by the structural id); the per-lane linear offsets become an index
         # table. Both lowerings read the aliased buffer at run time, never a
         # frozen copy, so an in-place refresh is always seen.
-        buf = n1.payload::Vector{Float64}
+        buf = n1.payload::_GatherBuffer
         i1 = n1.idx
         if all(nd.idx == i1 for nd in nodes)
             push!(acc, _AccArrFixed(buf, i1))

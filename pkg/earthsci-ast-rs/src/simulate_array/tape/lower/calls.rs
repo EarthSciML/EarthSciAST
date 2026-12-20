@@ -113,7 +113,7 @@ struct FuncKey {
     precision: crate::precision::Precision,
 }
 
-/// The key and operands produced by lowering the call's bindings.
+/// The lowered arguments and callee key for one call site.
 struct CallArguments {
     key: FuncKey,
     arrays: Vec<SrcRef>,
@@ -480,7 +480,7 @@ impl<'m> TapeBuilder<'m> {
             arr_lvs,
             sc_lvs,
             cadence,
-        } = self.lower_call_arguments(&inst, &r, bx, wholesale, ops, name)?;
+        } = self.lower_call_arguments(&inst, &r, ops, bx, wholesale)?;
         let funcs = Rc::clone(&self.funcs);
         let known = funcs.borrow().by_key.get(&key).cloned();
         let (func, res) = match known {
@@ -583,18 +583,17 @@ impl<'m> TapeBuilder<'m> {
         Ok(self.call_value_at_cell(lv, bx))
     }
 
-    /// Prepare the bindings in the caller. Keeping these temporaries in a
-    /// separate frame leaves room to recursively lower nested function bodies.
+    /// Lower the bindings before compiling the callee. Keep the argument
+    /// preparation's stack frame off the recursive body-compilation path.
     fn lower_call_arguments(
         &mut self,
         inst: &Arc<CallInstance>,
         r: &Reference<'_>,
+        ops: &Instances,
         bx: &LBox,
         wholesale: bool,
-        ops: &Instances,
-        name: &str,
     ) -> LResult<CallArguments> {
-        let empty_syms: [String; 0] = [];
+        let name = r.name;
         // A loop symbol of the tuple list the call is inside: a column of
         // build-time data over the list.
         let is_col =
@@ -605,7 +604,7 @@ impl<'m> TapeBuilder<'m> {
         // as `resolve_var` reads it there. A contraction index bound to its
         // value at this term reads as that value in either.
         let arg_box = LBox {
-            syms: if bx.tuple != 0 { &empty_syms } else { bx.syms },
+            syms: if bx.tuple != 0 { &[] } else { bx.syms },
             lo: if bx.tuple != 0 {
                 DimI::new()
             } else {

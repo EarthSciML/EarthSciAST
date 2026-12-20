@@ -490,6 +490,33 @@ fn rules_write_references_emitted_and_expanded_goldens() {
     }
 }
 
+#[test]
+#[cfg(all(not(target_arch = "wasm32"), feature = "solve"))]
+fn depth_64_chain_lowers_on_a_two_mib_stack() {
+    use earthsci_ast::{
+        Compiler, ProblemOptions, SolveOptions, esm_problem, observed_trajectory, solve,
+    };
+
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let path = conf("rewrite_depth_through_bodies").join("chain_depth_64.esm");
+            let file = earthsci_ast::load_path(path).expect("load the depth-64 model");
+            let options = ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            };
+            let problem =
+                esm_problem(&file, (0.0, 1.0), options).expect("compile the depth-64 model");
+            let solution = solve(&problem, &SolveOptions::default()).expect("solve the model");
+            let y = observed_trajectory(&problem, &solution, "m.y").expect("read m.y");
+            assert_eq!(y[0], 1.0); // y = 2*u and u starts at 0.5.
+        })
+        .expect("start worker with a 2 MiB stack")
+        .join()
+        .expect("depth-64 worker succeeds");
+}
+
 /// unlowered_in_template_body (esm-spec §9.6.3 constraint 6, §9.6.4 rule 3):
 /// the document loads with the reference to `ddy` surviving and its body
 /// unrewritten (emitted.esm); building it is refused with `unlowered_operator`.

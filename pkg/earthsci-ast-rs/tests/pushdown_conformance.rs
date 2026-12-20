@@ -202,3 +202,139 @@ fn equation_order_is_canonical_not_input_order() {
         "definitions must be sorted by the defined name"
     );
 }
+
+/// The index symbols of `x`'s aggregates (`ranges` keys, `output_idx`
+/// entries), outside `subsystems`.
+fn index_symbols(x: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match x {
+        Value::Object(o) => {
+            for (k, v) in o {
+                if k == "subsystems" {
+                    continue;
+                }
+                if k == "ranges" {
+                    out.extend(v.as_object().into_iter().flat_map(|r| r.keys().cloned()));
+                }
+                if k == "output_idx" {
+                    out.extend(
+                        v.as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(String::from),
+                    );
+                }
+                index_symbols(v, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| index_symbols(v, out)),
+        _ => {}
+    }
+}
+
+/// `doc` with the equations of model `mname` spelling each reference to one
+/// of its own variables by its scoped name (`M.v`), as a document written
+/// from a flattened system does; a variable named like an index symbol of the
+/// model is left as written.
+pub(crate) fn scoped(doc: &Value, mname: &str) -> Value {
+    fn walk(x: &mut Value, mname: &str, names: &std::collections::BTreeSet<String>) {
+        match x {
+            Value::String(s) if names.contains(s.as_str()) => *s = format!("{mname}.{s}"),
+            Value::Object(o) => o.values_mut().for_each(|v| walk(v, mname, names)),
+            Value::Array(a) => a.iter_mut().for_each(|v| walk(v, mname, names)),
+            _ => {}
+        }
+    }
+    let mut d = doc.clone();
+    let m = &d["models"][mname];
+    let mut symbols = std::collections::BTreeSet::new();
+    index_symbols(m, &mut symbols);
+    let names = m["variables"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|v| !symbols.contains(v.as_str()))
+        .cloned()
+        .collect();
+    walk(&mut d["models"][mname]["equations"], mname, &names);
+    d
+}
+
+/// A document written from a flattened system spells every reference by its
+/// scoped name, on both sides of its equations: each firing fixture so
+/// spelled is rewritten to its golden.
+#[test]
+fn pushdown_goldens_match_with_scoped_names() {
+    let dir = common::category_dir("pushdown");
+    let manifest = common::read_json(dir.join("manifest.json"));
+    let mut any = false;
+    for fx in manifest["fixtures"].as_array().unwrap() {
+        if fx.get("fires").and_then(Value::as_bool) == Some(false) || fx.get("error").is_some() {
+            continue;
+        }
+        let id = fx["id"].as_str().unwrap();
+        let mut input = common::read_json(dir.join("../..").join(fx["input"].as_str().unwrap()));
+        common::read_old_spellings(&mut input);
+        // A fixture without `model_name` has one model.
+        let mname = match fx["model_name"].as_str() {
+            Some(m) => m.to_string(),
+            None => {
+                let models = input["models"].as_object().unwrap();
+                assert_eq!(models.len(), 1, "{id}: no model_name and several models");
+                models.keys().next().unwrap().clone()
+            }
+        };
+        let mname = mname.as_str();
+        let doc = scoped(&input, mname);
+        any |= doc != input;
+        let snapshot = doc.clone();
+        let mut golden = common::read_json(dir.join("../..").join(fx["golden"].as_str().unwrap()));
+        common::read_old_spellings(&mut golden);
+        let out = desugar_pushdown(&doc, Some(mname)).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(
+            matches!(out, Cow::Owned(_)),
+            "{id}: did not fire with scoped names"
+        );
+        if let Err(diff) = deep_equal(&out, &golden, "") {
+            panic!("{id}: rewritten scoped document differs from the golden at {diff}");
+        }
+        assert_eq!(doc, snapshot, "{id}: the input was mutated");
+    }
+    assert!(any, "no fixture has a reference to scope");
+}
+
+#[test]
+fn scoped_pushdown_preserves_data_source_identifiers() {
+    let input =
+        common::read_json(common::category_dir("pushdown").join("fixtures/pushdown_l1.esm"));
+    let mut doc = scoped(&input, "ISRM");
+    let source = doc["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"]
+        .as_str()
+        .unwrap();
+    let key = "ISRM.SR_SOA";
+    doc["data_sources"][key] = doc["data_sources"][source].clone();
+    doc["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"] = key.into();
+    let out = desugar_pushdown(&doc, Some("ISRM")).unwrap();
+    assert!(matches!(out, Cow::Owned(_)));
+    assert_eq!(
+        out["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"],
+        key
+    );
+}
+
+#[test]
+fn scoped_pushdown_declines_inline_matrices() {
+    let input =
+        common::read_json(common::category_dir("pushdown").join("fixtures/pushdown_l1.esm"));
+    let mut doc = scoped(&input, "ISRM");
+    let cells = doc["index_sets"]["src_cells"]["size"].as_u64().unwrap() as usize;
+    let receptors = doc["index_sets"]["rcv_cells"]["size"].as_u64().unwrap() as usize;
+    for (name, var) in doc["models"]["ISRM"]["variables"].as_object_mut().unwrap() {
+        if name.starts_with("SR_") {
+            var.as_object_mut().unwrap().remove("update");
+            var["default"] = serde_json::json!(vec![vec![1.0; receptors]; cells]);
+        }
+    }
+    let out = desugar_pushdown(&doc, Some("ISRM")).unwrap();
+    assert!(matches!(out, Cow::Borrowed(_)));
+}

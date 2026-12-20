@@ -1,9 +1,12 @@
 # earthsci-ast-wasm
 
 EarthSciAST in the browser: the `earthsci-ast` WebAssembly API (the library's
-`wasm` feature) plus [EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator)'s
-plan and run, in one module. It is what earthsci.dev serves at `/ast/wasm/`
-(`scripts/build-docs-wasm.sh`), and it is not published to crates.io.
+`wasm` feature), served at `/ast/wasm/` by earthsci.dev
+(`scripts/build-docs-wasm.sh`). This crate is built from source for the site.
+
+The 0.22.0 bundle omits `IntegratorPlan` while the released
+[EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator) requires
+EarthSciAST 0.21.
 
 It is a crate of its own, not a feature of `earthsci-ast`, because
 EarthSciIntegrator depends on `earthsci-ast`: linking it into that crate would
@@ -24,10 +27,14 @@ named by its manifest:
 
 ```bash
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-  cargo test --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --test integrator
+  cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --tests
 ```
 
 ## The integrator API
+
+This API requires the `integrator` feature and compatible dependencies.
+Run `scripts/check-browser-wasm-deps.sh --features integrator` from the
+repository root to check their resolution before enabling the feature.
 
 ```js
 import init, * as esm from "/ast/wasm/earthsci_ast.js";

@@ -13,27 +13,27 @@
 #
 # Each method for a hardware float is free of a branch the Base function does
 # not already take: the out-of-domain operand is replaced by one the Base
-# function accepts, and the result selected with `ifelse`. Any other `Real`
-# (a `ForwardDiff.Dual` in a Jacobian walk) takes the plain test.
+# function accepts, and the result selected with `ifelse`. For other `Real`
+# types the domain test uses the primal and the operation keeps the original operand.
 
 const _IEEEF = Base.IEEEFloat
 
 @inline _ieee_log(x::T) where {T <: _IEEEF} = ifelse(x < zero(T), T(NaN), log(abs(x)))
-@inline _ieee_log(x::Real) = x < zero(x) ? oftype(float(x), NaN) : log(x)
+@inline _ieee_log(x::Real) = _value(x) < 0 ? oftype(float(x), NaN) : log(x)
 
 @inline _ieee_log10(x::T) where {T <: _IEEEF} = ifelse(x < zero(T), T(NaN), log10(abs(x)))
-@inline _ieee_log10(x::Real) = x < zero(x) ? oftype(float(x), NaN) : log10(x)
+@inline _ieee_log10(x::Real) = _value(x) < 0 ? oftype(float(x), NaN) : log10(x)
 
 # `sqrt_llvm` is the hardware square root: NaN below zero, `-0` at `-0`.
 @inline _ieee_sqrt(x::T) where {T <: _IEEEF} = Base.sqrt_llvm(x)
-@inline _ieee_sqrt(x::Real) = x < zero(x) ? oftype(float(x), NaN) : sqrt(x)
+@inline _ieee_sqrt(x::Real) = _value(x) < 0 ? oftype(float(x), NaN) : sqrt(x)
 
 for f in (:sin, :cos, :tan)
     g = Symbol(:_ieee_, f)
     @eval begin
         @inline $g(x::T) where {T <: _IEEEF} =
             ifelse(isinf(x), T(NaN), $f(ifelse(isinf(x), zero(T), x)))
-        @inline $g(x::Real) = isinf(x) ? oftype(float(x), NaN) : $f(x)
+        @inline $g(x::Real) = isinf(_value(x)) ? oftype(float(x), NaN) : $f(x)
     end
 end
 
@@ -50,7 +50,8 @@ Base.@constprop :aggressive @inline function _ieee_pow(x::T, y::T) where {T <: _
 end
 Base.@constprop :aggressive @inline _ieee_pow(x::_IEEEF, y::_IEEEF) = _ieee_pow(promote(x, y)...)
 @inline function _ieee_pow(x::Real, y::Real)
-    (x < zero(x) && isfinite(y) && !isinteger(y)) && return oftype(float(x), NaN)
+    yp = _value(y)
+    (_value(x) < 0 && isfinite(yp) && !isinteger(yp)) && return oftype(float(x), NaN)
     return x^y
 end
 

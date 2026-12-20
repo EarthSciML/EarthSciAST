@@ -72,7 +72,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 
 use ndarray::{ArrayD, Axis, IxDyn, Slice};
@@ -85,8 +85,8 @@ use crate::parse::LoadOptions;
 pub use crate::provider::AxisSel;
 use crate::provider::DataProvider;
 use crate::pushdown_rewrite::{
-    GateAxis, ProviderGate, desugar_pushdown_with_options, pushdown_coupling_pairs,
-    pushdown_provider_gates,
+    GateAxis, ProviderGate, desugar_pushdown_normalized, desugar_pushdown_with_options,
+    pd_read_document, pushdown_coupling_pairs, pushdown_provider_gates,
 };
 use crate::simulate::{KeyMatch, KeyResolver, SimulateError, Spelling, is_scalar_parameter};
 use crate::simulate_array::{
@@ -1135,7 +1135,13 @@ pub(crate) fn run_prepare(
     providers: Vec<(String, Box<dyn DataProvider>)>,
     timed: &mut Vec<(String, Box<dyn DataProvider>)>,
     opts: &BuildContext<'_>,
-) -> Result<PreparedBuild, SimulateError> {
+) -> Result<Option<PreparedBuild>, SimulateError> {
+    let pushdown = opts.problem.pushdown_rewrite;
+    let rewrite_only = pushdown
+        && !opts.problem.build_pipeline
+        && const_arrays.is_empty()
+        && providers.is_empty()
+        && timed.is_empty();
     let mut providers = providers;
     let mut metaparameters = opts.problem.metaparameters.clone();
     let n_const = providers.len();
@@ -1146,26 +1152,75 @@ pub(crate) fn run_prepare(
     let mut discovered = discovered?;
     let timed_keys: Vec<String> = timed.iter().map(|(k, _)| k.clone()).collect();
 
-    let resolved = resolve_pushdown_imports(doc, opts, &metaparameters)?;
-    let doc: &JsonValue = resolved.as_ref().unwrap_or(doc);
-    let provider_keys: Vec<String> = providers.iter().map(|(k, _)| k.clone()).collect();
-    let mut rw = apply_pushdown_rewrite(doc, opts, &provider_keys, &metaparameters)?;
-    check_discovered_gate_conflict(&discovered, &rw.pd_gates)?;
-    let fired = matches!(rw.rewritten, std::borrow::Cow::Owned(_));
-    let finish = |st: BuildState<'_>, doc: JsonValue| PreparedBuild {
-        pushdown_fired: fired,
-        ..st.finish(doc)
+    // Imported templates and index sets must be in scope for the recognizer.
+    let resolve_imports = pushdown && has_template_import_edge(doc);
+    if !rewrite_only || resolve_imports {
+        report_progress(opts, PreparePhase::Rewrite, 0, None, "")?;
+    }
+    let resolved = if resolve_imports {
+        resolve_template_machinery(
+            doc,
+            opts.problem
+                .base_path
+                .as_deref()
+                .unwrap_or_else(|| Path::new(".")),
+            &metaparameters,
+        )
+        .map_err(|e| err(format!("resolve template imports: {}", e.message)))?
+    } else {
+        None
+    };
+    let doc = resolved.as_ref().unwrap_or(doc);
+    let rewritten = if pushdown {
+        let options = LoadOptions {
+            base_path: opts.problem.base_path.clone(),
+            metaparameters: metaparameters.clone(),
+        };
+        desugar_pushdown_for_build(doc, opts.problem.model_name.as_deref(), &options)?
+    } else {
+        std::borrow::Cow::Borrowed(doc)
+    };
+    let fired = matches!(rewritten, std::borrow::Cow::Owned(_));
+    if rewrite_only {
+        if !fired {
+            return Ok(None);
+        }
+        // Without imports, this path has only ever reported progress on a match.
+        if !resolve_imports {
+            report_progress(opts, PreparePhase::Rewrite, 0, None, "")?;
+        }
+    }
+    let mut pd_gates = if fired {
+        let provider_keys: Vec<String> = providers.iter().map(|(k, _)| k.clone()).collect();
+        pushdown_provider_gates(&rewritten, &provider_keys).map_err(|e| err(e.0))?
+    } else {
+        HashMap::new()
+    };
+    let pd_coupling = pushdown_coupling_pairs(&rewritten);
+    vlog(
+        opts,
+        if fired {
+            "  [prepare] pushdown rewrite fired"
+        } else {
+            "  [prepare] pushdown rewrite did not fire"
+        },
+    );
+    check_discovered_gate_conflict(&discovered, &pd_gates)?;
+    let finish = |st: BuildState<'_>, doc: JsonValue| {
+        Some(PreparedBuild {
+            pushdown_fired: fired,
+            ..st.finish(doc)
+        })
     };
 
-    let mut st = BuildState::load_document(rw.rewritten.as_ref(), opts, metaparameters)?;
+    let mut st = BuildState::load_document(rewritten.as_ref(), opts, metaparameters)?;
     if st.has_state() {
         st.runtime_fed = st.parameters_fed_by(timed_keys.iter().map(String::as_str));
     } else if !timed.is_empty() {
-        if matches!(rw.rewritten, std::borrow::Cow::Owned(_)) {
-            let gates =
-                pushdown_provider_gates(&rw.rewritten, &timed_keys).map_err(|e| err(e.0))?;
-            rw.pd_gates.extend(gates);
-            check_discovered_gate_conflict(&discovered, &rw.pd_gates)?;
+        if fired {
+            let gates = pushdown_provider_gates(&rewritten, &timed_keys).map_err(|e| err(e.0))?;
+            pd_gates.extend(gates);
+            check_discovered_gate_conflict(&discovered, &pd_gates)?;
         }
         st.time_pinned = st.parameters_fed_by(timed_keys.iter().map(String::as_str));
         let t0 = opts.t0;
@@ -1187,26 +1242,26 @@ pub(crate) fn run_prepare(
     for k in &timed_keys {
         discovered.remove(k);
     }
-    let gated = st.inject_providers(const_arrays, providers, discovered, &rw.pd_gates)?;
-    st.alias_pushdown_names(&rw.pd_coupling);
-    st.bind_inline_parameters(&gated, &rw.pd_coupling)?;
+    let gated = st.inject_providers(const_arrays, providers, discovered, &pd_gates)?;
+    st.alias_pushdown_names(&pd_coupling);
+    st.bind_inline_parameters(&gated, &pd_coupling)?;
     st.seal_const_registry();
     st.check_free_names()?;
     st.collect_observed_defs()?;
     st.eval_buildtime_coordinates()?;
     if st.refused.is_some() {
-        return Ok(finish(st, rw.rewritten.into_owned()));
+        return Ok(finish(st, rewritten.into_owned()));
     }
     st.invent_values()?;
     st.feed_member_factors()?;
     st.prune_to_observed_cone();
-    st.eval_observeds_before_fetch(&gated, &rw.pd_coupling)?;
+    st.eval_observeds_before_fetch(&gated, &pd_coupling)?;
     if st.refused.is_some() {
-        return Ok(finish(st, rw.rewritten.into_owned()));
+        return Ok(finish(st, rewritten.into_owned()));
     }
-    st.fetch_gated_providers(gated, &rw.pd_coupling)?;
+    st.fetch_gated_providers(gated, &pd_coupling)?;
     st.eval_observed_graph()?;
-    Ok(finish(st, rw.rewritten.into_owned()))
+    Ok(finish(st, rewritten.into_owned()))
 }
 
 /// A TIME-VARYING provider as the CONST provider of the record in effect at
@@ -1410,90 +1465,6 @@ pub(crate) fn discover_loader_extents(
     Ok(discovered)
 }
 
-/// Phase-1 semantics: pushdown prepass BEFORE the typed parse.
-///
-/// §9.7 imports resolve BEFORE the recogniser looks. `desugar_pushdown`
-/// expands `apply_expression_template` references to find the containment
-/// predicate, but it can only expand what is IN SCOPE — and an import edge
-/// puts the library's templates and index sets in scope at LOAD, which has
-/// not happened yet on this raw-JSON path. Skipping this makes a document
-/// that factors its binning body through an imported library fail detection
-/// silently and fetch every provider-backed array whole.
-fn resolve_pushdown_imports(
-    doc: &JsonValue,
-    opts: &BuildContext<'_>,
-    metaparameters: &BTreeMap<String, i64>,
-) -> Result<Option<JsonValue>, SimulateError> {
-    report_progress(opts, PreparePhase::Rewrite, 0, None, "")?;
-    if opts.problem.pushdown_rewrite && has_template_import_edge(doc) {
-        resolve_template_machinery(
-            doc,
-            opts.problem
-                .base_path
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .as_path(),
-            metaparameters,
-        )
-        .map_err(|e| err(format!("resolve template imports: {}", e.message)))
-    } else {
-        Ok(None)
-    }
-}
-
-/// What the pushdown rewrite phase hands the rest of the pipeline.
-struct RewriteOutcome<'a> {
-    /// The document the typed load parses: the rewrite's output when it fired,
-    /// the input borrowed unchanged otherwise.
-    rewritten: std::borrow::Cow<'a, JsonValue>,
-    /// Record-derived provider gates (the rewrite's own `metadata.x_esd.pushdown`).
-    pd_gates: HashMap<String, ProviderGate>,
-    /// The pushdown coupling routing (loader key → namespaced model name).
-    pd_coupling: Vec<(String, String)>,
-}
-
-/// Run the pushdown rewrite (when opted in) and read its gate and coupling
-/// metadata off the rewritten document.
-fn apply_pushdown_rewrite<'a>(
-    doc: &'a JsonValue,
-    opts: &BuildContext<'_>,
-    provider_keys: &[String],
-    metaparameters: &BTreeMap<String, i64>,
-) -> Result<RewriteOutcome<'a>, SimulateError> {
-    let rewritten = if opts.problem.pushdown_rewrite {
-        let options = LoadOptions {
-            base_path: opts.problem.base_path.clone(),
-            metaparameters: metaparameters.clone(),
-        };
-        desugar_pushdown_for_build(doc, opts.problem.model_name.as_deref(), &options)?
-    } else {
-        std::borrow::Cow::Borrowed(doc)
-    };
-    let rewrite_fired = matches!(rewritten, std::borrow::Cow::Owned(_));
-    let pd_gates: HashMap<String, ProviderGate> = if rewrite_fired {
-        pushdown_provider_gates(&rewritten, provider_keys).map_err(|e| err(e.0))?
-    } else {
-        HashMap::new()
-    };
-    let pd_coupling = pushdown_coupling_pairs(&rewritten);
-    vlog(
-        opts,
-        &format!(
-            "  [prepare] pushdown rewrite {}",
-            if rewrite_fired {
-                "fired"
-            } else {
-                "did not fire"
-            }
-        ),
-    );
-    Ok(RewriteOutcome {
-        rewritten,
-        pd_gates,
-        pd_coupling,
-    })
-}
-
 /// The pushdown rewrite of the model(s) this build builds.
 ///
 /// One model, selected or the only one, is rewritten as [`desugar_pushdown_with_options`]
@@ -1520,10 +1491,11 @@ fn desugar_pushdown_for_build<'a>(
                 .map_err(|e| err(e.0));
         }
     };
+    let normalized = pd_read_document(doc);
     let mut fired: Vec<(&str, JsonValue)> = Vec::new();
     for m in models {
-        if let std::borrow::Cow::Owned(d) =
-            desugar_pushdown_with_options(doc, Some(m), options, false).map_err(|e| err(e.0))?
+        if let Some(d) = desugar_pushdown_normalized(&normalized, Some(m), options, false)
+            .map_err(|e| err(e.0))?
         {
             fired.push((m.as_str(), d));
         }
@@ -3014,13 +2986,14 @@ impl<'o> BuildState<'o> {
 /// Run the build pipeline for [`crate::problem::esm_problem`] over `opts`.
 ///
 /// Consumes `opts`'s CONST providers and const arrays: they are moved into the
-/// pipeline, which is the one place they are used.
+/// pipeline, which is the one place they are used. Returns `None` if pushdown
+/// was the only reason to prepare the document and the rewrite did not fire.
 pub(crate) fn run_build_pipeline(
     doc: &JsonValue,
     t0: f64,
     opts: &mut crate::problem::ProblemOptions,
     precision_inferred: bool,
-) -> Result<PreparedBuild, crate::simulate::SimulateError> {
+) -> Result<Option<PreparedBuild>, crate::simulate::SimulateError> {
     let const_arrays = std::mem::take(&mut opts.const_arrays);
     // The CONST providers, in key order, when the caller asked for this
     // pipeline; the run-time executor takes the rest.
@@ -3673,7 +3646,9 @@ mod whole_document_tests {
             refuse_per_cell: false,
             precision_inferred: false,
         };
-        run_prepare(d, HashMap::new(), Vec::new(), &mut Vec::new(), &opts).unwrap()
+        run_prepare(d, HashMap::new(), Vec::new(), &mut Vec::new(), &opts)
+            .unwrap()
+            .expect("runs preparation")
     }
 
     /// The flattened system the pipeline hands forward is `flatten` of the
