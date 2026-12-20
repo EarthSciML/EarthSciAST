@@ -192,9 +192,14 @@ fn detect_indicator_count<'e>(spec: &ArrayOpSpec<'e>) -> Option<IndicatorCount<'
 mod calls;
 mod contraction;
 mod index;
+mod known;
 mod rules;
 mod scatter;
+mod sparse_contraction;
+#[cfg(test)]
+pub(crate) use sparse_contraction::{set_kept_permille, with_kept_permille};
 mod standalone;
+mod static_select;
 mod tuples;
 mod wholesale;
 
@@ -1081,6 +1086,10 @@ pub(crate) struct TapeBuilder<'m> {
     passes: PassSwitches,
     /// How many counted brackets this builder lowered to a count.
     count_folds: usize,
+    /// Selects the `static_select` pass decided ([`static_select`]).
+    static_selects: usize,
+    /// Contractions the `sparse_contraction` pass listed.
+    sparse_contractions: usize,
     /// Slots every element of which is known to lie in `[lo, hi]` (never
     /// NaN): a count, and what clamps and integer shifts make of one. Read
     /// only to prove a const-array gather's subscripts in range
@@ -1499,6 +1508,8 @@ impl<'m> TapeBuilder<'m> {
             known: FxHashMap::default(),
             passes: PassSwitches::DEFAULT,
             count_folds: 0,
+            static_selects: 0,
+            sparse_contractions: 0,
             ranges: FxHashMap::default(),
             argument_ranges: FxHashMap::default(),
             range_defs: HashSet::new(),
@@ -3098,6 +3109,9 @@ impl<'m> TapeBuilder<'m> {
     fn lower_ifelse(&mut self, node: &Arc<ExpressionNode>, bx: &LBox) -> LResult<LV> {
         if node.args.len() != 3 {
             bail_tape!("op: `ifelse` with arity {}", node.args.len());
+        }
+        if let Some(v) = self.try_static_select(node, bx)? {
+            return Ok(v);
         }
         let cond = self.lower_expr(&node.args[0], bx)?;
         // Compile-time-known scalar condition: lower ONLY the taken branch —

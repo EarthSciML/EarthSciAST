@@ -727,20 +727,23 @@ class _CompiledRhs:
     _signature: bytes | None = field(default=None, repr=False, compare=False)
 
 
+_EXPR_NODE_FIELDS = tuple(f.name for f in fields(ExprNode))
+
+
+class _RhsSignaturePickler(pickle.Pickler):
+    def reducer_override(self, obj):
+        if type(obj) is ExprNode:
+            # The NumPy interpreter can attach compiled closures to nodes.
+            # Only the declared AST fields are inputs to SymPy lowering.
+            return ExprNode, tuple(getattr(obj, name) for name in _EXPR_NODE_FIELDS)
+        return NotImplemented
+
+
 def _rhs_signature(flat: FlattenedSystem) -> bytes:
     # Capture the ordered inputs to both SymPy lowering walks. Pickle preserves
     # shared subtrees introduced by power lowering without expanding them.
-    # Include AST fields only. NumPy may already have attached runtime caches
-    # (including unpicklable closures) to the same expression nodes.
-    field_names = tuple(f.name for f in fields(ExprNode))
-
-    def reduce_expr(node: ExprNode) -> tuple:
-        return ExprNode, (node.op,), {name: getattr(node, name) for name in field_names}
-
     buffer = BytesIO()
-    pickler = pickle.Pickler(buffer, protocol=pickle.HIGHEST_PROTOCOL)
-    pickler.dispatch_table = {ExprNode: reduce_expr}
-    pickler.dump(
+    _RhsSignaturePickler(buffer, protocol=pickle.HIGHEST_PROTOCOL).dump(
         (
             tuple(flat.state_variables),
             tuple(flat.parameters),
