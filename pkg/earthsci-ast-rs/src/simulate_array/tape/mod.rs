@@ -79,6 +79,8 @@ mod keep_reads_tests;
 mod kept_reach;
 #[cfg(test)]
 mod kept_reach_tests;
+#[cfg(test)]
+mod known_at_build_tests;
 mod layout;
 mod lower;
 #[cfg(test)]
@@ -126,7 +128,7 @@ pub mod xla_emit;
 #[cfg(feature = "xla")]
 mod xla_pow;
 
-pub use census::{BranchUse, CondDepends, SelectCensus, SelectUse, TapeCensus};
+pub use census::{BranchUse, CallSelects, CondDepends, SelectCensus, SelectUse, TapeCensus};
 pub(crate) use census::{census as tape_census, select_census};
 pub(crate) use exec::SelectProbe;
 pub(in crate::simulate_array) use exec::{

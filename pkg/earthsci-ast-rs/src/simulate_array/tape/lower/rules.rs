@@ -821,6 +821,16 @@ impl<'m> TapeBuilder<'m> {
         if self.passes.on(Pass::CountFold) {
             funcs.lowering.note(Pass::CountFold, self.count_folds);
         }
+        if self.passes.on(Pass::StaticSelect) {
+            funcs.lowering.note(Pass::StaticSelect, self.static_selects);
+        }
+        if self.passes.on(Pass::SparseContraction) {
+            funcs
+                .lowering
+                .note(Pass::SparseContraction, self.sparse_contractions);
+        }
+        self.static_selects = 0;
+        self.sparse_contractions = 0;
         self.vn_scope_hits = 0;
         self.vn_hoist_hits = 0;
         self.count_folds = 0;

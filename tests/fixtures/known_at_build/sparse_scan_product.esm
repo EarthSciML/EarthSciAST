@@ -1,0 +1,144 @@
+{
+ "esm": "2.0.0",
+ "metadata": {
+  "name": "sparse_scan_product"
+ },
+ "index_sets": {
+  "i": {
+   "kind": "interval",
+   "size": 3
+  },
+  "c": {
+   "kind": "interval",
+   "size": 5
+  }
+ },
+ "models": {
+  "M": {
+   "variables": {
+    "u": {
+     "type": "unknown",
+     "shape": [
+      "i",
+      "c"
+     ]
+    },
+    "P": {
+     "type": "unknown",
+     "shape": [
+      "i",
+      "c"
+     ]
+    }
+   },
+   "equations": [
+    {
+     "lhs": "P",
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "c_s"
+      ],
+      "ranges": {
+       "i": [
+        1,
+        3
+       ],
+       "c_s": [
+        1,
+        5
+       ],
+       "c_p": [
+        1,
+        5
+       ]
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "u",
+        "i",
+        "c_p"
+       ]
+      },
+      "reduce": "*",
+      "filter": {
+       "op": "<",
+       "args": [
+        "c_p",
+        "c_s"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "c"
+      ],
+      "ranges": {
+       "i": [
+        1,
+        3
+       ],
+       "c": [
+        1,
+        5
+       ]
+      },
+      "expr": {
+       "op": "D",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "u",
+          "i",
+          "c"
+         ]
+        }
+       ],
+       "wrt": "t"
+      }
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "c"
+      ],
+      "ranges": {
+       "i": [
+        1,
+        3
+       ],
+       "c": [
+        1,
+        5
+       ]
+      },
+      "expr": {
+       "op": "-",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "P",
+          "i",
+          "c"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}

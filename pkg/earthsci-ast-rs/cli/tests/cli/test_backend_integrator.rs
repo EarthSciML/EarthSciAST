@@ -313,6 +313,28 @@ fn a_defaulted_array_override_reaches_its_named_slot() {
 }
 
 #[test]
+fn named_array_overrides_do_not_change_the_default_run() {
+    let mut doc = unset_rates();
+    let model = &mut doc["models"]["R"];
+    model["variables"]["c"]["default"] = json!([0.5, -1.0, 2.0]);
+    model["variables"]["r"]["default"] = json!([1.0, 2.0, 3.0]);
+
+    // The final case already expects the default rates with a scalar override.
+    let last = &mut model["tests"][2];
+    last["id"] = json!("default_rates");
+    last["parameter_overrides"]
+        .as_object_mut()
+        .unwrap()
+        .remove("r");
+
+    let dir = tempfile::tempdir().unwrap();
+    let doc = write(dir.path(), "named_rates.esm", &doc);
+    let (ok, text) = esm_test(&[doc.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (18, 0, 0), "{text}");
+}
+
+#[test]
 fn a_parameter_map_allows_state_values_but_refuses_observeds() {
     let dir = tempfile::tempdir().unwrap();
     let model = json!({

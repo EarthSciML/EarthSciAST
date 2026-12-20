@@ -1295,13 +1295,14 @@ to an expression the build cannot pass as an array (`_call_passable_array`),
 `nothing` otherwise. The expansion substitutes the bindings into the body (and
 every reference in it) as load's expansion does, so the expression is read
 where the body reads the parameter; an implicit parameter the reference binds
-to another name reads that name. An element call or a call with lanes has no
-expansion here and is left to the build.
+to another name reads that name. An element call substitutes into its prepared
+element body, whose output indices are already coordinate arguments. A call
+with lanes is left to the build.
 """
 function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
     b = call.bindings
     b === nothing && return nothing
-    any(k -> startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE), keys(b)) && return nothing
+    _call_has_lanes(call) && return nothing
     arrs = _call_array_slots(tt, call)
     arrs === nothing && return nothing
     any(
@@ -1309,6 +1310,15 @@ function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
             ((startswith(kv[1], _TPL_FREE) ? kv[1] : _TPL_ARG * kv[1]) in arrs),
         b
     ) || return nothing
+    if _tpl_is_elem(call)
+        body = _call_inst_body(call)
+        body === nothing && return nothing
+        m = _tpl_sentinel_map(call)
+        for (k, v) in b
+            startswith(k, _TPL_OUT) && (m[k] = v)
+        end
+        return _tpl_subst_scoped(body, m, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
+    end
     nb = Dict{String, ASTExpr}(k => v for (k, v) in b if !startswith(k, _TPL_FREE))
     ex = _expand_expr_refs(reconstruct(call; bindings = nb), tt.reg)
     m = Dict{String, ASTExpr}()
