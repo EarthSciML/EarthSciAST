@@ -415,26 +415,10 @@ fn cell_sets(
 /// The runs of `width` consecutive cells of the sets in storage order that
 /// successive calls evaluate: the `k`-th starts at cell `k * width`, wrapping
 /// around, until a run starts at the first cell again.
-fn cell_runs(prog: &RhsProgram, sets: &[String], width: usize) -> Result<Vec<Vec<i32>>, String> {
-    let (_, n) = cells_of(prog, sets, 1)?;
-    let d = sets.len();
-    let n = n.max(1);
-    let runs = n / gcd(n, width.max(1));
-    let (all, _) = cells_of(prog, sets, n)?;
-    Ok((0..runs)
-        .map(|k| {
-            (0..width)
-                .flat_map(|j| {
-                    let c = (k * width + j) % n;
-                    all[c * d..(c + 1) * d].iter().copied()
-                })
-                .collect()
-        })
-        .collect())
-}
-
-fn gcd(a: usize, b: usize) -> usize {
-    if b == 0 { a } else { gcd(b, a % b) }
+fn cell_runs(cells: &[i32], d: usize, n: usize, width: usize) -> impl Iterator<Item = &[i32]> {
+    let step = width % n;
+    std::iter::successors(Some(0), move |&start| Some((start + step) % n))
+        .map(move |start| &cells[start * d..(start + width) * d])
 }
 
 /// `width` cells of the sets (`[D, width]`, 1-based, column-major), every
@@ -780,15 +764,19 @@ fn benchmark(a: Args) -> Result<(), String> {
             match prog.cell_program(&sets, capacity) {
                 Ok(cp) => {
                     let mut ws = cp.new_workspace();
-                    let runs = if a.same_cells {
-                        vec![cells.clone()]
+                    let n = if a.same_cells { 1 } else { domain.max(1) };
+                    let wrapped;
+                    let coords = if a.same_cells {
+                        &cells
                     } else {
-                        cell_runs(&prog, &sets, width)?
+                        // One copy of the grid, followed by enough cells for
+                        // the last possible batch to wrap back to the start.
+                        wrapped = cells_of(&prog, &sets, n + width.saturating_sub(1))?.0;
+                        &wrapped
                     };
-                    let mut k = 0usize;
+                    let mut runs = cell_runs(coords, sets.len(), n, width);
                     let t = time(a.min_time, || {
-                        let cells = &runs[k % runs.len()];
-                        k += 1;
+                        let cells = runs.next().unwrap();
                         cp.eval_cells_into(
                             &inp.u,
                             &inp.aux,
@@ -1292,6 +1280,20 @@ mod tests {
     }
 
     #[test]
+    fn rotating_cells_take_wrapped_slices() {
+        // Three cells with two coordinates each, and a batch wider than
+        // the grid. The starts visit all three cells before repeating.
+        let cells = [1, 10, 2, 10, 3, 10, 1, 10, 2, 10, 3, 10];
+        let mut runs = cell_runs(&cells, 2, 3, 4);
+        for start in [0, 1, 2, 0] {
+            assert!(std::ptr::eq(
+                runs.next().unwrap(),
+                &cells[start * 2..(start + 4) * 2]
+            ));
+        }
+    }
+
+    #[test]
     fn scalar_whole_and_lanes() {
         let dir = tempfile::tempdir().unwrap();
         let doc = write(&dir, "decay.esm", &decay());
@@ -1311,6 +1313,7 @@ mod tests {
                 lane_kind: "cells".into(),
                 min_time: 0.0,
                 same_cells: false,
+                capacity: None,
                 json: Some(out.clone()),
                 runtime_array_parameters: RuntimeArrayParameters::All,
                 selects: false,
@@ -1362,6 +1365,7 @@ mod tests {
             lane_kind: "cells".into(),
             min_time: 0.0,
             same_cells: false,
+            capacity: None,
             json: Some(out.clone()),
             runtime_array_parameters: RuntimeArrayParameters::All,
             selects: true,

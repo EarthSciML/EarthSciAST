@@ -55,10 +55,9 @@ impl<'a> Slab<'a> {
         }
     }
 
-    /// What every slot's address follows from: the slab's start, its
-    /// length and its layout's offsets.
-    pub(super) fn layout_key(&self) -> [usize; 3] {
-        [self.ptr as usize, self.len, self.slot_off.as_ptr() as usize]
+    /// The current layout's slot offsets, for operand decoding.
+    pub(super) fn offsets(&self) -> &'a [usize] {
+        self.slot_off
     }
 
     /// Where slot `s` starts.

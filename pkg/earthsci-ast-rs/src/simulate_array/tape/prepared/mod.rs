@@ -55,6 +55,8 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// Per fused group, [`node_elems`] of its schedule: what lets a worker
     /// step straight to the start of its share of the group.
     pub(in crate::simulate_array::tape) node_elems: Vec<Vec<usize>>,
+    /// Per fused group, the scratch space needed for whole-read gathers.
+    pub(in crate::simulate_array::tape) whole_reads: Vec<WholeReads>,
     /// Per slot, the row-major strides of its box: what an operand's view
     /// over its own box walks, looked up instead of computed again at every
     /// execution of every instruction that reads or writes the slot.
@@ -65,6 +67,12 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// Per state variable, the column-major strides of its box: its block
     /// in the flat state vector and in `dy`.
     pub(in crate::simulate_array::tape) state_cm: Vec<super::super::DimI>,
+}
+
+pub(in crate::simulate_array::tape) struct WholeReads {
+    pub(in crate::simulate_array::tape) count: usize,
+    pub(in crate::simulate_array::tape) len: usize,
+    pub(in crate::simulate_array::tape) kept_len: usize,
 }
 
 impl Prepared {
@@ -144,6 +152,24 @@ impl Prepared {
                 .fused
                 .iter()
                 .map(|f| node_elems(&f.schedule.nodes))
+                .collect(),
+            whole_reads: prog
+                .fused
+                .iter()
+                .map(|f| {
+                    let mut count = 0;
+                    let mut kept = 0;
+                    for g in f.inputs.iter().filter_map(|i| i.gather.as_deref()) {
+                        count += usize::from(g.whole);
+                        kept += usize::from(g.invariant);
+                    }
+                    let n = f.n_elems();
+                    WholeReads {
+                        count,
+                        len: count * n,
+                        kept_len: kept * n,
+                    }
+                })
                 .collect(),
             lane_codes,
             slot_off,

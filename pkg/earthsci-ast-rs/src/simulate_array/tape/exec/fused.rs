@@ -9,7 +9,7 @@
 //! what makes an op monomorphized in one path impossible to miss in the
 //! other.
 
-use super::interp::Cx;
+use super::interp::{Cx, ScalarSrc, scalar_get, scalar_src};
 use super::resolve::{Slab, resolve_scalar};
 use super::*;
 
@@ -623,14 +623,18 @@ macro_rules! dispatch_un_kernel {
 pub(super) use dispatch_un_kernel;
 
 /// A fused group's operands resolved for one execution: its scalar values,
-/// its array inputs' base pointers and its live-outs' slab pointers. Held by
-/// the executor with room for the program's largest group, so resolving a
-/// group never allocates.
+/// its array inputs' base pointers and its live-outs' store pointers. The
+/// per-call vectors have room for the largest group, and cached locations
+/// are allocated when a group first runs.
 pub(super) struct FusedScratch {
     svals: Vec<f64>,
-    /// Per fused group, its operands' addresses as last resolved, and the
-    /// layout they were resolved at ([`resolve_fused`]).
+    /// Cached operand locations, one entry per group (one shared entry for
+    /// a function body).
     resolved: Vec<Resolved>,
+    /// Pointers rebound to the current call, reused across groups.
+    bases: Vec<*const f64>,
+    fills: Vec<WholeFill>,
+    outs: Vec<(GroupIx, *mut f64)>,
     cursor: RunCursor,
     /// The boxes of a group's whole-read gathers ([`ChunkGather::whole`]),
     /// back to back, sized for the largest group's.
@@ -653,12 +657,8 @@ pub(super) struct FusedScratch {
     pub(super) workers: super::par::FusedWorkers,
 }
 
-// SAFETY: the raw pointers in `resolved` are addresses into the program, the
-// slab, `dy`, the parameters, the state and the scratch's own boxes, as a
-// call laid them out. A group execution reads them only after checking that
-// its own call has the same layout (`LayoutKey`), and resolves them again
-// otherwise, so moving the scratch to another thread between calls cannot
-// carry a live borrow with it.
+// SAFETY: every pointer vector is cleared and rebuilt from the current
+// call's borrows before it is used. Cached operand locations are plain data.
 unsafe impl Send for FusedScratch {}
 
 impl FusedScratch {
@@ -668,16 +668,48 @@ impl FusedScratch {
 
     fn new(prog: &TapeProgram, keep_reads: bool) -> Self {
         let most = |f: fn(&FusedSpec) -> usize| prog.fused.iter().map(f).max().unwrap_or(0);
+        let most_scalars = most(|f| f.scalars.len());
+        let most_inputs = most(|f| f.inputs.len());
+        let most_outputs = most(|f| f.outputs.len());
+        let most_whole = prog
+            .prepared()
+            .whole_reads
+            .iter()
+            .map(|r| r.count)
+            .max()
+            .unwrap_or(0);
+        let resolved = if prog.is_function && !prog.fused.is_empty() {
+            vec![Resolved {
+                scalars: Vec::with_capacity(most_scalars),
+                bases: Vec::with_capacity(most_inputs),
+                whole: Vec::with_capacity(most_whole),
+                outs: Vec::with_capacity(most_outputs),
+                ..Resolved::default()
+            }]
+        } else {
+            prog.fused.iter().map(|_| Resolved::default()).collect()
+        };
         FusedScratch {
-            svals: Vec::with_capacity(most(|f| f.scalars.len())),
-            resolved: prog.fused.iter().map(|_| Resolved::default()).collect(),
+            svals: Vec::with_capacity(most_scalars),
+            resolved,
+            bases: Vec::with_capacity(most_inputs),
+            fills: Vec::with_capacity(most_whole),
+            outs: Vec::with_capacity(most_outputs),
             cursor: RunCursor::with_room(
                 most(|f| f.schedule.depth),
                 most(n_shifted),
                 most(n_scans),
             ),
             whole: if keep_reads {
-                vec![0.0; most(whole_len)]
+                vec![
+                    0.0;
+                    prog.prepared()
+                        .whole_reads
+                        .iter()
+                        .map(|r| r.len)
+                        .max()
+                        .unwrap_or(0)
+                ]
             } else {
                 Vec::new()
             },
@@ -707,18 +739,32 @@ impl FusedScratch {
     }
 }
 
-pub(super) fn n_shifted(fs: &FusedSpec) -> usize {
-    fs.inputs.iter().filter(|i| i.shifted_ix.is_some()).count()
+#[cfg(test)]
+#[test]
+fn function_scratch_reuses_one_resolution_entry() {
+    use super::super::keep_reads_tests::{doc_with, fixtures};
+    use super::super::test_support::{compile, superop_cfg};
+
+    let (_, rhs) = fixtures().pop().unwrap();
+    let compiled = compile(doc_with("function_resolution_scratch", rhs));
+    let mut prog = compiled
+        .build_tape_opts(&HashSet::new(), Some(superop_cfg()))
+        .0
+        .unwrap();
+    // Only scratch construction is under test. Give it several groups of
+    // the same shape to check that it reserves room for just one of them.
+    let group = prog.fused.last().unwrap().clone();
+    prog.fused.extend([group.clone(), group]);
+    prog.is_function = true;
+    let scratch = FusedScratch::for_program(&prog);
+    assert_eq!(scratch.resolved.len(), 1);
+    let entry = &scratch.resolved[0];
+    assert!(entry.bases.capacity() >= prog.fused.iter().map(|f| f.inputs.len()).max().unwrap());
+    assert!(entry.outs.capacity() >= prog.fused.iter().map(|f| f.outputs.len()).max().unwrap());
 }
 
-/// The elements a group's whole-read gathers occupy in `FusedScratch::whole`.
-fn whole_len(fs: &FusedSpec) -> usize {
-    let n = fs.n_elems();
-    fs.inputs
-        .iter()
-        .filter(|i| i.gather.as_deref().is_some_and(|g| g.whole))
-        .count()
-        * n
+pub(super) fn n_shifted(fs: &FusedSpec) -> usize {
+    fs.inputs.iter().filter(|i| i.shifted_ix.is_some()).count()
 }
 
 /// The carry slots a group's absorbed scans use (one per lane).
@@ -950,144 +996,147 @@ pub(super) struct WholeFill {
 #[derive(Clone, Copy)]
 pub(super) struct WholeSrc<'a>(pub(super) &'a [WholeFill]);
 
-/// Where a fused group's scalar input is read at each execution.
+/// A base in the current call's buffers, at an already decoded offset.
 #[derive(Clone, Copy)]
-enum ScalarAt {
-    At(*const f64),
-    Time,
+enum InputAt {
+    Slab(usize),
+    State(usize),
+    Mirror(usize),
+    Argument(u32),
+    Whole(usize),
+    Kept(usize),
 }
 
-/// What a group's resolved addresses follow from besides the program's own
-/// tables: the program, the slab's layout, the state and its row-major
-/// mirror, the parameters, `dy` and where slots are homed in it, and the
-/// scratch's whole-read and kept boxes. Two calls with the same key resolve
-/// every address the same.
-type LayoutKey = [usize; 15];
-
-/// A fused group's operands' addresses at one layout ([`resolve_fused`]):
-/// resolved once, then reused by every execution at that layout, which a
-/// cell program's batch keeps from call to call.
-struct Resolved {
-    key: Option<LayoutKey>,
-    scalars: Vec<ScalarAt>,
-    bases: Vec<*const f64>,
-    whole: Vec<WholeFill>,
-    /// The boxes kept in [`FusedScratch::kept`], read again after the
-    /// build-time or segment sections run.
-    kept: Vec<WholeFill>,
-    outs: Vec<(GroupIx, *mut f64)>,
-    red: *mut f64,
-}
-
-impl Default for Resolved {
-    fn default() -> Self {
-        Resolved {
-            key: None,
-            scalars: Vec::new(),
-            bases: Vec::new(),
-            whole: Vec::new(),
-            kept: Vec::new(),
-            outs: Vec::new(),
-            red: std::ptr::null_mut(),
+impl InputAt {
+    fn ptr(self, env: &Env, slab: Slab, whole: *mut f64, kept: *mut f64) -> *const f64 {
+        match self {
+            Self::Slab(off) => slab.at(off),
+            Self::State(off) => {
+                debug_assert!(off <= env.state.len(), "state block outside the state");
+                env.state.as_ptr().wrapping_add(off)
+            }
+            Self::Mirror(off) => {
+                debug_assert!(off <= env.state_rm.len(), "mirror block outside the mirror");
+                env.state_rm.as_ptr().wrapping_add(off)
+            }
+            Self::Argument(ix) => env.arrays[ix as usize],
+            Self::Whole(off) => whole.wrapping_add(off),
+            Self::Kept(off) => kept.wrapping_add(off),
         }
     }
 }
 
-impl Resolved {
-    /// Resolve group `fs`'s operands at this call's layout: scalar inputs,
-    /// input base pointers (a whole-read gather's pointing at its box in
-    /// `whole_base`, or in `kept_base` when it is kept), output pointers (the
-    /// slab, or `dy` for a slot homed there) and an absorbed reduction's
-    /// accumulator.
-    ///
-    /// # Safety
-    /// As for [`exec_fused`]; `whole_base` must hold [`whole_len`] elements
-    /// and `kept_base`, when not null, one box per kept gather.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn resolve(
-        &mut self,
-        fs: &FusedSpec,
-        env: &Env,
-        slab: Slab,
-        dy_home: &[usize],
-        dy: *mut f64,
-        whole_base: *mut f64,
-        kept_base: *mut f64,
-    ) {
-        self.scalars.clear();
-        for op in &fs.scalars {
-            self.scalars.push(match op {
-                Operand::Lit(v) => ScalarAt::At(v as *const f64),
-                Operand::Param(p) => ScalarAt::At(&env.params[*p as usize] as *const f64),
-                Operand::Time => ScalarAt::Time,
-                Operand::Slot(s) => {
-                    debug_assert!(
-                        env.prog.tables.slots[*s as usize].scalar,
-                        "scalar read of array slot"
-                    );
-                    ScalarAt::At(slab.slot(*s) as *const f64)
-                }
-                Operand::State(ix) => {
-                    let sv = &env.prog.state_vars[*ix as usize];
-                    debug_assert!(sv.shape.is_empty(), "scalar read of array state");
-                    ScalarAt::At(&env.state[sv.flat_offset] as *const f64)
-                }
-            });
+#[derive(Clone, Copy)]
+enum OutputAt {
+    Slab(usize),
+    Derivative(usize),
+    Unstored,
+}
+
+impl OutputAt {
+    fn new(slot: SlotId, slab: Slab, dy_home: &[usize]) -> Self {
+        match dy_home.get(slot as usize) {
+            Some(&super::UNSTORED) => Self::Unstored,
+            Some(&off) if off != usize::MAX => Self::Derivative(off),
+            _ => Self::Slab(slab.off(slot)),
         }
+    }
+
+    fn ptr(self, slab: Slab, dy: *mut f64) -> *mut f64 {
+        match self {
+            Self::Slab(off) => slab.at(off),
+            Self::Derivative(off) => dy.wrapping_add(off),
+            Self::Unstored => std::ptr::null_mut(),
+        }
+    }
+}
+
+struct WholeAt {
+    input: usize,
+    src: InputAt,
+    dst: InputAt,
+}
+
+/// Scratch belongs to one executor and its program, so only its slab layout,
+/// choice of derivative placement table, and whole-read retention can change
+/// the decoded locations. The table's address identifies an immutable table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    generation: u64,
+    dy_home: usize,
+    keeping: bool,
+}
+
+/// Operand locations for one group, with no pointers into a call's buffers.
+#[derive(Default)]
+struct Resolved {
+    key: Option<LayoutKey>,
+    scalars: Vec<ScalarSrc>,
+    bases: Vec<InputAt>,
+    whole: Vec<WholeAt>,
+    outs: Vec<(GroupIx, OutputAt)>,
+    red: Option<OutputAt>,
+}
+
+impl Resolved {
+    fn resolve(&mut self, fs: &FusedSpec, env: &Env, slab: Slab, dy_home: &[usize], keeping: bool) {
+        self.scalars.clear();
+        self.scalars.extend(
+            fs.scalars
+                .iter()
+                .map(|op| scalar_src(env.prog, op, slab.offsets()).expect("fused scalar operand")),
+        );
         let n_elems = fs.n_elems();
         self.bases.clear();
         self.whole.clear();
-        self.kept.clear();
         let (mut next, mut at) = (0usize, 0usize);
-        for inp in &fs.inputs {
-            let src: *const f64 = match &inp.src {
+        for (input, inp) in fs.inputs.iter().enumerate() {
+            let src = match inp.src {
                 SrcRef::Slot(s) => {
-                    debug_assert_eq!(&env.prog.tables.slots[*s as usize].shape, &inp.src_shape);
-                    slab.slot(*s) as *const f64
+                    debug_assert_eq!(&env.prog.tables.slots[s as usize].shape, &inp.src_shape);
+                    InputAt::Slab(slab.off(s))
                 }
                 SrcRef::State(ix) => {
-                    debug_assert_eq!(&env.prog.state_vars[*ix as usize].shape, &inp.src_shape);
-                    super::resolve::state_ptr(env, *ix)
+                    let sv = &env.prog.state_vars[ix as usize];
+                    debug_assert_eq!(&sv.shape, &inp.src_shape);
+                    super::resolve::debug_assert_state_read(env.prog, ix);
+                    if env.prog.is_function {
+                        InputAt::Argument(ix)
+                    } else {
+                        match env.mirror[ix as usize] {
+                            super::NOT_MIRRORED => InputAt::State(sv.flat_offset),
+                            off => InputAt::Mirror(off),
+                        }
+                    }
                 }
             };
-            // Whole-read gathers: the box read once, then addressed like an
-            // aligned input. The read itself happens with the group's chunks
-            // (each worker of a split reads the positions of its own window).
+            // Whole-read gathers use an aligned scratch box as input.
             let Some(g) = inp.gather.as_deref().filter(|g| g.whole) else {
                 self.bases.push(src);
                 continue;
             };
-            let gather = g as *const ChunkGather;
-            if g.invariant && !kept_base.is_null() {
-                // SAFETY: each kept gather has one box of n_elems elements.
-                let dst = unsafe { kept_base.add(at) };
-                self.kept.push(WholeFill { gather, src, dst });
-                self.bases.push(dst as *const f64);
+            let dst = if g.invariant && keeping {
+                let dst = InputAt::Kept(at);
                 at += n_elems;
-                continue;
-            }
-            // SAFETY: whole has room for every whole-read gather.
-            let dst = unsafe { whole_base.add(next) };
-            self.whole.push(WholeFill { gather, src, dst });
-            self.bases.push(dst as *const f64);
-            next += n_elems;
+                dst
+            } else {
+                let dst = InputAt::Whole(next);
+                next += n_elems;
+                dst
+            };
+            self.whole.push(WholeAt { input, src, dst });
+            self.bases.push(dst);
         }
         self.outs.clear();
-        for &(reg, slot) in &fs.outputs {
-            let p = match dy_home.get(slot as usize) {
-                Some(&super::UNSTORED) => std::ptr::null_mut(),
-                Some(&off) if off != usize::MAX => unsafe { dy.add(off) },
-                _ => slab.slot(slot),
-            };
-            self.outs.push((reg, p));
-        }
-        self.red = match &fs.reduce {
-            Some(r) => match dy_home.get(r.out as usize) {
-                Some(&off) if off != usize::MAX => unsafe { dy.add(off) },
-                _ => slab.slot(r.out),
-            },
-            None => std::ptr::null_mut(),
-        };
+        self.outs.extend(
+            fs.outputs
+                .iter()
+                .map(|&(reg, slot)| (reg, OutputAt::new(slot, slab, dy_home))),
+        );
+        self.red = fs
+            .reduce
+            .as_ref()
+            .map(|r| OutputAt::new(r.out, slab, dy_home));
     }
 }
 
@@ -1230,10 +1279,9 @@ pub(super) type Workers = ();
 /// scalar values, input base pointers (a whole-read gather's pointing at its
 /// scratch box, its source recorded in the group's whole-read gathers),
 /// output pointers (the slab, `dy` for a slot homed there, null for an
-/// unstored one) and the reduction's accumulator. The addresses are resolved
-/// once per layout of the call's buffers ([`LayoutKey`]) and kept; the
-/// scalar values are read at every call. Also hands back the calling
-/// thread's run cursor and workers from `scratch`.
+/// unstored one) and the reduction's accumulator. Cache the operand locations
+/// for the current layout and bind them to this call's buffers. Also returns
+/// the calling thread's run cursor and workers from `scratch`.
 ///
 /// # Safety
 /// As for [`exec_fused`].
@@ -1250,12 +1298,16 @@ pub(super) unsafe fn resolve_fused<'a>(
         simd,
         dy_home,
         dy,
+        layout,
         ..
     } = *cx;
     let fs = &env.prog.fused[spec];
     let FusedScratch {
         svals,
         resolved,
+        bases,
+        fills,
+        outs,
         cursor,
         whole,
         kept,
@@ -1266,76 +1318,69 @@ pub(super) unsafe fn resolve_fused<'a>(
     } = scratch;
     let node_elems = &env.prep.node_elems[spec][..];
     let n_elems = fs.n_elems();
+    let reads = &env.prep.whole_reads[spec];
     #[cfg(not(target_arch = "wasm32"))]
-    if whole.len() < whole_len(fs) {
-        whole.resize(whole_len(fs), 0.0);
+    if whole.len() < reads.len {
+        whole.resize(reads.len, 0.0);
     }
-    // Size the retained buffer before deriving its disjoint box pointers.
     // Only whole tasks on the calling thread keep reads.
     let keeping = keep_reads && kept_at.get(spec).is_some();
+    let refill = keeping && kept_at[spec] != *sections;
     if keeping && kept_at[spec] == 0 {
-        let n_kept = fs
-            .inputs
-            .iter()
-            .filter(|i| i.gather.as_deref().is_some_and(|g| g.invariant))
-            .count();
-        kept[spec] = vec![0.0; n_kept * n_elems];
+        kept[spec] = vec![0.0; reads.kept_len];
     }
     let kept_base = if keeping {
         kept[spec].as_mut_ptr()
     } else {
         std::ptr::null_mut()
     };
-    let [slab_ptr, slab_len, slab_off] = slab.layout_key();
-    let key: LayoutKey = [
-        env.prog as *const TapeProgram as usize,
-        slab_ptr,
-        slab_len,
-        slab_off,
-        env.state.as_ptr() as usize,
-        env.state.len(),
-        env.state_rm.as_ptr() as usize,
-        env.mirror.as_ptr() as usize,
-        env.params.as_ptr() as usize,
-        env.params.len(),
-        dy as usize,
-        dy_home.as_ptr() as usize,
-        dy_home.len(),
-        whole.as_ptr() as usize,
-        kept_base as usize,
-    ];
-    let r = &mut resolved[spec];
-    // A function's state is the running call's arguments: resolved at every
-    // call.
-    if env.prog.is_function || r.key != Some(key) {
-        // SAFETY: `whole` holds `whole_len(fs)` elements, and `kept_base`
-        // one box per kept gather.
-        unsafe { r.resolve(fs, env, slab, dy_home, dy, whole.as_mut_ptr(), kept_base) };
+    let whole_base = whole.as_mut_ptr();
+    let key = LayoutKey {
+        generation: layout,
+        dy_home: dy_home.as_ptr() as usize,
+        keeping,
+    };
+    let r = &mut resolved[if env.prog.is_function { 0 } else { spec }];
+    if r.key != Some(key) {
+        r.resolve(fs, env, slab, dy_home, keeping);
         r.key = (!env.prog.is_function).then_some(key);
     }
-    let r = &resolved[spec];
-    if keeping {
-        let epoch = &mut kept_at[spec];
-        if *epoch != *sections {
-            for f in &r.kept {
-                // SAFETY: `f.src` is the source slot's live box, which the
-                // CONST or SEGMENT section defined and nothing writes during
-                // a call; `f.dst` holds the group's `n_elems` elements.
-                unsafe { (*f.gather).fill(f.src, 0, n_elems, f.dst) };
-            }
-        }
-        *epoch = *sections;
-    }
+
+    // Bind the locations to pointers from this call, even on a cache hit.
     svals.clear();
-    for s in &r.scalars {
-        svals.push(match *s {
-            // SAFETY: the address of a literal of the program, a parameter,
-            // a scalar slot or a scalar state element of this call's layout;
-            // an instruction's operand is not written while it runs.
-            ScalarAt::At(p) => unsafe { *p },
-            ScalarAt::Time => env.t,
-        });
+    // SAFETY: scalar slots are live at this layout and no other thread
+    // writes them while the group runs.
+    svals.extend(
+        r.scalars
+            .iter()
+            .map(|s| unsafe { scalar_get(s, env, slab) }),
+    );
+    let input_ptr = |at: InputAt| at.ptr(env, slab, whole_base, kept_base);
+    bases.clear();
+    bases.extend(r.bases.iter().copied().map(input_ptr));
+    fills.clear();
+    for f in &r.whole {
+        let is_kept = matches!(f.dst, InputAt::Kept(_));
+        if is_kept && !refill {
+            continue;
+        }
+        let gather = fs.inputs[f.input].gather.as_deref().unwrap();
+        let src = input_ptr(f.src);
+        let dst = input_ptr(f.dst).cast_mut();
+        if is_kept {
+            // SAFETY: the source is live and immutable during the group;
+            // the retained box holds n_elems and is disjoint from the source.
+            unsafe { gather.fill(src, 0, n_elems, dst) };
+        } else {
+            fills.push(WholeFill { gather, src, dst });
+        }
     }
+    if refill {
+        kept_at[spec] = *sections;
+    }
+    outs.clear();
+    outs.extend(r.outs.iter().map(|&(reg, at)| (reg, at.ptr(slab, dy))));
+    let red = r.red.map_or(std::ptr::null_mut(), |at| at.ptr(slab, dy));
     // The pre-reduction, range by range from a contiguous source; else now,
     // whole, by the instruction's own walk.
     let pre = fs.pre.as_ref().and_then(|p| {
@@ -1354,10 +1399,10 @@ pub(super) unsafe fn resolve_fused<'a>(
         Group {
             fs,
             svals,
-            bases: &r.bases,
-            whole_src: WholeSrc(&r.whole),
-            outs: &r.outs,
-            red: r.red,
+            bases,
+            whole_src: WholeSrc(fills),
+            outs,
+            red,
             idx: &idx_tables[spec],
             node_elems,
             simd,

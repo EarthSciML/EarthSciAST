@@ -121,6 +121,125 @@ fn the_regrid_apply_is_one_split_chain() {
     );
 }
 
+#[test]
+fn fused_operands_follow_a_replan_in_the_same_slab() {
+    use super::{CallInputs, ForcingView, TapeCtx, ZeroDy, plan::CallPlan, run_tape_inputs};
+    use crate::simulate_array::tape::ir::{Cadence, Instr};
+    use crate::simulate_array::tape::test_support::{
+        assert_bits_eq, compile, d_eq_over, ix, op, seeded_state, superop_cfg,
+    };
+    use serde_json::json;
+    use std::{collections::HashSet, sync::Arc};
+
+    let u = ix("u", vec![json!("i"), json!("j")]);
+    let eq = d_eq_over(
+        "u",
+        &["i", "j"],
+        json!({"i": [1, 8], "j": [1, 12]}),
+        op("*", vec![op("sin", vec![u.clone()]), u]),
+    );
+    let compiled = compile(json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "fused_replan"},
+        "index_sets": {
+            "i": {"kind": "interval", "size": 8},
+            "j": {"kind": "interval", "size": 12}
+        },
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["i", "j"]}},
+            "equations": [eq]
+        }}
+    }));
+    // Row-major fused stores need a slab box before the column-major dy copy.
+    let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false));
+    let prog = Arc::new(prog);
+    let prep = prog.prepared();
+    let range = prog.section_range(Cadence::Continuous);
+    let rhs = range.start..range.start + prog.n_rhs as usize;
+    let tables = prog.slot_tables();
+    let mut read_outside_fusion = HashSet::new();
+    for ins in &prog.instrs[rhs.clone()] {
+        if !matches!(ins, Instr::Fused { .. }) {
+            ins.for_each_read(&tables, |slot| {
+                read_outside_fusion.insert(slot as usize);
+            });
+        }
+    }
+    let slot = prog.instrs[rhs.clone()]
+        .iter()
+        .filter_map(|ins| match ins {
+            Instr::Fused { spec } => Some(&prog.fused[*spec as usize]),
+            _ => None,
+        })
+        .flat_map(|fs| &fs.outputs)
+        .map(|&(_, slot)| slot as usize)
+        .find(|&slot| prep.dy.home_quiet[slot] == usize::MAX && read_outside_fusion.contains(&slot))
+        .expect("a fused output stored in the slab and read by another instruction");
+
+    let mut ctx = TapeCtx::new(Arc::clone(&prog));
+    force_split(Some(2));
+    let mut initial = CallPlan::build(&prog, prep, rhs.clone(), 2).unwrap();
+    force_split(Some(3));
+    let next = CallPlan::build(&prog, prep, rhs, 3).unwrap();
+    force_split(None);
+    // Give the initial plan a private box for this output, as the planner
+    // can do for a slot sharing storage across tasks.
+    initial.slot_off[slot] = initial.slab_len.max(next.slab_len);
+    initial.slab_len = initial.slot_off[slot] + prog.tables.slots[slot].elems().max(1);
+    ctx.exec.slab.resize(initial.slab_len, 0.0);
+    ctx.exec.slot_off.clone_from(&initial.slot_off);
+    ctx.exec.plan = Some(initial);
+    let slab = ctx.exec.slab.as_ptr();
+    let slab_len = ctx.exec.slab.len();
+    let offsets = ctx.exec.slot_off.as_ptr();
+    let state = seeded_state(compiled.state_variable_names().len(), 7, 0.9, 1.1);
+    let params = compiled.debug_resolve_params(&HashMap::new());
+    let forcing = compiled.forcing.borrow();
+    let input = CallInputs {
+        state: &state,
+        params: &params,
+        forcing: ForcingView::Map(&forcing),
+        forcing_epoch: None,
+        t: 0.0,
+        declared: &compiled.declared_names,
+    };
+    let mut expected = vec![f64::NAN; state.len()];
+    let mut dy = expected.clone();
+    let mut serial = TapeCtx::new(Arc::clone(&prog));
+    serial.set_serial();
+    run_tape_inputs(&mut serial, &input, &mut expected, ZeroDy::Unwritten);
+
+    // Populate the calling thread's cache in the old layout and exercise
+    // a hit across fresh slab and output borrows.
+    ctx.exec.serial = true;
+    for _ in 0..2 {
+        dy.fill(f64::NAN);
+        run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
+        assert_bits_eq(&dy, &expected, "initial slab layout");
+    }
+    ctx.exec.serial = false;
+    with_test_pool(|| {
+        for ways in [2, 3] {
+            force_split(Some(ways));
+            dy.fill(f64::NAN);
+            run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
+            force_split(None);
+            assert_bits_eq(&dy, &expected, "planned call");
+        }
+    });
+    assert_eq!(ctx.exec.layout, 1);
+    assert_eq!(ctx.exec.slab.as_ptr(), slab);
+    assert_eq!(ctx.exec.slab.len(), slab_len);
+    assert_eq!(ctx.exec.slot_off.as_ptr(), offsets);
+    assert_eq!(ctx.exec.slot_off[slot], next.slot_off[slot]);
+
+    // A serial call must also use the planner's new layout.
+    ctx.exec.serial = true;
+    dy.fill(f64::NAN);
+    run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
+    assert_bits_eq(&dy, &expected, "serial after replanning");
+}
+
 /// The regrid's mask (`A_ij > atol`) and weights come from the CONST
 /// section, so its chain folds only the admitted pairs, from a table rebuilt
 /// at each prime. A parameter change that admits fewer pairs re-primes the
