@@ -66,23 +66,23 @@ Deliberately NOT a `_walk_json`/`_map_json` traversal: this is an in-place
 Only the raw expression children are walked, including a FAQ body and
 operator binding values. Structural fields such as ranges are preserved.
 """
-function _rewrite_expr!(expr, fn)
+function _rewrite_expr!(expr, fn; skip = _ -> false)
     if expr isa AbstractString
         return fn(expr)
-    elseif expr isa AbstractDict
+    elseif expr isa AbstractDict && !skip(expr)
         for field in _RAW_EXPRESSION_FIELDS
             haskey(expr, field) || continue
             child = expr[field]
             if field == "bindings"
                 if child isa AbstractDict
                     for name in keys(child)
-                        child[name] = _rewrite_expr!(child[name], fn)
+                        child[name] = _rewrite_expr!(child[name], fn; skip)
                     end
                 end
             elseif child isa AbstractVector
-                expr[field] = Any[_rewrite_expr!(value, fn) for value in child]
+                expr[field] = Any[_rewrite_expr!(value, fn; skip) for value in child]
             else
-                expr[field] = _rewrite_expr!(child, fn)
+                expr[field] = _rewrite_expr!(child, fn; skip)
             end
         end
     end

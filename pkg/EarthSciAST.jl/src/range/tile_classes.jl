@@ -87,7 +87,7 @@ function _tile_class_key(slots, windows, tile, dec)
         key = walker(access, k.cse.inv_scratch)
         return (p.out_slots, map(key, k.cse.inv_recipes), map(key, k.cse.recipes), key(k.spine))
     end
-    scans(folds) = [(s.slots, s.len, s.oplus, s.zerobar, s.inclusive) for s in folds]
+    scans(folds) = [(s.slots, s.len, s.oplus, s.zerobar, s.inclusive, s.reverse) for s in folds]
     function stage(entries, ks, plans, folds)
         return (scalar(entries), filter(!isnothing, map(kernel, ks, plans)), scans(folds))
     end

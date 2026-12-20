@@ -90,4 +90,44 @@ _deep_eq(a, b) = isequal(a, b)
     end
 end
 
+# `doc` with the equations of model `mname` spelling each reference to one of
+# its own variables by its scoped name (`M.v`), as a document written from a
+# flattened system does; a variable named like an index symbol of the model is
+# left as written.
+function _scoped(doc, mname)
+    d = deepcopy(doc)
+    m = d["models"][mname]
+    symbols = EA._pd_index_symbols!(Set{String}(), m)
+    names = Set(String(v) for v in keys(m["variables"]) if !(String(v) in symbols))
+    walk(x) = x isa AbstractString ? (x in names ? "$mname.$x" : x) :
+        x isa AbstractDict ? Dict{String, Any}(String(k) => walk(v) for (k, v) in x) :
+        x isa AbstractVector ? Any[walk(v) for v in x] : x
+    m["equations"] = walk(m["equations"])
+    return d
+end
+
+@testset "Conformance: pushdown rewrite of scoped names" begin
+    manifest = JSON.parsefile(_MANIFEST_PATH)
+    scoped_any = false
+    for fixture in manifest["fixtures"]
+        (get(fixture, "fires", true) === false || haskey(fixture, "error")) && continue
+        given = get(fixture, "model_name", nothing)
+        @testset "$(fixture["id"])" begin
+            input = EA._wire_old_spellings(JSON.parsefile(joinpath(_TESTS_DIR, String(fixture["input"]))))
+            # A fixture without `model_name` has one model.
+            mn = given === nothing ? String(only(keys(input["models"]))) : String(given)
+            scoped = _scoped(input, mn)
+            pristine = deepcopy(scoped)
+            scoped_any |= !_deep_eq(scoped, input)
+            golden = EA._wire_old_spellings(JSON.parsefile(joinpath(_TESTS_DIR, String(fixture["golden"]))))
+            rewritten = given === nothing ? EA.desugar_pushdown(scoped) :
+                EA.desugar_pushdown(scoped; model_name = mn)
+            @test rewritten !== scoped
+            @test _deep_eq(rewritten, golden)
+            @test _deep_eq(scoped, pristine)
+        end
+    end
+    @test scoped_any
+end
+
 end # module ConformancePushdownTests

@@ -440,6 +440,13 @@ it gathers a raw forcing buffer. The build fills it:
   through anything else — the out-of-place build product's
   [`forcing_buffers`](@ref), copied to a device by [`sync_forcing!`](@ref) —
   calls `refresh!()` first.
+* `refill!::Function` — a `(p) -> nothing` closure that brings the caches up
+  to the forcing and to `p`, as the in-place `f!` does on each call: the
+  `Float64` caches are refilled with `p` when they hold another, and a `p`
+  whose numbers are not `Float64` (dual numbers, for a derivative with respect
+  to the parameters) has the caches' shadows of its value type filled with it,
+  which every reader of a call with that `p` reads instead of the `Float64`
+  caches. [`observed_field`](@ref) calls it before a read at a state and time.
 * `var_order::Vector{String}` — the dependency order the fills run in.
 """
 mutable struct DiscreteMaterializer
@@ -450,9 +457,10 @@ mutable struct DiscreteMaterializer
     # The forcing epoch of the build this sink belongs to (cadence_stamp.jl):
     # bumped by `materialize!` and by a refresh of any buffer the build reads.
     epoch::_ForcingEpoch
+    refill!::Function
 end
 DiscreteMaterializer() =
     DiscreteMaterializer(
     Dict{String, Array{Float64}}(), () -> nothing, () -> nothing, String[],
-    _new_forcing_epoch()
+    _new_forcing_epoch(), _ -> nothing
 )

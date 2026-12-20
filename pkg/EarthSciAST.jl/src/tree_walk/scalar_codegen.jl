@@ -696,7 +696,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
         v === nothing || return v
         return :(_cgcache[$(kc.holes[nd])])
     elseif k === _NK_PARAM_GATHER
-        buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
+        buf = _cg_tab!(ctx, nd.payload::_GatherBuffer)
         return :($buf[$(kc.holes[nd])])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)

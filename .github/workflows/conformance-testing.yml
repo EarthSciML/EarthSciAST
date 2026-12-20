@@ -634,6 +634,10 @@ jobs:
 
       - name: Run Rust tests
         id: rust-tests
+        env:
+          # Unoptimized tape lowering uses larger stack frames. The corpus
+          # includes a valid 64-rule chain that exhausts libtest's 2 MiB stack.
+          RUST_MIN_STACK: '8388608'
         # stable and beta test the whole surface. The MSRV leg names every
         # feature EXCEPT `esio`: that opt-in bridge pulls earthsciio -> zarrs,
         # whose own MSRV is 1.91, so `--all-features` cannot build the graph at

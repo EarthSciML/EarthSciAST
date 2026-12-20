@@ -258,8 +258,8 @@ function _oop_batch_lower(nodes::Vector{_Node})::Union{Nothing, _OopBatchNode}
         all(nd -> nd.idx == n1.idx && nd.payload === n1.payload, nodes) || return nothing
         return _mkbatch(kind = k, idx = n1.idx, payload = n1.payload)
     elseif k === _NK_PARAM_GATHER
-        arr = n1.payload::Vector{Float64}
-        all(nd -> nd.payload === arr, nodes) || return nothing
+        arr = _dcache_primal(n1.payload::_GatherBuffer)
+        all(nd -> _dcache_primal(nd.payload) === arr, nodes) || return nothing
         all(nd -> nd.idx == n1.idx, nodes) &&
             return _mkbatch(kind = k, idx = n1.idx, payload = arr)
         return _mkbatch(kind = k, payload = arr, slots = Int[nd.idx for nd in nodes])
@@ -547,7 +547,7 @@ publishes it on the `inspect` sink, which is how it reaches
 function _forcing_buffer_container(pgather)
     buf_names = sort!(String[String(k) for k in keys(pgather)])
     host_bufs = NamedTuple{Tuple(Symbol(n) for n in buf_names)}(
-        Tuple((pgather[n]::_PGatherArray).flat for n in buf_names)
+        Tuple(_dcache_primal((pgather[n]::_PGatherArray).flat) for n in buf_names)
     )
     buffer_index = Dict{String, Int}(n => i for (i, n) in enumerate(buf_names))
     return host_bufs, buffer_index
