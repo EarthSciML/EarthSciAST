@@ -67,19 +67,19 @@ pub(super) fn cells(lons: &[f64], lats: &[f64]) -> Value {
     Value::Array(out)
 }
 
-/// Every source x target pair's overlap area (2 x 2 one-degree cells onto
-/// the 3 x 3 grid of 2/3-degree cells over them, with one repeated vertex in
-/// a target ring), weighting a state per source cell into a state per target
-/// cell.
+/// Overlap areas of two unit source cells with three shifted target cells.
+/// The center target has a repeated vertex. The overlap weights map one
+/// state per source cell into one state per target cell.
 pub(super) fn overlap_doc(spherical: bool) -> Value {
-    let src = cells(&[10.0, 11.0, 12.0], &[40.0, 41.0, 42.0]);
-    let th = [10.0, 10.0 + 2.0 / 3.0, 10.0 + 4.0 / 3.0, 12.0];
-    let ta = [40.0, 40.0 + 2.0 / 3.0, 40.0 + 4.0 / 3.0, 42.0];
-    let mut tgt = cells(&th, &ta);
-    // A padded ring: its first vertex repeated in the last slot.
-    let v0 = tgt[4][0].clone();
-    tgt[4][3] = v0;
-    let r = json!({"i": [1, 4], "j": [1, 9]});
+    let src = cells(&[10.0, 11.0, 12.0], &[40.0, 41.0]);
+    let mut tgt = cells(&[10.0, 10.5, 11.5, 12.0], &[40.25, 41.25]);
+    // The outer targets each miss one source; the center overlaps both.
+    // Pad the center ring by repeating its first vertex in the last slot.
+    let v0 = tgt[1][0].clone();
+    tgt[1][3] = v0;
+    let ns = src.as_array().unwrap().len();
+    let nt = tgt.as_array().unwrap().len();
+    let r = json!({"i": [1, ns], "j": [1, nt]});
     let (a, b, name) = if spherical {
         ("sx", "tx", "overlap_area_spherical")
     } else {
@@ -100,16 +100,15 @@ pub(super) fn overlap_doc(spherical: bool) -> Value {
         json!({"lhs": "src", "rhs": {"op": "const", "args": [], "value": src}}),
         json!({"lhs": "tgt", "rhs": {"op": "const", "args": [], "value": tgt}}),
         json!({"lhs": "A", "rhs": faq(&["i", "j"], r.clone(), area)}),
-        json!({"lhs": d_lhs("u", &["i"], json!({"i": [1, 4]})),
-               "rhs": faq(&["i"], json!({"i": [1, 4]}), op("*", vec![json!(-0.1), ix("u", vec![json!("i")])]))}),
-        json!({"lhs": d_lhs("w", &["j"], json!({"j": [1, 9]})),
+        json!({"lhs": d_lhs("u", &["i"], json!({"i": [1, ns]})),
+               "rhs": faq(&["i"], json!({"i": [1, ns]}), op("*", vec![json!(-0.1), ix("u", vec![json!("i")])]))}),
+        json!({"lhs": d_lhs("w", &["j"], json!({"j": [1, nt]})),
                "rhs": faq(&["j"], r.clone(), op("-", vec![op("*", vec![ix("A", vec![json!("i"), json!("j")]), ix("u", vec![json!("i")])]),
                     ix("w", vec![json!("j")])]))}),
     ];
     if spherical {
-        for (xyz, ring, n) in [("sx", "src", 4), ("tx", "tgt", 9)] {
-            vars[xyz] =
-                json!({"type": "unknown", "shape": [if n == 4 { "sc" } else { "tc" }, "cv", "d3"]});
+        for (xyz, ring, set, n) in [("sx", "src", "sc", ns), ("tx", "tgt", "tc", nt)] {
+            vars[xyz] = json!({"type": "unknown", "shape": [set, "cv", "d3"]});
             eqs.push(json!({"lhs": xyz, "rhs": faq(&["c", "v", "d"], json!({"c": [1, n], "v": [1, 4], "d": [1, 3]}), apply("lonlat_to_unit",
                 json!({"ring": ring, "cell": "c", "vert": "v", "comp": "d"})))}));
         }
@@ -118,7 +117,7 @@ pub(super) fn overlap_doc(spherical: bool) -> Value {
     model["operators"] = library("geometry.esm");
     document(
         "overlap_on_the_tape",
-        json!({"sc": {"kind": "interval", "size": 4}, "tc": {"kind": "interval", "size": 9},
+        json!({"sc": {"kind": "interval", "size": ns}, "tc": {"kind": "interval", "size": nt},
                "cv": {"kind": "interval", "size": 4}, "co": {"kind": "interval", "size": 2},
                "d3": {"kind": "interval", "size": 3}}),
         model,
