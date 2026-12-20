@@ -537,8 +537,8 @@ fn schedule_tolerances(
 }
 
 impl RunPlan {
-    /// Load the plan with run-time slots for the array overrides named in
-    /// `array_names`. All other array parameters are baked into the plan.
+    /// Load the plan with run-time slots for the array overrides named by `array_names`.
+    /// All other array parameters are baked into the plan.
     fn load<'a>(
         &self,
         req: &ExternalSolveRequest<'_>,
