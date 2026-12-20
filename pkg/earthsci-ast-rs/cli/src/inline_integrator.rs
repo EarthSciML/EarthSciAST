@@ -407,7 +407,7 @@ impl InlineRuns {
             loaded: None,
             _copy: sibling,
         };
-        let loaded = entry.load(req, &BTreeMap::new())?;
+        let loaded = entry.load(req, std::iter::empty())?;
         entry.param_names = loaded.problem.param_names.clone();
         entry.loaded = Some(loaded);
         Ok(entry)
@@ -537,12 +537,12 @@ fn schedule_tolerances(
 }
 
 impl RunPlan {
-    /// Load the plan with run-time slots for the array overrides in `arrays`.
-    /// All other array parameters are baked into the plan.
-    fn load(
+    /// Load the plan with run-time slots for the array overrides named in
+    /// `array_names`. All other array parameters are baked into the plan.
+    fn load<'a>(
         &self,
         req: &ExternalSolveRequest<'_>,
-        arrays: &BTreeMap<String, Vec<f64>>,
+        array_names: impl ExactSizeIterator<Item = &'a String>,
     ) -> Result<LoadedPlan<f64>, String> {
         let data = DataOptions {
             model: Some(self.model_path.clone()),
@@ -551,10 +551,10 @@ impl RunPlan {
             ..Default::default()
         };
         let dir = self.dir.path().join("plan");
-        if !arrays.is_empty() {
-            load_plan_with_array_inputs::<f64, _>(&dir, &data, arrays.keys())
-        } else {
+        if array_names.len() == 0 {
             load_plan_with::<f64>(&dir, &data)
+        } else {
+            load_plan_with_array_inputs::<f64, _>(&dir, &data, array_names)
         }
         .map_err(|e| e.to_string())
     }
@@ -576,10 +576,10 @@ impl RunPlan {
         let lp = if shared {
             match self.loaded.take() {
                 Some(lp) => lp,
-                None => self.load(req, &BTreeMap::new()).map_err(refused)?,
+                None => self.load(req, std::iter::empty()).map_err(refused)?,
             }
         } else {
-            let lp = self.load(req, &overrides.arrays).map_err(refused)?;
+            let lp = self.load(req, overrides.arrays.keys()).map_err(refused)?;
             for (name, values) in &overrides.arrays {
                 lp.timeline
                     .set_array_parameter(name, values)

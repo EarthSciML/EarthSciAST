@@ -459,6 +459,43 @@ function _whole_array_call_observeds(root_equations, graph::_DefGraph, roots, ca
     return required
 end
 
+# A whole-array argument can be filled eagerly by the interpreter when its
+# producer is a numeric FAQ over fixed integer ranges with only state gathers.
+# State gathers have zero ghosts. Parameter and observed reads can fail in
+# cells the template never reads, so leave those producers at their read sites.
+function _eager_interpreter_call_array(producer, state_ranks, tt::_TplTable)
+    producer isa OpExpr && _is_faq_op(producer.op) || return false
+    producer.ranges !== nothing && producer.expr_body !== nothing || return false
+    (producer.filter === nothing && producer.join === nothing &&
+        producer.join_gates === nothing && producer.distinct !== true &&
+        producer.semiring === nothing && producer.reduce in (nothing, "+", "*")) || return false
+    all(values(producer.ranges)) do range
+        range isa IndexSetRef && return _tpl_iset_extent(tt, range) !== nothing
+        return range isa AbstractVector && length(range) == 2 && _is_const_int_range(range)
+    end || return false
+    indices = keys(producer.ranges)
+    isindex(e) = e isa IntExpr || (e isa VarExpr && e.name in indices)
+    function safe(e)
+        (e isa NumExpr || isindex(e)) && return true
+        e isa OpExpr && _tpl_structless(e) || return false
+        if e.op == "index"
+            length(e.args) >= 2 || return false
+            target = e.args[1]
+            return target isa VarExpr && !(target.name in indices) &&
+                get(state_ranks, target.name, 0) == length(e.args) - 1 &&
+                all(isindex, @view(e.args[2:end]))
+        end
+        if e.op == "^"
+            # Also safe with ieee_math disabled.
+            length(e.args) == 2 || return false
+            power = e.args[2]
+            return power isa IntExpr && power.value >= 0 && safe(e.args[1])
+        end
+        return e.op in ("+", "-", "*", "exp") && all(safe, e.args)
+    end
+    return safe(producer.expr_body)
+end
+
 # Candidate set: the promoted array observeds (post cadence cut) that are not
 # read by a discrete-cadence fill. `discrete_defs_refs` is the set of names
 # reachable from the discrete fills through the observed definitions.

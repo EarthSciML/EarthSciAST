@@ -94,7 +94,8 @@ loaded or flattened again: only the compiler's own refusals (`refuse_file`,
 reference-integrity refusal treats as declared. `strip_taken` are the construct
 classes `strip` removed. `refuse_file(file, strip_taken)` and
 `refuse_flat(flat)` are the compiler's own refusals of what it does not run;
-the defaults are the tree-walk build's.
+the defaults are the tree-walk build's. `select_flat` (`esm_problem`'s keyword)
+maps the flattened system to the one to build, before those refusals.
 """
 function _prepare_run(
         input; metaparameters::AbstractDict = Dict{String, Int}(),
@@ -103,7 +104,8 @@ function _prepare_run(
         supplied_names = (),
         strip_taken = String[],
         refuse_file = _refuse_tree_walk_file,
-        refuse_flat = _refuse_tree_walk_constructs
+        refuse_flat = _refuse_tree_walk_constructs,
+        select_flat = nothing
     )::PreparedRun
     if input isa AbstractString
         input = _load_run_path(String(input), metaparameters)
@@ -129,13 +131,19 @@ function _prepare_run(
         coupling_reads = Set{String}(
             c.from for c in input.coupling if c isa CouplingVariableMap
         )
-        flat = flatten(input; base_path)
+        flat = _select_flat_hook(select_flat, flatten(input; base_path))
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun
+        select_flat === nothing || throw(
+            SimulateError(
+                "esm_problem: a prepared run is flattened already; select_flat needs the document",
+                ERROR_CODES.INVALID_ARGUMENT
+            )
+        )
         prep = input
         prep.file === nothing || refuse_file(prep.file, strip_taken)
     elseif input isa FlattenedSystem
-        prep = PreparedRun(input)
+        prep = PreparedRun(_select_flat_hook(select_flat, input))
     else
         throw(
             SimulateError(
@@ -150,6 +158,20 @@ function _prepare_run(
     # The power-lowering document pass (esm-libraries-spec §2.5.14), on the
     # flattened system every build route compiles.
     return _lower_powers_prepared(prep)
+end
+
+# The caller's selection `f` (`esm_problem(…; select_flat)`) of the flattened
+# system `flat`.
+function _select_flat_hook(f, flat::FlattenedSystem)
+    f === nothing && return flat
+    out = f(flat)
+    out isa FlattenedSystem || throw(
+        SimulateError(
+            "esm_problem: select_flat returned a $(typeof(out)), not a FlattenedSystem",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
+    return out
 end
 
 # A path loaded for a run, with the run's metaparameters.

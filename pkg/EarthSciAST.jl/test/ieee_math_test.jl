@@ -25,7 +25,7 @@ _im_pow_ok(a, b) = _im_same(a, b) ||
         for f in (_IM._ieee_sin, _IM._ieee_cos, _IM._ieee_tan), x in (Inf, -Inf, NaN)
             @test isnan(f(x))
         end
-        @test _IM._ieee_sin(0.5) === sin(0.5) && _IM._ieee_tan(1e22) === tan(1e22)
+        @test _IM._ieee_sin(0.5) === sin(0.5) && _IM._ieee_tan(1.0e22) === tan(1.0e22)
         cpow(x, y) = ccall(:pow, Float64, (Float64, Float64), x, y)
         specials = (0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, Inf, -Inf, NaN, 3.0, -3.0, 2147483647.0)
         for x in specials, y in (specials..., 1 / 3, -1 / 3, 2.0^60 + 1, 1.5, -1.5)
@@ -66,11 +66,17 @@ _im_pow_ok(a, b) = _im_same(a, b) ||
     for (k, (op, args, _)) in enumerate(rhs)
         vars["x$k"] = Dict("type" => "unknown", "units" => "1", "default" => 0.0)
         a = Any[a == "inf" ? Dict("op" => "*", "args" => Any["inf", 10.0]) : a for a in args]
-        push!(eqs, Dict("lhs" => Dict("op" => "D", "args" => Any["x$k"], "wrt" => "t"),
-            "rhs" => Dict("op" => op, "args" => a)))
+        push!(
+            eqs, Dict(
+                "lhs" => Dict("op" => "D", "args" => Any["x$k"], "wrt" => "t"),
+                "rhs" => Dict("op" => op, "args" => a)
+            )
+        )
     end
-    doc = Dict("esm" => "2.4.0", "metadata" => Dict("name" => "ieee"),
-        "models" => Dict("M" => Dict("variables" => vars, "equations" => eqs)))
+    doc = Dict(
+        "esm" => "2.4.0", "metadata" => Dict("name" => "ieee"),
+        "models" => Dict("M" => Dict("variables" => vars, "equations" => eqs))
+    )
     path = joinpath(mktempdir(), "ieee.esm")
     write(path, JSON3.write(doc))
 

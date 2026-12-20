@@ -350,7 +350,11 @@ end
 # `nothing` or a `_ScanConsumer` (see above).
 # The fold's ⊕ as the emitted call's function symbol, or `nothing` for a
 # reducer the scans do not emit.
-_scan_opsym(S::_ScanFold) = _is_numeric_reducer(S.oplus) ? _reducer_fnsym(S.oplus) : nothing
+function _scan_opsym(S::_ScanFold)
+    S.oplus === :max && return nameof(_scan_max(S))
+    S.oplus === :min && return nameof(_scan_min(S))
+    return _is_numeric_reducer(S.oplus) ? _reducer_fnsym(S.oplus) : nothing
+end
 
 # A scan section's generated function: the invariant prologue, then the nest
 # `blk`, under `@inbounds` and with no alias scope, as in the kernel section
