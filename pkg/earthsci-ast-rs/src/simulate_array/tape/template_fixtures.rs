@@ -67,16 +67,21 @@ pub(super) fn cells(lons: &[f64], lats: &[f64]) -> Value {
     Value::Array(out)
 }
 
-/// Overlap areas of two unit source cells with three shifted target cells.
-/// The center target has a repeated vertex. The overlap weights map one
-/// state per source cell into one state per target cell.
+/// Overlap areas of three unit source cells with two target cells. The
+/// overlap weights map one state per source cell into one per target cell.
 pub(super) fn overlap_doc(spherical: bool) -> Value {
-    let src = cells(&[10.0, 11.0, 12.0], &[40.0, 41.0]);
-    let mut tgt = cells(&[10.0, 10.5, 11.5, 12.0], &[40.25, 41.25]);
-    // The outer targets each miss one source; the center overlaps both.
-    // Pad the center ring by repeating its first vertex in the last slot.
-    let v0 = tgt[1][0].clone();
-    tgt[1][3] = v0;
+    let src = cells(&[10.0, 11.0, 12.0, 13.0], &[40.0, 41.0]);
+    // The padded triangle overlaps all three sources. The rectangle sits
+    // inside the first source and is disjoint from the other two.
+    let tgt = json!([
+        [[10.5, 40.25], [12.5, 40.25], [12.5, 41.25], [10.5, 40.25]],
+        [
+            [10.125, 40.375],
+            [10.375, 40.375],
+            [10.375, 40.75],
+            [10.125, 40.75]
+        ]
+    ]);
     let ns = src.as_array().unwrap().len();
     let nt = tgt.as_array().unwrap().len();
     let r = json!({"i": [1, ns], "j": [1, nt]});
