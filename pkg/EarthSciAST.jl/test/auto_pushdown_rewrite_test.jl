@@ -425,4 +425,143 @@ end
         @test !haskey(td_max["models"]["ISRM"]["variables"], MF)
         @test !haskey(get(td_max["metadata"], "x_esd", Dict()), "pushdown")
     end
+
+    # A document written from a flattened system spells every reference by its
+    # scoped name, on both sides of its equations (`ISRM.conc_SOA` in model
+    # `ISRM`); the recogniser reads them as the local names.
+    function scoped(x, names)
+        x isa AbstractString && return x in names ? "ISRM." * x : x
+        x isa AbstractDict && return Dict{String, Any}(String(k) => scoped(v, names) for (k, v) in x)
+        x isa AbstractVector && return Any[scoped(v, names) for v in x]
+        return x
+    end
+    function scoped_doc()
+        d = clean_doc()
+        m = d["models"]["ISRM"]
+        m["equations"] = scoped(m["equations"], Set(keys(m["variables"])))
+        return d
+    end
+    obs_names = ("conc_SOA", "conc_pNO3", "conc_pNH4", "conc_pSO4", "conc_PrimaryPM25", "TotalPM25", "deathsK", "deathsL")
+    function build_scoped(d; kwargs...)
+        m = MockSRAuto(fullSR, gate, Any[])
+        prob = EA.esm_problem(
+            d, (0.0, 0.0);
+            const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca),
+            passes = "projection_pushdown=on", providers = Dict{String, Any}("ISRM_SR" => m), kwargs...
+        )
+        return prob, m
+    end
+
+    @testset "scoped names" begin
+        sd = scoped_doc()
+        @test sd["models"]["ISRM"]["equations"][1]["lhs"] == "ISRM.E_VOC"
+        @test EA.desugar_pushdown(sd; model_name = "ISRM") == td
+        @test EA.desugar_pushdown(sd) == td
+        @test isempty(EA.pushdown_diagnostics(sd; model_name = "ISRM"))
+        # A model's own scoped names only: another model's are left as written.
+        other = scoped_doc()
+        other["models"]["Other"] = Dict{String, Any}(
+            "variables" => Dict("y" => Dict("type" => "unknown")),
+            "equations" => Any[Dict("lhs" => "Other.y", "rhs" => "ISRM.fact")]
+        )
+        @test EA._pd_local_names(other)["models"]["Other"]["equations"][1]["rhs"] == "ISRM.fact"
+        @test EA._pd_local_names(other)["models"]["ISRM"]["equations"][1]["lhs"] == "E_VOC"
+        whole = EA._desugar_pushdown_for_build(other, nothing, pwd())
+        @test whole !== other
+        @test whole == EA.desugar_pushdown(other; model_name = "ISRM")
+
+        prob, m = build_scoped(sd)
+        record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+        @test record.ran && record.fired == 1
+        @test isempty([c for c in m.calls if c[1] == :wholesale])
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+        @test observed_field(prob, "ISRM.deathsK") ≈ oracle_deaths(RR_K)
+        # The same values as the document with local names.
+        clean, _ = build_scoped(clean_doc())
+        for name in obs_names
+            @test observed_field(prob, "ISRM.$name") == observed_field(clean, "ISRM.$name")
+        end
+    end
+
+    @testset "scoped names with inline matrices" begin
+        d = scoped_doc()
+        for name in PATHS
+            d["models"]["ISRM"]["variables"][name]["default"] =
+                [collect(fullSR[name][1, cell, :]) for cell in 1:GRID]
+        end
+        @test EA.desugar_pushdown(d) === d
+        prob = EA.esm_problem(
+            d, (0.0, 0.0);
+            const_arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca),
+            passes = "projection_pushdown=on"
+        )
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+    end
+
+    @testset "scoped names with an inline binning default" begin
+        d = scoped_doc()
+        d["models"]["ISRM"]["variables"]["E_VOC"]["default"] = zeros(GRID)
+        @test EA.desugar_pushdown(d) === d
+        arrays = Dict{String, Any}("ISRM.$k" => v for (k, v) in ca)
+        for name in PATHS
+            arrays["ISRM.$name"] = fullSR[name][1, :, :]
+        end
+        prob = EA.esm_problem(d, (0.0, 0.0); const_arrays = arrays, passes = "projection_pushdown=on")
+        @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+    end
+
+    @testset "a selection made after flattening" begin
+        # `select_flat` selects from the flattened system of the rewritten
+        # document: here every definition but `deathsL`'s.
+        function drop_deathsL(flat)
+            keep = [!(eq.lhs isa EA.VarExpr && eq.lhs.name == "ISRM.deathsL") for eq in flat.equations]
+            @test count(!, keep) == 1
+            return EA.FlattenedSystem(
+                flat; equations = flat.equations[keep],
+                equation_contributions = flat.equation_contributions[keep],
+                observed_variables = filter(p -> first(p) != "ISRM.deathsL", flat.observed_variables)
+            )
+        end
+        for d in (clean_doc(), scoped_doc())
+            prob, m = build_scoped(d; select_flat = drop_deathsL)
+            record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+            @test record.ran && record.fired == 1
+            @test isempty([c for c in m.calls if c[1] == :wholesale])
+            @test observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+            @test observed_field(prob, "ISRM.deathsK") ≈ oracle_deaths(RR_K)
+            @test_throws Exception observed_field(prob, "ISRM.deathsL")
+        end
+        @testset "a selection that removes a gated set is refused" begin
+            d = scoped_doc()
+            model = d["models"]["ISRM"]
+            model["variables"]["kept"] = Dict("type" => "unknown")
+            push!(model["equations"], Dict("lhs" => "ISRM.kept", "rhs" => 7.0))
+            function keep_independent(flat)
+                @test all(name -> haskey(flat.parameters, "ISRM.$name"), PATHS)
+                @test haskey(flat.index_sets, SET)
+                keep = [eq.lhs isa EA.VarExpr && eq.lhs.name == "ISRM.kept" for eq in flat.equations]
+                return EA.FlattenedSystem(
+                    flat; equations = flat.equations[keep],
+                    equation_contributions = flat.equation_contributions[keep],
+                    observed_variables = filter(p -> first(p) == "ISRM.kept", flat.observed_variables),
+                    parameters = empty(flat.parameters), index_sets = empty(flat.index_sets)
+                )
+            end
+            # The gated provider would have nothing to be fetched at, and
+            # the gate does not say which of its fields the rest still reads.
+            err = try
+                build_scoped(d; select_flat = keep_independent)
+                nothing
+            catch e
+                e
+            end
+            @test err isa EA.SimulateError
+            @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
+        end
+        # A flattened input is past the rewrite point, as before.
+        flat = EA.flatten(EA.load_document(clean_doc(); base_path = pwd()))
+        @test_throws EA.SimulateError EA.esm_problem(flat, (0.0, 0.0); passes = "projection_pushdown=on")
+        @test_throws EA.SimulateError EA.esm_problem(clean_doc(), (0.0, 0.0); select_flat = identity, strip = ["initialization"])
+        @test_throws EA.SimulateError EA.esm_problem(clean_doc(), (0.0, 0.0); select_flat = _ -> 1)
+    end
 end

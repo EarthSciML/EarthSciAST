@@ -133,8 +133,8 @@ function _build_lower_and_classify(
     # A SUBSET of `array_inline_vars` (so every ownership/partition exclusion
     # keyed on that set keeps holding): the promoted array observeds that get a
     # dense buffer instead of being spliced into each reader. Phase 3 narrows it
-    # again to the ones whose extents actually resolve. The interpreter uses
-    # this for recurrence dependencies, whose fills are evaluated per cell.
+    # again to the ones whose extents actually resolve. Interpreter fills
+    # cover recurrences and whole-array call arguments safe to evaluate eagerly.
     #
     # BOTH EMITTERS (`:inplace` and `:oop`) carry the same materialized-observed
     # fill levels: inlining is superlinear (a reader spliced with a reduction
@@ -149,6 +149,14 @@ function _build_lower_and_classify(
         root_equations, graph, union(recur_vars, arg_array_vars),
         union(array_inline_vars, geom_inline_vars)
     )
+    if _array_obs_inline_forced() && !isempty(call_array_vars)
+        state_ranks = Dict(
+            n => length(model.variables[n].shape)
+                for n in ode_states(model) if _is_array_shape(model.variables[n].shape)
+        )
+        tt = _call_table().tt
+        filter!(n -> _eager_interpreter_call_array(graph.defs[n], state_ranks, tt), call_array_vars)
+    end
     setdiff!(geom_inline_vars, call_array_vars)
     union!(array_inline_vars, call_array_vars)
     mat_array_vars = _collect_materialized_array_obs(

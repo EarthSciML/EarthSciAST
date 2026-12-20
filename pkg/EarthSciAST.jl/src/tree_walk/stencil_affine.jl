@@ -107,7 +107,7 @@ function _lower_to_access_node(
     elseif k === _NK_LITERAL || k === _NK_PARAM || k === _NK_TIME
         return tmpl                    # evaluator reads these kinds directly
     elseif k === _NK_PARAM_GATHER
-        push!(acc, _AccArrFixed(tmpl.payload::Vector{Float64}, tmpl.idx))
+        push!(acc, _AccArrFixed(tmpl.payload::_GatherBuffer, tmpl.idx))
         return _acc(length(acc))
     elseif k === _NK_CONTRACTION
         _decline(:unknown_kind, "a contraction node in a template")

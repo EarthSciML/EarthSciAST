@@ -243,6 +243,7 @@ end
     # Same-structure entries with the SAME literal exponent group; a DIFFERENT
     # exponent gets a different key and stays in `rest`. That pinning is what
     # keeps a group from blending the power rule under a Dual walk.
+    # Use exponents outside the document pass's power-lowering range.
     @testset "a differing pow exponent is not taken into the group" begin
         # These exponents survive the document power-lowering pass.
         doc = Dict{String, Any}(
