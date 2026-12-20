@@ -77,9 +77,7 @@ FUNCTIONS = (
 )
 # Use parameters to exercise pow itself in every participant. Native builds
 # rewrite small literal exponents, which have separate conformance fixtures.
-EXPONENT_INPUTS = {
-    f"exponent_{i}": value for i, value in enumerate((-3, -2, -1, 0.5, 2, 3, 4), 1)
-}
+EXPONENT_INPUTS = {f"exponent_{i}": value for i, value in enumerate((-3, -2, -1, 0.5, 2, 3, 4), 1)}
 EXPONENTS = st.sampled_from(tuple(EXPONENT_INPUTS))
 ARRAY_OPS = {"broadcast", "concat", "faq", "index", "makearray", "reshape", "transpose"}
 

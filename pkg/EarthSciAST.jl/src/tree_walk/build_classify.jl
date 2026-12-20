@@ -466,9 +466,11 @@ end
 function _eager_interpreter_call_array(producer, state_ranks, tt::_TplTable)
     producer isa OpExpr && _is_faq_op(producer.op) || return false
     producer.ranges !== nothing && producer.expr_body !== nothing || return false
-    (producer.filter === nothing && producer.join === nothing &&
-        producer.join_gates === nothing && producer.distinct !== true &&
-        producer.semiring === nothing && producer.reduce in (nothing, "+", "*")) || return false
+    (
+        producer.filter === nothing && producer.join === nothing &&
+            producer.join_gates === nothing && producer.distinct !== true &&
+            producer.semiring === nothing && producer.reduce in (nothing, "+", "*")
+    ) || return false
     all(values(producer.ranges)) do range
         range isa IndexSetRef && return _tpl_iset_extent(tt, range) !== nothing
         return range isa AbstractVector && length(range) == 2 && _is_const_int_range(range)

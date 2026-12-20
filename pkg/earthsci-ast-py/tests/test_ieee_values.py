@@ -58,7 +58,6 @@ def test_array_power_matches_scalar(op, args, want):
     assert _same(float(got[0]), want), (args, got)
 
 
-
 def test_complex_results_at_real_cast():
     values = np.array([2 + 0j, 3 + 1j])
     np.testing.assert_array_equal(_require_real(values, "aggregate body"), [2.0, np.nan])
