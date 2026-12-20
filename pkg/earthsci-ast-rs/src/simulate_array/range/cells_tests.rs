@@ -251,3 +251,53 @@ fn a_batch_filled_from_its_lane_slots_is_the_cell_evaluation() {
         }
     }
 }
+
+#[test]
+fn lane_slots_into_reuses_storage_and_resets_unread_slots() {
+    let prog = program(Precision::Float64);
+    let sets = vec!["lev".to_string(), "bin".to_string()];
+    let cp = prog.cell_program(&sets, 16).unwrap();
+    let mut slots = LaneSlots::default();
+    cp.lane_slots_into(&[3, 2, 1, 1, 4, 3, 2, 2, 1, 3], &mut slots)
+        .unwrap();
+    assert_eq!(slots.capacity, 16);
+    let storage = slots.u.capacity();
+    assert_eq!(
+        slots.u.iter().filter(|&&slot| slot == usize::MAX).count(),
+        3 * 16
+    );
+
+    // A different batch also changes the lane layout. The map must replace
+    // stale data, including entries now belonging to the write-only block.
+    slots.u.fill(0);
+    let batch = [4, 3, 2, 2, 3, 1];
+    cp.lane_slots_into(&batch, &mut slots).unwrap();
+    assert_eq!(slots.capacity, 4);
+    assert_eq!(slots.u.capacity(), storage);
+    assert_eq!(slots, cp.lane_slots(&batch).unwrap());
+    assert_eq!(
+        slots.u.iter().filter(|&&slot| slot == usize::MAX).count(),
+        3 * 4
+    );
+}
+
+#[test]
+fn filled_evaluation_rejects_bad_coordinates_before_filling() {
+    let prog = program(Precision::Float64);
+    let sets = vec!["lev".to_string(), "bin".to_string()];
+    let cp = prog.cell_program(&sets, 4).unwrap();
+    let mut du = vec![23.0; prog.layout().u_len];
+    let err = cp
+        .eval_batch_filled(
+            &[1, 1, 2, NBIN as i32 + 1],
+            &prog.parameter_vector(&Default::default()).unwrap(),
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut cp.new_workspace(),
+            |_, _| panic!("invalid coordinates reached the fill callback"),
+        )
+        .unwrap_err();
+    assert_eq!(err, shape("cells (a cell outside its index set)", 3, 4));
+    assert!(du.iter().all(|&v| v == 23.0));
+}

@@ -1745,6 +1745,7 @@ cell.
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
+| reuse a lane slot map | — | `CellProgram::lane_slots_into(&self, batch, out: &mut LaneSlots) -> Result<(), RhsError>` fills an existing map, which can start at `LaneSlots::default()` | — |
 | layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | — |
 | workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | — |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |

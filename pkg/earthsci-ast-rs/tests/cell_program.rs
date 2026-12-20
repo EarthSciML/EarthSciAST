@@ -21,7 +21,7 @@
 
 use earthsci_ast::{
     CellProgram, Compiler, LaneKind, PassSwitches, ProblemOptions, RhsError, RhsProgram,
-    esm_problem, rhs_program,
+    RhsSelection, TermOrigin, esm_problem, rhs_program,
 };
 use serde_json::{Value, json};
 
@@ -152,6 +152,10 @@ fn case() -> Case {
 
 fn evaluated_case(prog: RhsProgram, u: Vec<f64>) -> Case {
     let aux = vec![0.0; prog.layout().aux_len];
+    evaluated_case_with_aux(prog, u, aux)
+}
+
+fn evaluated_case_with_aux(prog: RhsProgram, u: Vec<f64>, aux: Vec<f64>) -> Case {
     let p = prog
         .parameter_vector(&Default::default())
         .expect("defaults");
@@ -313,13 +317,65 @@ fn a_batch_smaller_than_the_capacity_runs_at_a_smaller_capacity() {
 fn padding_uses_the_active_cells_state_for_strict_subscripts() {
     // An inactive lane initialized to zero would read outside this table.
     let rate = json!({"op": "index", "args": [
-        "tab", "s", {"op": "floor", "args": [ix("aw", &["k", "b"])]}
+        "tab", "s", {"op": "floor", "args": [{"op": "*", "args": [
+            ix("aw", &["k", "b"]), ix("A.factor", &["k", "b"])
+        ]}]}
     ]});
-    let prog = program(&doc(rate));
+    let mut d = doc(rate);
+    d["models"]["A"] = json!({
+        "variables": {
+            "factor": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 1.0}
+        },
+        "equations": [deq("factor", &["k", "b"],
+            json!({"k": {"from": "lev"}, "b": {"from": "bin"}}), json!(1.0))]
+    });
+    let prog = program(&d)
+        .select(&RhsSelection {
+            writes: Some(["M.e", "M.n", "M.aw", "M.gas"].map(str::to_owned).to_vec()),
+            terms: Some(vec![TermOrigin::Component {
+                component: "M".into(),
+            }]),
+        })
+        .expect("selected operator");
+    assert_eq!(prog.layout().aux_len, (NLEV * NBIN) as usize);
     let u = vec![1.0; prog.layout().u_len];
-    let case = evaluated_case(prog, u);
-    let cp = case.prog.cell_program(&sets(), 2).unwrap();
-    let du = eval_at(&case, &cp, &[(3, 2)]);
+    let mut aux = vec![1.0; prog.layout().aux_len];
+    aux[(2 + NLEV) as usize] = 2.0; // Cell (3, 2) uses a different table entry.
+    let case = evaluated_case_with_aux(prog, u, aux);
+    let cp = case.prog.cell_program(&sets(), 3).unwrap();
+    let du = eval_at(&case, &cp, &[(3, 2), (1, 1)]);
+    let batch = [3, 2, 1, 1];
+    let slots = cp.lane_slots(&batch).unwrap();
+    assert_eq!(slots.capacity, 3);
+    assert_eq!(slots.aux, [(2 + NLEV) as usize, 0, (2 + NLEV) as usize]);
+    let mut filled = vec![f64::NAN; case.u.len()];
+    cp.eval_batch_filled(
+        &batch,
+        &case.p,
+        0.0,
+        &case.prog.default_forcing(),
+        &mut filled,
+        &mut cp.new_workspace(),
+        |lu, la| {
+            for (dst, &slot) in lu.iter_mut().zip(&slots.u) {
+                if slot != usize::MAX {
+                    *dst = case.u[slot];
+                }
+            }
+            for (dst, &slot) in la.iter_mut().zip(&slots.aux) {
+                if slot != usize::MAX {
+                    *dst = case.aux[slot];
+                }
+            }
+        },
+    )
+    .expect("padding repeats the first lane's state and auxiliary input");
+    assert!(
+        filled
+            .iter()
+            .zip(&du)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
     for s in slots_on(&case.prog, (3, 2)) {
         assert_eq!(du[s].to_bits(), case.whole[s].to_bits());
     }

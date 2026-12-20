@@ -361,10 +361,10 @@ impl LaneProgram {
 
     /// Copy `cells` (`[D, L]`, column-major, 1-based global indices) into the
     /// lane rows of `state` starting at `at`, as `f64`. Only lanes `1..=n` are
-    /// read from `cells` (and range-checked); every lane past `n` repeats lane
-    /// 1 (or cell 1 when `n = 0`), so the padding lanes the tape still
-    /// computes read in-range indices whatever the tail of `cells` holds.
-    fn write_cells(
+    /// read from `cells` (and range-checked if `CHECK_RANGE`). Every lane past
+    /// `n` repeats lane 1 (or cell 1 when `n = 0`), so the padding lanes read
+    /// in-range indices whatever the tail of `cells` holds.
+    fn write_cells<const CHECK_RANGE: bool>(
         &self,
         state: &mut [f64],
         at: usize,
@@ -399,7 +399,7 @@ impl LaneProgram {
                     (false, true) => cells[a],
                     (false, false) => 1,
                 };
-                if l < n && (i64::from(c) < 1 || i64::from(c) > ext) {
+                if CHECK_RANGE && l < n && (i64::from(c) < 1 || i64::from(c) > ext) {
                     return Err(shape(
                         "cells (a lane's cell outside its index set)",
                         ext as usize,
@@ -427,7 +427,24 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        self.run(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+        self.run::<true>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+    }
+
+    /// Evaluate a cell batch whose coordinates the cell program has checked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn eval_validated_cells_into(
+        &self,
+        u: &[f64],
+        aux: &[f64],
+        p: &[f64],
+        t: f64,
+        forcing: &ForcingSet,
+        cells: &[i32],
+        n: usize,
+        du: &mut [f64],
+        ws: &mut RhsWorkspace,
+    ) -> Result<(), RhsError> {
+        self.run::<false>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
     }
 
     /// [`Self::eval_into`] with each lane at its own time (U19): lane `l`
@@ -452,7 +469,7 @@ impl LaneProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let t = ts.first().copied().unwrap_or(0.0);
-        self.run(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
+        self.run::<true>(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
     }
 
     /// Whether the lane program may read any of the lane state's elements
@@ -503,7 +520,7 @@ impl LaneProgram {
         }
         check_forcing(forcing, &inner.default_set)?;
         let at = inner.capacity * inner.n_inputs;
-        self.write_cells(&mut inputs.bufs.state, at, cells, n)?;
+        self.write_cells::<true>(&mut inputs.bufs.state, at, cells, n)?;
         let p = self.rounded_params(&mut inputs.params, p);
         self.gather(&mut inputs.bufs, p, t, forcing)?;
         // Kept so the evaluation reads the set these inputs came from (a
@@ -579,7 +596,7 @@ impl LaneProgram {
         let Some(forcing) = &inputs.forcing else {
             return Err(RhsError::NotGathered);
         };
-        self.run(
+        self.run::<true>(
             u,
             aux,
             Some(&inputs.bufs.values),
@@ -619,7 +636,7 @@ impl LaneProgram {
             return Err(RhsError::NotGathered);
         };
         let t = ts.first().copied().unwrap_or(0.0);
-        self.run(
+        self.run::<true>(
             u,
             aux,
             Some(&inputs.bufs.values),
@@ -637,7 +654,7 @@ impl LaneProgram {
     /// One call: the lanes' inputs into the workspace's state, a gather of
     /// the hoisted reads unless `gathered` holds them, then the program.
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    fn run<const CHECK_RANGE: bool>(
         &self,
         u: &[f64],
         aux: &[f64],
@@ -681,7 +698,7 @@ impl LaneProgram {
         let mut params = std::mem::take(&mut ws.ingress.params);
         let p = self.rounded_params(&mut params, p);
         let out = self
-            .fill(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
+            .fill::<CHECK_RANGE>(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
             .and_then(|()| {
                 let WsExec::Lanes { ctx, .. } = &mut ws.exec else {
                     unreachable!("a lane workspace runs a lane tape");
@@ -710,7 +727,7 @@ impl LaneProgram {
     /// the cells, each lane's time and the hoisted values, gathered here
     /// (with `p` rounded) unless `gathered` holds them.
     #[allow(clippy::too_many_arguments)]
-    fn fill(
+    fn fill<const CHECK_RANGE: bool>(
         &self,
         u: &[f64],
         aux: &[f64],
@@ -748,7 +765,7 @@ impl LaneProgram {
                 copy(&mut state[a..hi], &aux[a - nu..hi - nu]);
             }
         }
-        self.write_cells(state, nu + na, cells, n)?;
+        self.write_cells::<CHECK_RANGE>(state, nu + na, cells, n)?;
         let tat = nu + na + cap * inner.sets.len();
         for (l, x) in state[tat..tat + cap].iter_mut().enumerate() {
             *x = match ts {

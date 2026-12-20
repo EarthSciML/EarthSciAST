@@ -503,6 +503,15 @@ impl CellProgram {
     /// the lane buffers from these slots and evaluates the batch with
     /// [`Self::eval_batch_filled`], with no whole-domain staging in between.
     pub fn lane_slots(&self, batch: &[i32]) -> Result<LaneSlots, RhsError> {
+        let mut out = LaneSlots::default();
+        self.lane_slots_into(batch, &mut out)?;
+        Ok(out)
+    }
+
+    /// Writes the map described by [`Self::lane_slots`], reusing the storage
+    /// in `out`. Start with [`LaneSlots::default`] or reuse a previous map.
+    /// If validation fails, `out` is left as it was.
+    pub fn lane_slots_into(&self, batch: &[i32], out: &mut LaneSlots) -> Result<(), RhsError> {
         let d = self.sets.len();
         self.check_cells(batch)?;
         let nb = batch.len() / d;
@@ -512,24 +521,32 @@ impl CellProgram {
         let (lanes, u_copies, aux_copies, _) = self.batch_parts(nb);
         let cap = lanes.capacity();
         let lay = lanes.layout();
-        let mut out = LaneSlots {
-            capacity: cap,
-            u: vec![usize::MAX; lay.u_len],
-            aux: vec![usize::MAX; lay.aux_len],
-        };
-        for (copies, dst) in [(u_copies, &mut out.u), (aux_copies, &mut out.aux)] {
+        out.capacity = cap;
+        for (copies, dst, len) in [
+            (u_copies, &mut out.u, lay.u_len),
+            (aux_copies, &mut out.aux, lay.aux_len),
+        ] {
+            let retained = dst.len().min(len);
+            dst.resize(len, usize::MAX);
+            let mut end = 0;
             for c in copies {
+                // Copies follow lane layout order. Reset retained gaps;
+                // resize already initialized newly added entries.
+                let start = c.lane_offset * cap;
+                dst[end.min(retained)..start.min(retained)].fill(usize::MAX);
                 for l in 0..cap {
                     // Padding lanes repeat the first cell.
                     let cell = &batch[if l < nb { l * d } else { 0 }..][..d];
                     let off = c.cell_offset(cell);
                     for (e, &slot) in c.column.iter().enumerate() {
-                        dst[(c.lane_offset + e) * cap + l] = slot + off;
+                        dst[start + e * cap + l] = slot + off;
                     }
                 }
+                end = start + c.column.len() * cap;
             }
+            dst[end.min(retained)..retained].fill(usize::MAX);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Evaluates one batch of `batch` (`[D, nb]`, at most
@@ -571,7 +588,7 @@ impl CellProgram {
 }
 
 /// Where a batch's lane buffers come from ([`CellProgram::lane_slots`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaneSlots {
     /// The capacity of the program the batch runs at: element `e` of a
     /// lane block at lane offset `o` is at `(o + e) * capacity + l` for
@@ -643,7 +660,7 @@ fn eval_scatter_batch(
     let (lanes, _, _, du_copies) = parts;
     let cap = lanes.capacity();
     let nb = batch.len() / d;
-    lanes.eval_into(
+    lanes.eval_validated_cells_into(
         &ws.u, &ws.aux, p, t, forcing, batch, nb, &mut ws.du, &mut ws.ws,
     )?;
     for c in du_copies {
