@@ -406,6 +406,58 @@ end
     @test EA.observed_field(prep, "ISRM.deathsL") ≈ oracle_deaths(RR_L)
     @test_throws EA.SimulateError EA.observed_field(prep, "no_such_observed")
 
+    @testset "a scoped variable name also names a data source" begin
+        scoped = deepcopy(doc)
+        model = scoped["models"]["ISRM"]
+        eq = first(eq for eq in model["equations"] if eq["lhs"] == "conc_SOA")
+        eq["lhs"] = "ISRM.conc_SOA"
+        key = "ISRM.SR_SOA"
+        scoped["data_sources"][key] = scoped["data_sources"]["MockSR"]
+        model["variables"]["SR_SOA"]["update"]["source"] = key
+        rewritten = EA.desugar_pushdown(scoped)
+        @test rewritten !== scoped
+        @test rewritten["models"]["ISRM"]["variables"]["SR_SOA"]["update"]["source"] == key
+        @test haskey(EA._pushdown_provider_gates(rewritten, providers), key)
+    end
+
+    @testset "a selection that removes the gated set is refused" begin
+        selected = deepcopy(doc)
+        model = selected["models"]["ISRM"]
+        model["variables"]["kept"] = Dict("type" => "unknown")
+        push!(model["equations"], Dict("lhs" => "kept", "rhs" => 7.0))
+        function keep_independent(flat)
+            @test haskey(flat.parameters, "ISRM.SR_SOA")
+            @test haskey(flat.index_sets, SET)
+            keep = [eq.lhs isa EA.VarExpr && eq.lhs.name == "ISRM.kept" for eq in flat.equations]
+            return EA.FlattenedSystem(
+                flat; equations = flat.equations[keep],
+                equation_contributions = flat.equation_contributions[keep],
+                observed_variables = filter(p -> first(p) == "ISRM.kept", flat.observed_variables),
+                parameters = empty(flat.parameters), index_sets = empty(flat.index_sets),
+                loader_fields = empty(flat.loader_fields)
+            )
+        end
+        function remove_set_in_place(flat)
+            delete!(flat.index_sets, SET)
+            return flat
+        end
+        for select_flat in (keep_independent, remove_set_in_place)
+            provider = MockGatedP1(fullSR["SOA"], Any[])
+            err = try
+                EA.esm_problem(
+                    selected, (0.0, 0.0); providers = Dict("ISRM.SR_SOA" => provider),
+                    passes = "projection_pushdown=on", select_flat
+                )
+                nothing
+            catch e
+                e
+            end
+            @test err isa EA.SimulateError
+            @test occursin("select_flat removed the index set '$SET'", sprint(showerror, err))
+            @test isempty(provider.calls)
+        end
+    end
+
     @testset "disconnected coupling import is outside the selected graph" begin
         assembly = deepcopy(doc)
         for name in ("Source", "Sink")

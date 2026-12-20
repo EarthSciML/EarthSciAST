@@ -97,7 +97,7 @@ pub struct CellProgram {
     extents: Vec<i64>,
     u: Vec<CellCopy>,
     aux: Vec<CellCopy>,
-    /// The written blocks, as `u` lists them, that a call writes.
+    /// The blocks a call scatters back to the whole-domain output.
     du: Vec<CellCopy>,
     whole_u: usize,
     whole_aux: usize,
@@ -281,6 +281,15 @@ impl RhsProgram {
             .filter(|(b, _)| writes.contains(b.name.as_str()))
             .map(|(_, c)| c.clone())
             .collect();
+        // A call gathers only the blocks the lane program may read: a
+        // Jacobian document's entries are states it writes and never reads.
+        let cap = lanes.capacity().max(1);
+        let read = |c: &CellCopy, at: usize| {
+            let lo = at + c.lane_offset * cap;
+            lanes.reads_any(lo..lo + c.column.len() * cap)
+        };
+        u.retain(|c| read(c, 0));
+        aux.retain(|c| read(c, lane.u_len));
         Ok(Batch { lanes, u, aux, du })
     }
 }
@@ -506,10 +515,12 @@ fn run_batch(
     Ok(())
 }
 
-impl CellProgram {}
+#[cfg(test)]
+#[path = "cells_tests.rs"]
+mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+mod smaller_batch_tests {
     use crate::{Compiler, ProblemOptions, esm_problem, rhs_program};
     use serde_json::json;
 

@@ -181,7 +181,8 @@ class ExprNode:
     )
 
     def __getstate__(self) -> dict[str, Any]:
-        """Serialize AST fields without the interpreter's runtime caches."""
+        """Serialize declared AST fields, excluding process-local evaluator caches."""
+        # NumPy attaches a compiled closure as _compiled_fn when evaluating a node.
         return {name: getattr(self, name) for name in _EXPR_WIRE_ORDER}
 
     def __str__(self) -> str:

@@ -1795,7 +1795,7 @@ fn a_reverse_window_that_is_not_a_scan_folds_from_the_top() {
 }
 
 /// Absorbed scans (`MicroOp::Scan`) over every fused group.
-fn scan_micro_ops(prog: &TapeProgram) -> usize {
+pub(super) fn scan_micro_ops(prog: &TapeProgram) -> usize {
     prog.fused
         .iter()
         .flat_map(|f| &f.micro)

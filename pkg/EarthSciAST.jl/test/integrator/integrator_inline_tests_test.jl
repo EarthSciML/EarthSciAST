@@ -282,6 +282,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         )
         push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
         p = _it_write(dir, "time_dependent_rhs.esm", doc)
+        # The default plan advances both cells: u(1) = ∫₀¹ t dt = 0.5.
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
 
         prob = esm_problem(p, (0.0, 1.0))

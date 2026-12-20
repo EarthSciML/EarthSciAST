@@ -97,7 +97,7 @@ const _EMPTY_PARAMS = Dict{String, Float64}()
 # read zero-alloc: a runtime-symbol `getfield` on a heterogeneous NamedTuple boxes
 # the union and would also regress the scalar `_NK_PARAM` path.
 struct _PGatherArray
-    flat::Vector{Float64}   # aliased flat view of the caller's buffer (live, by-ref)
+    flat::_GatherBuffer   # aliased flat view of the caller's buffer (live, by-ref)
     dims::Vector{Int}       # original shape — bounds-check + linearize at build time
     # A cache the build owns (a discrete-cadence var's, `_build_discrete_materializer!`)
     # rather than a forcing buffer the caller or a provider supplied.

@@ -69,6 +69,7 @@ include("tree_walk/call.jl")             #      template references compiled as 
 include("tree_walk/resolve_ctx.jl")      #      the index-resolution context, `_PGatherArray`
 include("tree_walk/prelude_cache.jl")    #      the scalar prelude cache and its stamps
 include("tree_walk/rhs_seams.jl")        #      value type, parameter read, Float32 guard
+include("tree_walk/discrete_shadow.jl")   #      dual-typed shadows of the discrete caches
 include("tree_walk/scalar_cse.jl")       # §3b  scalar common-subexpression elimination
 include("tree_walk/scalar_walk.jl")      # §4   the compiled scalar walker
 include("tree_walk/geometry_compile.jl") # §2c  geometry body compiler (needs `_Node`)

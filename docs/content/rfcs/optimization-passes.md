@@ -36,7 +36,7 @@ A pass has:
 | `level` | `document` or `backend` |
 | `backends` | for a backend pass, the backends that implement it |
 | `default_on` | whether it runs when no switch names it |
-| `may_change` | `nothing`, or `last_bits` (document passes only) |
+| `may_change` | `nothing`; `last_bits` (document passes only); or `nan_payload` (a NaN result stays NaN, but which NaN it is may differ) |
 | `summary` | one sentence on what it does |
 
 Each binding exposes the list as `optimization_passes()`, in the order a build
@@ -64,9 +64,10 @@ copies afterwards.
 
 ### 2.2 Backend passes
 
-A backend pass changes how one backend executes a program and never what it
-computes: every value keeps its bits. It belongs to the backends listed in its
-`backends` field. The backends today are:
+A backend pass changes how one backend executes a program. Every value keeps
+its bits except that passes declaring `nan_payload` may change the sign and
+payload of a NaN. A pass belongs to the backends listed in its `backends`
+field. The backends today are:
 
 | backend | binding | where its passes run |
 |---|---|---|
@@ -76,13 +77,14 @@ computes: every value keeps its bits. It belongs to the backends listed in its
 
 Nothing forces every backend to implement a pass: a pass is on for the
 backends that list it and absent for the rest. A backend pass may also act at
-run time and not only at build time, as long as the bits do not change.
+run time as well as at build time, subject to its declared result effect.
 
 ### 2.3 Order
 
 Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
-(`value_numbering`, `count_fold`) run while the tape is lowered; the others run
+(`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
+while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
@@ -164,6 +166,8 @@ when it ran in any of them, with the firings summed.
 | `taken_branch` | tape | new (§4.2), off by default |
 | `smaller_batches` | tape | new (EarthSciIntegrator#282); cell programs only |
 | `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
+| `static_select` | tape | new (§4.4) |
+| `sparse_contraction` | tape | new (§4.4) |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -316,6 +320,159 @@ publishes.
 The pass is on by default for `tape` and absent for `xla`: the tape keeps its
 instructions and shape, and the decision is made between calls, outside the
 kernels.
+
+### 4.4 What the build knows: decided selects and listed contractions
+
+Two lowering passes of the `tape` backend share one analysis: the value of an
+expression over a box of loop indices, when everything it reads is fixed when
+the program is built (Rust `tape/lower/known.rs`). That is a literal, a loop
+index, an array written in the document, a shaped parameter the build bakes
+because it is not a run-time input, an observed the build folds from those,
+and arithmetic, comparisons, logical operators, `ifelse`, `min`, `max`, `abs`
+and the elementary functions of them, evaluated with the executor's own
+kernels so a value known here is the value the program would compute. A state,
+the time, a parameter, a forcing input or a run-time array parameter is not
+known, nor is anything computed from one; an operator body is compiled once
+for every call site, so its arguments are not known inside it either. A `pow`
+is not evaluated (power lowering may compute it otherwise). The analysis only
+declines: a read outside its array, an operator it does not follow, a box over
+2^20 elements, or a program built in single precision is not known.
+
+What is known therefore follows the build's own rule for what is a constant:
+with `runtime_array_parameters` on, an array parameter is a run-time input and
+nothing read from it is known. A rule that names which array parameters a host
+will set (and bakes the rest) would change what is known without any change
+to the passes.
+
+**`static_select`.** An `ifelse` over a box whose condition is known and the
+same for every element of the box is decided when the program is built: only
+the operand it takes is lowered, by the instructions the select would have
+run there, so every value keeps its bits (`may_change = nothing`), NaN
+payloads included. The untaken operand is not computed, as the oracle does
+not compute it either. A condition that differs across the box leaves the
+select to the general lowering. The condition is looked at only over the axes
+it reads (it is the same along the others): first through bounds on what it
+reads (a loop index's range, the least and largest entry of a table it reads),
+which decide most conditions on indices without visiting an element. The
+bounds step skips a table scan if its rectangle contains more entries than
+there are condition evaluations. Next the pass samples the corners and the
+middle and stops if they differ. It checks every element only if needed.
+The pass does not change the program an accelerator runs: it is
+listed only for `tape`, and the XLA emitter keeps the select.
+
+Cutting a non-uniform box into boxes on which the condition is uniform, each
+lowered on its own and written into the result by one `Assemble`, was
+measured and is not part of the pass: over the whole column it made the
+documents 1 to 9% faster, but at the one-cell calls the integrator makes it
+made them up to 25% slower, because every piece is instructions of its own.
+It would pay if the pieces ran inside one fused group, adding no
+instructions.
+
+**`sparse_contraction`.** A sum or product over static ranges is lowered over
+its whole box (output cells by tuples) and folded. The pass lists instead, when
+the program is built, only the terms that can change the result, and folds
+them with the tuple-list form (one `SegReduce` per output cell's run). A term
+is left out when:
+
+- its filter is known and excludes it, or it is a sum's `ifelse(c, t, 0)` (or
+  `ifelse(c, 0, t)`) with `c` known, at an element the select gives `0`: the
+  oracle skips a filtered tuple and does not evaluate an untaken operand;
+- it is a sum's product (`a * b / c …`, folded left as the oracle folds it)
+  with a factor known to be zero that multiplies it (not a divisor);
+- it is a product's `x ^ e` with `e` known to be zero and a base that cannot
+  fault. The power evaluates to one even when the base is NaN.
+
+A minimum or maximum is never listed (a NaN term decides it), nor a fold from
+the top of its window.
+
+A contraction is listed only when it keeps at most 3% of its terms
+(`ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE`, a tuning value, default 30 per
+mille). A listed term costs more than a term of the dense fold (its indices
+are read from the list, and runs are short), so a contraction that keeps much
+of its box gains nothing and makes the build slower. The value comes from the
+chemistry column's documents with the tables baked, at the whole column,
+relative to both passes off (median of the fastest call over repetitions;
+`static_select` on in every column):
+
+| Document | 3% | 10% | 20% | 50% | repeat spread |
+|---|---|---|---|---|---|
+| electrolyte formation (`form_elec.map`) | −44% | −42% | −41% | −29% | 5% |
+| ASTEM right-hand side | −22% | −22% | −19% | −5% | 18% |
+| MESA frozen residual | −18% | −11% | −12% | +7% | 11% |
+| ASTEM Jacobian | 0% | −4% | −9% | +1% | 1% |
+| MESA Jacobian | +5% | +7% | +1% | +24% | 5% |
+
+At 3% no document is slower beyond its repeat spread. In the MESA Jacobian
+the pass lists 14 sums per program at 3%: the electrolyte sum (2.9% of its
+terms kept, the rest behind a guard) and small sums of products of two tables
+(3 to 40 terms kept, no guard). Taken one at a time, none changes the time of
+a call beyond the repeat spread; at 50% the sums that keep 20 to 45% of their
+terms are listed too, and those make it 24% slower.
+
+For a contraction that needs a guard, the pass also counts its distinct guard
+tuples. It keeps the dense fold if the guard tuples and one unit of work per
+output cell together reach the dense term count.
+
+The analysis costs build time, so it is bounded. Loop indices and reads of a
+known array at loop indices and constants are rules evaluated where needed,
+not arrays the size of the box; an expression is first evaluated at one
+element, and one that reads a run-time value there is not evaluated over the
+box; and a contraction is first analysed at eight of its output cells, and one
+whose sampled cells keep more than twice the limit is not analysed over its
+whole box (the sample only decides whether to look further; the limit is
+applied to the whole box). The fates depend only on the known expressions
+that decide them, so along an output axis none of them reads every slice has
+the same fates: the analysis runs with those axes cut to their first index,
+and its fates are repeated along them.
+
+What the results keep (`may_change = nan_payload`): every finite and infinite
+result has the same bits. A sum's fold starts from `+0`, and under
+round-to-nearest adding `±0` to an accumulator changes nothing (a `+0`
+accumulator stays `+0`), so a term that is zero can be left out; a factor of
+exactly one changes nothing. A term with a known zero factor is zero only
+while the factors the build does not know are finite (a divisor: nonzero and
+not NaN); otherwise it is NaN. So that a NaN is not lost, the dropped terms
+are summed again in a guard: per output cell, the product before the zero
+times zero, then each later factor the build does not know by its own step
+(`(p * 0) * u / v`); known factors that cannot make it NaN are left out, and a
+term with a known factor that can is kept. The guard is `+0`, or NaN where a
+dropped term was NaN. At every call it is summed once across all cells, over
+each distinct value of the indices it reads (for a table `S[i, j]` times
+`u[j]`, once per `j`, not once per `(i, j)`). Only when that sum is NaN does a
+jump, as a scalar `ifelse` takes, lead to the contraction folded over its
+whole box as without the pass, which is then the result; otherwise the result
+is the kept sum. A NaN result stays a NaN; its sign and payload are not
+promised. A backend without data-dependent control flow (an accelerator's
+static program) would compute both and select by the guard sum, with the same
+results; the pass is listed only for `tape`.
+
+The fallback was first a per-cell sum of the guards over a second list. That
+list held, in the electrolyte sums of the MESA documents, twelve times as many
+tuples as the kept terms, and made most of the pass's build time; folding the
+whole box behind the jump needs no list and is what the program does without
+the pass. For the electrolyte formation document it took the build from 1.06
+to 0.70 s (0.19 s without the pass); laying out the known factors once over
+the box and listing every guard in one pass over it then took it to 0.54 s.
+The program holds the whole fold as well as the kept terms: the benchmark
+process's peak memory at the whole column is 116 MB (69 MB without the pass,
+97 MB with the per-cell guard list), and at one cell 58 MB (53 MB). Measured again with this fallback at 3%, the MESA
+Jacobian at the whole column is 1% faster than with the pass off with the
+array parameters at run time and 3% faster with them baked, within the
+repeat spread.
+
+**Where they find work in the chemistry column.** With run-time array
+parameters on, as the integrator builds its documents, the stoichiometric and
+mass-transfer tables are run-time inputs and `sparse_contraction` finds no
+known zero in them; it lists the index-filtered sums of the Jacobians.
+`static_select` decides the Jacobians' selects on indices. Operator bodies are
+reached only for what they know on their own (their literals and indices); a
+census of the selects inside calls by condition class is printed by the
+kernel benchmark (`--selects`).
+
+**Julia (`native`).** Not yet implemented. The fixtures in
+`tests/fixtures/known_at_build/` are the documents both bindings test the
+passes on, against the interpreter, at states holding signed zeros,
+infinities, NaN, subnormals and values whose products overflow.
 
 ## 5. Tests
 

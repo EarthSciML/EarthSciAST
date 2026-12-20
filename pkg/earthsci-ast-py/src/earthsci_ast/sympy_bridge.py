@@ -26,7 +26,8 @@ and are re-imported here so existing ``sympy_bridge`` imports keep working.
 from __future__ import annotations
 
 import pickle
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from io import BytesIO
 from typing import Any, Callable
 
 import numpy as np
@@ -726,18 +727,31 @@ class _CompiledRhs:
     _signature: bytes | None = field(default=None, repr=False, compare=False)
 
 
+_EXPR_NODE_FIELDS = tuple(f.name for f in fields(ExprNode))
+
+
+class _RhsSignaturePickler(pickle.Pickler):
+    def reducer_override(self, obj):
+        if type(obj) is ExprNode:
+            # The NumPy interpreter can attach compiled closures to nodes.
+            # Only the declared AST fields are inputs to SymPy lowering.
+            return ExprNode, tuple(getattr(obj, name) for name in _EXPR_NODE_FIELDS)
+        return NotImplemented
+
+
 def _rhs_signature(flat: FlattenedSystem) -> bytes:
     # Capture the ordered inputs to both SymPy lowering walks. Pickle preserves
     # shared subtrees introduced by power lowering without expanding them.
-    return pickle.dumps(
+    buffer = BytesIO()
+    _RhsSignaturePickler(buffer, protocol=pickle.HIGHEST_PROTOCOL).dump(
         (
             tuple(flat.state_variables),
             tuple(flat.parameters),
             tuple(flat.observed_variables),
             [(eq.lhs, eq.rhs) for eq in flat.equations],
-        ),
-        protocol=pickle.HIGHEST_PROTOCOL,
+        )
     )
+    return buffer.getvalue()
 
 
 def _compile_flat_rhs(
