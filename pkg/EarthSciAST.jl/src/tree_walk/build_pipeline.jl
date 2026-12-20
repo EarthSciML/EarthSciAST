@@ -301,12 +301,12 @@ function _build_partition_and_materialize(
             (
                 _resolve_join_gates(
                     ode_equations, index_sets, vi_maps,
-                    join_key_arrays, join_var_shapes, join_obs_defs
+                    join_key_arrays, join_var_shapes, join_obs_defs, derived_extents
                 ),
                 _resolve_join_gates(
                     ic_seeds,
                     index_sets, vi_maps, join_key_arrays,
-                    join_var_shapes, join_obs_defs
+                    join_var_shapes, join_obs_defs, derived_extents
                 ),
             )
         end

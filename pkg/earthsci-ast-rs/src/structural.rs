@@ -4218,6 +4218,65 @@ fn check_join_sides(
     }
 }
 
+/// The `join_key_kind` refusal of CONFORMANCE_SPEC §5.5.8: an `on` key that
+/// names DIRECTLY a range drawing a RAGGED or DERIVED index set — its loop
+/// symbol, or the index set's name. Neither kind has one agreed key value per
+/// position (a ragged position repeats across parent rows, and a derived
+/// position is not its member), so the direct spelling is refused. A declared
+/// data column over such a range, such as a derived set's `member_factor`,
+/// compares its stored values and is not refused. Decidable from the document,
+/// so `validate()` reports it, whether or not the clause carries `syms`.
+fn check_join_key_kinds(
+    node: &crate::types::ExpressionNode,
+    field_path: &str,
+    index_sets: Option<&indexmap::IndexMap<String, crate::types::IndexSet>>,
+    errors: &mut Vec<StructuralError>,
+) {
+    let (Some(joins), Some(ranges), Some(index_sets)) =
+        (node.join.as_ref(), node.ranges.as_ref(), index_sets)
+    else {
+        return;
+    };
+    let drawn: HashSet<&str> = ranges
+        .values()
+        .filter_map(|spec| match spec {
+            crate::types::RangeSpec::IndexSetRef { from, .. } => Some(from.as_str()),
+            _ => None,
+        })
+        .collect();
+    for pair in joins.iter().flat_map(|clause| clause.on.iter()) {
+        for (side, key) in [("left", pair[0].as_str()), ("right", pair[1].as_str())] {
+            let set_name = match ranges.get(key) {
+                Some(crate::types::RangeSpec::IndexSetRef { from, .. }) => from.as_str(),
+                Some(_) => continue,
+                None if drawn.contains(key) => key,
+                None => continue,
+            };
+            let Some(kind) = index_sets
+                .get(set_name)
+                .map(|iset| iset.kind.as_str())
+                .filter(|kind| matches!(*kind, "ragged" | "derived"))
+            else {
+                continue;
+            };
+            errors.push(StructuralError {
+                path: field_path.to_string(),
+                code: StructuralErrorCode::JoinKeyKind,
+                message: format!(
+                    "Aggregate join key '{key}' is read at a range over {kind} index set '{set_name}', which has no agreed key value per position; write the equality as a filter (`index(<member factor>, <symbol>) == <other symbol>`) or key on a declared data column"
+                ),
+                details: serde_json::json!({
+                    "join_key": key,
+                    "side": side,
+                    "index_set": set_name,
+                    "index_set_kind": kind,
+                }),
+            });
+            return; // one finding per node is enough
+        }
+    }
+}
+
 /// Collect every variable-reference name in `expr`, scoped (dotted) names
 /// included.
 fn collect_variable_refs(expr: &crate::Expr, out: &mut HashSet<String>) {
@@ -4243,6 +4302,7 @@ fn check_aggregate_node(
 ) {
     let index_sets = esm_file.index_sets.as_ref();
     check_join_sides(node, field_path, var_shapes, errors);
+    check_join_key_kinds(node, field_path, index_sets, errors);
 
     // (a) undefined_index_set: a `{from: NAME}` range absent from the registry.
     //

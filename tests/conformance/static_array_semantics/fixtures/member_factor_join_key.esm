@@ -1,0 +1,430 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "MemberFactorJoinKey",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "A derived set's `member_factor` column used as a `join.on` key over the range on that set compares the column's stored values, the members [1, 2, 4, 9] (CONFORMANCE_SPEC.md §5.5.8 case 2; ruling formal/QUESTIONS.md Q-116). The matched pop_cells IDs sum to 16 (comparing positions would give 10). `filtered` spells the same comparison as the explicit filter `index(src_cell_of_ppl, d) == j` and must agree. Only the direct spellings, the loop symbol `d` and the set name `emis_src_cells`, are refused (`join_key_kind`, tests/invalid/faq/build_time/join_key_kind_derived_index_set.esm)."
+  },
+  "index_sets": {
+    "pop_cells": {
+      "kind": "interval",
+      "size": 9
+    },
+    "emis_records": {
+      "kind": "interval",
+      "size": 7
+    },
+    "emis_src_cells": {
+      "kind": "derived",
+      "from_faq": "emis_src_cells_faq",
+      "member_factor": "src_cell_of_ppl"
+    }
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "X": {
+          "type": "unknown",
+          "shape": [
+            "emis_records"
+          ],
+          "description": "Emission-point x coordinate (overlap QUERY-side envelope factor)."
+        },
+        "Y": {
+          "type": "unknown",
+          "shape": [
+            "emis_records"
+          ],
+          "description": "Emission-point y coordinate (overlap QUERY-side envelope factor)."
+        },
+        "W": {
+          "type": "unknown",
+          "shape": [
+            "pop_cells"
+          ],
+          "description": "Cell west edge = envelope xmin (overlap INDEXED-side factor)."
+        },
+        "S": {
+          "type": "unknown",
+          "shape": [
+            "pop_cells"
+          ],
+          "description": "Cell south edge = envelope ymin."
+        },
+        "E": {
+          "type": "unknown",
+          "shape": [
+            "pop_cells"
+          ],
+          "description": "Cell east edge = envelope xmax."
+        },
+        "N": {
+          "type": "unknown",
+          "shape": [
+            "pop_cells"
+          ],
+          "description": "Cell north edge = envelope ymax."
+        },
+        "src_cell_of_ppl": {
+          "type": "parameter",
+          "shape": [
+            "emis_src_cells"
+          ],
+          "description": "member_factor of the derived set — the surviving cell index per invented member (Hook-1 feedback; not read during member derivation)."
+        },
+        "emis_src_cell_member": {
+          "type": "unknown",
+          "shape": [
+            "emis_src_cells"
+          ],
+          "description": "Producer LHS (dropped from the ODE; materialised at setup)."
+        },
+        "matched": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Sum of the pop_cells IDs j that equal a member of the derived set, keyed through the member_factor column: 16."
+        },
+        "filtered": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same sum through the explicit filter on the gathered member: 16."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "X",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              0.5,
+              2.5,
+              0.5,
+              4.5,
+              2.5,
+              6,
+              8
+            ]
+          }
+        },
+        {
+          "lhs": "Y",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              0.5,
+              0.5,
+              2.5,
+              4.5,
+              0.5,
+              0.5,
+              8
+            ]
+          }
+        },
+        {
+          "lhs": "W",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              0,
+              2,
+              4,
+              0,
+              2,
+              4,
+              0,
+              2,
+              4
+            ]
+          }
+        },
+        {
+          "lhs": "S",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              0,
+              0,
+              0,
+              2,
+              2,
+              2,
+              4,
+              4,
+              4
+            ]
+          }
+        },
+        {
+          "lhs": "E",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              2,
+              4,
+              6,
+              2,
+              4,
+              6,
+              2,
+              4,
+              6
+            ]
+          }
+        },
+        {
+          "lhs": "N",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              2,
+              2,
+              2,
+              4,
+              4,
+              4,
+              6,
+              6,
+              6
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "emis_src_cell_member",
+              "m"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "id": "emis_src_cells_faq",
+            "semiring": "bool_and_or",
+            "distinct": true,
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "r": {
+                "from": "emis_records"
+              },
+              "c": {
+                "from": "pop_cells"
+              }
+            },
+            "join": [
+              {
+                "overlap": {
+                  "src_env": [
+                    "X",
+                    "Y"
+                  ],
+                  "tgt_env": [
+                    "W",
+                    "S",
+                    "E",
+                    "N"
+                  ],
+                  "eps": 0.0
+                }
+              }
+            ],
+            "filter": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "<=",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "W",
+                            "c"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "X",
+                            "r"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "<",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "X",
+                            "r"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "E",
+                            "c"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "<=",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "S",
+                            "c"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "Y",
+                            "r"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "<",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "Y",
+                            "r"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "N",
+                            "c"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "args": [
+              "X",
+              "Y",
+              "W",
+              "S",
+              "E",
+              "N"
+            ],
+            "key": "c",
+            "expr": {
+              "op": "true",
+              "args": []
+            }
+          }
+        },
+        {
+          "lhs": "matched",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "semiring": "sum_product",
+            "ranges": {
+              "d": {
+                "from": "emis_src_cells"
+              },
+              "j": {
+                "from": "pop_cells"
+              }
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "src_cell_of_ppl",
+                    "j"
+                  ]
+                ]
+              }
+            ],
+            "expr": "j"
+          }
+        },
+        {
+          "lhs": "filtered",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "semiring": "sum_product",
+            "ranges": {
+              "d": {
+                "from": "emis_src_cells"
+              },
+              "j": {
+                "from": "pop_cells"
+              }
+            },
+            "expr": "j",
+            "filter": {
+              "op": "==",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "src_cell_of_ppl",
+                    "d"
+                  ]
+                },
+                "j"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 0
+          },
+          "assertions": [
+            {
+              "variable": "matched",
+              "time": 0,
+              "expected": 16
+            },
+            {
+              "variable": "filtered",
+              "time": 0,
+              "expected": 16
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -709,6 +709,9 @@ MISSING_REGISTERED_FUNCTION = "missing_registered_function"
 RELATIONAL_NODE_IN_CONTINUOUS = "relational_node_in_continuous"
 UNDEFINED_INDEX_SET = "undefined_index_set"
 JOIN_KEY_INVALID_TYPE = "join_key_invalid_type"
+# A `join.on` key naming a ragged or derived range directly: its loop symbol or
+# the index set (CONFORMANCE_SPEC §5.5.8).
+JOIN_KEY_KIND = "join_key_kind"
 JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol"
 JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous"
 # A declared data column used as a `join.on` key holds a non-integral or
