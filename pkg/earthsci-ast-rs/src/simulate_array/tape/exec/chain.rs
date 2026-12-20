@@ -644,7 +644,7 @@ unsafe fn cell_window(
     c1: usize,
 ) {
     unsafe {
-        fill_whole(g.fs, g.bases, g.whole_src, c0, c1, 0);
+        fill_whole(g.fs, g.whole_src, c0, c1, 0);
         run_fused_window(
             g,
             std::ptr::null_mut(),

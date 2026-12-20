@@ -55,6 +55,12 @@ impl<'a> Slab<'a> {
         }
     }
 
+    /// What every slot's address follows from: the slab's start, its
+    /// length and its layout's offsets.
+    pub(super) fn layout_key(&self) -> [usize; 3] {
+        [self.ptr as usize, self.len, self.slot_off.as_ptr() as usize]
+    }
+
     /// Where slot `s` starts.
     #[inline(always)]
     pub(super) fn slot(&self, s: SlotId) -> *mut f64 {
