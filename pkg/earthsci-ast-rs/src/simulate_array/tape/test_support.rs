@@ -242,9 +242,16 @@ pub(super) fn ab_harness(compiled: &ArrayCompiled, opts: &AbOptions) -> AbOutcom
     );
     // With the `fuse` pass switched off the tape build keeps the passes that
     // prepare a program for fusion (a narrowed value's own broadcast, for
-    // one), so only a build that fuses is held to this.
+    // one), so only a build that fuses is held to this. A lowering pass that
+    // exists only for the tape lowers another program than the emitter's
+    // input, so a build in which one fired is not compared either.
+    let tape_lowering_fired = report
+        .passes
+        .iter()
+        .any(|r| matches!(r.name, "static_select" | "sparse_contraction") && r.fired > 0);
     assert!(
         !compiled.passes.on(crate::passes::Pass::Fuse)
+            || tape_lowering_fired
             || all_instrs(&fused).count() <= all_instrs(&unfused).count(),
         "fusion must not grow the program"
     );
@@ -356,6 +363,34 @@ fn compare_fresh(
         let f_fast = take_const_array_oob();
         assert_bits_eq(&dy, &dy_oracle, &format!("{label} fast executor"));
         assert_eq!(f_fast, f_oracle, "{label} fast executor fault");
+    }
+}
+
+/// [`compare_tape_at`] for a program that keeps every finite and infinite
+/// value but not a NaN's payload: the fused and unfused tapes, in both
+/// executors, write the oracle's `dy` bit for bit where it is not NaN, and a
+/// NaN where it is.
+pub(super) fn compare_tape_at_up_to_nan_payload(compiled: &ArrayCompiled, state: &[f64], t: f64) {
+    let params = HashMap::new();
+    let pv = compiled.debug_resolve_params(&params);
+    let (dy_oracle, _) = compiled.debug_eval_rhs(state, t, &params);
+    let same = |dy: &[f64], what: &str| {
+        for (k, (x, y)) in dy.iter().zip(&dy_oracle).enumerate() {
+            assert!(
+                x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+                "{what}: dy[{k}] diverged: {x:?} vs {y:?} at state {state:?}"
+            );
+        }
+    };
+    for arm in [Arm::Fused, Arm::Unfused] {
+        let label = arm.label();
+        let p = arm.build(compiled);
+        let mut dy = vec![0.0f64; state.len()];
+        run_reference(&p, compiled, state, &pv, t, &mut dy);
+        same(&dy, &format!("{label} reference executor"));
+        let mut scratch = scratch_with(compiled, p);
+        let dy = fast_dy(compiled, &mut scratch, state, t, &pv);
+        same(&dy, &format!("{label} fast executor"));
     }
 }
 

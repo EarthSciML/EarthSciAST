@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 /// The fixtures, each with the state range its harness seeds.
 fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
+    // The known-zero fixture is a few dozen terms: built at the limit the
+    // fixtures are written for.
+    super::lower::set_kept_permille(super::known_at_build_tests::FIXTURE_PERMILLE);
     use super::batch_tests::many_lookups;
     use super::lowering_limit_tests::{axis_at, count_doc, indicator, query};
     use super::narrow_tests::column_doc;
@@ -53,6 +56,18 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             super::taken_branch_tests::branches_doc(),
             -2.0,
             2.0,
+        ),
+        (
+            "a select on indices",
+            super::known_at_build_tests::fixture("select_uniform"),
+            -2.0,
+            2.0,
+        ),
+        (
+            "known zeros",
+            super::known_at_build_tests::fixture("sparse_zero_inside"),
+            0.25,
+            2.5,
         ),
     ]
 }
