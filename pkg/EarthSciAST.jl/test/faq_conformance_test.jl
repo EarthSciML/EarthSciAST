@@ -298,9 +298,8 @@ end
     end
 
     # Build-time key-type rejection (RFC §5.3 / §5.7 rule 1). These shared
-    # fixtures live in tests/invalid/faq/build_time/ — schema-valid (so the
-    # Go/TS schema harness, which globs the parent dir non-recursively, skips
-    # them) but rejected by the evaluating bindings at build. A float member or a
+    # fixtures live in tests/invalid/faq/build_time/ — schema-valid, rejected
+    # by every binding's `validate` and by the evaluating bindings at build. A float member or a
     # null member in a join key set must make the build raise, never
     # silently bucket on a non-portable key.
     @testset "build-time key-type rejection" begin
@@ -336,7 +335,7 @@ end
     # `(code, path)` is read from the SHARED pin rather than restated here. A
     # per-binding copy of the expected code is how five bindings drift apart one
     # fixture at a time.
-    @testset "build-time self-join SIDE rejection (shared pin)" begin
+    @testset "build-time join SIDE and KEY KIND rejection (shared pin)" begin
         pins = JSON3.read(
             read(
                 joinpath(
@@ -349,6 +348,8 @@ end
                 "self_join_three_ranges_ambiguous.esm",
                 "self_join_index_set_key_ambiguous.esm",
                 "self_join_syms_unknown_symbol.esm",
+                "join_key_kind_derived_index_set.esm",
+                "join_key_kind_ragged_symbol.esm",
             )
             path = joinpath(
                 _AGG_REPO_ROOT, "tests", "invalid", "faq",
@@ -366,6 +367,65 @@ end
             got = Set((e.error_type, e.path) for e in r.structural_errors)
             @test issubset(want, got)
         end
+    end
+end
+
+# A key naming a derived range directly (its loop symbol or the index set) is
+# refused at build with the code `validate` reports (CONFORMANCE_SPEC §5.5.8
+# `join_key_kind`, ruling Q-116). The set's `member_factor` data column keyed
+# over the same range compares its stored values, the members, as the explicit
+# filter does.
+@testset "join key at a derived range (join_key_kind)" begin
+    path = joinpath(
+        _AGG_REPO_ROOT, "tests", "conformance", "static_array_semantics",
+        "fixtures", "member_factor_join_key.esm"
+    )
+    function derived_doc(key)
+        doc = JSON3.read(read(path, String), Dict{String, Any})
+        eqs = doc["models"]["Probe"]["equations"]
+        eqs[end - 1]["rhs"]["join"] = Any[Dict("on" => Any[Any[key, "j"]])]
+        return doc
+    end
+    for compiler in (:native, :interpreter)
+        for key in ("emis_src_cells", "d")
+            err = try
+                EarthSciAST.esm_problem(derived_doc(key), (0.0, 1.0); compiler)
+                nothing
+            catch e
+                e
+            end
+            @test err !== nothing
+            @test occursin("join_key_kind", sprint(showerror, err))
+        end
+        # Members [1, 2, 4, 9]: the matched IDs sum to 16 (positions give 10).
+        prob = EarthSciAST.esm_problem(derived_doc("src_cell_of_ppl"), (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.matched") == 16
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == 16
+
+        doc = derived_doc("separate_keys")
+        delete!(doc["index_sets"]["emis_src_cells"], "member_factor")
+        probe = doc["models"]["Probe"]
+        delete!(probe["variables"], "src_cell_of_ppl")
+        probe["variables"]["separate_keys"] = Dict(
+            "type" => "unknown", "shape" => ["emis_src_cells"]
+        )
+        probe["equations"][end]["rhs"]["filter"]["args"][1]["args"][1] = "separate_keys"
+        pushfirst!(
+            probe["equations"],
+            Dict("lhs" => "separate_keys", "rhs" => Dict("op" => "const", "args" => [], "value" => [1, 2, 4, 9]))
+        )
+        prob = EarthSciAST.esm_problem(doc, (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.matched") == 16
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == 16
+    end
+end
+
+@testset "ragged data-column join visits active slots" begin
+    path = joinpath(_AGG_REPO_ROOT, "tests", "valid", "faq", "ragged_column_join_key.esm")
+    for compiler in (:native, :interpreter)
+        prob = EarthSciAST.esm_problem(path, (0.0, 1.0); compiler)
+        @test EarthSciAST.observed_field(prob, "Probe.weighted") == [20, 12, 0]
+        @test EarthSciAST.observed_field(prob, "Probe.filtered") == [20, 12, 0]
     end
 end
 

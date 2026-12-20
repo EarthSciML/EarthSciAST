@@ -77,8 +77,8 @@ func resolverOnlyPins(t *testing.T, repoRoot string) map[string]string {
 	return out
 }
 
-// TestAggregateInvalidFixtures asserts every tests/invalid/faq/*.esm
-// fixture is handled correctly, keyed off its pin in expected_errors.json. Three
+// TestAggregateInvalidFixtures asserts every tests/invalid/faq/*.esm and
+// tests/invalid/faq/build_time/*.esm fixture is handled correctly, keyed off its pin in expected_errors.json. Three
 // contracts, per the promoted-pin split (Phase 3 F-6):
 //
 //   - Pure schema violations (unregistered semiring, ragged index set missing
@@ -99,13 +99,21 @@ func TestAggregateInvalidFixtures(t *testing.T) {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 	pins := loadExpectedPins(t, repoRoot)
-	pattern := filepath.Join(repoRoot, "tests", "invalid", "faq", "*.esm")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		t.Fatalf("glob %s: %v", pattern, err)
-	}
-	if len(files) == 0 {
-		t.Fatalf("no .esm fixtures matched %s", pattern)
+	// build_time/ holds the defects the schema cannot express but validate()
+	// decides from the one document (join key types, sides and kinds).
+	var files []string
+	for _, pattern := range []string{
+		filepath.Join(repoRoot, "tests", "invalid", "faq", "*.esm"),
+		filepath.Join(repoRoot, "tests", "invalid", "faq", "build_time", "*.esm"),
+	} {
+		matched, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatalf("glob %s: %v", pattern, err)
+		}
+		if len(matched) == 0 {
+			t.Fatalf("no .esm fixtures matched %s", pattern)
+		}
+		files = append(files, matched...)
 	}
 	for _, path := range files {
 		name := filepath.Base(path)

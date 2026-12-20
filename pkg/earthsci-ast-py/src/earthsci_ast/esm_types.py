@@ -182,7 +182,9 @@ class ExprNode:
 
     def __getstate__(self) -> dict[str, Any]:
         """Serialize declared AST fields, excluding process-local evaluator caches."""
-        # NumPy attaches a compiled closure as _compiled_fn when evaluating a node.
+        state = self.__dict__
+        if state.keys() <= _EXPR_FIELD_NAMES:
+            return state
         return {name: getattr(self, name) for name in _EXPR_WIRE_ORDER}
 
     def __str__(self) -> str:
@@ -260,6 +262,8 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "share_operands",
     "shared_operand",
 )
+
+_EXPR_FIELD_NAMES = frozenset(_EXPR_WIRE_ORDER)
 
 #: The ExprNode fields that annotate a node rather than parameterize its op: its
 #: identity (``id``) and an assertion about it (``expect_cadence``).

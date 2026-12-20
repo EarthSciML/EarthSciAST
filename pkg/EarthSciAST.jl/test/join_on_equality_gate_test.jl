@@ -655,3 +655,32 @@ end
         @test observed_field(prob, "M.total") == [2.0, 2.0, 0.0]
     end
 end
+
+# Track input-axis reads as well as admitted tuples. Counting only emitted
+# terms would miss a rank dictionary rebuilt from the dense axis at each row.
+struct CountedJoinAxis <: AbstractVector{Int}
+    size::Int
+    reads::Base.RefValue{Int}
+end
+Base.size(axis::CountedJoinAxis) = (axis.size,)
+Base.getindex(axis::CountedJoinAxis, i::Int) = (axis.reads[] += 1; i)
+
+@testset "ragged pair ranks do not scan the dense axis per row" begin
+    for n in (32, 256)
+        dense = CountedJoinAxis(n, Ref(0))
+        gate = ESS._JoinGate(
+            "k", "j", Dict(1 => 1, 2 => 2), Dict(n => 1, 2 => 2),
+            ESS._OverlapIndex(Set([(1, n), (2, 2)]))
+        )
+        for row in 1:n
+            slots = isodd(row) ? (1:1) : (1:2)
+            terms = Tuple{Int, Int}[]
+            ESS._foreach_aggregate_term(
+                t -> push!(terms, t), nothing, ["j", "k"],
+                [dense, slots], [gate], nothing, 0.0
+            )
+            @test terms == (isodd(row) ? [(n, 1)] : [(2, 2), (n, 1)])
+        end
+        @test dense.reads[] <= 6n
+    end
+end

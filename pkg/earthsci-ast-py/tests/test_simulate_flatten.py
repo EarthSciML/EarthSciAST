@@ -8,11 +8,14 @@ Discretized PDEs simulate normally.
 
 from __future__ import annotations
 
+import pickle
+
 import numpy as np
 import pytest
 
 pytest.importorskip("scipy")  # the solve() path requires scipy
 
+from earthsci_ast import evaluate
 from earthsci_ast.esm_types import (
     Equation,
     EsmFile,
@@ -227,6 +230,28 @@ def test_sympy_cache_tracks_lowered_equations():
     assert r1.retcode is r2.retcode is ReturnCode.Success
     a_idx = r1.vars.index("Decay.A")
     assert r2.y[a_idx, -1] < r1.y[a_idx, -1] - 1e-3
+
+
+def test_sympy_cache_reuses_rhs_after_numpy_evaluation():
+    flat = flatten(_decay_file())
+    equation = next(eq for eq in flat.equations if eq.lhs.args == ["Decay.A"])
+    operand = ExprNode("-", ["Decay.A"], shared_operand=True)
+    rhs = ExprNode("+", [operand, operand], share_operands=True)
+    equation.rhs = rhs
+
+    def build():
+        return esm_problem(flat, (0.0, 1.0), compiler="sympy", passes={"power_lowering": False})
+
+    first = build()
+    assert evaluate(rhs, {"Decay.A": 2.0}) == -4.0
+    assert callable(rhs._compiled_fn)
+
+    restored = pickle.loads(pickle.dumps(rhs))
+    assert restored.share_operands
+    assert restored.args[0].shared_operand
+    assert restored.args[0] is restored.args[1]
+    assert not hasattr(restored, "_compiled_fn")
+    assert build().scalar_build.compiled is first.scalar_build.compiled
 
 
 def test_sympy_cache_rebuilds_unsigned_rhs_after_equation_edit():

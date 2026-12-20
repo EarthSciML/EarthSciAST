@@ -331,3 +331,66 @@ end
         @test (@allocated EA._eval_cells(ce, cells)) == (@allocated EA._eval_cells(ce_plain, cells))
     end
 end
+
+# The evaluator binds only the parameters its body reads: a problem's scalar
+# parameters can number thousands, and each cell builds the tuple of those it
+# binds. The values are those of an evaluator given just the parameters read,
+# and a cell allocates nothing.
+@testset "a cell evaluator binds only the parameters it reads" begin
+    e = EA.expression_from_json(jop("*", "a", jop("+", "b", "__esm_oidx_1")))
+    params = Dict{String, Any}("p$i" => Float64(i) for i in 1:2000)
+    params["a"] = 0.3
+    params["b"] = -1.25
+    ce = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
+    @test ce !== nothing
+    syms, np, ni = typeof(ce).parameters
+    @test np == 2 && Set(syms) == Set([:a, :b, :__esm_oidx_1])
+    few = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), Dict{String, Any}("a" => 0.3, "b" => -1.25))
+    cells = [[i] for i in 1:64]
+    @test isequal(EA._eval_cells(ce, cells), EA._eval_cells(few, cells))
+    @test EA._eval_cells(ce, cells) == [0.3 * (-1.25 + i) for i in 1:64]
+    if VERSION >= v"1.12"
+        out = EA._eval_cells(ce, cells)
+        similar(out)
+        @test (@allocated EA._eval_cells(ce, cells)) == (@allocated similar(out))
+    end
+end
+
+@testset "a cell evaluator drops parameters from unreachable makearray regions" begin
+    array = Dict(
+        "op" => "makearray", "args" => [],
+        "regions" => [[[1, 3], [1, 1]], [[1, 1], [2, 2]], [[2, 3], [2, 2]]],
+        "output_idx" => ["row", "col"],
+        "values" => Any[jop("*", "a", "row"), "b", "c"]
+    )
+    e = EA.expression_from_json(jidx(array, "__esm_oidx_1", 1))
+    params = Dict("a" => 2.0, "b" => 5.0, "c" => 7.0)
+    ce = EA._cellwise_compile_once(e, 1, Dict{String, Any}(), params)
+    @test ce isa EA._CellEval{(:a, :__esm_oidx_1), 1, 1}
+    @test EA._eval_cells(ce, [[1], [2], [3]]) == [2.0, 4.0, 6.0]
+end
+
+# A fixed-index read folds during resolution, once for each attempt.
+mutable struct _CountedCellConst <: AbstractVector{Float64}
+    reads::Int
+end
+Base.size(::_CountedCellConst) = (1,)
+function Base.getindex(a::_CountedCellConst, i::Int)
+    @boundscheck checkbounds(a, i)
+    a.reads += 1
+    return 10.0
+end
+
+@testset "a cell evaluator resolves a join-gated field once before declining" begin
+    agg = _map(["i"], ["i" => "X", "j" => "X"], "j")
+    agg["reduce"] = "+"
+    agg["join"] = [Dict("on" => [["i", "j"]])]
+    expr = EA.expression_from_json(jop("+", jidx("offset", 1), agg))
+    expr = EA._resolve_isr(EA._resolve_join_in_expr(expr, MAP_INDEX_SETS), MAP_INDEX_SETS)
+    offset = _CountedCellConst(0)
+    arrays = Dict("offset" => offset)
+    params = Dict("unused" => 4.0)
+    @test EA._cellwise_compile_once(expr, 1, arrays, params) === nothing
+    @test offset.reads == 1
+    @test EA.evaluate_cellwise(expr, [[1], [3]]; const_arrays = arrays, params = params) == [11.0, 13.0]
+end

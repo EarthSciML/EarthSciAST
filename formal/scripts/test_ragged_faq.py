@@ -142,6 +142,56 @@ class RaggedFaq(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def join_document(self):
+        path = CONFORMANCE.parent / "valid/faq/ragged_column_join_key.esm"
+        doc = json.loads(path.read_text())
+        model = doc["models"]["Probe"]
+        model["equations"] = model["equations"][:4]
+        del model["variables"]["filtered"]
+        return doc, model
+
+    def test_join_validates_only_reachable_slot_keys(self):
+        doc, model = self.join_document()
+        model["equations"][2]["rhs"]["value"] = [4, 2.5]
+        eq = model["equations"][3]
+        eq["lhs"] = "weighted"
+        del model["variables"]["weighted"]["shape"]
+        query = eq["rhs"]
+        query["output_idx"] = []
+        query["ranges"]["i"] = [2, 2]
+        model["tests"][0]["assertions"] = [{"variable": "weighted", "time": 0, "expected": 12}]
+        result = self.run_document(doc)
+        self.assertTrue(result["assertions"][0]["passed"], result)
+
+        query["ranges"]["i"] = [1, 1]
+        self.assertIn("float_join_key", str(self.run_document(doc)))
+
+    def test_broadcast_selects_ragged_join_without_reading_other_keys(self):
+        doc, model = self.join_document()
+        size = 128
+        doc["index_sets"]["parents"]["size"] = size
+        model["equations"][0]["rhs"]["value"] = [2] * size
+        model["equations"][1]["rhs"]["value"] = [[4, 2]] * size
+        model["equations"][2]["rhs"]["value"] = [size, 1]
+        eq = model["equations"][3]
+        query = eq["rhs"]
+        del query["ranges"]["j"]
+        query["join"] = [{"on": [["slot_keys", "i"]]}]
+        query["expr"]["args"][1] = "i"
+        bad_query = {**query, "join": [{"on": [["bad_keys", "i"]]}]}
+        model["variables"]["bad_keys"] = model["variables"]["slot_keys"].copy()
+        model["equations"].insert(3, {"lhs": "bad_keys", "rhs": node("const", value=[1.5, 1])})
+        eq["lhs"] = "weighted"
+        eq["rhs"] = node("broadcast", node(">", "lengths", 0), query, bad_query, fn="ifelse")
+        model["tests"][0]["assertions"] = [
+            {"variable": f"weighted[{i}]", "time": 0, "expected": value}
+            for i, value in [(1, 2), (2, 0), (size, 4 * size)]
+        ]
+        result = self.run_document(doc)
+        self.assertIn("assertions", result, result)
+        for assertion in result["assertions"]:
+            self.assertTrue(assertion["passed"], assertion)
+
     def value_invention_document(self):
         path = CONFORMANCE / "static_array_semantics/fixtures/ragged_distinct_extent.esm"
         doc = json.loads(path.read_text())

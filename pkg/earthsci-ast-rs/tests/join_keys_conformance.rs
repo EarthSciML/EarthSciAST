@@ -499,3 +499,87 @@ fn same_row_join_checks_fixed_provider_keys_in_a_solved_initialization_equation(
     equations.push(json!({"lhs": {"op": "D", "args": ["offset"], "wrt": "t"}, "rhs": 0}));
     assert_fractional_provider_key_refused(&doc, "solved initialization equation");
 }
+
+/// The member_factor key fixture with its `on` key replaced by `key` (`None`
+/// keeps the fixture's own `member_factor` column key). Two states read the
+/// keyed sum and the explicit-filter sum, so the build runs value invention and
+/// both nodes as part of an ordinary right-hand side.
+fn derived_key_document(key: Option<&str>) -> Value {
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/static_array_semantics/fixtures/member_factor_join_key.esm"
+    ))
+    .unwrap();
+    let model = &mut doc["models"]["Probe"];
+    model["variables"]["u"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
+    model["variables"]["w"] = json!({"type": "unknown", "default": 0.0, "units": "1"});
+    let equations = model["equations"].as_array_mut().unwrap();
+    let node = equations.len() - 2;
+    if let Some(key) = key {
+        equations[node]["rhs"]["join"] = json!([{"on": [[key, "j"]]}]);
+    }
+    equations.push(json!({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "matched"}));
+    equations.push(json!({"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": "filtered"}));
+    doc
+}
+
+/// A key naming a range over a DERIVED index set directly — the set's name or
+/// the loop symbol — is refused at build with `join_key_kind` (ruling
+/// formal/QUESTIONS.md Q-116).
+#[test]
+fn direct_key_at_derived_range_is_refused_with_join_key_kind() {
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        for key in ["emis_src_cells", "d"] {
+            let err = esm_problem(
+                &derived_key_document(Some(key)),
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    ..Default::default()
+                },
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{compiler:?} {key}: expected a build refusal"));
+            assert!(
+                err.code() == Some("join_key_kind") || err.to_string().contains("join_key_kind"),
+                "{compiler:?} {key}: expected join_key_kind, got {:?}: {err}",
+                err.code()
+            );
+        }
+    }
+}
+
+/// The derived set's `member_factor` data column, keyed over the derived range,
+/// compares its stored values, the members [1, 2, 4, 9]: the matched IDs sum
+/// to 16 (positions would give 10), as the explicit filter does.
+#[test]
+fn member_factor_key_over_derived_range_compares_members() {
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let prob = esm_problem(
+            &derived_key_document(None),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{compiler:?}: the member_factor key must build: {e}"));
+        // `D(u) = matched` and `D(w) = filtered`.
+        let prog = earthsci_ast::rhs_program(&prob).expect("program");
+        let p = prog
+            .parameter_vector(&Default::default())
+            .expect("defaults");
+        let mut du = vec![f64::NAN; prog.layout().u_len];
+        let mut ws = prog.new_workspace();
+        prog.eval_into(
+            &[0.0, 0.0],
+            &[],
+            &p,
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut ws,
+        )
+        .expect("evaluates");
+        assert_eq!(du, vec![16.0, 16.0], "{compiler:?}");
+    }
+}

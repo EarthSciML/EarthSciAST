@@ -56,7 +56,12 @@ describe('Aggregate / semiring fixtures', () => {
   })
 
   describe('tests/invalid/faq', () => {
-    const invalidFiles = esmFilesIn(join(testsDir, 'invalid', 'faq'))
+    // build_time/ holds the defects the schema cannot express but validate()
+    // decides from the one document (join key types, sides and kinds).
+    const invalidFiles = [
+      ...esmFilesIn(join(testsDir, 'invalid', 'faq')),
+      ...esmFilesIn(join(testsDir, 'invalid', 'faq', 'build_time')),
+    ]
 
     // Resolver-only invalid fixtures are SCHEMA-VALID but rejected only by an
     // evaluator/resolver the schema-only TS binding does not run (e.g. a genuine
