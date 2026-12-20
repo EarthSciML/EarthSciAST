@@ -1675,6 +1675,12 @@ function _tpl_array_param_keys(tt::_TplTable, call::OpExpr)
     return keys_
 end
 
+function _argarr_axis_extent(tt::_TplTable, r)
+    r isa IndexSetRef && return _tpl_iset_extent(tt, r)
+    (r isa AbstractVector && length(r) == 2 && r[1] == 1 && r[2] isa Integer) || return nothing
+    return Int(r[2])
+end
+
 # The extents of a computed array (`makearray` or array `faq`), each axis
 # `[1, n]` (an array index starts at 1), as a list of `n`; `nothing` when one is
 # not a build-time integer or an axis does not start at 1.
@@ -1694,15 +1700,9 @@ function _argarr_extents(tt::_TplTable, v::OpExpr)
     for o in v.output_idx
         r = get(v.ranges, String(o), nothing)
         r === nothing && (r = get(v.ranges, Symbol(o), nothing))
-        if r isa IndexSetRef
-            e = _tpl_iset_extent(tt, r)
-            e === nothing && return nothing
-            push!(n, e)
-        elseif r isa AbstractVector && length(r) == 2 && r[1] == 1 && r[2] isa Integer
-            push!(n, Int(r[2]))
-        else
-            return nothing
-        end
+        e = _argarr_axis_extent(tt, r)
+        e === nothing && return nothing
+        push!(n, e)
     end
     return n
 end
@@ -1944,13 +1944,6 @@ function _tpl_reads_any(e::ASTExpr, B::Set{String})
     r = false
     foreach_child(c -> (r = r || _tpl_reads_any(c, B)), e)
     return r
-end
-
-# The sentinels of `call`'s template read as arrays (`nothing` when the build
-# does not call it).
-function _tpl_array_slots(tt::_TplTable, name)
-    info = _tpl_call_info(tt, name)
-    return info === nothing ? nothing : info.arrays
 end
 
 """
