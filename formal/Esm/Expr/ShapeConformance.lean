@@ -404,7 +404,7 @@ theorem eval_broadcast_invalid_fn (env : Env α) (fn : String) (args : List Ast)
 theorem evalCell_broadcast_invalid_fn (env : Env α) (fn : String) (args : List Ast) (ix : List Nat)
     (invalid : broadcastArity fn args.length = false) :
     evalCell (.array (.broadcast fn) args) env ix = .error (.typeError "invalid_broadcast_fn") := by
-  simp [evalCell, invalid, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+  simp [evalCell, invalid, throw, throwThe, MonadExceptOf.throw]
 
 /-! ## Conditionals and derived index sets -/
 

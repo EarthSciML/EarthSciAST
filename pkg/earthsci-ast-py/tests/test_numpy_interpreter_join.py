@@ -680,3 +680,125 @@ def test_bool_and_or_normalizes_its_single_admitted_term() -> None:
     assert tiers.get("gated-map")
     assert set(np.unique(got)) <= {0.0, 1.0}
     assert np.array_equal(got.view(np.uint64), _per_cell(node, _gated_map_ctx()).view(np.uint64))
+
+
+# ---------------------------------------------------------------------------
+# Keys at a derived range (CONFORMANCE_SPEC §5.5.8 `join_key_kind`)
+# ---------------------------------------------------------------------------
+
+_MEMBER_FACTOR_KEY_FIXTURE = (
+    VALID_DIR.parent
+    / "conformance"
+    / "static_array_semantics"
+    / "fixtures"
+    / "member_factor_join_key.esm"
+)
+
+
+def _derived_key_document(key: str) -> dict:
+    """The member_factor key fixture with its `on` key replaced by `key`."""
+    doc = json.loads(_MEMBER_FACTOR_KEY_FIXTURE.read_text())
+    doc["models"]["Probe"]["equations"][-2]["rhs"]["join"] = [{"on": [[key, "j"]]}]
+    return doc
+
+
+@pytest.mark.parametrize("compiler", [None, "interpreter"])
+def test_member_factor_key_compares_members(compiler) -> None:
+    """The derived set's `member_factor` data column, keyed over the derived
+    range, compares its stored values, the members [1, 2, 4, 9]: the matched IDs
+    sum to 16 (positions would give 10), as the explicit filter does."""
+    from earthsci_ast.problem import observed_field
+
+    doc = json.loads(_MEMBER_FACTOR_KEY_FIXTURE.read_text())
+    prob = esm_problem(load_document(doc), (0.0, 1.0), compiler=compiler)
+    assert observed_field(prob, "matched") == 16.0
+    assert observed_field(prob, "filtered") == 16.0
+
+
+@pytest.mark.parametrize("key", ["emis_src_cells", "d"])
+@pytest.mark.parametrize("compiler", [None, "interpreter"])
+def test_build_refuses_direct_key_at_derived_range(monkeypatch, key, compiler) -> None:
+    from earthsci_ast import structural_checks
+    from earthsci_ast.flatten import flatten
+    from earthsci_ast.numpy_interpreter import JoinKeyKindError
+
+    # Bypass the loader alone to exercise the build's check on a typed AST.
+    with monkeypatch.context() as loader:
+        loader.setattr(structural_checks, "_check_join_key_kinds", lambda *a: None)
+        flat = flatten(load_document(_derived_key_document(key)))
+    with pytest.raises(JoinKeyKindError, match="^join_key_kind: ") as raised:
+        esm_problem(flat, (0.0, 1.0), compiler=compiler)
+    assert raised.value.code == "join_key_kind"
+
+
+@pytest.mark.parametrize("flattened", [False, True])
+def test_build_refuses_direct_key_at_ragged_range(monkeypatch, flattened) -> None:
+    from earthsci_ast import structural_checks
+    from earthsci_ast.flatten import flatten
+    from earthsci_ast.numpy_interpreter import JoinKeyKindError
+
+    path = VALID_DIR.parent / "invalid" / "faq" / "build_time" / "join_key_kind_ragged_symbol.esm"
+    with monkeypatch.context() as loader:
+        loader.setattr(structural_checks, "_check_join_key_kinds", lambda *a: None)
+        doc = load_document(json.loads(path.read_text()))
+    with pytest.raises(JoinKeyKindError, match="^join_key_kind: ") as raised:
+        esm_problem(flatten(doc) if flattened else doc, (0.0, 1.0))
+    assert raised.value.code == "join_key_kind"
+
+
+@pytest.mark.parametrize("compiler", [None, "interpreter"])
+def test_ragged_column_join_uses_active_slots(compiler) -> None:
+    from earthsci_ast.problem import observed_field
+
+    prob = esm_problem(
+        VALID_DIR / "faq" / "ragged_column_join_key.esm", (0.0, 1.0), compiler=compiler
+    )
+    np.testing.assert_array_equal(observed_field(prob, "weighted"), [20, 12, 0])
+    np.testing.assert_array_equal(observed_field(prob, "filtered"), [20, 12, 0])
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize("size", [32, 256])
+def test_ragged_join_candidate_visits_scale_with_matches(compiler, size, monkeypatch):
+    from earthsci_ast import numpy_interpreter as interp
+
+    doc = json.loads((VALID_DIR / "faq" / "ragged_column_join_key.esm").read_text())
+    sets = doc["index_sets"]
+    sets["parents"]["size"] = sets["ids"]["size"] = size
+    equations = doc["models"]["Probe"]["equations"]
+    for eq, value in zip(
+        equations, ([2, 1] * (size // 2), [[4, 2], [3, 99]] * (size // 2), [4, 2])
+    ):
+        eq["rhs"]["value"] = value
+    query = equations[3]["rhs"]
+    query["ranges"] = {s: query["ranges"][s] for s in ("i", "j", "k")}
+    expr = _parse_expression(query)
+    ctx = _ctx({eq["lhs"]: np.asarray(eq["rhs"]["value"]) for eq in equations[:3]}, sets)
+    ctx.var_index_sets = {"slot_keys": "row_members"}
+
+    visits = []
+    if compiler == "native":
+        fold = interp._fold_ragged_entries
+
+        def counted_fold(expr, ctx, row, bindings, *args, **kwargs):
+            if not visits:
+                assert list(zip(bindings["j"][:2], bindings["k"][:2])) == [(2, 2), (4, 1)]
+            visits.append(len(row))
+            return fold(expr, ctx, row, bindings, *args, **kwargs)
+
+        monkeypatch.setattr(interp, "_fold_ragged_entries", counted_fold)
+    else:
+        reduce = interp._reduce_over_gated
+
+        def counted_reduce(body, ctx, binding, symbols, tuples, *args, **kwargs):
+            if not visits:
+                assert tuples == [(2, 2), (4, 1)]
+            visits.append(len(tuples))
+            return reduce(body, ctx, binding, symbols, tuples, *args, **kwargs)
+
+        monkeypatch.setattr(interp, "_reduce_over_gated", counted_reduce)
+
+    with use_policy(CompilerPolicy(compiler=compiler, every_tier_off=compiler == "interpreter")):
+        result = eval_expr(expr, ctx)
+    np.testing.assert_array_equal(result, [20, 12] * (size // 2))
+    assert sum(visits) == 3 * size // 2

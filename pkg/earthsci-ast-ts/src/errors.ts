@@ -29,6 +29,10 @@ export const ERROR_CODES = {
   //   (floats aren't portably equality-comparable; null is unmatchable).
   //   RFC semiring-faq-unified-ir §5.3 / §5.7 rule 1.
   JOIN_KEY_INVALID_TYPE: 'join_key_invalid_type',
+  // `join_key_kind` — an `on` key naming a RAGGED or DERIVED range directly
+  //   (loop symbol or index-set name), which has no agreed key value per position. CONFORMANCE_SPEC
+  //   §5.5.8.
+  JOIN_KEY_KIND: 'join_key_kind',
   // `join_side_ambiguous` — an `on` key for which the DOCUMENT does not
   //   determine a range symbol: its index set is drawn by more than one of the
   //   node's ranges and the clause names no `syms`. CONFORMANCE_SPEC §5.5.8.

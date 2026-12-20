@@ -1783,6 +1783,41 @@ fn test_self_join_syms_unknown_symbol() {
     );
 }
 
+// The join key KIND refusal (CONFORMANCE_SPEC §5.5.8 `join_key_kind`, ruling
+// formal/QUESTIONS.md Q-116): a key naming a range over a ragged or derived
+// index set directly, in each of its two spellings. A declared data column over
+// such a range is not refused (tests/join_keys_conformance.rs).
+
+/// The name of a derived set that one of the node's ranges draws.
+#[test]
+fn test_join_key_kind_derived_index_set() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_derived_index_set.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/JoinKeyKind/equations/7/rhs",
+    );
+}
+
+/// A drawn set name is still direct when it is also a JavaScript prototype name.
+#[test]
+fn test_join_key_kind_inherited_set_name() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_inherited_set_name.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/Probe/equations/1/rhs",
+    );
+}
+
+/// The loop symbol of a ragged range.
+#[test]
+fn test_join_key_kind_ragged_symbol() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_ragged_symbol.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/JoinKeyKind/equations/2/rhs",
+    );
+}
+
 /// A `distinct` producer whose bare integer key `u[f]` reads a state
 /// variable classifies CONTINUOUS and is rejected (no relational engine on the
 /// hot path).

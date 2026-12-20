@@ -1,11 +1,14 @@
 import Esm.Expr.Join
+import Esm.Expr.JoinKeys
 import Lean.Data.Json
 
 /-! Document-local resolution of FAQ equality and overlap joins
-(CONFORMANCE §§5.5.6, 5.5.8). The adapter resolves the wire names. The
-expression evaluator builds the gates and owns the accumulation order. -/
+(CONFORMANCE §§5.5.6, 5.5.8). This resolves the wire names for the static
+adapter (`Adapter/Static.lean`, `Adapter/Templates.lean`); it lives in `Esm` so
+that properties can be proven about the code the adapter runs. The expression
+evaluator builds the gates and owns the accumulation order. -/
 
-namespace Adapter.Joins
+namespace Esm.Expr.Joins
 
 open Lean Esm.Expr
 
@@ -15,7 +18,8 @@ structure Scope where
   declaredData : List String
   nonconstant : List String
 
-private def fields (value : Json) : List (String × Json) :=
+/-- The fields of a JSON object in order; any other value has none. -/
+def fields (value : Json) : List (String × Json) :=
   (value.getObj?.toOption.map fun object => object.toArray.toList).getD []
 
 private def strings (value : Json) : List String :=
@@ -63,7 +67,9 @@ def nonconstantColumns (sets : Json) (seeds : List String) (definitions : List (
 
 private abbrev RangesByName := List (String × Json)
 
-private def visitOrder (node : Json) (ranges : RangesByName) : RangesByName :=
+/-- A FAQ node's ranges in visiting order: its output symbols first, then the
+rest in declaration order. -/
+def visitOrder (node : Json) (ranges : RangesByName) : RangesByName :=
   let outputs := (strings (node.getObjValD "output_idx")).filterMap fun name =>
     (ranges.lookup name).map fun range => (name, range)
   outputs ++ ranges.filter (fun range => (outputs.lookup range.1).isNone)
@@ -113,11 +119,9 @@ private def side (scope : Scope) (ranges : RangesByName) (key : String)
     let some (symbol, range) ← chooseRange key explicit false right drawn | return none
     return some ⟨symbol, ← source scope range⟩
   let some [axis] := scope.shapes.lookup key | return none
-  let some (symbol, range) ← chooseRange key explicit true right (candidates axis ranges) | return none
-  if (range.getObjVal? "of").isOk then
-    throw s!"unsupported_construct: equality join on ragged column {key}"
+  let some (symbol, _) ← chooseRange key explicit true right (candidates axis ranges) | return none
   match (scope.sets.getObjValD axis |>.getObjValAs? String "kind").toOption with
-  | some "interval" | some "categorical" => pure ()
+  | some "interval" | some "categorical" | some "derived" | some "ragged" => pure ()
   | _ => throw s!"unsupported_construct: equality join over index set {axis}"
   if scope.nonconstant.contains key then
     throw s!"join_key_not_constant: {key} reads state or the independent variable"
@@ -195,9 +199,17 @@ and the same structural checks used for an ordinary FAQ. -/
 def overlap (scope : Scope) (node clause value : Json) : Except String OverlapGate :=
   checkedOverlap scope (visitOrder node (fields (node.getObjValD "ranges"))) clause value
 
+/-- The key names of every `on` pair in a node's join clauses, in order. -/
+def onKeys (clauses : List Json) : List String :=
+  clauses.flatMap fun clause =>
+    (clause.getObjValD "on").getArr?.toOption.getD #[] |>.toList.flatMap strings
+
 def resolve (scope : Scope) (node : Json) : Except String (List JoinGate) := do
   let ranges := visitOrder node (fields (node.getObjValD "ranges"))
   let clauses ← (← node.getObjVal? "join").getArr?
+  let keys := onKeys clauses.toList
+  if let some (key, set, kind) := joinKeyKindFault scope.sets ranges keys then
+    throw s!"join_key_kind: {key} names a range over {kind} index set {set}"
   let gates ← clauses.toList.mapM fun clause =>
     match clause.getObjVal? "overlap" with
     | .ok overlap => do
@@ -206,4 +218,34 @@ def resolve (scope : Scope) (node : Json) : Except String (List JoinGate) := do
     | .error _ => resolveOn scope ranges clause
   return gates.flatten
 
-end Adapter.Joins
+/-- `resolve` refuses a node whose keys the key-kind check faults on, with the
+`join_key_kind` message naming the blamed key, before any join side is
+resolved. -/
+theorem resolve_join_key_kind (scope : Scope) (node : Json) (clauses : Array Json)
+    (key set kind : String) (hjoin : node.getObjVal? "join" = .ok (.arr clauses))
+    (hfault : joinKeyKindFault scope.sets (visitOrder node (fields (node.getObjValD "ranges")))
+      (onKeys clauses.toList) = some (key, set, kind)) :
+    resolve scope node =
+      .error s!"join_key_kind: {key} names a range over {kind} index set {set}" := by
+  simp [resolve, hjoin, Json.getArr?, hfault, bind, Except.bind, pure, Except.pure, throw,
+    throwThe, MonadExceptOf.throw]
+
+/-- Every node with an `on` key that names a range over a ragged or derived set
+directly — its loop symbol or the set's name — is refused by `resolve` with
+`join_key_kind`. -/
+theorem resolve_refuses_direct_key (scope : Scope) (node : Json) (clauses : Array Json)
+    (key set kind : String) (hjoin : node.getObjVal? "join" = .ok (.arr clauses))
+    (hkey : key ∈ onKeys clauses.toList)
+    (hset : directKeySet (visitOrder node (fields (node.getObjValD "ranges"))) key = some set)
+    (hkind : (scope.sets.getObjValD set).getObjValAs? String "kind" = .ok kind)
+    (hunkeyed : kind = "ragged" ∨ kind = "derived") :
+    ∃ blamed blamedSet blamedKind : String, resolve scope node =
+      .error s!"join_key_kind: {blamed} names a range over {blamedKind} index set {blamedSet}" := by
+  have h := joinKeyKindFault_direct_isSome scope.sets
+    (visitOrder node (fields (node.getObjValD "ranges"))) (onKeys clauses.toList) key set kind
+    hkey hset hkind hunkeyed
+  obtain ⟨⟨blamed, blamedSet, blamedKind⟩, hf⟩ := Option.isSome_iff_exists.mp h
+  exact ⟨blamed, blamedSet, blamedKind,
+    resolve_join_key_kind scope node clauses blamed blamedSet blamedKind hjoin hf⟩
+
+end Esm.Expr.Joins

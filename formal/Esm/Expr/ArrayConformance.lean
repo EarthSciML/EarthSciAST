@@ -282,7 +282,7 @@ private theorem evalCellList_mapM (env : Env α) (ix : List Nat) (args : List As
     evalCellList args env ix = args.mapM (fun arg => evalCell arg env ix) := by
   induction args with
   | nil => rfl
-  | cons arg rest ih => rw [evalCellList, List.mapM_cons, ih]
+  | cons arg rest ih => simp only [evalCellList, List.mapM_cons, ih]
 
 /-- If the earlier strict operands succeed, the first missing operand faults
 with that name before executing the primitive or broadcasting its arguments. -/

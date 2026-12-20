@@ -1,0 +1,47 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "JoinKeyKindInheritedSetName",
+    "description": "The direct key names a derived index set called constructor. Only declared range symbols can shadow an index-set name."
+  },
+  "index_sets": {
+    "ids": { "kind": "interval", "size": 2 },
+    "constructor": { "kind": "derived", "from_faq": "members" }
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "members": { "type": "unknown", "shape": ["constructor"] },
+        "matched": { "type": "unknown" }
+      },
+      "equations": [
+        {
+          "lhs": { "op": "index", "args": ["members", "m"] },
+          "rhs": {
+            "op": "faq",
+            "id": "members",
+            "args": [],
+            "semiring": "bool_and_or",
+            "output_idx": ["m"],
+            "ranges": { "j": { "from": "ids" } },
+            "distinct": true,
+            "key": "j",
+            "expr": { "op": "true", "args": [] }
+          }
+        },
+        {
+          "lhs": "matched",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "semiring": "sum_product",
+            "output_idx": [],
+            "ranges": { "d": { "from": "constructor" }, "j": { "from": "ids" } },
+            "join": [{ "on": [["constructor", "j"]] }],
+            "expr": "j"
+          }
+        }
+      ]
+    }
+  }
+}

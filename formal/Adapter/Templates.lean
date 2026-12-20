@@ -1,4 +1,4 @@
-import Adapter.Joins
+import Esm.Expr.JoinResolve
 import Adapter.LibraryPath
 import Lean.Data.Json
 import Esm.Expr.Template

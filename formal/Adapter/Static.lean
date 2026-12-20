@@ -1,4 +1,4 @@
-import Adapter.Joins
+import Esm.Expr.JoinResolve
 import Adapter.Templates
 import Adapter.ValueInvention
 import Esm.Units.Grammar
@@ -199,6 +199,8 @@ structure Model where
   name : String
   independent : String
   sizes : List (String × Nat)
+  /-- Ragged sets, whose extent in `sizes` is their slot width (below). -/
+  slotAxes : List String
   intervalAxes : List String
   indexBindings : Env Float
   shapes : Shapes
@@ -256,6 +258,14 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
         producers := (name, expr) :: producers
       else
         equations := (name, expr) :: equations
+  -- A variable whose shape is a ragged set holds one value per slot position
+  -- (CONFORMANCE §5.5.8): the width of the set's padded `values` factor.
+  let slotWidths := ((sets.getObj?.toOption.map (·.toArray.toList)).getD []).filterMap
+    fun (name, decl) => do
+      guard ((decl.getObjValAs? String "kind").toOption == some "ragged")
+      let values ← (decl.getObjValAs? String "values").toOption
+      let axis ← (shapes.lookup values).bind List.getLast?
+      return (name, ← sizes.lookup axis)
   let declaredData := parameters.map Prod.fst ++ equations.filterMap fun (name, expr) =>
     if operation expr == "const" then some name else none
   let nonconstant := Joins.nonconstantColumns sets (independent :: differentialStates) equations
@@ -266,7 +276,8 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   return {
     name := modelName
     independent
-    sizes
+    sizes := sizes ++ slotWidths
+    slotAxes := slotWidths.map Prod.fst
     intervalAxes
     indexBindings
     shapes
@@ -299,7 +310,8 @@ private def environment (model : Model) (atTime : Float) (overrides : Json) :
     let value ← evalResult (constVal (← Templates.constOf json))
     return some (name, value)
   let indexEnv := model.indexBindings ++
-    model.sizes.map (fun (name, size) => (setKey name, .num (Float.ofNat size)))
+    (model.sizes.filter (fun (name, _) => !model.slotAxes.contains name)).map
+      (fun (name, size) => (setKey name, .num (Float.ofNat size)))
   let (newSizes, derivedEnv) ← if model.invention.producers.isEmpty then pure ([], []) else do
     let constantArrays := model.equations.filterMap fun (name, rhs) => match rhs with
       | .ok (.const (.arr arr)) => (constVal (.arr arr)).toOption.map (name, ·)

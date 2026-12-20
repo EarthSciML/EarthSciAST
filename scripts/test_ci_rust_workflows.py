@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, jq and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, jq, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -146,8 +146,105 @@ class RustWorkflows(unittest.TestCase):
 
     def test_rust_scaling_gate_enables_constructor_validation(self):
         steps = job_steps("conformance-testing", "rust-tests")
+        build = self.step(steps, "Build Rust scaling adapter")
         scaling = self.step(steps, "Scaling tier (PR gates, PR sizes)")
-        self.assertIn("--features conformance-adapters", scaling["run"])
+        self.assertLess(
+            steps.index(self.step(steps, "Save Rust compiler cache")), steps.index(build)
+        )
+        self.assertIn("--locked --release --features conformance-adapters", build["run"])
+        self.assertEqual(build["env"]["RUSTFLAGS"], "-C llvm-args=-align-loops=64")
+        self.assertIn("target/release/earthsci-scaling-adapter-rust", scaling["run"])
+        self.assertIn("--hosted --require pr", scaling["run"])
+
+        restore = self.step(steps, "Restore Rust scaling adapter")
+        save = self.step(steps, "Save Rust scaling adapter")
+        self.assertEqual(restore["with"], save["with"])
+        self.assertEqual(
+            restore["with"]["path"],
+            "pkg/earthsci-ast-rs/target/release/earthsci-scaling-adapter-rust",
+        )
+        self.assertIn("github.event_name == 'push'", save["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
+
+    def test_rust_scaling_cache_key_tracks_build_inputs(self):
+        steps = job_steps("conformance-testing", "rust-tests")
+        key_step = self.step(steps, "Rust scaling adapter cache key")
+        cases = {
+            "Cargo.toml": True,
+            "cli/Cargo.toml": True,
+            "Cargo.lock": True,
+            ".cargo/config.toml": True,
+            "build.rs": True,
+            "src/bin/earthsci-scaling-adapter-rust/main.rs": True,
+            "src/esm-schema.json": True,
+            "src/stdlib/example.esm": True,
+            "tests/public_rhs_program.rs": False,
+            "benches/benchmarks.rs": False,
+            "README.md": False,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            crate = checkout / "pkg" / "earthsci-ast-rs"
+            output = checkout / "output"
+            subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+            for relative_path in cases:
+                path = crate / relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("original\n")
+            subprocess.run(["git", "add", "pkg"], cwd=checkout, check=True)
+
+            def cache_key():
+                output.write_text("")
+                subprocess.run(
+                    [
+                        "bash",
+                        "-eo",
+                        "pipefail",
+                        "-c",
+                        "rustc() { echo fake-rustc; }\n" + key_step["run"],
+                    ],
+                    cwd=checkout / key_step["working-directory"],
+                    env=dict(
+                        os.environ,
+                        RUNNER_OS="Linux",
+                        RUNNER_ARCH="X64",
+                        ImageOS="ubuntu",
+                        WORKFLOW_HASH="workflow",
+                        GITHUB_OUTPUT=str(output),
+                    ),
+                    check=True,
+                )
+                return output.read_text().strip()
+
+            original_key = cache_key()
+            for relative_path, invalidates in cases.items():
+                with self.subTest(path=relative_path):
+                    path = crate / relative_path
+                    path.write_text("changed\n")
+                    subprocess.run(["git", "add", "--", path], cwd=checkout, check=True)
+                    changed_key = cache_key()
+                    path.write_text("original\n")
+                    subprocess.run(["git", "add", "--", path], cwd=checkout, check=True)
+                    self.assertEqual(changed_key != original_key, invalidates)
+
+    def test_rust_scaling_gate_runs_after_cache_hit_or_successful_build(self):
+        steps = job_steps("conformance-testing", "rust-tests")
+        restore = self.step(steps, "Restore Rust scaling adapter")
+        build = self.step(steps, "Build Rust scaling adapter")
+        gate = self.step(steps, "Scaling tier (PR gates, PR sizes)")
+        self.assertLess(steps.index(restore), steps.index(build))
+        self.assertLess(steps.index(build), steps.index(gate))
+        cache_hit = f"steps.{restore['id']}.outputs.cache-hit"
+        build_outcome = f"steps.{build['id']}.outcome"
+        self.assertEqual(
+            build["if"],
+            f"${{{{ !cancelled() && matrix.rust == 'stable' && {cache_hit} != 'true' }}}}",
+        )
+        self.assertEqual(
+            gate["if"],
+            f"${{{{ !cancelled() && ({build_outcome} == 'success' || {cache_hit} == 'true') }}}}",
+        )
 
     def test_combined_wasm_suite_enables_js_field_access(self):
         manifest = ROOT / "pkg/earthsci-ast-rs/wasm/Cargo.toml"

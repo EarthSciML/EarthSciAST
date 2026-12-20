@@ -57,16 +57,14 @@ function _eval_cellwise(
     psyms = Symbol[Symbol(k) for k in keys(params)]
     node = _compile_cell_body(_index_at_cell(expr, cell), String[], const_arrays, psyms)
     p_nt = NamedTuple{Tuple(psyms)}(Tuple(Float64[Float64(params[k]) for k in keys(params)]))
+    node = _cell_memoize!(node, typeof(p_nt))
     return _eval_node(node, Float64[], p_nt, t)
 end
 
 # Resolve and compile a cell body once, the names `bound` declared bound (so a
-# const read carrying one lowers to a run-time `_NK_CONST_GATHER`) and `psyms`
-# the parameter names, in order. One build memo serves the resolve and the
-# compile, and the compiled tree's shared nodes are evaluated once per cell
-# (`_cell_memoize!`): an inlined observed chain reaches the same sub-tree from
-# many parents, and walking it once per parent grows with the product of
-# those fan-outs. Both memos return the value the unshared walk computes.
+# const read carrying one lowers to a run-time `_NK_CONST_GATHER`). One build
+# memo serves the resolve and the compile. Callers install the per-cell memo
+# once they know the type of the parameter tuple.
 function _compile_cell_body(
         expr::ASTExpr, bound::Vector{String}, const_arrays::AbstractDict,
         psyms::Vector{Symbol}
@@ -77,10 +75,7 @@ function _compile_cell_body(
         expr, Dict{String, Tuple{Vector{Int}, Vector{Int}}}(),
         vmap, const_arrays, _EMPTY_PGATHER, bmemo, Set{String}(bound)
     )
-    return _cell_memoize!(
-        _compile(resolved, vmap, Set{Symbol}(psyms), bmemo),
-        NamedTuple{Tuple(psyms), NTuple{length(psyms), Float64}}
-    )
+    return _compile(resolved, vmap, Set{Symbol}(psyms), bmemo)
 end
 
 # ---- Compile-once cell evaluation ----
@@ -243,6 +238,10 @@ _cell_oidx_syms(n::Int) = String["__esm_oidx_$d" for d in 1:n]
 # (`_index_at_cell_sym`); without it, `expr` is already scalar at the bound
 # tuple, as a join-gated aggregate's term is, whose admitted tuples come from a
 # build-time index and are walked in that order.
+#
+# Compile with the full parameter scope, then bind only the scalar reads that
+# survived lowering. Every cell builds that `NamedTuple` and the per-cell memo
+# compares it, so unused parameters should cost nothing per cell.
 function _cell_evaluator(
         expr::ASTExpr, syms::Vector{String}, const_arrays::AbstractDict,
         params::AbstractDict; index_outputs::Bool, t::Float64 = 0.0
@@ -251,18 +250,39 @@ function _cell_evaluator(
     for s in syms
         (s == "t" || haskey(params, s)) && return nothing
     end
-    pkeys = collect(keys(params))
-    psyms = Symbol[Symbol(k) for k in pkeys]
-    append!(psyms, Symbol.(syms))
-    node = try
+    pkeys, psyms, node = try
         body = index_outputs ? _index_at_cell_sym(expr, syms) : expr
-        _compile_cell_body(body, syms, const_arrays, psyms)
+        pkeys = collect(keys(params))
+        idx_syms = Symbol.(syms)
+        scope = Symbol[Symbol(k) for k in pkeys]
+        append!(scope, idx_syms)
+        node = _compile_cell_body(body, syms, const_arrays, scope)
+        reads = _cell_param_reads(node)
+        filter!(k -> Symbol(k) in reads, pkeys)
+        psyms = Symbol[Symbol(k) for k in pkeys]
+        append!(psyms, idx_syms)
+        P = NamedTuple{Tuple(psyms), NTuple{length(psyms), Float64}}
+        (pkeys, psyms, _cell_memoize!(node, P))
     catch err
         _is_resource_error(err) && rethrow()
         return nothing
     end
     base = ntuple(i -> Float64(params[pkeys[i]]), length(pkeys))
     return _CellEval{Tuple(psyms), length(pkeys), length(syms)}(node, base, t)
+end
+
+function _cell_param_reads(node::_Node)
+    reads = Set{Symbol}()
+    seen = _identity_map(_Node, Nothing)
+    function visit(n::_Node)
+        haskey(seen, n) && return
+        seen[n] = nothing
+        n.kind === _NK_PARAM && push!(reads, n.sym)
+        foreach(visit, n.children)
+        return
+    end
+    visit(node)
+    return reads
 end
 
 # A scalar term compiled once with every loop symbol it reads bound

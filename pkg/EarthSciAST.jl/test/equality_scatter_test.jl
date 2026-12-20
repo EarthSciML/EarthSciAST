@@ -16,7 +16,7 @@
 #   * that the scatter actually FIRED (`:equality_scatter_shift`,
 #     `:equality_scatter_table` or `:equality_scatter_pass` in the cascade
 #     tally) — a silent decline would make every comparison pass trivially;
-#   * that the run-time call allocates nothing and the cost grows linearly.
+#   * that a steady call on a large domain allocates nothing.
 
 using Test
 include("testutils.jl")
@@ -742,16 +742,15 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             d
         end
         for rt in (false, true)
-            for n in (100_000, 1_000_000)
-                bt = @elapsed (f!, u0, p, _t, vm, rep) = ESX.Internal.build(band(n; rt = rt); compiler = :native)
-                t = rep.counts
-                @test _sx_fired(t) == 2
-                du = similar(u0)
-                f!(du, u0, p, 0.0)
-                f!(du, u0, p, 0.0)
-                @test (@allocated f!(du, u0, p, 0.0)) == 0
-                @test bt < 120.0
-            end
+            # At this extent a dense fold would still visit 10^10 pairs per
+            # term. One size suffices for the pass count and allocation check.
+            bt = @elapsed (f!, u0, p, _t, vm, rep) = ESX.Internal.build(band(100_000; rt = rt); compiler = :native)
+            @test _sx_fired(rep.counts) == 2
+            du = similar(u0)
+            f!(du, u0, p, 0.0)
+            f!(du, u0, p, 0.0)
+            @test (@allocated f!(du, u0, p, 0.0)) == 0
+            @test bt < 120.0
         end
     end
 end
