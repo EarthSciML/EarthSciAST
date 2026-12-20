@@ -63,8 +63,8 @@ import {
 } from './old-spellings.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import {
+  rejectDuplicateComponentKeys,
   validateDottedDeclarationKeys,
-  validateDuplicateComponentKeys,
 } from './validate/model-checks.js'
 import { resolveDataSourceUrls } from './data-source-urls.js'
 import {
@@ -621,13 +621,7 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
     }
   }
 
-  const [collision] = validateDuplicateComponentKeys(validationView)
-  if (collision !== undefined) {
-    throw new EsmDiagnosticError(collision.code, `${collision.path}: ${collision.message}`, {
-      ...collision.details,
-      pointer: collision.path,
-    })
-  }
+  rejectDuplicateComponentKeys(validationView)
 
   // Step 3a: Resolve esm-spec §9.7 machinery first — template-library
   // imports (depth-first post-order, per-edge metaparameter instantiation),

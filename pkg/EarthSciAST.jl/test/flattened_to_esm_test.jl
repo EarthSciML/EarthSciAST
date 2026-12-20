@@ -125,6 +125,57 @@ V(n) = E.VarExpr(n); N(x) = E.NumExpr(x)
         @test model.variables[source].default == 1
     end
 
+    @testset "round trip feeds both consumers of a shared member factor" begin
+        op(o, args...; kw...) = Dict{String, Any}(
+            "op" => o, "args" => Any[args...], (String(k) => v for (k, v) in kw)...
+        )
+        function consumer(position)
+            return Dict(
+                "variables" => Dict(
+                    "members" => Dict("type" => "parameter", "shape" => ["selected"], "default" => 1),
+                    "rate" => Dict("type" => "unknown", "default" => 0),
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => op("D", "rate"; wrt = "t"),
+                        "rhs" => op("index", "A.values", op("index", "members", position)),
+                    ),
+                ],
+            )
+        end
+        a, b = consumer(1), consumer(2)
+        a["variables"]["values"] = Dict("type" => "unknown", "shape" => ["cells"])
+        a["variables"]["present"] = Dict("type" => "unknown", "shape" => ["selected"])
+        append!(
+            a["equations"], [
+                Dict("lhs" => "values", "rhs" => op("const"; value = [10, 20, 30])),
+                Dict(
+                    "lhs" => op("index", "present", "i"),
+                    "rhs" => op(
+                        "faq"; id = "selected_ids", distinct = true, key = "i",
+                        output_idx = ["i"], ranges = Dict("i" => Dict("from" => "cells")),
+                        semiring = "bool_and_or", expr = op("true"), filter = op(">", "i", 1),
+                    ),
+                ),
+            ]
+        )
+        doc = Dict(
+            "esm" => E.SCHEMA_VERSION, "metadata" => Dict("name" => "SharedMembers"),
+            "index_sets" => Dict(
+                "cells" => Dict("kind" => "interval", "size" => 3),
+                "selected" => Dict("kind" => "derived", "from_faq" => "selected_ids", "member_factor" => "members"),
+            ),
+            "models" => Dict("A" => a, "B" => b),
+        )
+        flat = E.flatten(E.load_document(doc))
+        reloaded = E.load_document(E.flattened_to_esm(flat))
+        prob = E.esm_problem(reloaded, (0.0, 1.0))
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du[prob.var_map["Flattened.A__rate"]] == 20.0
+        @test du[prob.var_map["Flattened.B__rate"]] == 30.0
+    end
+
     @testset "deep observed chain resolves through the build (no pre-inline)" begin
         # esm 1.0.0 §6.3: each link of the chain is an `unknown` whose DEFINING
         # equation is a bare-variable-LHS entry of the model's `equations`.

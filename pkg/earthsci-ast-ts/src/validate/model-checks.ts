@@ -8,7 +8,7 @@ import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { isExprNode, forEachChild } from '../expression.js'
 import { isInitializationEquation } from '../initialization.js'
 import { isFloatLit, numericValue } from '../numeric-literal.js'
-import { ERROR_CODES } from '../errors.js'
+import { ERROR_CODES, EsmDiagnosticError } from '../errors.js'
 import { parseUnit, tryParseUnit, dimsEqual, type ParsedUnit } from '../units.js'
 import type {
   EsmFile,
@@ -371,6 +371,17 @@ export function duplicateComponentKeyError(name: string): StructuralError {
  */
 export function validateDuplicateComponentKeys(document: unknown): StructuralError[] {
   return sharedComponentKeys(document).map(duplicateComponentKeyError)
+}
+
+/** Refuse a shared component key at the document load boundary. */
+export function rejectDuplicateComponentKeys(document: unknown): void {
+  const [collision] = validateDuplicateComponentKeys(document)
+  if (collision !== undefined) {
+    throw new EsmDiagnosticError(collision.code, `${collision.path}: ${collision.message}`, {
+      ...collision.details,
+      pointer: collision.path,
+    })
+  }
 }
 
 /**

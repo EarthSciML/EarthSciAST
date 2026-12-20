@@ -182,6 +182,20 @@ def check_scoped_legacy_initialization(adapter):
         ({"op": "ic", "args": ["A.u"]}, {"op": "ic", "args": ["B.v"]})
     ]
 
+    document["models"]["A"]["initialization_equations"][0]["rhs"] = "Chemistry.water"
+    document["reaction_systems"] = {
+        "Chemistry": {
+            "species": {"water": {"constant": True, "default": 1}},
+            "parameters": {},
+            "reactions": [],
+        },
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "reservoir_legacy_init.esm", document)
+        output = flatten(adapter, path)
+    assert output["field_ics"] == [{"target": "A.u", "rhs": "Chemistry.water"}], output
+    assert output["initialization_equations"] == [], output
+
 
 def check_reaction_mount(adapter):
     directory = "conformance/toplevel_reaction_system_ref"

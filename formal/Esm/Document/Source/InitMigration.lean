@@ -63,8 +63,8 @@ def descend (m : Json) : List String → Option Json
 `variables` with `type` `"unknown"`; a scoped name `a.b.….v` (split at every `.`, the last
 segment the variable) resolving to such a declaration first through the model's own
 subsystems (`a`, then `b`, …), then from the top-level model `a` through its subsystems;
-or, failing both, naming a species `v` of the top-level reaction system `a` (through its
-subsystems). `root` is the document before migration. -/
+or, failing both, naming a non-reservoir species `v` of the top-level reaction system `a`
+(through its subsystems). `root` is the document before migration. -/
 def namesUnknown (root model : Json) (name : String) : Bool :=
   let parts := name.splitOn "."
   match parts.dropLast, parts.getLast? with
@@ -78,9 +78,12 @@ def namesUnknown (root model : Json) (name : String) : Bool :=
       | none => false) ||
     (match field "reaction_systems" root >>= field p0 with
       | some rs =>
-        match descend rs rest with
-        | some cur => (field "species" cur >>= field leaf).isSome
-        | none => false
+        match descend rs rest >>= field "species" >>= field leaf with
+        | some (.obj declaration) =>
+          match Math.look "constant" declaration with
+          | none | some (.bool false) => true
+          | _ => false
+        | _ => false
       | none => false)
   | _, _ => false
 

@@ -1474,7 +1474,7 @@ end
 function _export_variable_renames(flat, variables, equations)
     renames = Dict{String, String}()
     dotted = [n for n in keys(variables) if occursin('.', n)]
-    isempty(dotted) && return renames
+    isempty(dotted) && return renames, Set{String}()
 
     used = Set{String}(keys(variables))
     union!(used, String.(flat.independent_variables), keys(flat.index_sets))
@@ -1509,17 +1509,20 @@ function _export_variable_renames(flat, variables, equations)
         factor === nothing || push!(used, factor)
     end
     for original in dotted
-        base = replace(original, "." => "__")
-        key = base
-        suffix = 2
-        while key in used
-            key = "$(base)_$suffix"
-            suffix += 1
-        end
-        push!(used, key)
-        renames[original] = key
+        renames[original] = _fresh_export_key!(used, replace(original, "." => "__"))
     end
-    return renames
+    return renames, used
+end
+
+function _fresh_export_key!(used, base)
+    key = base
+    suffix = 2
+    while key in used
+        key = "$(base)_$suffix"
+        suffix += 1
+    end
+    push!(used, key)
+    return key
 end
 
 """
@@ -1546,6 +1549,8 @@ per-term provenance (esm-libraries-spec §4.7.5), so it is a documented loss.
 Qualified variable names become local keys by replacing dots with double
 underscores and adding a numeric suffix where needed to avoid collisions.
 References use those same keys throughout the exported document.
+When a derived set feeds several renamed member factors, extra registry
+entries bind those factors to the same producer.
 """
 function flattened_to_esm(
         flat::FlattenedSystem;
@@ -1583,7 +1588,7 @@ function flattened_to_esm(
     # The other initialization equations (esm-spec §11.4.3) are `ic` equations
     # a document spells in `equations` too.
     append!(equations, flat.initialization_equations)
-    renames = _export_variable_renames(flat, declarations, equations)
+    renames, used = _export_variable_renames(flat, declarations, equations)
     rename(name) = get(renames, name, name)
     rewrite(expr) = _rename_variables(expr, renames)
     model = Dict{String, Any}(
@@ -1628,8 +1633,17 @@ function flattened_to_esm(
                 factor = v.member_factor
                 aliases = _const_factor_aliases((; variables = declarations), factor)
                 delete!(aliases, factor)
-                spec["member_factor"] = rename(length(aliases) == 1 && !haskey(declarations, factor) ?
-                    only(aliases) : factor)
+                spec["member_factor"] = rename(factor)
+                if length(aliases) == 1 && !haskey(declarations, factor)
+                    spec["member_factor"] = rename(only(aliases))
+                elseif !isempty(aliases) && v.kind == "derived" && v.from_faq !== nothing
+                    # Each wire entry binds one buffer. The same producer can
+                    # feed the renamed buffers without merging their declarations.
+                    for alias in sort!(collect(aliases))
+                        key = _fresh_export_key!(used, k * ".member_factor")
+                        index_sets[key] = merge(spec, Dict("member_factor" => rename(alias)))
+                    end
+                end
             end
             index_sets[k] = spec
         end
