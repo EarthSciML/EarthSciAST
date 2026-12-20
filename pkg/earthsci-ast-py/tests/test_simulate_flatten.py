@@ -29,7 +29,7 @@ from earthsci_ast.flatten import (
     UnsupportedDimensionalityError,
     flatten,
 )
-from earthsci_ast.problem import ReturnCode, esm_problem, remake, solve
+from earthsci_ast.problem import ReturnCode, _rhs_of, esm_problem, remake, solve
 from earthsci_ast.sympy_bridge import _compile_flat_rhs
 
 
@@ -261,6 +261,32 @@ def test_compile_flat_rhs_returns_parametric_form():
     args = [1.0] * n_states + [0.5] * n_params
     out = compiled.rhs_vector_func(*args)
     assert len(out) == n_states
+
+
+def test_simulate_rechecks_cached_rhs_after_pass_changes_and_equation_edits():
+    flat = flatten(_decay_file())
+    equation = flat.equations[0]
+    equation.rhs = ExprNode("^", ["Decay.A", 2])
+
+    def build(passes=None):
+        return esm_problem(
+            flat, (0.0, 1.0), u0={"A": 2.0, "B": 0.0}, compiler="sympy", passes=passes
+        )
+
+    build()
+    lowered_cache = flat._simulate_compile_cache
+    build()
+    assert flat._simulate_compile_cache is lowered_cache
+    assert equation.rhs.op == "^"
+
+    equation.rhs.args[1] = 3
+    rhs, state, _ = _rhs_of(build())
+    edited_cache = flat._simulate_compile_cache
+    assert edited_cache is not lowered_cache
+    assert rhs(0.0, state)[0] == 8.0
+
+    build("power_lowering=off")
+    assert flat._simulate_compile_cache is not edited_cache
 
 
 # ----------------------------------------------------------------------------

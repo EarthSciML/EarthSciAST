@@ -196,7 +196,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node)
         # The aliased flat buffer at a build-fixed offset, as the walker's arm
         # reads it; the tab container is `Vector{Float64}`, so the element type
         # is concrete without the walker's type assert.
-        buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
+        buf = _cg_tab!(ctx, nd.payload::_GatherBuffer)
         return :($buf[$(_cg_geo!(ctx, nd.idx, (nd, :idx)))])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)
@@ -765,7 +765,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
             let
                 local $cv = 0
                 for $kv in $lo:$st:$hi
-                    $cv += $(test(ae)) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
+                    $cv += $(test(:(_value($ae)))) ? $(neg ? 0 : 1) : $(neg ? 1 : 0)
                 end
                 Float64($cv)
             end
@@ -821,7 +821,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
         _tally_cascade!(ascending ? :count_fold_search : :count_fold_sorted)
         return quote
             let
-                local $xv = $xe
+                local $xv = _value($xe)
                 local $tv = $tab
                 $search
             end
@@ -830,7 +830,7 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
     _tally_cascade!(:count_fold_linear)
     return quote
         let
-            local $xv = $xe
+            local $xv = _value($xe)
             $(linear_count())
         end
     end
@@ -913,7 +913,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         if nd.kind === _NK_LIVE_GATHER
             offs = _ac_live_gather_entries(kc, cg, children)
             offs === nothing || return :(
-                $(_cg_tab!(ctx, cg.flat))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
+                $(_cg_tab!(ctx, cg.shadow === nothing ? cg.flat : cg.shadow))[$(_ac_entry_local(ctx, offs, kc.entry))[$((kc.entry::_ACEntries).ev)]]
             )
         else
             pre = _ac_const_gather_entries(kc, cg, children)
@@ -1724,7 +1724,7 @@ function _ac_emit_gated(
             $(seek...)
             for $ev in $sego[$cv]:($sego[$cv + 1] - 1)
                 $(obinds...)
-                if $gx != 0
+                if _value($gx) != 0
                     $kv += 1
                     $(copies...)
                 end

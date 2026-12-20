@@ -11,6 +11,28 @@ using Test
 using EarthSciAST
 const _DM_ESS = EarthSciAST
 
+mutable struct _DMCountedReads
+    reads::Dict{String, Set{String}}
+    lookups::Int
+end
+
+function Base.getindex(r::_DMCountedReads, name::String)
+    r.lookups += 1
+    return r.reads[name]
+end
+
+@testset "discrete fill ordering reads each dependency set once" begin
+    caches = Set("cache_$i" for i in 1:32)
+    # Every cache depends on the next one in the set's iteration order.
+    names = collect(caches)
+    reads = _DMCountedReads(Dict(name => Set(["forcing"]) for name in names), 0)
+    for i in 1:(length(names) - 1)
+        push!(reads.reads[names[i]], names[i + 1])
+    end
+    @test _DM_ESS._discrete_fill_order(caches, reads) == reverse(names)
+    @test reads.lookups == length(names)
+end
+
 _dm_fixture() = joinpath(@__DIR__, "fixtures", "discrete_materialize.esm")
 
 # g[j] = sum_i W[i,j]*src[i]   (param-tainted -> discrete);  k[j] = sum_i W[i,j]*offset
@@ -574,5 +596,318 @@ using ForwardDiff
         prob.f!(du, prob.u0, prob.p, 0.0)
         @test du == [7.0, 7.0, 7.0]
         @test prob.dm.epoch[] == e                     # the read left them current
+    end
+end
+
+# ════════════════════════════════════════════════════════════════════════════
+# A forward sensitivity with respect to a parameter that a discrete fill reads.
+# Called with dual-number parameters, the right-hand side reads each cache
+# from its shadow of their value type, filled from that `p`: the derivative
+# flows through the forcing-derived field. Before, the caches held Float64
+# values filled at the build's `p`, and `∂/∂offset` of `g·offset` silently
+# lost the `g` term (giving [5, 7, 9] for [14, 19, 24]), under every compiler.
+# ════════════════════════════════════════════════════════════════════════════
+
+# The fixture with `g` reading `offset` and a second cache `h[j] = g[j]·offset`
+# that gathers the first, `D(c[j]) = h[j] + k[j]`: a fill that reads another
+# cache, under the derivative.
+function _dmd_chained_file(; transitive_only = false)
+    d = JSON3.read(read(_dm_fixture(), String), Dict{String, Any})
+    m = d["models"]["M"]
+    g = m["equations"][2]["rhs"]
+    g["expr"]["args"] = Any[g["expr"]["args"]..., "offset"]
+    m["variables"]["h"] = Dict{String, Any}("type" => "unknown", "shape" => ["j"])
+    faq(expr) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => ["j"],
+        "ranges" => Dict{String, Any}("j" => [1, 3]), "expr" => expr
+    )
+    ix(v) = Dict{String, Any}("op" => "index", "args" => Any[v, "j"])
+    push!(
+        m["equations"], Dict{String, Any}(
+            "lhs" => "h", "rhs" => faq(Dict{String, Any}("op" => "*", "args" => Any[ix("g"), "offset"]))
+        )
+    )
+    m["equations"][1]["rhs"]["expr"]["args"][1] = ix("h")
+    if transitive_only
+        d["index_sets"] = Dict("j" => Dict("kind" => "interval", "size" => 3))
+        m["equations"][end]["rhs"]["expr"]["args"][2] = 2
+        m["variables"]["sample"] = Dict("type" => "unknown", "shape" => ["j"])
+        push!(
+            m["equations"],
+            Dict("lhs" => "sample", "rhs" => faq(Dict("op" => "+", "args" => [ix("h"), ix("c")])))
+        )
+    end
+    return _DM_ESS.load_string(JSON3.write(d))
+end
+
+# A cache read at run-time subscripts: `g` over `j ∈ 1:12`, gathered by a
+# twelve-term contraction and at a parameter subscript `ksel`,
+# `D(c[j]) = Σ_i V[j,i]·g[i] + Σ_i g[ksel]`. Under `native` the second read is
+# generated code over a live gather array, read through its shadow.
+const _DMD_N = 12
+const _DMD_W = [sin(0.3a + 0.7j) for a in 1:2, j in 1:_DMD_N]
+const _DMD_V = [cos(0.1i * j) for j in 1:_DMD_N, i in 1:_DMD_N]
+function _dmd_live_file()
+    ix(a, s...) = Dict{String, Any}("op" => "index", "args" => Any[a, s...])
+    mul(a...) = Dict{String, Any}("op" => "*", "args" => Any[a...])
+    faq(r, e; reduce = nothing) = (
+        d = Dict{String, Any}("op" => "faq", "args" => Any[], "output_idx" => ["j"], "ranges" => r, "expr" => e);
+        reduce === nothing || (d["reduce"] = reduce); d
+    )
+    N = _DMD_N
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "discrete_live_gather"),
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "c" => Dict("type" => "unknown", "shape" => ["j"], "default" => 0.0),
+                    "g" => Dict("type" => "unknown", "shape" => ["j"]),
+                    "offset" => Dict("type" => "parameter", "default" => 1.0),
+                    "ksel" => Dict("type" => "parameter", "default" => 2.0),
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => "g", "rhs" => faq(
+                            Dict("j" => [1, N], "a" => [1, 2]),
+                            mul(ix("W", "a", "j"), ix("src", "a"), "offset"); reduce = "+"
+                        )
+                    ),
+                    Dict(
+                        "lhs" => faq(Dict("j" => [1, N]), Dict("op" => "D", "args" => Any[ix("c", "j")], "wrt" => "t")),
+                        "rhs" => faq(
+                            Dict("j" => [1, N], "i" => [1, N]),
+                            Dict("op" => "+", "args" => Any[mul(ix("V", "j", "i"), ix("g", "i")), ix("g", "ksel")]);
+                            reduce = "+"
+                        ),
+                    ),
+                ],
+            ),
+        ),
+    )
+    return _DM_ESS.load_string(JSON3.write(doc))
+end
+
+# The types of the groups of caches that generated code reachable from `f!`
+# reads (discrete_shadow.jl).
+function _dmd_cache_groups(f!)
+    found = Set{Any}()
+    seen = IdDict{Any, Nothing}()
+    stack = Any[f!]
+    while !isempty(stack)
+        x = pop!(stack)
+        (isbits(x) || x isa Union{Module, Type} || haskey(seen, x)) && continue
+        seen[x] = nothing
+        x isa _DM_ESS._DCacheGroup && (push!(found, typeof(x)); continue)
+        if x isa AbstractArray
+            eltype(x) <: Number || foreach(i -> isassigned(x, i) && push!(stack, x[i]), eachindex(x))
+        else
+            for i in 1:nfields(x)
+                isdefined(x, i) && push!(stack, getfield(x, i))
+            end
+        end
+    end
+    return found
+end
+
+@testset "dual-number parameters differentiate through the discrete caches" begin
+    ics = Dict{String, Float64}("M.c[1]" => 0.0, "M.c[2]" => 0.0, "M.c[3]" => 0.0)
+    sumW = [sum(_DM_W[i, j] for i in 1:2) for j in 1:3]
+    gl(src) = [sum(_DMD_W[a, j] * src[a] for a in 1:2) for j in 1:_DMD_N]
+    # d/d offset of g(src)·offset + k(offset), of g(src)·offset² + k(offset),
+    # and of (V·g(src) + N·g(src)[2])·offset
+    single = (
+        file = _dmp_file, n = 3, consts = Dict("W" => _DM_W),
+        g = _dm_g, val = (src, o) -> _dm_g(src) .* o .+ _dm_k(o),
+        der = (src, o) -> _dm_g(src) .+ sumW, caches = ["M.g"], groups = Vector{Float64},
+    )
+    chained = (
+        file = _dmd_chained_file, n = 3, consts = Dict("W" => _DM_W),
+        g = _dm_g, val = (src, o) -> _dm_g(src) .* o^2 .+ _dm_k(o),
+        der = (src, o) -> 2o .* _dm_g(src) .+ sumW, caches = ["M.g", "M.h"], groups = Vector{Float64},
+    )
+    live = (
+        file = _dmd_live_file, n = _DMD_N, consts = Dict("W" => _DMD_W, "V" => _DMD_V),
+        g = gl, val = (src, o) -> (_DMD_V * gl(src) .+ _DMD_N * gl(src)[2]) .* o,
+        der = (src, o) -> _DMD_V * gl(src) .+ _DMD_N * gl(src)[2], caches = ["M.g"],
+        groups = _DM_ESS._ConstGatherArray,
+    )
+    walked = _DM_ESS._plan_with(
+        _DM_ESS._compiler_plan(:native); strict = false, codegen = false, scalar_codegen = false
+    )
+    plans = (native = :native, interpreter = :interpreter, native_walked = walked)
+    results = Dict{Tuple{Symbol, Symbol}, Any}()
+    for (case, c) in pairs((single = single, chained = chained, live = live)), (pname, plan) in pairs(plans)
+        @testset "$case, $pname" begin
+            src = [1.0, 2.0]
+            dm = _DM_ESS.DiscreteMaterializer()
+            f!, u0, p, _, vm = _DM_ESS.Internal.build(
+                c.file(); compiler = plan,
+                initial_conditions = Dict{String, Float64}("M.c[$j]" => 0.0 for j in 1:c.n),
+                const_arrays = c.consts, param_arrays = Dict("src" => src), materialize_out = dm
+            )
+            @test sort(collect(keys(dm.caches))) == c.caches
+            # The readers of the caches: under `native`, generated code that
+            # reads them through a group of caches; with code generation off,
+            # none.
+            groups = _dmd_cache_groups(f!)
+            if pname === :native
+                @test _DM_ESS._DCacheGroup{c.groups} in groups
+            else
+                @test isempty(groups)
+            end
+            key = only(k for k in keys(p) if endswith(String(k), "offset"))
+            cells = [vm["M.c[$j]"] for j in 1:c.n]
+            u = collect(range(0.5, 1.5; length = length(u0)))
+            rhs(o) = (du = zeros(typeof(o), length(u)); f!(du, u, merge(p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
+            f0 = rhs(1.0)
+            @test f0 ≈ c.val(src, 1.0)
+            d1 = ForwardDiff.derivative(rhs, 1.0)
+            @test d1 ≈ c.der(src, 1.0)
+            # The Float64 caches are untouched by the dual call: a Float64 call
+            # after it is bit for bit the one before.
+            @test rhs(1.0) == f0
+            @test dm.caches["M.g"] ≈ c.g(src)
+            # Same primal, other partials: the shadows are refilled.
+            D = ForwardDiff.Dual
+            @test ForwardDiff.partials.(rhs(D(1.0, 2.0)), 1) == 2 .* d1
+            @test ForwardDiff.partials.(rhs(D(1.0, 1.0)), 1) == d1
+            # Another number of partials is another value type, with shadows of its own.
+            r2 = rhs(D(1.0, 1.0, -3.0))
+            @test ForwardDiff.partials.(r2, 1) == d1
+            @test ForwardDiff.partials.(r2, 2) ≈ -3 .* d1
+            # Another primal.
+            @test ForwardDiff.derivative(rhs, 2.0) ≈ c.der(src, 2.0)
+            @test ForwardDiff.value.(rhs(D(2.0, 1.0))) ≈ c.val(src, 2.0)
+            # The forcing refreshed between dual calls (an announced write): the
+            # shadows follow it, as the Float64 caches do.
+            src .= [3.0, 5.0]
+            _DM_ESS.notify_forcing_refresh!(dm)
+            d3 = ForwardDiff.derivative(rhs, 1.0)
+            @test d3 ≈ c.der(src, 1.0)
+            @test rhs(1.0) ≈ c.val(src, 1.0)
+            @test ForwardDiff.derivative(rhs, 1.0) == d3
+            results[(case, pname)] = (f0, d1, d3)
+        end
+    end
+    @testset "the same values under every plan" begin
+        for case in (:single, :chained, :live), pname in (:interpreter, :native_walked)
+            @test all(map((a, b) -> all(a .=== b), results[(case, :native)], results[(case, pname)]))
+        end
+    end
+    # The Problem's own `f!`, as a caller differentiates it (the reproduction).
+    @testset "esm_problem f!, $compiler" for compiler in (:native, :interpreter)
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmp_file(), (0.0, 1.0); compiler = compiler,
+            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
+        )
+        cells = [prob.var_map["M.c[$j]"] for j in 1:3]
+        key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
+        u = zeros(length(prob.u0))
+        rhs(o) = (du = zeros(typeof(o), length(u)); prob.f!(du, u, merge(prob.p, NamedTuple{(key,)}((o,))), 0.0); du[cells])
+        @test ForwardDiff.derivative(rhs, 1.0) ≈ single.der(src, 1.0)
+        h = 1.0e-6
+        @test ForwardDiff.derivative(rhs, 1.0) ≈ (rhs(1.0 + h) .- rhs(1.0 - h)) ./ 2h rtol = 1.0e-6
+    end
+    # A reader handed dual-number parameters whose shadows were never filled
+    # (it was reached without the refill) refuses, rather than answer from
+    # the Float64 cache; a buffer that is not a cache is read as it is.
+    @testset "a reader without the refill refuses" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmp_file(), (0.0, 1.0); const_arrays = Dict("W" => _DM_W),
+            param_arrays = Dict("src" => src)
+        )
+        key = only(k for k in keys(prob.p) if endswith(String(k), "offset"))
+        pd = merge(prob.p, NamedTuple{(key,)}((ForwardDiff.Dual(1.0, 1.0),)))
+        T = typeof(pd[key])
+        flat = prob.dm.caches["M.g"]
+        handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
+        err = try
+            _DM_ESS._dcache_vec(handle, pd, T)
+            nothing
+        catch e
+            e
+        end
+        @test err isa _DM_ESS.TreeWalkError && err.code == "E_TREEWALK_DISCRETE_MATERIALIZE"
+        @test _DM_ESS._dcache_vec(src, pd, T) === src
+        @test _DM_ESS._dcache_vec(handle, prob.p, Float64) === flat
+        du = zeros(T, length(prob.u0))
+        prob.f!(du, prob.u0, pd, 0.0)               # the refill fills them
+        @test _DM_ESS._dcache_vec(handle, pd, T) isa Vector{T}
+        @test ForwardDiff.value.(_DM_ESS._dcache_vec(handle, pd, T)) == flat
+    end
+    @testset "timed and build-time observed reads" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmd_chained_file(; transitive_only = true), (0.0, 1.0);
+            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
+        )
+        g = _dm_g(src)
+        remade = _DM_ESS.remake(prob; p = Dict("offset" => ForwardDiff.Dual(3.0, 1.0)))
+        for (name, expected) in (("M.g", g), ("M.h", 2 .* g))
+            got = _DM_ESS.observed_field(remade, name; t = 0.0)
+            @test ForwardDiff.value.(got) ≈ 3 .* expected
+            @test ForwardDiff.partials.(got, 1) ≈ expected
+            @test _DM_ESS.observed_field(prob, name) ≈ expected
+            @test _DM_ESS.observed_field(remade, name) ≈ expected
+        end
+        sample = _DM_ESS.observed_field(remade, "M.sample"; u = prob.u0, t = 0.0)
+        @test ForwardDiff.value.(sample) ≈ 6 .* g
+        @test ForwardDiff.partials.(sample, 1) ≈ 2 .* g
+    end
+    @testset "forcing-only fills ignore scalar parameter changes" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _DM_ESS.load_path(_dm_fixture()), (0.0, 1.0);
+            const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => src)
+        )
+        @test _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat isa Vector{Float64}
+        g = copy(prob.dm.caches["M.g"])
+        src .= [3.0, 5.0]
+        for offset in (ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(1.0, 2.0), ForwardDiff.Dual(2.0, 1.0))
+            q = _DM_ESS.remake_parameters(prob, Dict("offset" => offset))
+            prob.f!(zeros(typeof(offset), length(prob.u0)), prob.u0, q, 0.0)
+            @test prob.dm.caches["M.g"] == g
+        end
+        _DM_ESS.notify_forcing_refresh!(prob)
+        prob.f!(zero(prob.u0), prob.u0, prob.p, 0.0)
+        @test prob.dm.caches["M.g"] ≈ _dm_g(src)
+    end
+    @testset "parallel first reads of a generated shadow group" begin
+        src = [1.0, 2.0]
+        prob = _DM_ESS.esm_problem(
+            _dmp_file(), (0.0, 1.0); const_arrays = Dict("W" => _DM_W),
+            param_arrays = Dict("src" => src)
+        )
+        handle = _DM_ESS._obs_ctx(prob).scope.pgather["M.g"].flat
+        group = _DM_ESS._DCacheGroup([handle])
+        q = _DM_ESS.remake_parameters(prob, Dict("offset" => ForwardDiff.Dual(1.0, 1.0)))
+        prob.dm.refill!(q)
+        alts = Vector{Any}(undef, 64)
+        Threads.@threads for i in eachindex(alts)
+            alts[i] = _DM_ESS._dcache_grp(group, q, _DM_ESS._dcache_type(q))
+        end
+        @test all(a -> a === first(alts), alts)
+        @test ForwardDiff.partials.(only(first(alts)), 1) ≈ _dm_g(src)
+    end
+    if VERSION >= v"1.12"
+        @testset "a same-p Float64 call still does not allocate after dual calls" begin
+            dm = _DM_ESS.DiscreteMaterializer()
+            f!, u0, p, _, _ = _DM_ESS.Internal.build(
+                _dmp_file(); compiler = :native, initial_conditions = ics,
+                const_arrays = Dict("W" => _DM_W), param_arrays = Dict("src" => [1.0, 2.0]),
+                materialize_out = dm
+            )
+            key = only(k for k in keys(p) if endswith(String(k), "offset"))
+            pd = merge(p, NamedTuple{(key,)}((ForwardDiff.Dual(1.0, 1.0),)))
+            du = zero(u0); dud = zeros(eltype(pd[key]), length(u0))
+            f!(du, u0, p, 0.0); f!(dud, u0, pd, 0.0); f!(du, u0, p, 0.0)
+            @test (@allocated f!(du, u0, p, 0.0)) == 0
+            q = collect(values(pd))
+            dm.refill!(q)
+            dm.refill!(q)
+            @test (@allocated dm.refill!(q)) == 0
+        end
     end
 end

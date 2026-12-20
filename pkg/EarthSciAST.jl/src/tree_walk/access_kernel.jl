@@ -110,7 +110,7 @@ _ak_box_addressed(k::UInt8) = (a = _ak_addr(k); a === :box || a === :table)
 
 struct _AccDesc
     kind::UInt8
-    arr::Vector{Float64}   # CONST_BOX, ARR_FIXED, FORCING_BOX, ARR_TBL_BOX (empty sentinel otherwise)
+    arr::_GatherBuffer   # CONST_BOX, ARR_FIXED, FORCING_BOX, ARR_TBL_BOX (empty sentinel otherwise)
     conn::Union{Vector{Int}, UnitRange{Int}}  # *_TBL_BOX (empty sentinel otherwise);
     # a range is an identity table (`_state_slot_identity`)
     delta::Int             # STATE_AFFINE
@@ -131,7 +131,7 @@ const _AK_NO_ARR = Float64[]
 const _AK_NO_CONN = Int[]
 
 @inline _mkacc(
-    kind::UInt8; arr::Vector{Float64} = _AK_NO_ARR,
+    kind::UInt8; arr::_GatherBuffer = _AK_NO_ARR,
     conn::Union{Vector{Int}, UnitRange{Int}} = _AK_NO_CONN,
     delta::Int = 0, idx::Int = 0, dim::Int = 0,
     s1::Int = 0, s2::Int = 0, s3::Int = 0, off::Int = 0,
@@ -158,15 +158,15 @@ _AccConstBox(arr::Vector{Float64}, s::AbstractVector{Int}, off::Int) =
 # but `arr` MUST be the aliased `_PGatherArray.flat` buffer (a data-refresh mutates
 # it in place, so a captured reference stays live) — never a copy. A distinct kind
 # from CONST_BOX so an invariant/const-hoisting analysis can never freeze it.
-_AccForcingBox(arr::Vector{Float64}, s1::Int, s2::Int, s3::Int, off::Int) =
+_AccForcingBox(arr::_GatherBuffer, s1::Int, s2::Int, s3::Int, off::Int) =
     _mkacc(_AK_FORCING_BOX; arr = arr, s1 = s1, s2 = s2, s3 = s3, off = off)
-_AccForcingBox(arr::Vector{Float64}, s::AbstractVector{Int}, off::Int) =
+_AccForcingBox(arr::_GatherBuffer, s::AbstractVector{Int}, off::Int) =
     _mkacc(
     _AK_FORCING_BOX; arr = arr, s1 = _box_s(s, 1), s2 = _box_s(s, 2), s3 = _box_s(s, 3),
     off = off, sx = _box_sx(s)
 )
 _AccStateFixed(idx::Int) = _mkacc(_AK_STATE_FIXED; idx = idx)
-_AccArrFixed(arr::Vector{Float64}, idx::Int) = _mkacc(_AK_ARR_FIXED; arr = arr, idx = idx)
+_AccArrFixed(arr::_GatherBuffer, idx::Int) = _mkacc(_AK_ARR_FIXED; arr = arr, idx = idx)
 _AccLoopIdx(dim::Int) = _mkacc(_AK_LOOP_IDX; dim = dim)
 _AccStateTblBox(conn::Union{Vector{Int}, UnitRange{Int}}, s1::Int, s2::Int, s3::Int, off::Int) =
     _mkacc(_AK_STATE_TBL_BOX; conn = conn, s1 = s1, s2 = s2, s3 = s3, off = off)
@@ -175,9 +175,9 @@ _AccStateTblBox(conn::Union{Vector{Int}, UnitRange{Int}}, s::AbstractVector{Int}
     _AK_STATE_TBL_BOX; conn = conn, s1 = _box_s(s, 1), s2 = _box_s(s, 2),
     s3 = _box_s(s, 3), off = off, sx = _box_sx(s)
 )
-_AccArrTblBox(arr::Vector{Float64}, conn::Vector{Int}, s1::Int, s2::Int, s3::Int, off::Int) =
+_AccArrTblBox(arr::_GatherBuffer, conn::Vector{Int}, s1::Int, s2::Int, s3::Int, off::Int) =
     _mkacc(_AK_ARR_TBL_BOX; arr = arr, conn = conn, s1 = s1, s2 = s2, s3 = s3, off = off)
-_AccArrTblBox(arr::Vector{Float64}, conn::Vector{Int}, s::AbstractVector{Int}, off::Int) =
+_AccArrTblBox(arr::_GatherBuffer, conn::Vector{Int}, s::AbstractVector{Int}, off::Int) =
     _mkacc(
     _AK_ARR_TBL_BOX; arr = arr, conn = conn, s1 = _box_s(s, 1), s2 = _box_s(s, 2),
     s3 = _box_s(s, 3), off = off, sx = _box_sx(s)
@@ -209,25 +209,25 @@ end
 # no dynamic dispatch and no boxing. Hot Cartesian cases first. The result is
 # `eltype(u)` for a state read and `Float64` for a const/forcing/loop-index read;
 # a small `Union` the caller's operators promote (identical to `_eval_node`).
-@inline function _fetch(a::_AccDesc, u, oln, midx)
+@inline function _fetch(a::_AccDesc, u, p, oln, midx, ::Type{T}) where {T}
     k = a.kind
     if k === _AK_STATE_AFFINE
         return @inbounds u[oln + a.delta]
     elseif k === _AK_CONST_BOX
-        return @inbounds a.arr[_acc_boxaddr(a, midx)]
+        return @inbounds (a.arr::Vector{Float64})[_acc_boxaddr(a, midx)]
     elseif k === _AK_STATE_FIXED
         return @inbounds u[a.idx]
     elseif k === _AK_LOOP_IDX
         return Float64(midx[a.dim])
     elseif k === _AK_ARR_FIXED
-        return @inbounds a.arr[a.idx]
+        return @inbounds _dcache_vec(a.arr, p, T)[a.idx]
     elseif k === _AK_FORCING_BOX
-        return @inbounds a.arr[_acc_boxaddr(a, midx)]
+        return @inbounds _dcache_vec(a.arr, p, T)[_acc_boxaddr(a, midx)]
     elseif k === _AK_STATE_TBL_BOX
         s = @inbounds a.conn[_acc_boxaddr(a, midx)]
         return s == 0 ? 0.0 : @inbounds u[s]     # 0 ⇒ ghost literal, as per cell
     elseif k === _AK_ARR_TBL_BOX
-        return @inbounds a.arr[a.conn[_acc_boxaddr(a, midx)]]
+        return @inbounds _dcache_vec(a.arr, p, T)[a.conn[_acc_boxaddr(a, midx)]]
     end
     throw(TreeWalkError("E_TREEWALK_ACC_BAD_DESC", "unknown access kind $(Int(k))"))
 end
@@ -346,7 +346,7 @@ function _eval_acc(
     ) where {T}
     k = nd.kind
     if k === _NK_ACCESS
-        return _fetch(K.acc[nd.idx], u, oln, midx)
+        return _fetch(K.acc[nd.idx], u, p, oln, midx, T)
     elseif k === _NK_LITERAL
         return nd.literal
     elseif k === _NK_AREDUCE
@@ -380,7 +380,7 @@ function _eval_acc(
             cg, length(nd.children),
             d -> _runtime_sub(_eval_acc(nd.children[d], u, p, t, oln, midx, K, T))
         )
-        return @inbounds cg.flat[off]
+        return @inbounds _dcache_vec(cg, p, T)[off]
     elseif k === _NK_CALL
         # A template call: its arguments in this kernel's cell context, its
         # body (a pure function of them) by the scalar walker.
@@ -444,10 +444,11 @@ function _eval_acc_contraction(
             s *= _eval_acc(ch[k], u, p, t, oln, midx, K, T)
         end
         return s
-    elseif op === :max
+    elseif op === :max || op === :max_last
         s = nd.literal
+        combine = op === :max ? _esm_max : _esm_max_last
         @inbounds for k in eachindex(ch)
-            s = max(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     elseif op === :or
@@ -456,10 +457,11 @@ function _eval_acc_contraction(
             s = _or_combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
-    elseif op === :min
+    elseif op === :min || op === :min_last
         s = nd.literal
+        combine = op === :min ? _esm_min : _esm_min_last
         @inbounds for k in eachindex(ch)
-            s = min(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
+            s = combine(s, _eval_acc(ch[k], u, p, t, oln, midx, K, T))
         end
         return s
     end

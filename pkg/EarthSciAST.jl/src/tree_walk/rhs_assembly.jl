@@ -213,7 +213,8 @@ end
 
 # ---- The right-hand side ----------------------------------------------------
 # `refill` brings the discrete caches up to the call's `p` first
-# (`_DiscreteRefill`, obs_buffers.jl), or is `nothing`.
+# (`_DiscreteRefill`, obs_buffers.jl) — under a `p` of dual numbers, their
+# shadows of its value type — or is `nothing`.
 struct _Rhs{ST, O, D} <: Function
     state::ST
     observed::O
@@ -221,9 +222,9 @@ struct _Rhs{ST, O, D} <: Function
 end
 
 function (f::_Rhs)(du, u, p, t)
-    f.refill === nothing || f.refill(p)
-    _reject_float32_state(u)
     T = _rhs_value_type(u, p, t)
+    f.refill === nothing || f.refill(p, T)
+    _reject_float32_state(u)
     obs = f.observed
     if obs === nothing
         _run_stage!(f.state, du, u, p, t, T)
