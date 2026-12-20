@@ -287,6 +287,20 @@ end
         end
     end
 
+    @testset "varying literal spans are stored once per layout column" begin
+        # The first two holes share a column. The third varies but cannot
+        # prove integrality, and the fourth is baked.
+        C = ESM._ScClass(
+            1, [1, 2, 3], Int[], [3.0, 3.0, 1.0, 7.0, 1.0, 1.0, 2.5, 7.0, 2.0, 2.0, 3.0, 7.0],
+            0, 4, UInt8[], 0, nothing, Any[], 0, nothing
+        )
+        L = ESM._sc_layout(C, true, false, Set{Int}())
+        @test L.fcol[1] == L.fcol[2]
+        @test L.fspans[L.fcol[1]] == (1, 3)
+        @test L.fspans[L.fcol[3]] === nothing
+        @test L.fbake[4]
+    end
+
     @testset "a 10^4-term scalar sum compiles, and keeps its order" begin
         # One scalar equation whose right-hand side is a single 10 000-term
         # `+`: emitted as a nested call it is 10^4 levels deep, past what

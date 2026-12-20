@@ -575,7 +575,7 @@ impl RunPlan {
         let lp = if shared {
             match self.loaded.take() {
                 Some(lp) => lp,
-                None => self.load(req, &overrides.arrays).map_err(refused)?,
+                None => self.load(req, &BTreeMap::new()).map_err(refused)?,
             }
         } else {
             let lp = self.load(req, &overrides.arrays).map_err(refused)?;

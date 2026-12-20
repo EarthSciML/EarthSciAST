@@ -670,12 +670,15 @@ function _cg_oln_extent(Ks::AbstractVector{_AccKernel})
 end
 
 # Record that `K`'s loop nest binds `oln` over its own cells.
-function _cg_note_nest!(ctx::_CGFunction, K::_AccKernel)
+# A nest that cuts its runs of lanes to the active ones (`_cg_emit_outs_nest!`
+# with a store `sm` other than a scan's) evaluates no padding lane.
+function _cg_note_nest!(ctx::_CGFunction, K::_AccKernel, sm = nothing)
     cs = K.cells
     ctx.space.nst > 0 && !haskey(ctx.space.olnext, K) && (ctx.space.olnext[K] = _cg_oln_extent(cs))
     # Check the emitted cell set, after any leading-axis fusion.
     spec = _range_spec_now()
-    if _range_lane_count(spec) > 1 && _cg_lane_entry(ctx, cs, _cellset_ncells(cs), :n) === nothing
+    if _range_lane_count(spec) > 1 && _cg_lane_entry(ctx, cs, _cellset_ncells(cs), :n) === nothing &&
+            !(sm isa _CGStore && !(sm isa _CGStoreScan) && _is_outs(cs) && _cg_lane_inner(ctx, cs.outs))
         _range_lane_padding!(spec, cs)
     end
     return nothing
@@ -1027,10 +1030,15 @@ struct _CGCallCtx
     # reads a table through a parameter, never through the function's tabs.
     consts::Vector{Any}
     constsyms::Vector{Symbol}
+    # Per scalar argument, the integers a call passes in it, or `nothing`.
+    # Set only when the range of a call's result is worked out at a site
+    # (array_contraction.jl `_cg_int_span`); an emitted body assumes none.
+    argspans::Vector{Any}
 end
-_CGCallCtx(args, arrs) = _CGCallCtx(
+_CGCallCtx(args, arrs, argspans = Any[nothing for _ in args]) = _CGCallCtx(
     args, arrs, Tuple{Int, Int, Int}[], Symbol[], Symbol[], Int[],
-    IdDict{Any, Symbol}(), IdDict{Any, Tuple{Int, Int}}(), _CGShareKeys(), Any[], Symbol[]
+    IdDict{Any, Symbol}(), IdDict{Any, Tuple{Int, Int}}(), _CGShareKeys(), Any[], Symbol[],
+    argspans
 )
 
 # The parameter that holds the literal table `cg` in the body being emitted
@@ -1143,8 +1151,17 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inner = :(@inbounds u[$off])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
+            # A subscript of known integers on the block's axis is read
+            # directly: `round` and the range test both pass it unchanged.
+            span = _cg_int_span(kc, ch[d])
+            if span !== nothing && sg.lo[d] <= span[1] && span[2] <= sg.hi[d]
+                _tally_cascade!(:gather_in_range)
+                inner = Expr(:let, Expr(:block, :($(subs[d]) = unsafe_trunc(Int, $se))), Expr(:block, inner))
+                continue
+            end
+            sub = span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se))
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
+                :let, Expr(:block, :($(subs[d]) = $sub)),
                 Expr(:block, :(($(sg.lo[d]) <= $(subs[d]) <= $(sg.hi[d])) ? $inner : zero(eltype(u))))
             )
         end
@@ -1155,8 +1172,11 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inner = :(@inbounds u[_sg_slot($A, $off)])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
+            # Known integers need no rounding; the array is the site's, so
+            # its range is still tested.
+            sub = _cg_int_span(kc, ch[d]) === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se))
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
+                :let, Expr(:block, :($(subs[d]) = $sub)),
                 Expr(:block, :(($A.lo[$d] <= $(subs[d]) <= $A.hi[$d]) ? $inner : zero(eltype(u))))
             )
         end
@@ -1174,7 +1194,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, $(span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se)))))
         )
     end
     off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
@@ -1198,7 +1218,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, $(span === nothing ? :(_runtime_sub($se)) : :(unsafe_trunc(Int, $se)))))
         )
     end
     off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
@@ -1885,6 +1905,22 @@ function _cg_lane_entry(ctx::_CGFunction, cs::_CellSet, v, f)
     return nothing
 end
 
+# In a lane build, for cells listed by out slot whose lanes run fastest
+# (`_range_lane_inner`) and whose first cells are not the first lanes', the
+# geometry entry a call sets to its active lane count; `nothing` otherwise.
+function _cg_lane_inner_cap(ctx::_CGFunction, outs::Vector{Int})
+    _cg_lane_inner(ctx, outs) || return nothing
+    return _cg_geo!(ctx, _range_lane_count(_range_spec_now()), (outs, :lanes); lane = (_CG_LANE_LEN, 0))
+end
+
+# Whether those cells run the lanes fastest from the chunk's first lane on.
+function _cg_lane_inner(ctx::_CGFunction, outs::Vector{Int})
+    spec = _range_spec_now()
+    _range_lane_count(spec) <= 1 && return false
+    get!(() -> _range_lane_prefix(spec, outs), ctx.laneaxis, outs) > 0 && return false
+    return _range_lane_inner(spec, outs)
+end
+
 # Hand the section's lane-following geometry to the lane build.
 function _cg_lane_done!(ctx::_CGFunction)
     isempty(ctx.lanegeo) && return nothing
@@ -1958,6 +1994,28 @@ function _cg_emit_outs_nest!(ctx::_CGFunction, K::_AccKernel, sm::_CGStore, invs
     ctx.nest.tblread = false
     body = _cg_cell_stmts(ctx, K, sm, kc)
     tv1 = _cg_tblread!(ctx)
+    # In a lane build whose listed cells run the lanes fastest, the chunk is
+    # walked a run of `C` cells (one per lane) at a time, each run cut to the
+    # call's active lanes: the cells keep their ordinals.
+    cap = sm isa _CGStoreScan ? nothing : _cg_lane_inner_cap(ctx, K.cells.outs)
+    if cap !== nothing
+        C = _range_lane_count(_range_spec_now())
+        r0 = _cg_name(ctx, "r0")
+        re = _cg_name(ctx, "re")
+        return quote
+            $(hdr...)
+            local $r0 = $av
+            while $r0 < $bv
+                local $re = min($r0 - $r0 % $C + $C, $bv)
+                for $c in ($r0 + 1):min($r0 - $r0 % $C + $cap, $re)
+                    local $oln = $outs[$c]
+                    $(body...)
+                    $(tv1...)
+                end
+                $r0 = $re
+            end
+        end
+    end
     return quote
         $(hdr...)
         for $c in ($av + 1):$bv
@@ -1975,7 +2033,7 @@ function _cg_emit_kernel_nest!(
         ctx::_CGFunction, K::_AccKernel, invsyms::Vector{Symbol}, sm::_CGStore = _CGStoreDu()
     )
     sm isa _CGStoreDu && (K = _cg_fuse_leading(K))
-    _cg_note_nest!(ctx, K)
+    _cg_note_nest!(ctx, K, sm)
     cs = K.cells
     hdr, av, bv = _cg_nest_header!(ctx, cs, sm)
     _is_outs(cs) && return _cg_emit_outs_nest!(ctx, K, sm, invsyms, hdr, av, bv)
