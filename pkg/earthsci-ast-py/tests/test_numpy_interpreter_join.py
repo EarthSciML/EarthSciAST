@@ -755,3 +755,50 @@ def test_ragged_column_join_uses_active_slots(compiler) -> None:
     )
     np.testing.assert_array_equal(observed_field(prob, "weighted"), [20, 12, 0])
     np.testing.assert_array_equal(observed_field(prob, "filtered"), [20, 12, 0])
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize("size", [32, 256])
+def test_ragged_join_candidate_visits_scale_with_matches(compiler, size, monkeypatch):
+    from earthsci_ast import numpy_interpreter as interp
+
+    doc = json.loads((VALID_DIR / "faq" / "ragged_column_join_key.esm").read_text())
+    sets = doc["index_sets"]
+    sets["parents"]["size"] = sets["ids"]["size"] = size
+    equations = doc["models"]["Probe"]["equations"]
+    for eq, value in zip(
+        equations, ([2, 1] * (size // 2), [[4, 2], [3, 99]] * (size // 2), [4, 2])
+    ):
+        eq["rhs"]["value"] = value
+    query = equations[3]["rhs"]
+    query["ranges"] = {s: query["ranges"][s] for s in ("i", "j", "k")}
+    expr = _parse_expression(query)
+    ctx = _ctx({eq["lhs"]: np.asarray(eq["rhs"]["value"]) for eq in equations[:3]}, sets)
+    ctx.var_index_sets = {"slot_keys": "row_members"}
+
+    visits = []
+    if compiler == "native":
+        fold = interp._fold_ragged_entries
+
+        def counted_fold(expr, ctx, row, bindings, *args, **kwargs):
+            if not visits:
+                assert list(zip(bindings["j"][:2], bindings["k"][:2])) == [(2, 2), (4, 1)]
+            visits.append(len(row))
+            return fold(expr, ctx, row, bindings, *args, **kwargs)
+
+        monkeypatch.setattr(interp, "_fold_ragged_entries", counted_fold)
+    else:
+        reduce = interp._reduce_over_gated
+
+        def counted_reduce(body, ctx, binding, symbols, tuples, *args, **kwargs):
+            if not visits:
+                assert tuples == [(2, 2), (4, 1)]
+            visits.append(len(tuples))
+            return reduce(body, ctx, binding, symbols, tuples, *args, **kwargs)
+
+        monkeypatch.setattr(interp, "_reduce_over_gated", counted_reduce)
+
+    with use_policy(CompilerPolicy(compiler=compiler, every_tier_off=compiler == "interpreter")):
+        result = eval_expr(expr, ctx)
+    np.testing.assert_array_equal(result, [20, 12] * (size // 2))
+    assert sum(visits) == 3 * size // 2

@@ -3222,6 +3222,49 @@ def _resolve_ragged_join(
     return _resolve_join(expr, expr.ranges or {}, positions, ctx)
 
 
+def _ragged_pair_driver(
+    reduce_syms: list[str], resolved: dict[str, Any], gates: list[_JoinGate]
+) -> tuple[_RaggedRange, Callable[[int], list[tuple[int, int]]]] | None:
+    """Drive a two-axis contraction from its active slots and matching IDs."""
+    if len(reduce_syms) != 2:
+        return None
+    ragged_axes = [s for s in reduce_syms if isinstance(resolved[s], _RaggedRange)]
+    if len(ragged_axes) != 1:
+        return None
+    (slot,) = ragged_axes
+    ragged = resolved[slot]
+    if any(p in reduce_syms for p in ragged.of):
+        return None
+    slot_axis = reduce_syms.index(slot)
+    dense = reduce_syms[1 - slot_axis]
+    for gate in gates:
+        if gate.codes_l is None or gate.codes_r is None:
+            continue
+        if (gate.sym_l, gate.sym_r) == (slot, dense):
+            slot_codes, dense_codes = gate.codes_l, gate.codes_r
+            break
+        if (gate.sym_l, gate.sym_r) == (dense, slot):
+            slot_codes, dense_codes = gate.codes_r, gate.codes_l
+            break
+    else:
+        return None
+
+    buckets: dict[int, list[int]] = {}
+    for pos, code in dense_codes.items():
+        buckets.setdefault(code, []).append(pos)
+    rank = {pos: i for i, pos in enumerate(dense_codes)}
+
+    def pairs(length: int) -> list[tuple[int, int]]:
+        if slot_axis == 0:
+            return [(k, j) for k in range(1, length + 1) for j in buckets.get(slot_codes[k], ())]
+        matches = [(j, k) for k in range(1, length + 1) for j in buckets.get(slot_codes[k], ())]
+        # Stable sort keeps the ascending slot order for equal dense ranks.
+        matches.sort(key=lambda pair: rank[pair[0]])
+        return matches
+
+    return ragged, pairs
+
+
 def _eval_faq_ragged(
     expr: ExprNode,
     ctx: EvalContext,
@@ -3246,16 +3289,22 @@ def _eval_faq_ragged(
     """
     _enter_per_cell("ragged")
     gates = _resolve_ragged_join(expr, resolved, ctx)
+    driver = _ragged_pair_driver(reduce_syms, resolved, gates)
     out = np.zeros(out_shape, dtype=float)
     for multi_idx, local_binding in _iter_output_cells(out_syms, out_ranges_exp, out_shape):
         parent_binding = dict(ctx.locals)
         parent_binding.update(local_binding)
+        if driver is None:
+            tuples = _ragged_cell_tuples(reduce_syms, resolved, ctx, parent_binding)
+        else:
+            ragged, pairs = driver
+            tuples = pairs(len(_expand_ragged(ragged, ctx, parent_binding)))
         out[multi_idx] = _reduce_over_gated(
             expr.expr,
             ctx,
             local_binding,
             reduce_syms,
-            _ragged_cell_tuples(reduce_syms, resolved, ctx, parent_binding),
+            tuples,
             reducer,
             empty_zero,
             gates=gates,
@@ -3566,6 +3615,33 @@ def _eval_faq_ragged_csr(
     }
     out = np.empty(n_rows, dtype=float)
 
+    driver = _ragged_pair_driver(reduce_syms, resolved, gates)
+    if driver is not None:
+        ragged, pairs = driver
+        lengths = _ragged_lengths(ragged, ctx, out_vals, n_rows, tier)
+        if lengths is None:
+            return None
+        for lo, hi, row, tuples in _ragged_pair_chunks(lengths, pairs):
+            cols = np.asarray(tuples, dtype=np.int64).reshape(-1, 2)
+            bindings = {s: v[lo + row] for s, v in out_vals.items()}
+            bindings.update(zip(reduce_syms, cols.T))
+            folded = _fold_ragged_entries(
+                expr,
+                ctx,
+                row,
+                bindings,
+                hi - lo,
+                filter_expr,
+                reducer,
+                empty_zero,
+                tier,
+                gates=gates,
+            )
+            if folded is None:
+                return None
+            out[lo:hi] = folded
+        return out.reshape(out_shape)
+
     reduce_set = set(reduce_syms)
     if any(
         isinstance(resolved[s], _RaggedRange) and any(p in reduce_set for p in resolved[s].of)
@@ -3629,12 +3705,39 @@ def _eval_faq_ragged_csr(
             t = t // size
             bindings[s] = dense_vals[s][digit] if s in dense_vals else digit + 1
         folded = _fold_ragged_entries(
-            expr, ctx, row - lo, bindings, hi - lo, filter_expr, reducer, empty_zero, tier, gates=gates
+            expr,
+            ctx,
+            row - lo,
+            bindings,
+            hi - lo,
+            filter_expr,
+            reducer,
+            empty_zero,
+            tier,
+            gates=gates,
         )
         if folded is None:
             return None
         out[lo:hi] = folded
     return out.reshape(out_shape)
+
+
+def _ragged_pair_chunks(
+    lengths: np.ndarray, pairs: Callable[[int], list[tuple[int, int]]]
+) -> Iterator[tuple[int, int, np.ndarray, list[tuple[int, int]]]]:
+    """Batch whole rows of matched tuples for the CSR fold."""
+    start = 0
+    rows: list[int] = []
+    tuples: list[tuple[int, int]] = []
+    for row, length in enumerate(lengths):
+        matches = pairs(length)
+        if rows and len(rows) + len(matches) > _CONTRACTION_BOX_CAP:
+            yield start, row, np.asarray(rows, dtype=np.int64), tuples
+            start, rows, tuples = row, [], []
+        rows.extend([row - start] * len(matches))
+        tuples.extend(matches)
+    if start < len(lengths):
+        yield start, len(lengths), np.asarray(rows, dtype=np.int64), tuples
 
 
 def _ragged_lengths(

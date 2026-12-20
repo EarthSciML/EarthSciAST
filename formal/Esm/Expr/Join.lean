@@ -182,14 +182,19 @@ def JoinPartners.ofKeys (le : α → α → Bool) (pair : JoinPair)
   let equalKey (a b : KeyRow α) := a.key.le le b.key && b.key.le le a.key
   let sorted := (rows true left ++ rows false right).mergeSort fun a b =>
     if equalKey a b then decide (a.order ≤ b.order) else a.key.le le b.key
-  (sorted.splitBy equalKey).foldl (fun partners group =>
+  let partners : JoinPartners := (sorted.splitBy equalKey).foldl (fun partners group =>
     let l := (group.filter (·.left)).map (·.position)
     let r := (group.filter (fun row => !row.left)).map (·.position)
+    if l.isEmpty || r.isEmpty then partners else
     let lp := positionsOf l
     let rp := positionsOf r
     { partners with
       leftByRight := r.foldl (fun m i => m.insert i lp) partners.leftByRight
       rightByLeft := l.foldl (fun m i => m.insert i rp) partners.rightByLeft })
     { left := pair.left.symbol, right := pair.right.symbol, leftByRight := {}, rightByLeft := {} }
+
+  { partners with
+    leftActive := some (positionsOf (left.map Prod.fst |>.filter partners.rightByLeft.contains))
+    rightActive := some (positionsOf (right.map Prod.fst |>.filter partners.leftByRight.contains)) }
 
 end Esm.Expr

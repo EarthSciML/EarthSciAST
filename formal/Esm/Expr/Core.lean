@@ -938,27 +938,67 @@ private def faqCells (cell : Env α → Except EvalError (Val α)) :
       faqCells cell rest env')
     return parts.flatten
 
-/-- Read the keys of one gated range in its original visiting order. A data
-column over a ragged range holds one key per slot position and is read at
-every slot; each parent's row then keeps only its active slots
-(`driveJoinRanges`). A ragged range has no other key source (CONFORMANCE
-§5.5.8 refuses the direct spellings). -/
+/-- A prepared evaluator is a value so its setup is shared across calls. -/
+structure PreparedEval (input result : Type) where
+  run : input → Except EvalError result
+
+instance {input result : Type} :
+    CoeFun (PreparedEval input result) (fun _ => input → Except EvalError result) :=
+  ⟨PreparedEval.run⟩
+
+private abbrev RaggedLengths (α : Type) :=
+  List (String × PreparedEval (Env α) Int)
+
+/-- Share the indexed offsets factor across all lookups of a parent's length. -/
+private def prepareRaggedLength (range : RaggedUse) (env : Env α) :
+    PreparedEval (Env α) Int :=
+  let factor := Thunk.mk fun _ => do
+    let (offsets, _) ← raggedFactors range env
+    let some lengths := env.findSome? (fun (name, value) =>
+      if name == offsets && value.rank != 0 then some value else none)
+      | throw (.unbound offsets)
+    let some (dims, cells) := lengths.arrayData | throw .shapeMismatch
+    return (dims, cells.toArray)
+  ⟨fun localEnv => do
+    let (dims, cells) ← factor.get
+    let parents ← range.parents.mapM fun p => do
+      let some index := localEnv.lookup p | throw (.unbound p)
+      asInt (← asNum index)
+    unless parents.length == dims.length do
+      throw (.typeError "index: operand rank and index count disagree")
+    let offset ← indexOffset 0 dims parents
+    let some entry := cells[offset]? | throw (.typeError "index: inconsistent array extents")
+    let n ← asInt (← asNum entry)
+    if n < 0 then throw (.typeError "faq ragged range length must be non-negative")
+    return n⟩
+
+/-- Only ancestor ranges affect which slots a ragged key column can read. -/
+private def raggedAncestors (ragged : List RaggedUse) (needed : List String) : Nat → List String
+  | 0 => needed
+  | fuel + 1 =>
+    let parents := ragged.flatMap fun r => if needed.contains r.name then r.parents else []
+    let names := (needed ++ parents).eraseDups
+    if names.length == needed.length then needed else raggedAncestors ragged names fuel
+
+private def maxRaggedLength (length : Env α → Except EvalError Int) :
+    List (FaqRange α) → Env α → Int → Except EvalError Int
+  | [], env, largest => return max largest (← length env)
+  | (name, bounds) :: rest, env, largest => do
+    (← bounds env).foldlM (fun m i =>
+      maxRaggedLength length rest ((name, .num (Lits.ofDec i 0)) :: env) m) largest
+
+/-- Read the keys of one gated range in its original visiting order.
+Ragged data columns are indexed by slot and only their reachable prefix is
+read. Direct ragged keys are refused by CONFORMANCE §5.5.8. -/
 private def joinRows (side : JoinSide) (ranges : List (FaqRange α)) (env : Env α)
-    (ragged : List String := []) : Except EvalError (List (Int × JoinKey α)) := do
+    (ragged : List (String × Int)) : Except EvalError (List (Int × JoinKey α)) := do
   let some bounds := ranges.lookup side.symbol
     | throw (.typeError s!"join has no range for {side.symbol}")
-  let slots : Option Nat ← if ragged.contains side.symbol then
-      match side.source with
-      | .column name _ => do
-        let some value := env.lookup name | throw (.unbound name)
-        let some ([n], _) := value.arrayData
-          | throw (.typeError s!"join key column {name} is not rank one")
-        pure (some n)
-      | _ => throw (.unsupported s!"join key read directly at ragged range {side.symbol}")
-    else pure none
-  let positions ← match slots with
-    | some n => pure ((List.range n).map fun i => (i : Int) + 1)
+  let positions ← match ragged.lookup side.symbol with
     | none => bounds env
+    | some n => match side.source with
+      | .column _ _ => pure (indices 1 n)
+      | _ => throw (.unsupported s!"join key read directly at ragged range {side.symbol}")
   match side.source with
   | .position => return positions.map fun i => (i, .number (Lits.ofDec i 0))
   | .members members =>
@@ -1041,7 +1081,7 @@ private def overlapRows (side : OverlapSide) (ranges : List (FaqRange α)) (env 
 
 /-- Prepare the candidate tables once in the gate factors' build-time scope. -/
 def joinPartners (gates : List JoinGate) (ranges : List (FaqRange α)) (env : Env α)
-    (ragged : List String := []) : Except EvalError (List JoinPartners) :=
+    (ragged : List (String × Int) := []) : Except EvalError (List JoinPartners) :=
   gates.mapM fun
     | .on pair => do
       return JoinPartners.ofKeys le pair (← joinRows pair.left ranges env ragged)
@@ -1056,16 +1096,35 @@ def joinPartners (gates : List JoinGate) (ranges : List (FaqRange α)) (env : En
       return JoinPartners.ofOverlapCandidates gate.source.symbol gate.target.symbol
         sourceOrder targetOrder candidates
 
+private def prepareFaqJoin (gates : List JoinGate) (ragged : List RaggedUse)
+    (ranges : List (FaqRange α)) (env : Env α) :
+    Except EvalError (List (FaqRange α) × RaggedLengths α × List JoinPartners) := do
+  let lengths := ragged.map fun r => (r.name, prepareRaggedLength r env)
+  let ranges := ranges.map fun (name, bounds) =>
+    (name, match lengths.lookup name with
+      | none => bounds
+      | some length => fun e => return indices 1 (← length e))
+  let keyed := ragged.filter fun r => gates.any fun
+    | .on pair => pair.left.symbol == r.name || pair.right.symbol == r.name
+    | .overlap _ => false
+  let extents ← keyed.mapM fun r => do
+    let some length := lengths.lookup r.name | throw (.unbound r.name)
+    let needed := raggedAncestors ragged r.parents ragged.length
+    let ancestors := ranges.filter fun (name, _) => needed.contains name
+    let ancestors ← parentFirstRanges ragged ancestors ancestors.length
+    return (r.name, ← maxRaggedLength length.run ancestors env 0)
+  return (ranges, lengths, ← joinPartners gates ranges env extents)
+
 private def boundPosition (env : Env α) (name : String) : Except EvalError Int := do
   let some v := env.lookup name | throw (.unbound name)
   asInt (← asNum v)
 
 /-- Once one side is bound, its partner list supplies the later range. Active
-positions also restrict the first of two contracted overlap axes. Each list
+positions also restrict the first of two contracted axes. Each list
 follows its range's original order, preserving the undriven fold order. A
 ragged range's partners are slot positions shared by every parent row, so
 they are kept only where the current row has that slot. -/
-def driveRaggedJoinRanges (gates : List JoinPartners) (bound ragged : List String) :
+def driveRaggedJoinRanges (gates : List JoinPartners) (bound : List String) (ragged : RaggedLengths α) :
     List (FaqRange α) → List (FaqRange α)
   | [] => []
   | (name, bounds) :: rest =>
@@ -1077,24 +1136,26 @@ def driveRaggedJoinRanges (gates : List JoinPartners) (bound ragged : List Strin
       if name == gate.left && !bound.contains gate.right then gate.leftActive
       else if name == gate.right && !bound.contains gate.left then gate.rightActive
       else none
+    let clip := fun env candidates => do
+      match ragged.lookup name with
+      | some length =>
+        if candidates.isEmpty then pure [] else
+          let n ← length env
+          pure (candidates.takeWhile (· ≤ n))
+      | none => pure candidates
     let next := match partners with
       | [] => match active with
         | [] => bounds
-        | first :: others => fun _ =>
-          pure (first.order.filter fun i => others.all fun allowed => allowed.members.contains i)
+        | first :: others => fun env => do
+          let keep ← clip env first.order
+          pure (keep.filter fun i => others.all fun allowed => allowed.members.contains i)
       | (first, firstTable) :: others => fun env => do
         let candidates := (firstTable.getD (← boundPosition env first) {}).order
+        let candidates ← clip env candidates
         let keep ← others.foldlM (fun keep (other, table) => do
           let allowed := (table.getD (← boundPosition env other) {}).members
           return keep.filter allowed.contains) candidates
         return keep.filter fun i => active.all fun allowed => allowed.members.contains i
-    let next := if ragged.contains name && !(partners.isEmpty && active.isEmpty) then
-        fun env => do
-          let keep ← next env
-          if keep.isEmpty then pure [] else
-            let row ← bounds env
-            pure (keep.filter row.contains)
-      else next
     (name, next) :: driveRaggedJoinRanges gates (name :: bound) ragged rest
 
 /-- `driveRaggedJoinRanges` for a node without ragged ranges. -/
@@ -1131,7 +1192,8 @@ private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (F
     (isReverse : List String → List String → Bool)
     (passesFilter : Env α → Except EvalError Bool) (term : Env α → Except EvalError (Val α))
     (env : Env α) (atCell : Option (List Nat) := none) (ragged : List RaggedUse := [])
-    (joins : List JoinPartners := []) :
+    (joins : List JoinPartners := []) (lengths : RaggedLengths α := [])
+    (cellAxes : Option (List (Option String × Array Int)) := none) :
     Except EvalError (Val α) := do
   let outputs := outputNames output
   let contracted := (ranges.filter (fun r => !outputs.contains r.1)).mergeSort
@@ -1139,7 +1201,7 @@ private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (F
   let contracted ← if ragged.isEmpty then pure contracted
     else parentFirstRanges ragged contracted contracted.length
   let contracted := if joins.isEmpty then contracted
-    else driveRaggedJoinRanges joins outputs (ragged.map (·.name)) contracted
+    else driveRaggedJoinRanges joins outputs lengths contracted
   let localGates := joins.filter fun gate =>
     gate.left == gate.right || (outputs.contains gate.left && outputs.contains gate.right)
   let passesFilter := if localGates.isEmpty then passesFilter else fun e => do
@@ -1165,13 +1227,18 @@ private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (F
         if ← passesFilter e then faqCombine red acc (← term e) else pure acc) contracted e identity
   if output.isEmpty then cell env
   else
-    let axes ← faqOutputRanges ranges env output
     match atCell with
-    | none => return .shaped (axes.map fun axis => axis.2.length) (← faqCells cell axes env)
+    | none =>
+      let axes ← faqOutputRanges ranges env output
+      return .shaped (axes.map fun axis => axis.2.length) (← faqCells cell axes env)
     | some ix =>
+      let axes ← match cellAxes with
+        | some axes => pure axes
+        | none => (List.map fun (name, values) => (name, values.toArray)) <$>
+          faqOutputRanges ranges env output
       unless axes.length ≤ ix.length do throw .shapeMismatch
       let bindings ← (axes.zip ix).foldlM (fun e ((name, values), pos) => do
-        let some i := values[if values.length == 1 then 0 else pos]? | throw .shapeMismatch
+        let some i := values[if values.size == 1 then 0 else pos]? | throw .shapeMismatch
         return match name with
           | some k => (k, .num (Lits.ofDec i 0)) :: e
           | none => e) env
@@ -1418,10 +1485,10 @@ def eval : Ast → Env α → Except EvalError (Val α)
       (fun e => do return truthy (← asNum (← eval p e))) (eval body) env (ragged := rs.raggedUses)
   | .faqJoin out red rs pairs p body _, env => do
     let ranges ← checkedFaqRanges out rs.raggedUses (← faqRanges rs) body (some p) env
-    let joins ← joinPartners pairs ranges env (rs.raggedUses.map (·.name))
+    let (ranges, lengths, joins) ← prepareFaqJoin pairs rs.raggedUses ranges env
     evalFaq out red ranges (fun outputs contracted => reverseFaqWindow outputs contracted (some p))
       (fun e => do return truthy (← asNum (← eval p e))) (eval body) env
-      (ragged := rs.raggedUses) (joins := joins)
+      (ragged := rs.raggedUses) (joins := joins) (lengths := lengths)
   | .apply n _, _ => .error (.unsupported s!"apply_operator {n}: not expanded")
 
 /-- Resolve declared bounds in the environment where the range is visited. -/
@@ -1530,54 +1597,73 @@ def expressionDimsList : List Ast → Env α → Bool → Except EvalError (List
   | a :: rest, env, forGather => do
     return (← expressionDims a env forGather) :: (← expressionDimsList rest env forGather)
 
-/-- Interpret each selected branch at a broadcast coordinate. Scalar gathers
-and whole-array operators keep their operand scopes. -/
-def evalCell : Ast → Env α → List Nat → Except EvalError (Val α)
-  | .num m e, _, _ => pure (.num (Lits.ofDec m e))
-  | .var name, env, ix => do
+/-- Interpret each selected branch at a broadcast coordinate. Reuse the
+returned evaluator across coordinates so joins prepare their tables on the
+first selected read. Gathers and whole-array operators keep their scopes. -/
+def evalCell : Ast → Env α → PreparedEval (List Nat) (Val α)
+  | .num m e, _ => ⟨fun _ => pure (.num (Lits.ofDec m e))⟩
+  | .var name, env => ⟨fun ix => do
     let some value := env.lookup name | throw (.unbound name)
-    projectCell value ix
-  | .const c, _, ix => do projectCell (← constVal c) ix
-  | .node op args, env, ix =>
+    projectCell value ix⟩
+  | .const c, _ => ⟨fun ix => do projectCell (← constVal c) ix⟩
+  | .node op args, env =>
     match Op.ofString op with
-    | .ifelse => evalConditionalCell args env ix
-    | .strict .index => do projectCell (← evalIndex args env) ix
-    | .strict o => do applyCell o (← evalCellList args env ix)
-    | .other s => throw (.unsupported s)
-  | .array (.broadcast fn) args, env, ix => do
-    unless broadcastArity fn args.length do throw (.typeError "invalid_broadcast_fn")
-    match Op.ofString fn with
-    | .ifelse => evalConditionalCell args env ix
-    | .strict o => applyCell o (← evalCellList args env ix)
-    | .other s => throw (.unsupported s)
-  | .array (.makearray regions) args, env, ix => do
+    | .ifelse => evalConditionalCell args env
+    | .strict .index => ⟨fun ix => do projectCell (← evalIndex args env) ix⟩
+    | .strict o =>
+      let operands := evalCellList args env
+      ⟨fun ix => do applyCell o (← operands ix)⟩
+    | .other s => ⟨fun _ => throw (.unsupported s)⟩
+  | .array (.broadcast fn) args, env =>
+    if broadcastArity fn args.length then
+      match Op.ofString fn with
+      | .ifelse => evalConditionalCell args env
+      | .strict o =>
+        let operands := evalCellList args env
+        ⟨fun ix => do applyCell o (← operands ix)⟩
+      | .other s => ⟨fun _ => throw (.unsupported s)⟩
+    else ⟨fun _ => throw (.typeError "invalid_broadcast_fn")⟩
+  | .array (.makearray regions) args, env => ⟨fun ix => do
     if let some code := ArrayData.regionDefect regions then throw (.typeError code)
-    projectCell (← evalShape (.makearray regions) (← evalRegions regions args env) env) ix
-  | .array op args, env, ix => do
-    projectCell (← evalShape op (← evalList args env) env) ix
-  | .faq out red rs body _, env, ix => do
+    projectCell (← evalShape (.makearray regions) (← evalRegions regions args env) env) ix⟩
+  | .array op args, env => ⟨fun ix => do
+    projectCell (← evalShape op (← evalList args env) env) ix⟩
+  | .faq out red rs body _, env => ⟨fun ix => do
     let ranges ← checkedFaqRanges out rs.raggedUses (← faqRanges rs) body none env
-    evalFaq out red ranges (fun _ _ => false) (fun _ => pure true) (eval body) env (some ix) rs.raggedUses
-  | .faqWhere out red rs p body _, env, ix => do
+    evalFaq out red ranges (fun _ _ => false) (fun _ => pure true) (eval body) env (some ix) rs.raggedUses⟩
+  | .faqWhere out red rs p body _, env => ⟨fun ix => do
     let ranges ← checkedFaqRanges out rs.raggedUses (← faqRanges rs) body (some p) env
     evalFaq out red ranges (fun outputs contracted => reverseFaqWindow outputs contracted (some p))
-      (fun e => do return truthy (← asNum (← eval p e))) (eval body) env (some ix) rs.raggedUses
-  | .faqJoin out red rs pairs p body _, env, ix => do
-    let ranges ← checkedFaqRanges out rs.raggedUses (← faqRanges rs) body (some p) env
-    let joins ← joinPartners pairs ranges env (rs.raggedUses.map (·.name))
-    evalFaq out red ranges (fun outputs contracted => reverseFaqWindow outputs contracted (some p))
-      (fun e => do return truthy (← asNum (← eval p e))) (eval body) env (some ix) rs.raggedUses joins
-  | .apply n _, _, _ => .error (.unsupported s!"apply_operator {n}: not expanded")
+      (fun e => do return truthy (← asNum (← eval p e))) (eval body) env (some ix) rs.raggedUses⟩
+  | .faqJoin out red rs pairs p body _, env =>
+    let prepared := Thunk.mk fun _ => do
+      let ranges ← checkedFaqRanges out rs.raggedUses (← faqRanges rs) body (some p) env
+      let (ranges, lengths, joins) ← prepareFaqJoin pairs rs.raggedUses ranges env
+      let axes ← faqOutputRanges ranges env out
+      return (ranges, lengths, joins, axes.map fun (name, values) => (name, values.toArray))
+    ⟨fun ix => do
+      let (ranges, lengths, joins, axes) ← prepared.get
+      evalFaq out red ranges (fun outputs contracted => reverseFaqWindow outputs contracted (some p))
+        (fun e => do return truthy (← asNum (← eval p e))) (eval body) env
+        (some ix) rs.raggedUses joins lengths (some axes)⟩
+  | .apply n _, _ => ⟨fun _ => .error (.unsupported s!"apply_operator {n}: not expanded")⟩
 
-def evalCellList : List Ast → Env α → List Nat → Except EvalError (List (Val α))
-  | [], _, _ => pure []
-  | a :: rest, env, ix => do return (← evalCell a env ix) :: (← evalCellList rest env ix)
+def evalCellList : List Ast → Env α → PreparedEval (List Nat) (List (Val α))
+  | [], _ => ⟨fun _ => pure []⟩
+  | a :: rest, env =>
+    let head := evalCell a env
+    let tail := evalCellList rest env
+    ⟨fun ix => do return (← head ix) :: (← tail ix)⟩
 
-def evalConditionalCell : List Ast → Env α → List Nat → Except EvalError (Val α)
-  | [c, a, b], env, ix => do
-    let cv ← asNum (← evalCell c env ix)
-    if truthy cv then evalCell a env ix else evalCell b env ix
-  | _, _, _ => throw (.typeError "ifelse takes three arguments")
+def evalConditionalCell : List Ast → Env α → PreparedEval (List Nat) (Val α)
+  | [c, a, b], env =>
+    let condition := evalCell c env
+    let yes := evalCell a env
+    let no := evalCell b env
+    ⟨fun ix => do
+      let cv ← asNum (← condition ix)
+      if truthy cv then yes ix else no ix⟩
+  | _, _ => ⟨fun _ => throw (.typeError "ifelse takes three arguments")⟩
 
 def evalBroadcastIfelse : List Ast → Env α → Except EvalError (Val α)
   | [c, a, b], env => do
@@ -1588,9 +1674,11 @@ def evalBroadcastIfelse : List Ast → Env α → Except EvalError (Val α)
       let cv ← asNum (← shapeResult (condition.at? []))
       if truthy cv then eval a env else eval b env
     else
+      let yes := evalCell a env
+      let no := evalCell b env
       let cells ← (ArrayData.coords dims).mapM fun ix => do
         let cv ← asNum (← shapeResult (condition.broadcastAt ix))
-        if truthy cv then evalCell a env ix else evalCell b env ix
+        if truthy cv then yes ix else no ix
       return .shaped dims cells
   | _, _ => throw (.typeError "ifelse takes three arguments")
 
