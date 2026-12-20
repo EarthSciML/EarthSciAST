@@ -21,7 +21,7 @@ SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]
-EarthSciIntegrator = "0.8, 0.9"
+EarthSciIntegrator = "0.8, 0.9, 0.10"
 JSON3 = "1"
 OrdinaryDiffEqTsit5 = "1, 2"
 SciMLBase = "2, 3"
