@@ -223,12 +223,13 @@ end
     end
 
     @testset "5. ConflictingDerivativeError for explicit D + reaction on same species" begin
-        # Model with explicit D(O3)/dt = ...
+        # The model defines a tendency for the reaction system's O3.
         mvars = Dict{String, ModelVariable}(
-            "O3" => ModelVariable(UnknownVariable, default = 1.0e-6),
             "k" => ModelVariable(ParameterVariable, default = 0.1),
         )
-        meqs = [Equation(_deriv("O3"), _op("-", _op("*", _V("k"), _V("O3"))))]
+        meqs = [
+            Equation(_deriv("SimpleOzone.O3"), _op("-", _op("*", _V("k"), _V("SimpleOzone.O3")))),
+        ]
         model = Model(mvars, meqs)
 
         # Reaction system also touches O3
@@ -243,11 +244,10 @@ end
         params = [EarthSciAST.Parameter("kr", 0.01)]
         rsys = EarthSciAST.ReactionSystem(species, rxns, parameters = params)
 
-        # Model prefix is "SimpleOzone" and reaction system is also "SimpleOzone"
         file = EarthSciAST.EsmFile(
             "0.1.0",
             EarthSciAST.Metadata("t5"),
-            models = Dict("SimpleOzone" => model),
+            models = Dict("OzoneTendency" => model),
             reaction_systems = Dict("SimpleOzone" => rsys)
         )
 

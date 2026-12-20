@@ -453,42 +453,21 @@ fn flatten_source_and_sink_reactions() {
 // ============================================================================
 #[test]
 fn flatten_conflicting_derivative_raises_error() {
-    // A model named "sys" has an equation D(sys.X, t) = 0 referencing a
-    // pre-namespaced variable. A reaction system ALSO named "sys" (allowed
-    // since models and reaction_systems live in separate maps) has species
-    // X that participates in a reaction. After namespacing, both produce
-    // equations with LHS D(sys.X, t). With no operator_compose rule to
-    // merge them, the flattener must raise ConflictingDerivative.
-    let mut model_vars = IndexMap::new();
-    model_vars.insert(
-        "X".to_string(),
-        ModelVariable {
-            lb: None,
-            ub: None,
-            element_type: None,
-            default_units: None,
-            var_type: VariableType::Unknown,
-            units: None,
-            default: Some(0.0.into()),
-            description: None,
-            shape: None,
-            location: None,
-            distribution: None,
-            update: None,
-        },
-    );
+    // The model defines D(sys.X, t) directly and the reaction system also
+    // supplies a tendency for sys.X. Without operator_compose the two
+    // equations conflict.
     let mut models = IndexMap::new();
     models.insert(
-        "sys".to_string(),
+        "tendency".to_string(),
         Model {
             analyses: None,
             subsystems: None,
             name: None,
             reference: None,
-            variables: model_vars,
+            variables: IndexMap::new(),
             equations: vec![Equation {
                 comment: None,
-                lhs: ddt("X"),
+                lhs: ddt("sys.X"),
                 rhs: Expr::Number(0.0),
             }],
             discrete_events: None,
