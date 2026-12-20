@@ -50,7 +50,7 @@ macro_rules! scaling_fixture {
     };
 }
 
-/// `(family, nominal N, document)` for every committed scaling fixture.
+/// `(family, nominal N, document)` for the portable parity tests.
 pub const SCALING_FIXTURES: &[(&str, u64, &str)] = &[
     scaling_fixture!("stencil_1d", 100),
     scaling_fixture!("stencil_1d", 1000),
@@ -68,8 +68,10 @@ pub const SCALING_FIXTURES: &[(&str, u64, &str)] = &[
     scaling_fixture!("prefix_scan", 1000),
     scaling_fixture!("source_receptor", 100),
     scaling_fixture!("source_receptor", 1000),
+    // In order on one thread so N=100 also exercises the join-gate caches
+    // populated by the smaller geometry, a prefix of the same strip grid.
+    ("regrid", 32, include_str!("regrid_N32.esm")),
     scaling_fixture!("regrid", 100),
-    scaling_fixture!("regrid", 1000),
     scaling_fixture!("unstructured_gather", 100),
     scaling_fixture!("unstructured_gather", 1000),
     scaling_fixture!("scalar_chemistry", 100),

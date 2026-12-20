@@ -932,9 +932,12 @@ jobs:
           DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml') }}
         run: |
           prefix="$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
+          week=$(date -u +%G-W%V)
           echo "prefix=ast-standard-julia-v2-$prefix" >> "$GITHUB_OUTPUT"
           echo "previous=ast-standard-julia-v1-$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
+          echo "manifest-prefix=ast-standard-julia-manifest-v1-$prefix-$DEPS-" >> "$GITHUB_OUTPUT"
+          echo "manifest-key=ast-standard-julia-manifest-v1-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
       - name: Restore Julia depot
         id: julia-cache
         uses: actions/cache/restore@v6
@@ -950,14 +953,34 @@ jobs:
             ${{ steps.julia-cache-key.outputs.prefix }}-
             ${{ steps.julia-cache-key.outputs.previous }}-
 
+      # Keep the depot's cache paths and version intact. A resolved manifest
+      # can fall back only to an entry for the same two projects.
+      - name: Restore Julia conformance manifest
+        id: julia-manifest
+        uses: actions/cache/restore@v6
+        with:
+          path: &standard-julia-manifest pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Manifest.toml
+          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
+          restore-keys: ${{ steps.julia-cache-key.outputs.manifest-prefix }}
+
       - *julia-precompile-mtimes
 
       # Install dependencies for all languages
       - name: Install Julia dependencies
         id: julia-install
         working-directory: pkg/EarthSciAST.jl
+        env:
+          REFRESH_MANIFEST: ${{ github.ref == 'refs/heads/main' && steps.julia-manifest.outputs.cache-hit != 'true' }}
         run: |
-          julia -e 'include("scripts/adapter_support.jl"); activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
+          # PRs reuse the resolution only when both projects match. Refresh
+          # it on the first main run of the week so dependencies keep moving.
+          if [ "$REFRESH_MANIFEST" = true ]; then
+            rm -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml"
+          fi
+          julia -e '
+            include("scripts/adapter_support.jl")
+            ENV["REFRESH_MANIFEST"] == "true" && Pkg.Registry.update()
+            activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
 
       # Bank the completed setup even when a newer push cancels the long
       # conformance run. The depot key belongs to the project set up above.
@@ -968,6 +991,14 @@ jobs:
         with:
           path: *standard-julia-cache
           key: ${{ steps.julia-cache-key.outputs.key }}
+
+      - name: Save Julia conformance manifest
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-install.outcome == 'success' && steps.julia-manifest.outcome == 'success' && steps.julia-manifest.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *standard-julia-manifest
+          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
 
       - name: Install TypeScript dependencies and build
         working-directory: pkg/earthsci-ast-ts

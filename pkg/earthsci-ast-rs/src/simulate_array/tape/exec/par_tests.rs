@@ -5,6 +5,7 @@
 use super::super::taped;
 use super::par::force_split;
 use super::pool::{dispatches, with_test_pool};
+use crate::simulate_array::ArrayCompiled;
 use crate::{Compiler, ProblemOptions, Rhs, esm_problem};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,15 +35,7 @@ fn fixtures() -> Vec<PathBuf> {
 
 /// `dy` at a non-trivial state, through the production (taped) scratch,
 /// twice (the second call is a steady one: primed sections, warm workers).
-fn rhs(path: &Path, ways: Option<usize>) -> Vec<f64> {
-    let opts = ProblemOptions {
-        compiler: Some(Compiler::Native),
-        rhs: Rhs::Always,
-        ..Default::default()
-    };
-    let prob =
-        esm_problem(path, (0.0, 1.0), opts).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let c = prob.debug_array_compiled().expect("a right-hand side");
+fn rhs(c: &ArrayCompiled, path: &Path, ways: usize) -> Vec<f64> {
     let n = c.state_variable_names().len();
     let state: Vec<f64> = (0..n)
         .map(|k| 1.0 + 0.1 * ((k as f64) * 0.37).sin())
@@ -53,7 +46,7 @@ fn rhs(path: &Path, ways: Option<usize>) -> Vec<f64> {
         .expect("the tape lowers every rule");
     let mut stats = crate::simulate_array::RhsStats::default();
     let mut dy = vec![0.0; n];
-    force_split(ways);
+    force_split(Some(ways));
     c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
     let first = dy.clone();
     c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
@@ -72,11 +65,22 @@ fn rhs(path: &Path, ways: Option<usize>) -> Vec<f64> {
 #[test]
 fn split_calls_are_bit_identical_to_serial() {
     for path in fixtures() {
-        let serial = rhs(&path, Some(1));
+        let prob = esm_problem(
+            path.as_path(),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                rhs: Rhs::Always,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let compiled = prob.debug_array_compiled().expect("a right-hand side");
+        let serial = rhs(&compiled, &path, 1);
         for ways in [2, 3, 4, 7] {
             let split = with_test_pool(|| {
                 let before = dispatches();
-                let split = rhs(&path, Some(ways));
+                let split = rhs(&compiled, &path, ways);
                 assert!(
                     dispatches() > before,
                     "{}: nothing split {ways} wide",
@@ -128,26 +132,25 @@ fn the_regrid_apply_is_one_split_chain() {
 /// per-cell oracle to the bit.
 #[test]
 fn the_regrid_chain_folds_only_admitted_pairs() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/conformance/scaling/fixtures/regrid/regrid_N100.esm");
-    let text = std::fs::read_to_string(&path).expect("scaling fixture reads");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("scaling fixture parses");
-    let compiled = crate::simulate_array::tape::test_support::compile(doc);
-    let (prog, _) = taped(compiled.build_tape(&std::collections::HashSet::new()));
-    assert!(
-        prog.prepared().seg_chains[0]
-            .compact
-            .is_some_and(|p| p.w.is_some()),
-        "the regrid chain compacts its pairs and weights"
-    );
+    // Keep both full and half overlaps, with enough rows for three
+    // nonempty shares after rounding the cuts to cache lines.
+    let text = include_str!("../../../../tests/portable/regrid_N32.esm");
+    let doc: serde_json::Value = serde_json::from_str(text).expect("regrid fixture parses");
 
     let opts = ProblemOptions {
         compiler: Some(Compiler::Native),
         rhs: Rhs::Always,
         ..Default::default()
     };
-    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("regrid builds");
+    let prob = esm_problem(&doc, (0.0, 1.0), opts).expect("regrid builds");
     let c = prob.debug_array_compiled().expect("a right-hand side");
+    let (prog, _) = taped(c.build_tape(&std::collections::HashSet::new()));
+    assert!(
+        prog.prepared().seg_chains[0]
+            .compact
+            .is_some_and(|p| p.w.is_some()),
+        "the regrid chain compacts its pairs and weights"
+    );
     let n = c.state_variable_names().len();
     let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
     let atol = c
@@ -156,32 +159,38 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
         .find(|p| p.ends_with("atol"))
         .expect("an atol parameter")
         .clone();
-    for ways in [1, 3] {
-        let mut scratch = c
-            .debug_new_scratch_taped()
-            .expect("the tape lowers every rule");
-        let mut stats = crate::simulate_array::RhsStats::default();
-        let mut dy = vec![0.0; n];
-        // Target strips overlap their sources by 1.0 or 0.5: an atol of 0.6
-        // drops every half overlap; going back re-admits them.
-        for a in [1e-12, 0.6, 1e-12] {
-            let p: HashMap<String, f64> = [(atol.clone(), a)].into_iter().collect();
-            let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
-            let params = c.debug_resolve_params(&p);
-            force_split(Some(ways));
-            for _ in 0..2 {
-                c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-                for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
-                    assert_eq!(
-                        x.to_bits(),
-                        y.to_bits(),
-                        "atol {a}, {ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
-                    );
+    let cases = [1e-12, 0.6].map(|a| {
+        let p = HashMap::from([(atol.clone(), a)]);
+        let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
+        (a, c.debug_resolve_params(&p), oracle)
+    });
+    assert_ne!(cases[0].2, cases[1].2, "the cutoff changes the RHS");
+    with_test_pool(|| {
+        for ways in [1, 3] {
+            let mut scratch = c
+                .debug_new_scratch_taped()
+                .expect("the tape lowers every rule");
+            let mut stats = crate::simulate_array::RhsStats::default();
+            let mut dy = vec![0.0; n];
+            // An atol of 0.6 drops every half overlap; going back re-admits them.
+            for (a, params, oracle) in [&cases[0], &cases[1], &cases[0]] {
+                force_split(Some(ways));
+                for _ in 0..2 {
+                    let before = dispatches();
+                    c.debug_eval_rhs_into(&state, 0.0, params, &mut dy, &mut scratch, &mut stats);
+                    assert_eq!(dispatches() > before, ways > 1, "atol {a}, {ways} wide");
+                    for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
+                        assert_eq!(
+                            x.to_bits(),
+                            y.to_bits(),
+                            "atol {a}, {ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
+                        );
+                    }
                 }
+                force_split(None);
             }
-            force_split(None);
         }
-    }
+    });
 }
 
 /// The scaling ragged contraction's neighbour sum (`kappa * (u[i] - u[nbr])`
