@@ -39,12 +39,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::Expr;
 use crate::coupling_imports::{
     CouplingImportOptions, expand_coupling_imports, rewrite_entry_in_place,
 };
 use crate::operator_refs::{OperatorRegistry, for_each_site_read};
 use crate::parse::{LoadOptions, load_document_with_options};
+use crate::{Expr, ExpressionNode};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1236,9 +1236,10 @@ fn pd_match_conc<'a>(
     let (c_set, r_set) = (c_set.as_str(), r_set.as_str());
     let body = agg.get("expr")?;
     let (aname, ename) = pd_matvec_factors(tt, body, &agg_view.1, &s_sym, &[rcv_sym])?;
-    // A must be a declared rank-2 parameter [c_set, r_set].
+    // A must be a rank-2 parameter [c_set, r_set] without a full-grid inline default.
     let av = variables.get(&aname)?;
     let a_ok = av.get("type").and_then(Value::as_str) == Some("parameter")
+        && !av["default"].is_array()
         && av
             .get("shape")
             .and_then(Value::as_array)
@@ -2396,33 +2397,49 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
     options: &LoadOptions,
     model_alone: bool,
 ) -> Result<Cow<'a, Value>, PushdownRewriteError> {
-    // A document as written may spell its definitions and references with
-    // the esm-2.3 names (esm-spec §9.6.12): it is read as a load reads it.
+    let doc = pd_read_document(esm);
+    Ok(
+        match desugar_pushdown_normalized(&doc, model_name, options, model_alone)? {
+            Some(v) => Cow::Owned(v),
+            None => Cow::Borrowed(esm),
+        },
+    )
+}
+
+/// Read the wire spellings and scoped equation references once per document.
+pub(crate) fn pd_read_document(esm: &Value) -> Cow<'_, Value> {
+    if pushdown_record(esm).is_some() {
+        return Cow::Borrowed(esm);
+    }
     if let Some(read) = crate::old_spellings::read_silently(esm) {
-        return Ok(
-            match desugar_pushdown_with_options(&read, model_name, options, model_alone)? {
-                Cow::Borrowed(_) => Cow::Borrowed(esm),
-                Cow::Owned(v) => Cow::Owned(v),
-            },
-        );
+        return Cow::Owned(match pd_local_names(&read) {
+            Cow::Owned(local) => local,
+            Cow::Borrowed(_) => read,
+        });
     }
-    if !esm.is_object() || pushdown_record(esm).is_some() {
-        return Ok(Cow::Borrowed(esm));
-    }
-    if esm.get("models").and_then(Value::as_object).is_none() {
-        return Ok(Cow::Borrowed(esm));
+    pd_local_names(esm)
+}
+
+pub(crate) fn desugar_pushdown_normalized(
+    esm: &Value,
+    model_name: Option<&str>,
+    options: &LoadOptions,
+    model_alone: bool,
+) -> Result<Option<Value>, PushdownRewriteError> {
+    if pushdown_record(esm).is_some() {
+        return Ok(None);
     }
     let Some(mname) = pd_model_name(esm, model_name) else {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     };
     let Some(model) = esm.get("models").and_then(|m| m.get(&mname)) else {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     };
     if !model.is_object() {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     }
     let Some((plan, diags, templates, registry)) = pd_analyze(model) else {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     };
     // RESIDUAL DIAGNOSTICS (CONFORMANCE_SPEC §5.5.7): a join-shaped aggregate the
     // recogniser could NOT read is reported here, not swallowed. See
@@ -2432,7 +2449,7 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
         eprintln!("warning: {}", pd_diagnostic_message(d));
     }
     let Some(plan) = plan else {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     };
     let local_names = plan
         .a_names
@@ -2441,7 +2458,7 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
         .cloned()
         .collect();
     if pd_local_grid_read(esm, model, &plan, &local_names, &registry) {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     }
     let compact = local_names
         .iter()
@@ -2459,9 +2476,9 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
         }) || pd_coupling_exposes(esm, &mname, &compact, options).unwrap_or(true)
     };
     if scoped_read {
-        return Ok(Cow::Borrowed(esm));
+        return Ok(None);
     }
-    pd_apply(esm, &mname, &plan, templates.as_ref()).map(Cow::Owned)
+    pd_apply(esm, &mname, &plan, templates.as_ref()).map(Some)
 }
 
 /// The residual diagnostics [`desugar_pushdown`] would emit for `esm`.
@@ -2481,19 +2498,111 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
 /// deliberately — for one that simply is NOT join-shaped: "no join here" is not
 /// a defect.
 pub fn pushdown_diagnostics(esm: &Value, model_name: Option<&str>) -> Vec<Value> {
-    if let Some(read) = crate::old_spellings::read_silently(esm) {
-        return pushdown_diagnostics(&read, model_name);
-    }
-    if !esm.is_object() || pushdown_record(esm).is_some() {
+    if pushdown_record(esm).is_some() {
         return Vec::new();
     }
-    let Some(mname) = pd_model_name(esm, model_name) else {
+    let doc = pd_read_document(esm);
+    let Some(mname) = pd_model_name(&doc, model_name) else {
         return Vec::new();
     };
-    let Some(model) = esm.get("models").and_then(|m| m.get(&mname)) else {
+    let Some(model) = doc.get("models").and_then(|m| m.get(&mname)) else {
         return Vec::new();
     };
     pd_analyze(model).map(|(_, d, _, _)| d).unwrap_or_default()
+}
+
+/// `doc` with each model's equation references to its own variables by their scoped
+/// names (`ISRM.conc` in model `ISRM`, as a document written from a flattened
+/// system spells every reference, on both sides of its equations) written as
+/// the local names (`conc`) the recogniser and the rewrite match; `doc` itself,
+/// borrowed, when no model has one. The two spellings name the same variable
+/// (esm-spec §4.3), so the document means the same. A model's `subsystems` are
+/// not entered: a scoped name there may name the parent's variable, which the
+/// local name would not. Nor is a variable whose local name is also an index
+/// symbol of the model's aggregates (a `ranges` key or an `output_idx` entry),
+/// which the local name would shadow.
+pub(crate) fn pd_local_names(doc: &Value) -> Cow<'_, Value> {
+    let Some(models) = doc.get("models").and_then(Value::as_object) else {
+        return Cow::Borrowed(doc);
+    };
+    let mut out: Option<Value> = None;
+    for (mname, m) in models {
+        let Some(vars) = m.get("variables").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut symbols = std::collections::BTreeSet::new();
+        pd_index_symbols(m, &mut symbols);
+        let local_of: HashMap<String, String> = vars
+            .keys()
+            .filter(|v| !symbols.contains(v.as_str()))
+            .map(|v| (format!("{mname}.{v}"), v.clone()))
+            .collect();
+        for key in ["equations", "initialization_equations"] {
+            let Some(eqs) = m[key].as_array() else {
+                continue;
+            };
+            if !eqs.iter().any(|eq| {
+                ["lhs", "rhs"]
+                    .iter()
+                    .any(|side| pd_reads_name(&eq[side], &|name| local_of.contains_key(name)))
+            }) {
+                continue;
+            }
+            let doc = out.get_or_insert_with(|| doc.clone());
+            if let Some(eqs) = doc["models"][mname][key].as_array_mut() {
+                for eq in eqs {
+                    for side in ["lhs", "rhs"] {
+                        if let Some(expr) = eq.get_mut(side) {
+                            pd_unscope(expr, &local_of);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.map_or(Cow::Borrowed(doc), Cow::Owned)
+}
+
+/// The index symbols of `x`'s aggregates: `ranges` keys and `output_idx`
+/// entries, outside `subsystems`.
+pub(crate) fn pd_index_symbols(x: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match x {
+        Value::Object(o) => {
+            for (k, v) in o {
+                match k.as_str() {
+                    "subsystems" => continue,
+                    "ranges" => {
+                        if let Some(r) = v.as_object() {
+                            out.extend(r.keys().cloned());
+                        }
+                    }
+                    "output_idx" => {
+                        if let Some(a) = v.as_array() {
+                            out.extend(a.iter().filter_map(Value::as_str).map(String::from));
+                        }
+                    }
+                    _ => {}
+                }
+                pd_index_symbols(v, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| pd_index_symbols(v, out)),
+        _ => {}
+    }
+}
+
+fn pd_unscope(x: &mut Value, local_of: &HashMap<String, String>) {
+    match x {
+        Value::String(s) => {
+            if let Some(l) = local_of.get(s.as_str()) {
+                *s = l.clone();
+            }
+        }
+        Value::Object(o) if o.get("op").and_then(Value::as_str) != Some("enum") => {
+            ExpressionNode::for_each_raw_child_mut(o, &mut |child| pd_unscope(child, local_of));
+        }
+        _ => {}
+    }
 }
 
 /// The ONE detection entry point shared by [`desugar_pushdown`] (which then
