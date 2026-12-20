@@ -27,6 +27,9 @@ publish = false
 [patch.crates-io]
 # Use the checkout for transitive dependencies whose requirements match it.
 earthsci-ast = { path = ".." }
+# Match the CLI workspace's Integrator revision for named array parameters.
+earthsci-integrator = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
+earthsci-integrator-planner = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

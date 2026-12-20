@@ -371,8 +371,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bf68cee9e263ffb67f582ca7005ba61edd2cd0cceae3a0e6293a843ba9b0e99"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
 dependencies = [
  "earthsci-ast",
  "earthsci-astdiff",
@@ -390,8 +389,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator-planner"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ceced3658e284140a82304dd61062d7b5d3925b4064197f5206c7f3485252254"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
 dependencies = [
  "earthsci-ast",
  "earthsci-astdiff",
@@ -408,8 +406,7 @@ dependencies = [
 [[package]]
 name = "earthsci-integrator-solvers"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1872cc78c097a596492d5358365d3da492cbf5974312c095791bdbbaa190a399"
+source = "git+https://github.com/EarthSciML/EarthSciIntegrator.git?rev=e72a1c29a2dde64958da1e7da3d521f493497039#e72a1c29a2dde64958da1e7da3d521f493497039"
 dependencies = [
  "serde",
  "serde_json",
