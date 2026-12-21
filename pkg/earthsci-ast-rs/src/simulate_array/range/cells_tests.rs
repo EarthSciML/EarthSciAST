@@ -197,3 +197,107 @@ fn lane_eval_stages_only_read_slots_at_the_document_precision() {
         }
     }
 }
+
+#[test]
+fn a_batch_filled_from_its_lane_slots_is_the_cell_evaluation() {
+    let prog = program(Precision::Float64);
+    let lay = prog.layout().clone();
+    let u: Vec<f64> = (0..lay.u_len).map(|k| 0.25 + k as f64 / 16.0).collect();
+    let aux: Vec<f64> = (0..lay.aux_len).map(|k| 1.5 + k as f64).collect();
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let forcing = prog.default_forcing();
+    let sets = vec!["lev".to_string(), "bin".to_string()];
+    // One to six cells, out of order: padding lanes, and at capacity 16
+    // the smaller batches.
+    let all = [3, 2, 1, 1, 4, 3, 2, 2, 1, 3, 4, 1];
+    for capacity in [1, 4, 16] {
+        let cp = prog.cell_program(&sets, capacity).expect("cell program");
+        for n in 1..=capacity.min(6) {
+            let batch = &all[..2 * n];
+            let mut want = vec![f64::NAN; lay.u_len];
+            let mut ws = cp.new_workspace();
+            cp.eval_cells_into(&u, &aux, &p, 0.0, &forcing, batch, &mut want, &mut ws)
+                .expect("cell eval");
+            let slots = cp.lane_slots(batch).expect("lane slots");
+            assert_eq!(slots.capacity, cp.batch_parts(n).0.capacity());
+            let mut got = vec![f64::NAN; lay.u_len];
+            let mut ws = cp.new_workspace();
+            cp.eval_batch_filled(batch, &p, 0.0, &forcing, &mut got, &mut ws, |lu, la| {
+                for (dst, &slot) in lu.iter_mut().zip(&slots.u) {
+                    if slot != usize::MAX {
+                        *dst = u[slot];
+                    }
+                }
+                for (dst, &slot) in la.iter_mut().zip(&slots.aux) {
+                    if slot != usize::MAX {
+                        *dst = aux[slot];
+                    }
+                }
+            })
+            .expect("filled batch");
+            for (s, (a, b)) in want.iter().zip(&got).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "capacity {capacity}, {n} cells, slot {s}"
+                );
+            }
+        }
+        // More cells than a batch holds is refused.
+        if capacity < 6 {
+            assert!(cp.lane_slots(&all[..2 * (capacity + 1)]).is_err());
+        }
+    }
+}
+
+#[test]
+fn lane_slots_into_reuses_storage_and_resets_unread_slots() {
+    let prog = program(Precision::Float64);
+    let sets = vec!["lev".to_string(), "bin".to_string()];
+    let cp = prog.cell_program(&sets, 16).unwrap();
+    let mut slots = LaneSlots::default();
+    cp.lane_slots_into(&[3, 2, 1, 1, 4, 3, 2, 2, 1, 3], &mut slots)
+        .unwrap();
+    assert_eq!(slots.capacity, 16);
+    let storage = slots.u.capacity();
+    assert_eq!(
+        slots.u.iter().filter(|&&slot| slot == usize::MAX).count(),
+        3 * 16
+    );
+
+    // A different batch also changes the lane layout. The map must replace
+    // stale data, including entries now belonging to the write-only block.
+    slots.u.fill(0);
+    let batch = [4, 3, 2, 2, 3, 1];
+    cp.lane_slots_into(&batch, &mut slots).unwrap();
+    assert_eq!(slots.capacity, 4);
+    assert_eq!(slots.u.capacity(), storage);
+    assert_eq!(slots, cp.lane_slots(&batch).unwrap());
+    assert_eq!(
+        slots.u.iter().filter(|&&slot| slot == usize::MAX).count(),
+        3 * 4
+    );
+}
+
+#[test]
+fn filled_evaluation_rejects_bad_coordinates_before_filling() {
+    let prog = program(Precision::Float64);
+    let sets = vec!["lev".to_string(), "bin".to_string()];
+    let cp = prog.cell_program(&sets, 4).unwrap();
+    let mut du = vec![23.0; prog.layout().u_len];
+    let err = cp
+        .eval_batch_filled(
+            &[1, 1, 2, NBIN as i32 + 1],
+            &prog.parameter_vector(&Default::default()).unwrap(),
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut cp.new_workspace(),
+            |_, _| panic!("invalid coordinates reached the fill callback"),
+        )
+        .unwrap_err();
+    assert_eq!(err, shape("cells (a cell outside its index set)", 3, 4));
+    assert!(du.iter().all(|&v| v == 23.0));
+}
