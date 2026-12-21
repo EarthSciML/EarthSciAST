@@ -249,6 +249,23 @@ end
         @test _tp_origins(last(cs)) == [(:coupling, 2)]
     end
 
+    @testset "an unresolved default connector source is reported at from" begin
+        source = read(joinpath(_TP_TESTS, "coupling", "couple_wrapped_tendency.esm"), String)
+        file = load_string(replace(source, "B.source" => "B.missing"))
+        path = "/coupling/0/connector/equations/0/from"
+        result = EarthSciAST.validate(file)
+        @test any(e -> e.error_type == "unresolved_scoped_ref" && e.path == path, result.structural_errors)
+
+        err = try
+            flatten(file); nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && error_code(err) == "unresolved_scoped_ref"
+        @test err isa EarthSciAST.FlattenRefusal &&
+            occursin(path, sprint(showerror, err)) && occursin("B.missing", sprint(showerror, err))
+    end
+
     # esm-spec §10.3: an additive term needs an existing `D(to)`; it never
     # creates one (`Atm.O2`, an unknown with no equation) and never lands on an
     # observed's definition (`Atm.ratio`).
@@ -312,7 +329,7 @@ end
         function apply(items)
             entry = CouplingCouple(["A", "B"], Dict{String, Any}("equations" => items))
             return EarthSciAST._apply_couple!(
-                pool, entry, String[]; index = 0, states = states,
+                pool, entry, String[]; index = 0, states = states, params = Dict(),
                 observeds = observeds, components = ["A", "B"]
             )
         end
@@ -412,7 +429,8 @@ end
             )
             return EarthSciAST._apply_couple!(
                 pool, CouplingCouple(["A", "B"], connector), String[];
-                index = 0, states = Dict(), observeds = Dict(), components = ["A", "B"]
+                index = 0, states = Dict(), params = Dict("B.m" => ModelVariable(ParameterVariable)),
+                observeds = Dict(), components = ["A", "B"]
             )
         end
         apply_transform(pool, "multiplicative")

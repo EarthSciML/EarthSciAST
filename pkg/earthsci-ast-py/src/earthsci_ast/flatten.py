@@ -2476,6 +2476,7 @@ def _apply_couple(
     entry: CouplingCouple,
     index: int,
     independent_variable: str,
+    promoted_components: set[str],
 ) -> None:
     """Resolve a ``couple`` connector by injecting source/sink terms.
 
@@ -2515,7 +2516,6 @@ def _apply_couple(
             elif isinstance(eq.lhs, str):
                 definitions[eq.lhs] = (sys_name, i)
 
-    promoted_components: set[str] = set()
     for j, ceq in enumerate(entry.connector.equations):
         if ceq.expression is not None:
             _require_scoped_names(
@@ -2592,15 +2592,6 @@ def _apply_couple(
         else:
             contributions = existing.contributions + [authored]
         comp.equations[i] = _equation_from(existing, contributions)
-
-    for name in promoted_components:
-        comp = components[name]
-        ordered = OrderedDict(
-            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
-        )
-        for var, value in comp.observed.items():
-            ordered.setdefault(var, value)
-        comp.observed = ordered
 
 
 def _contains_join(expr: Expr) -> bool:
@@ -3117,8 +3108,25 @@ def _apply_couplings(
     metadata.merged_variable_renames.update(merged_renames)
 
     independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
+    promoted_components: set[str] = set()
     for index, cp in couple_entries:
-        _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index, independent)
+        _apply_couple(
+            components,
+            _retarget_pending_entry(cp, merged_renames),
+            index,
+            independent,
+            promoted_components,
+        )
+
+    # Restore declaration order once per component after all replacements.
+    for name in promoted_components:
+        comp = components[name]
+        ordered = OrderedDict(
+            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
+        )
+        for var, value in comp.observed.items():
+            ordered.setdefault(var, value)
+        comp.observed = ordered
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}

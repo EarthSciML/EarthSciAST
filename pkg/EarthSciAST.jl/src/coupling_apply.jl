@@ -889,6 +889,7 @@ function _apply_couple!(
         opaque_refs::Vector{String};
         index::Int,
         states::AbstractDict,
+        params::AbstractDict,
         observeds::AbstractDict,
         components::Vector{String},
         independent::AbstractString = "t"
@@ -913,9 +914,9 @@ function _apply_couple!(
             targets === nothing && (targets = _ConnectorTargets(pool, components))
             _apply_connector_transform!(
                 pool, targets, item, entry, opaque_refs;
-                origin = origin, states = states, observeds = observeds,
+                origin = origin, states = states, params = params, observeds = observeds,
                 independent = independent,
-                pointer = _pointer("", "coupling", index + 1, "connector", "equations", j, "expression")
+                pointer = _pointer("", "coupling", index + 1, "connector", "equations", j)
             )
             continue
         end
@@ -938,7 +939,7 @@ function _apply_couple!(
 end
 
 """
-    _apply_connector_transform!(pool, targets, item, entry, opaque_refs; origin, states, observeds, independent, pointer)
+    _apply_connector_transform!(pool, targets, item, entry, opaque_refs; origin, states, params, observeds, independent, pointer)
 
 Apply one `{from, to, transform, expression}` connector-transform equation
 (esm-spec §10.3, esm-libraries-spec §4.7.2). The `transform` string selects how
@@ -957,12 +958,13 @@ Apply one `{from, to, transform, expression}` connector-transform equation
 
 An equation one connector equation creates is visible to the next.
 
-An omitted `expression` defaults to the scoped `from` reference. An explicit
+An omitted `expression` defaults to the scoped `from` reference, which must
+resolve to a flattened variable. An explicit
 `expression` may already be an `ASTExpr` (in-memory construction) or raw JSON
 (the usual load path), in which case it is parsed. Its names follow the §10.4
 transform rule (§10.3): a bare name other than a loop symbol it binds or the
 `independent` variable is refused with `undefined_variable`, the message led by
-the expression's `pointer`. A missing `to`, a non-string `transform`, or an
+the expression's field path. A missing `to`, a non-string `transform`, or an
 omitted expression without a string `from` is recorded on `opaque_refs`.
 """
 function _apply_connector_transform!(
@@ -973,6 +975,7 @@ function _apply_connector_transform!(
         opaque_refs::Vector{String};
         origin::TermOrigin,
         states::AbstractDict,
+        params::AbstractDict,
         observeds::AbstractDict,
         independent::AbstractString = "t",
         pointer::AbstractString = ""
@@ -995,11 +998,20 @@ function _apply_connector_transform!(
     transform = isempty(transform_raw) ? "additive" : String(transform_raw)
     to = String(to_raw)
     expression = if expr_raw === nothing
-        VarExpr(String(from_raw))
+        from = String(from_raw)
+        if !(haskey(states, from) || haskey(params, from) || haskey(observeds, from))
+            throw(
+                FlattenRefusal(
+                    ERROR_CODES.UNRESOLVED_SCOPED_REF,
+                    "$(pointer)/from: Cannot resolve connector source '$from' (esm-spec §10.3)."
+                )
+            )
+        end
+        VarExpr(from)
     else
         expr = expr_raw isa ASTExpr ? expr_raw : expression_from_json(expr_raw)
         _refuse_unscoped_names(
-            expr, independent, pointer,
+            expr, independent, "$pointer/expression",
             "couple($(join(entry.systems, "<->"))): the connector expression", "§10.3"
         )
         expr

@@ -39,6 +39,7 @@ from earthsci_ast import (
 )
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.expression import free_variables
+from earthsci_ast.flatten import FlattenMetadata, _apply_couplings, _collect_components
 from earthsci_ast.numpy_interpreter import EvalContext, eval_expr
 from earthsci_ast.serialize import _serialize_expression
 
@@ -299,6 +300,47 @@ def test_couple_new_definition_matches_authored_variable_maps(shape):
     authored = flatten(load_string(json.dumps(doc)))
     assert list(coupled.state_variables) == list(authored.state_variables) == []
     assert list(coupled.observed_variables) == list(authored.observed_variables) == ["A.x", "A.y"]
+
+
+def test_couple_restores_observed_order_once_across_entries():
+    doc = {
+        "esm": "2.0.0",
+        "metadata": {"name": "Separate replacement entries"},
+        "models": {
+            "A": {
+                "variables": {name: {"type": "unknown"} for name in ("x", "y", "z")},
+                "equations": [{"lhs": "y", "rhs": 1}],
+            },
+            "B": {"variables": {"p": {"type": "parameter"}}, "equations": []},
+        },
+        "coupling": [
+            {
+                "type": "couple",
+                "systems": ["A", "B"],
+                "connector": {
+                    "equations": [{"from": "B.p", "to": target, "transform": "replacement"}]
+                },
+            }
+            for target in ("A.z", "A.x")
+        ],
+    }
+
+    class CountedDeclarations(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    file = load_string(json.dumps(doc))
+    components, _ = _collect_components(file)
+    declarations = CountedDeclarations(components["A"].declaration_order)
+    components["A"].declaration_order = declarations
+
+    _apply_couplings(file, components, FlattenMetadata(), file.coupling)
+
+    assert list(components["A"].observed) == ["A.x", "A.y", "A.z"]
+    assert declarations.scans == 1
 
 
 def test_replacement_couple_replaces_the_algebraic_value():
