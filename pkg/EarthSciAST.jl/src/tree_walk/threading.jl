@@ -121,8 +121,9 @@ end
 # One-time threading verdict for one generated function's cell axes:
 # `state` is 0 unexamined, 1 chunked, -1 serial (too little work), -2 serial
 # (globally shared out-slots — permanent, decided at build), -3 serial (a
-# workspace's own copy of the section, which never dispatches to the pool:
-# `_SECT_SERIAL_WORKSPACE`, rhs_program.jl).
+# serial workspace's own copy of the section, which never dispatches to the
+# pool: `_SECT_SERIAL_WORKSPACE`, rhs_program.jl). A threaded workspace's copy
+# takes its verdict when the workspace is made, under the workspace's budget.
 # `ncells`/`disjoint` are build facts (`_CGBuilt`); `nchunks` is fixed
 # at the first threaded call, so the partition is identical call to call.
 # `work` is what the work floor is held against: the section's node
@@ -149,11 +150,12 @@ _sec_tcache(::Nothing) = _SecTCache(0, false)
 
 # Decide once whether this generated function may run chunked: size first
 # (the work floor guards per-DISPATCH work, and the section is one dispatch),
-# then the build-time disjointness verdict.
-function _sec_prep_threads!(tc::_SecTCache)
+# then the build-time disjointness verdict. `threads` caps the chunk count: the
+# process's thread count, or a threaded workspace's budget (rhs_program.jl).
+function _sec_prep_threads!(tc::_SecTCache, threads::Int = Threads.nthreads())
     tc.state == 0 || return tc
     minw = tc.min_work
-    nchunks = min(Threads.nthreads(), tc.ncells, max(1, div(tc.work, max(minw, 1))))
+    nchunks = min(threads, tc.ncells, max(1, div(tc.work, max(minw, 1))))
     tc.rmw && (nchunks = min(nchunks, max(1, div(tc.ncells, _THREAD_MIN_RMW_CELLS))))
     if nchunks < 2
         tc.state = -1                 # too little work to be worth a dispatch
@@ -303,10 +305,49 @@ end
     return nothing
 end
 
+# THE POOL LOCK. PolyesterWeave keeps the free workers as one bit mask
+# (`PolyesterWeave.WORKERS`). A request swaps the whole mask to zero, keeps the
+# workers it wants, and then writes the rest back with a plain store; a release
+# ORs its workers back in atomically (PolyesterWeave 0.2.2, src/request.jl). A
+# release that lands between another request's swap and its store is
+# overwritten by that store: the released workers stay marked busy, and no
+# later dispatch in the process can use them. Two tasks dispatching at once —
+# any two threaded workspaces evaluating concurrently, or a Problem's `f!` and
+# a workspace — hit that window. Every EarthSciAST request and release
+# therefore takes `_POOL_LOCK`, so none of them can fall into another's window.
+# The lock covers only the mask operations, not the chunks: two concurrent
+# dispatches still run side by side, the second taking whatever workers the
+# first left free and running its other chunks itself — which changes who runs
+# a chunk, never its bits. A spin lock because the critical section is a few
+# atomic operations with no yield point, and it allocates nothing, as a steady
+# call must not. The lock cannot reach a Polyester user outside this package
+# (a `@batch` loop in a linear solver on another task): that exposure is
+# PolyesterWeave's own, shared by every two Polyester users in a process.
+const _POOL_LOCK = Threads.SpinLock()
+
+@inline function _pool_request(n::Int)
+    lock(_POOL_LOCK)
+    try
+        return _PW.request_threads(n)
+    finally
+        unlock(_POOL_LOCK)
+    end
+end
+
+@inline function _pool_release(torelease)
+    lock(_POOL_LOCK)
+    try
+        _PW.free_threads!(torelease)
+    finally
+        unlock(_POOL_LOCK)
+    end
+    return nothing
+end
+
 # Run every chunk of `j`, workers first, and wait for all of them.
 function _dispatch_job!(j::J) where {J <: _ThreadJob}
     n = j.nchunks
-    threads, torelease = _PW.request_threads(n - 1)
+    threads, torelease = _pool_request(n - 1)
     fptr = _chunk_cfunc(J)
     jp = pointer_from_objref(j)
     launched = 0
@@ -345,7 +386,7 @@ function _dispatch_job!(j::J) where {J <: _ThreadJob}
             end
         end
     end
-    _PW.free_threads!(torelease)
+    _pool_release(torelease)
     err = @atomic j.err
     if err !== nothing
         @atomic j.err = nothing
