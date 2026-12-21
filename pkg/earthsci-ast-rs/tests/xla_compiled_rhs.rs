@@ -1507,6 +1507,277 @@ fn xla_program_returns_the_native_fault() {
     }
 }
 
+/// One `eval_into` of `prog` with the scalar parameters `set` (by their
+/// unqualified names) over its defaults, from a fresh workspace.
+fn eval_with(
+    prog: &earthsci_ast::RhsProgram,
+    set: &[(&str, f64)],
+) -> (Result<(), earthsci_ast::RhsError>, Vec<f64>) {
+    let mut p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    for (name, v) in set {
+        let at = prog
+            .parameters()
+            .iter()
+            .position(|s| s.name == *name || s.name.ends_with(&format!(".{name}")))
+            .unwrap_or_else(|| panic!("parameter {name}"));
+        p[at] = *v;
+    }
+    let u = vec![0.0; prog.n_states()];
+    let fs = prog.default_forcing();
+    let mut ws = prog.new_workspace();
+    let mut du = vec![f64::NAN; prog.n_states()];
+    let r = prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws);
+    (r, du)
+}
+
+/// The `xla` program of `doc` (model `M`) against the interpreter's, at the
+/// document's parameters and over a grid of the scalar parameters `c`, `d`,
+/// `m` and `k` (those it declares): the same value, or the same fault with
+/// the same code and message. Returns how many points faulted and how many
+/// did not; `want_ok` is the interpreter's outcome at the document's own
+/// parameters, when known.
+fn branch_case_agrees(id: &str, doc: &Value, want_ok: Option<bool>) -> (usize, usize) {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, rhs_program, rhs_program_compiled};
+    let problem = |compiler| {
+        esm_problem(
+            doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{id}: builds: {e}"))
+    };
+    let interp = rhs_program(&problem(Compiler::Interpreter)).expect("interpreter");
+    let prob = problem(Compiler::Native);
+    assert_eq!(
+        interp.state_layout(),
+        rhs_program(&prob).expect("native").state_layout()
+    );
+    let xla = rhs_program_compiled(&prob, Compiler::Xla)
+        .unwrap_or_else(|e| panic!("{id}: the xla program is refused: {e}"));
+    let vars = &doc["models"]["M"]["variables"];
+    let mut grid: Vec<Vec<(&str, f64)>> = vec![Vec::new()];
+    for (name, vals) in [
+        ("c", vec![1.0, -1.0]),
+        ("d", vec![1.0, -1.0]),
+        ("m", vec![0.0, 2.0, 3.0, 5.0]),
+        ("k", vec![-12.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 13.0]),
+    ] {
+        if vars.get(name).is_none() {
+            continue;
+        }
+        grid = grid
+            .iter()
+            .flat_map(|g| {
+                vals.iter().map(move |&v| {
+                    let mut g = g.clone();
+                    g.push((name, v));
+                    g
+                })
+            })
+            .collect();
+    }
+    // The document's own parameters first.
+    grid.insert(0, Vec::new());
+    let (mut faults, mut values) = (0usize, 0usize);
+    for (n, set) in grid.iter().enumerate() {
+        let (ri, want) = eval_with(&interp, set);
+        let (rx, got) = eval_with(&xla, set);
+        if n == 0
+            && let Some(ok) = want_ok
+        {
+            assert_eq!(ri.is_ok(), ok, "{id}: the interpreter's outcome: {ri:?}");
+        }
+        match ri {
+            Ok(()) => {
+                values += 1;
+                rx.unwrap_or_else(|e| panic!("{id} {set:?}: xla faults: {e:?}"));
+                assert_eq!(got, want, "{id} {set:?}");
+            }
+            Err(earthsci_ast::RhsError::Fault { code, message }) => {
+                faults += 1;
+                assert_eq!(code, "E_TREEWALK_CONSTARRAY_OOB", "{id} {set:?}");
+                assert_eq!(
+                    rx,
+                    Err(earthsci_ast::RhsError::Fault { code, message }),
+                    "{id} {set:?}"
+                );
+            }
+            Err(e) => panic!("{id} {set:?}: interpreter: {e:?}"),
+        }
+    }
+    (faults, values)
+}
+
+/// The opcodes of `doc`'s tape, for a test to pin what it exercises.
+fn tape_of(doc: &Value) -> String {
+    let file = load_string(&doc.to_string()).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    oracle(&compiled, &HashMap::new()).tape_listing()
+}
+
+/// A computed-subscript const-array gather inside a branch (the shared
+/// `branch_gather_*` cases of `const_array_gather_bounds`): both arms of a
+/// `JmpIfZero` are evaluated and selected, and the `xla` program reports a
+/// fault only where the arm holding the gather is taken, as the interpreter
+/// does. Each case runs at its own parameters (whose outcome the manifest
+/// states) and over a grid of the branch conditions and subscripts, so the
+/// arm taken is in range, out of range, or each in some cells: the `xla`
+/// program returns the interpreter's value, or its fault with the same code
+/// and message.
+#[test]
+fn a_gather_inside_a_branch_faults_only_where_its_arm_is_taken() {
+    if !runtime_available() {
+        return;
+    }
+    let dir = common::repo_root().join("tests/conformance/const_array_gather_bounds");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest"),
+    )
+    .expect("manifest parses");
+    let cases: Vec<&Value> = manifest["fixtures"]
+        .as_array()
+        .expect("fixtures")
+        .iter()
+        .filter(|f| {
+            f["id"]
+                .as_str()
+                .is_some_and(|i| i.starts_with("branch_gather_"))
+        })
+        .collect();
+    assert_eq!(cases.len(), 6, "the branch cases");
+    let (mut faults, mut values) = (0usize, 0usize);
+    for fx in cases {
+        let id = fx["id"].as_str().expect("id");
+        let path = dir.join(fx["path"].as_str().expect("path"));
+        let doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("fixture")).expect("json");
+        // The branch is a `JmpIfZero` where its condition is one scalar.
+        if !id.contains("per_cell") {
+            let tape = tape_of(&doc);
+            assert!(tape.contains("JmpIfZero"), "{id}: no branch on the tape");
+            assert!(tape.contains("DataGather"), "{id}: no gather on the tape");
+        }
+        let (f, v) = branch_case_agrees(id, &doc, Some(fx["outcome"] == "pass"));
+        faults += f;
+        values += v;
+    }
+    // The grid reaches both outcomes.
+    assert!(faults > 0 && values > 0, "{faults} faults, {values} values");
+}
+
+/// The other fail-closed faults inside a branch, under the same guard: a
+/// read out of range at a literal subscript (a fault scan after the branch
+/// on the tape), a per-cell guarded read (a fault scan) inside a scalar
+/// branch, and calls of an operator definition inside a branch, whose
+/// program's checks (a gather, or a fault the program raises outright) are
+/// emitted inline under the arm's guard.
+#[test]
+fn other_faults_inside_a_branch_fault_only_where_their_arm_is_taken() {
+    if !runtime_available() {
+        return;
+    }
+    let idx = |a: Value, b: Value| serde_json::json!({"op": "index", "args": [a, b]});
+    let op = |o: &str, a: Value, b: Value| serde_json::json!({"op": o, "args": [a, b]});
+    let ife = |c: Value, a: Value, b: Value| serde_json::json!({"op": "ifelse", "args": [c, a, b]});
+    let doc = |y: Value, per_cell: bool, params: &[&str]| -> Value {
+        let mut vars = serde_json::json!({
+            "tbl": {"type": "parameter", "shape": ["rows"], "default": [10.0, 20.0, 30.0, 40.0]},
+            "y": {"type": "unknown"},
+            "s": {"type": "unknown", "default": 0.0}
+        });
+        for p in params {
+            vars[*p] = serde_json::json!({"type": "parameter", "default": 1.0});
+        }
+        let faq = |e: Value| {
+            serde_json::json!({"op": "faq", "args": [], "output_idx": ["i"],
+                               "ranges": {"i": {"from": "nodes"}}, "expr": e})
+        };
+        let eqs = if per_cell {
+            vars["y"]["shape"] = serde_json::json!(["nodes"]);
+            vars["s"]["shape"] = serde_json::json!(["nodes"]);
+            serde_json::json!([
+                {"lhs": "y", "rhs": faq(y)},
+                {"lhs": faq(serde_json::json!({"op": "D", "args": [idx("s".into(), "i".into())], "wrt": "t"})),
+                 "rhs": faq(idx("y".into(), "i".into()))}
+            ])
+        } else {
+            serde_json::json!([
+                {"lhs": "y", "rhs": y},
+                {"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": "y"}
+            ])
+        };
+        serde_json::json!({
+            "esm": "2.4.0",
+            "metadata": {"name": "branch_faults", "authors": ["test"]},
+            "index_sets": {"rows": {"kind": "interval", "size": 4},
+                           "nodes": {"kind": "interval", "size": 5}},
+            "models": {"M": {"variables": vars, "equations": eqs}}
+        })
+    };
+    let gt0 = |v: &str| op(">", v.into(), 0.0.into());
+    // y = ifelse(c > 0, tbl[k], tbl[12]): tbl[12] is out of range at build.
+    let literal = doc(
+        ife(
+            gt0("c"),
+            idx("tbl".into(), "k".into()),
+            idx("tbl".into(), 12.0.into()),
+        ),
+        false,
+        &["c", "k"],
+    );
+    // y[i] = ifelse(c > 0, ifelse(i <= m, tbl[i + k], tbl[i - k]), 0).
+    let scan = doc(
+        ife(
+            gt0("c"),
+            ife(
+                op("<=", "i".into(), "m".into()),
+                idx("tbl".into(), op("+", "i".into(), "k".into())),
+                idx("tbl".into(), op("-", "i".into(), "k".into())),
+            ),
+            0.0.into(),
+        ),
+        true,
+        &["c", "m", "k"],
+    );
+    // y = ifelse(c > 0, tbl[k], look(k + 10)), `look(j) = tbl[j]` an operator
+    // definition.
+    let mut call = doc(
+        ife(
+            gt0("c"),
+            idx("tbl".into(), "k".into()),
+            serde_json::json!({"op": "apply_operator", "args": [], "name": "look",
+                               "bindings": {"j": op("+", "k".into(), 10.0.into())}}),
+        ),
+        false,
+        &["c", "k"],
+    );
+    call["models"]["M"]["operators"] =
+        serde_json::json!({"look": {"params": ["j"], "body": idx("tbl".into(), "j".into())}});
+    // The same with `look(j) = tbl[12]`: out of range at build, whenever the
+    // arm is taken.
+    let mut raise = call.clone();
+    raise["models"]["M"]["operators"]["look"]["body"] = idx("tbl".into(), 12.0.into());
+    for (id, d, opcode) in [
+        // The operator's program raises the fault outright (`Fault`).
+        ("raise", &raise, " Fault {"),
+        ("literal", &literal, "FaultScan"),
+        ("scan", &scan, "FaultScan"),
+        ("call", &call, "Call"),
+    ] {
+        let tape = tape_of(d);
+        assert!(tape.contains("JmpIfZero"), "{id}: no branch on the tape");
+        assert!(tape.contains(opcode), "{id}: no {opcode} on the tape");
+        let (faults, values) = branch_case_agrees(id, d, None);
+        assert!(
+            faults > 0 && values > 0,
+            "{id}: {faults} faults, {values} values"
+        );
+    }
+}
+
 /// Both arms of a `JmpIfZero` are emitted and joined with a `select` over
 /// the slots the arms define, and over those alone: a slot neither arm
 /// touches keeps its value. Forty rules, each a branch whose arm is too

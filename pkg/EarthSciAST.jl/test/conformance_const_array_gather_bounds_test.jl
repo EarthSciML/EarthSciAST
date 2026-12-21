@@ -22,6 +22,13 @@ include("testutils.jl")  # conformance_manifest
     @test any(f -> f.outcome == "pass", manifest.fixtures)
 
     for fixture in manifest.fixtures
+        # A case the manifest records as a known divergence of this binding.
+        if haskey(fixture, :skip_bindings) && haskey(fixture.skip_bindings, :julia)
+            @testset "$(fixture.id)" begin
+                @test_skip String(fixture.skip_bindings.julia) == ""
+            end
+            continue
+        end
         @testset "$(fixture.id)" begin
             results = run_inline_tests(
                 joinpath(dir, String(fixture.path));
