@@ -1,0 +1,4 @@
+{
+  "description": "Reaction systems of the EarthSciModels corpus that `esm-lean certify conservation` refuses, keyed by '<path>#<component>', each with the reason. certify_conservation_corpus.py fails on a refusal missing here and on an entry that certifies or no longer exists.",
+  "refused": {}
+}

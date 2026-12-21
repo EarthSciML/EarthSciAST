@@ -380,3 +380,25 @@ reported rows form a basis for the left kernel of the component's rational
 stoichiometric tendency matrix. The calculation concerns the reaction
 tendencies before any couplings, constraints, or events. Omit the component
 name when the resolved document contains a single reaction system.
+
+`python3 formal/scripts/certify_conservation_corpus.py <EarthSciModels>` runs
+the command on every top-level reaction system of a model corpus. A refusal
+must be listed with its reason in `formal/scripts/conservation_ledger.json`.
+The nightly and manual runs of `.github/workflows/formal.yml` run it on
+EarthSciModels' default branch. On 2026-12-21, at EarthSciModels `5a12ae1`,
+all five reaction systems were certified, and the ledger is empty:
+
+| Reaction system | Species | Reactions | Conserved combinations |
+|---|---|---|---|
+| `components/gaschem/superfast.esm` `SuperFast` | 15 | 27 | 3 (the reservoirs `O2`, `CH4`, `H2O`) |
+| `components/gaschem/pollu.esm` `Pollu` | 20 | 25 | 3 |
+| `components/gaschem/radm2/radm2.esm` `RADM2` | 59 | 157 | 2 (sulfur, and odd nitrogen) |
+| `components/gaschem/cbmz/cbmz.esm` `CBMZ` | 68 | 139 | 8 |
+| `components/gaschem/geoschem_fullchem.esm` `GEOSChemGasPhase` | 275 | 819 | 12 |
+
+The certificate is exact for the coefficients as written. CBMZ writes its
+fractional coefficients as binary32 values printed in full (`0.30000001192092896`).
+Some of its certified weights are therefore rationals such as
+`-27000000700354575/9750000201165676` rather than the intended small integers.
+Only top-level reaction systems are selected. A reaction system mounted as a
+subsystem is not reached, and the corpus has none.
