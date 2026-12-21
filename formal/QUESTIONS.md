@@ -723,6 +723,15 @@ with a pending question among its own clauses.
 - Readings: (a) the independent variable is an identifier and MUST NOT contain `.` (reported like `dotted_declaration_key`, or under a new code); (b) it may contain `.`, and a flat name equal to it is refused (`reserved_variable_name` extended to flat names); (c) leave it, and a consumer of the flattened system disambiguates by context.
 - Recommendation: (a). The namespacing theorems already assume it (`'.' ∉ time.toList`); under (a) that hypothesis becomes part of `Esm.Scoping.Document.Valid`.
 
+## Q-134 esm-spec.md §4.9.4: what system does the equation balance count?
+- Clauses: `spec.4.9.4.init-equations-separate-balance`
+- Phase: 5
+- Found by: the second phase-5 pass, adding the balance check to the Lean flattener
+- Problem: §4.9.4 says the balance is unknowns against equations and pins the diagnostic at `/models/<M>`, which reads as one count per model. §10.7 says flattening checks that "equation–unknown balance holds across the full system". Neither says which unknowns and equations a model's count covers (its subsystems? a `D(Other.x)` equation it writes for another component?), whether a coupled document is counted before or after composition, or how the species esm-libraries-spec §4.6.1 leaves without an equation (inert species, catalysts: algebraic unknowns by §6.3.1) count. A check over the whole flattened system refuses valid corpus documents: `tests/mathematical_correctness/conservation_laws.esm` (20 inert species) and `tests/simulation/performance_benchmarks.esm` (9).
+- What the bindings do: Python (`validation._validate_equation_balance_enhanced`) counts each top-level model's own unknowns and own non-`ic` equations, skips every model of a document that has a `coupling` section and every model whose equations mention `_var`, and never counts reaction systems; it says Go does the same. The Lean flattener has no balance check.
+- Readings: (a) per top-level model, its own declarations and equations only, with the coupled-document and operator exemptions written into §4.9.4 (Python); (b) per component at every depth, its own declarations and equations, no exemptions; (c) once, over the flattened system, counting the unknowns models declare (reaction-system species excluded, as §4.6.1 leaves them to the backend) against all non-`ic` equations; (d) (a) at validate and (c) at flatten.
+- Recommendation: (d). Validation cannot judge a coupled document before composition, and the flattened system is the one place every contributed equation is visible; §4.9.4 should name both layers and their exemptions.
+
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`
 - Phase: 7

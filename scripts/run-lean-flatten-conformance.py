@@ -103,6 +103,41 @@ def check_duplicate_component_load_refusal(adapter):
     }
 
 
+def check_index_set_conflict_messages(adapter):
+    # esm-spec §9.6.6: the message names both contributors, both definitions
+    # and the index_set_rename remedy.
+    for fixture, axis, contributors, sizes in (
+        (
+            "subsystem_index_set_conflict.esm",
+            "cells",
+            ("subsystem_index_set_conflict.esm", "subsystem_mesh_lib.esm"),
+            (7, 5),
+        ),
+        (
+            "toplevel_ref_index_set_conflict.esm",
+            "cells",
+            ("toplevel_ref_index_set_conflict.esm", "subsystem_mesh_lib.esm"),
+            (7, 5),
+        ),
+        (
+            "mount_forwarded_axis_size_conflict.esm",
+            "lev",
+            ("mount_forwarded_axis_column.esm", "mount_forwarded_axis_nested_4.esm"),
+            (59, 4),
+        ),
+    ):
+        result = run(adapter, "flatten", TESTS / "invalid/template_imports" / fixture)
+        assert result.returncode == 1, (fixture, result.stdout[:200])
+        error = json.loads(result.stderr)
+        assert error["code"] == "subsystem_index_set_conflict", (fixture, error)
+        detail = error["detail"]
+        assert detail.startswith(f"{axis}: "), (fixture, detail)
+        assert "index_set_rename" in detail, (fixture, detail)
+        positions = [detail.index(name) for name in contributors]
+        definitions = [detail.index(f'"size":{size}') for size in sizes]
+        assert positions[0] < definitions[0] < positions[1] < definitions[1], (fixture, detail)
+
+
 def check_scoped_refusals(adapter):
     # §10.4: a transform that never reads its source.
     expect_failure(
@@ -478,6 +513,7 @@ def main():
     check_coupled_mount(args.adapter)
     check_invalid_documents(args.adapter)
     check_duplicate_component_load_refusal(args.adapter)
+    check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)

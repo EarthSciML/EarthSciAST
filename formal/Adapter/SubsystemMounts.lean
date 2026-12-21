@@ -270,13 +270,25 @@ private def comparableAxis (axis : Json) : Json :=
   | some (.bool false) => remove axis "records"
   | _ => axis
 
-private def mergeAxes (earlier later : Entries) : Except Failure Entries :=
+/-- An index-set registry and, for each axis, who contributed it: the
+declaring document, or the mount edge that brought it in. -/
+private structure Axes where
+  entries : Entries
+  owners : List (String × String)
+
+/-- Merge the axes `contributor` brings in. A non-deep-equal collision names
+both contributors, both definitions and the `index_set_rename` remedy
+(§9.6.6). -/
+private def mergeAxes (earlier : Axes) (contributor : String) (later : Entries) : Except Failure Axes :=
   later.foldlM (init := earlier) fun merged (name, axis) => do
-    match merged.lookup name with
-    | none => return merged ++ [(name, axis)]
+    match merged.entries.lookup name with
+    | none => return ⟨merged.entries ++ [(name, axis)], merged.owners ++ [(name, contributor)]⟩
     | some previous =>
       unless sameValue (comparableAxis previous) (comparableAxis axis) do
-        throw ⟨"subsystem_index_set_conflict", name⟩
+        let first := (merged.owners.lookup name).getD "the importing document"
+        throw ⟨"subsystem_index_set_conflict",
+          s!"{name}: {first} declares {Doc.render previous}, {contributor} declares " ++
+            s!"{Doc.render axis}; give one an index_set_rename on its mount edge"⟩
       return merged
 
 private def locationHasScheme (location : String) : Bool :=
@@ -331,7 +343,7 @@ private def DataSources.entries (sources : DataSources) : Entries :=
   sources.authored ++ sources.mounted.map (fun (name, entry, _) => (name, entry))
 
 private structure Registries where
-  axes : Entries
+  axes : Axes
   sources : DataSources
 
 private def declaredPrecision (document : Json) : Option Json :=
@@ -422,7 +434,9 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
     let anchored ← (anchorSource (source.path.parent.getD ".") entry).mapError fun error =>
       {error with detail := s!"{name}: {error.detail}"}
     return (name, anchored)
-  let mut registries : Registries := ⟨entries closed "index_sets", ⟨ownSources, []⟩⟩
+  let declaredAxes := entries closed "index_sets"
+  let mut registries : Registries :=
+    ⟨⟨declaredAxes, declaredAxes.map fun (name, _) => (name, source.path.toString)⟩, ⟨ownSources, []⟩⟩
   let mut resolved := closed
   let mut updates := []
   for kind in [Kind.model, .reaction] do
@@ -436,7 +450,7 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
       registries := nextRegistries
       updates := updates ++ mounted
     resolved := updateEntries resolved key components
-  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes values (strict := target.isNone))
+  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes.entries values (strict := target.isNone))
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
   resolved := updateEntries resolved "data_sources" registries.sources.entries
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
@@ -476,7 +490,7 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let inheritedRules := if incomingNames.isEmpty then scope.inheritedRules
       else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
     let inheritedAxes := if inheritedRules.isEmpty then []
-      else renameAxes incomingNames (appendVisible registries.axes env.inheritedAxes)
+      else renameAxes incomingNames (appendVisible registries.axes.entries env.inheritedAxes)
     -- Rebase the registry owner, preserving the caller's scoped variable references.
     let transforms ← liftResult <| transforms.mapM fun t => do
       let target := targetName :: t.target
@@ -494,8 +508,8 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     liftResult (checkRenames renames mounted.ownAxes incoming)
     let incoming := renameAxes renames incoming
     let incoming ← liftMeta (Metaparameters.foldIndexSets incoming env.values)
-    let axes ← liftResult (mergeAxes registries.axes incoming)
     let edge := s!"{env.source.path}:{".".intercalate (scope.path.getD [name])}"
+    let axes ← liftResult (mergeAxes registries.axes s!"{source.path} (mounted at {edge})" incoming)
     let sources ← liftResult (registries.sources.merge edge (entries mounted.document "data_sources"))
     let component := if renames.isEmpty then component else renameComponent renames component
     let component ← match declaredPrecision authored with
