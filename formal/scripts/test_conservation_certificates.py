@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,6 +22,49 @@ def run(document_file, component=None, *, check=True):
     # root has no default Lean and the caller has not entered `lake env`.
     env = {key: val for key, val in os.environ.items() if key not in {"LEAN_PATH", "LEAN_SYSROOT"}}
     return subprocess.run(command, cwd=REPO, env=env, text=True, capture_output=True, check=check)
+
+
+def check_corpus_driver(mounts, undeclared):
+    driver = FORMAL / "scripts/certify_conservation_corpus.py"
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp)
+        corpus = scratch / "corpus"
+        corpus.mkdir()
+        ledger = scratch / "ledger.json"
+        report = scratch / "report.json"
+
+        def audit(refused):
+            ledger.write_text(json.dumps({"refused": refused}), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, driver, corpus, "--ledger", ledger, "--report", report],
+                capture_output=True, text=True,
+            )
+
+        # Reuse the shared mount case and its leaf. Both are valid corpus entries.
+        for file in ("basic.esm", "leaf.esm"):
+            (corpus / file).write_bytes((mounts / file).read_bytes())
+        result = audit({})
+        assert result.returncode == 0, result.stderr
+        mounted = next(
+            entry for entry in json.loads(report.read_text()) if entry["system"] == "basic.esm#Chem"
+        )
+        assert (mounted["species"], mounted["reactions"], mounted["conserved"]) == (2, 1, 1), mounted
+
+        broken = corpus / "malformed.esm"
+        broken.write_text("{", encoding="utf-8")
+        result = audit({})
+        assert result.returncode == 1 and "malformed.esm: cannot discover" in result.stderr, result
+        assert "2 of 2 reaction systems certified" in result.stdout, result.stdout
+
+        for path in corpus.iterdir():
+            path.unlink()
+        (corpus / undeclared.name).write_bytes(undeclared.read_bytes())
+        component, = json.loads(undeclared.read_text())["reaction_systems"]
+        key = f"{undeclared.name}#{component}"
+        result = audit({key: "reaction 1 substrates: unknown species 'UndefinedSpecies'"})
+        assert result.returncode == 0, result.stderr
+        result = audit({key: "unsupported construct"})
+        assert result.returncode == 1 and f"{key}: refusal changed" in result.stderr, result
 
 
 def main():
@@ -41,6 +85,7 @@ def main():
             assert json.loads(output.stdout) == {
                 "component": component,
                 "species": species,
+                "reaction_count": len(document["reaction_systems"][component]["reactions"]),
                 "basis": basis,
             }, output.stdout
 
@@ -139,12 +184,15 @@ def main():
     undeclared = REPO / "tests/invalid/reaction_undefined_species.esm"
     rejected = run(undeclared, check=False)
     assert rejected.returncode == 1 and "unknown species 'UndefinedSpecies'" in rejected.stderr
+    check_corpus_driver(mounts, undeclared)
 
     expected = REPO / "tests/valid/reaction_system_only.esm"
     result = json.loads(run(expected).stdout)
+    chemistry = json.loads(expected.read_text())["reaction_systems"]["PureChemistry"]
     assert result == {
         "component": "PureChemistry",
         "species": ["O", "O2", "O3", "NO", "NO2", "NO3", "N2O5", "HO2", "OH", "H2O2"],
+        "reaction_count": len(chemistry["reactions"]),
         "basis": [
             ["1", "2", "3", "0", "1", "2", "3", "1", "0", "0"],
             ["-1/2", "-1", "-3/2", "0", "-1/2", "-1", "-3/2", "0", "1/2", "1"],

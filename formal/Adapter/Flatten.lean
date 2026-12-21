@@ -6,10 +6,14 @@ import Esm.Coupling.Compose
 import Esm.Coupling.Couple
 import Esm.Document.Source.InitMigration
 import Esm.Events.Affects
+import Esm.Flatten.Namespacing
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
 The adapter operates on the ordered, resolved document and expands operator
-references before scoping their expressions. -/
+references before scoping their expressions. It reads the components into an
+`Esm.Flatten.Tree` and takes its component list, flat names and name resolution
+from `Esm/Flatten/Namespacing.lean`, where namespacing is proved to preserve
+the hierarchical system. -/
 
 namespace Adapter.Flatten
 
@@ -42,13 +46,18 @@ private def withField (f : Json → Except Failure Json) (node : Json) (key : St
   | none | some .null => pure node
   | some value => return set node key (← f value)
 
-private def scopedName (owner name : String) : String := s!"{owner}.{name}"
+private abbrev scopedName := Esm.Flatten.scopedName
 
-private structure Component where
-  path : String
-  decls : Entries
+/-- What the namespacing model carries opaquely for each component. -/
+private structure Payload where
   equations : List Json
   reactionParticipants : Option (List String)
+  deriving Inhabited
+
+private abbrev Component := Esm.Flatten.Component Json Payload
+
+/-- The component's dotted path, the scope its references are read in. -/
+private def Component.owner (component : Component) : String := Esm.Scoping.dotted component.path
 
 private partial def mentionsOp (name : String) : Json → Bool
   | .arr values => values.any (mentionsOp name)
@@ -115,7 +124,7 @@ private def checkEventAffects (path : String) (node : Json) : Except Failure Uni
         throw ⟨code, s!"{path}/{field}/{index}: {lhs}"⟩
 
 private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
-    Except Failure (List Component) := do
+    Except Failure (Esm.Flatten.Tree Json Payload) := do
   for field in ["variables", "species", "parameters", "subsystems"] do
     checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
   checkEventAffects path node
@@ -143,9 +152,9 @@ private partial def readComponent (root : Json) (path : String) (reaction : Bool
     if let some (.arr _) := get declaration "default" then
       throw (unsupported s!"{scopedName path name} has an array default")
   let equations ← if reaction then readList model "equations" else modelEquations root path model
-  let children ← (← readEntries node "subsystems").mapM fun (name, child) =>
-    readComponent root (scopedName path name) ((get child "species").isSome) child
-  return ⟨path, decls, equations, participants⟩ :: children.flatten
+  let children ← (← readEntries node "subsystems").mapM fun (name, child) => do
+    return (name, ← readComponent root (scopedName path name) ((get child "species").isSome) child)
+  return .mk decls ⟨equations, participants⟩ children
 
 private structure Variable where
   name : String
@@ -162,15 +171,10 @@ private def Variable.mapOf (decls : List Variable) : Json :=
 
 private abbrev NameMap := String → Except Failure Json
 
+/-- Resolve ordinary references through the namespacing model; compose handles `_var`. -/
 private def qualify (names : Std.HashSet String) (time owner name : String) : Except Failure Json := do
-  if !time.isEmpty && name == time then return .str name
-  -- §4.9.1, §6.4: the placeholder is declared wherever a state is legal and
-  -- is never namespaced; an operator_compose expands it.
   if name == "_var" then return .str name
-  if !owner.isEmpty then
-    let localName := scopedName owner name
-    if names.contains localName then return .str localName
-  if names.contains name then return .str name
+  if let some flat := Esm.Flatten.qualifyNameWith names.contains time owner name then return .str flat
   let code := if name.contains '.' || owner.isEmpty then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, if owner.isEmpty then name else s!"{owner}: {name}"⟩
 
@@ -396,12 +400,12 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
 
 private def readEquations (names : Std.HashSet String) (coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
-  component.equations.mapM fun equation => do
-    let some lhs := get equation "lhs" | throw (invalid s!"{component.path}: missing equation lhs")
-    let some rhs := get equation "rhs" | throw (invalid s!"{component.path}: missing equation rhs")
-    Equation.mapNames (qualify names time component.path)
-      ⟨component.path, rootOf component.path, lhs, rhs,
-        [(rhs, [.obj [("component", .str component.path)]])]⟩ coordinates
+  let owner := component.owner
+  component.payload.equations.mapM fun equation => do
+    let some lhs := get equation "lhs" | throw (invalid s!"{owner}: missing equation lhs")
+    let some rhs := get equation "rhs" | throw (invalid s!"{owner}: missing equation rhs")
+    Equation.mapNames (qualify names time owner)
+      ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])]⟩ coordinates
 
 private def replaceName (replacements : Entries) (name : String) : Except Failure Json :=
   pure ((replacements.lookup name).getD (.str name))
@@ -765,9 +769,10 @@ private def sortedNames (names : List String) : List String :=
 
 private def checkReactionConflicts (components : List Component) (equations : List (List Equation)) :
     Except Failure Unit := do
-  let participants := components.flatMap (fun component => component.reactionParticipants.getD [])
+  let participants := components.flatMap (fun component =>
+    component.payload.reactionParticipants.getD [])
   let conflicts := (components.zip equations).flatMap fun (component, equations) =>
-    if component.reactionParticipants.isSome then []
+    if component.payload.reactionParticipants.isSome then []
     else (equations.filterMap fun equation => scalarTarget equation.lhs "D").filter participants.contains
   unless conflicts.isEmpty do
     throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames conflicts)⟩
@@ -890,11 +895,12 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   SubsystemMounts.checkComponentKeys document
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
-  let modelComponents ← models.mapM fun (name, node) => readComponent document name false node
-  let reactionComponents ← reactions.mapM fun (name, node) => readComponent document name true node
-  let components := modelComponents.flatten ++ reactionComponents.flatten
-  let decls : List Variable := components.flatMap fun component =>
-    component.decls.map fun (name, declaration) => ⟨scopedName component.path name, component.path, declaration⟩
+  let modelTrees ← models.mapM fun (name, node) => return (name, ← readComponent document name false node)
+  let reactionTrees ← reactions.mapM fun (name, node) => return (name, ← readComponent document name true node)
+  let components : List Component := Esm.Flatten.components (modelTrees ++ reactionTrees)
+  let qualified := Esm.Flatten.qualifiedDecls components
+  let decls : List Variable := qualified.map fun (name, owner, declaration) =>
+    ⟨name, owner, declaration⟩
   let names := Std.HashSet.ofList (Variable.keys decls)
   if names.size != decls.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
@@ -902,7 +908,7 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   for component in components do
     for (name, _) in component.decls do
       if name == time || name == "_var" then
-        throw ⟨"reserved_variable_name", scopedName component.path name⟩
+        throw ⟨"reserved_variable_name", scopedName component.owner name⟩
   let decls ← decls.mapM fun var => Variable.mapNames (qualify names time var.owner) var
   let coordinates := documentCoordinates document time
   let componentEquations ← components.mapM (readEquations names coordinates time)
@@ -926,7 +932,7 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   let flat ← entries.foldlM (init := flat) fun flat ((entry, _), index) =>
     if kind entry == "couple" then applyCouple names roots time index flat entry else pure flat
   let rootRanks := Std.HashMap.ofList roots.zipIdx
-  let ownerRanks := Std.HashMap.ofList (components.map (·.path)).zipIdx
+  let ownerRanks := Std.HashMap.ofList (components.map (·.owner)).zipIdx
   let flat ← entries.foldlM (init := flat) fun flat ((entry, authoredEntry), index) =>
     if kind entry == "variable_map" then applyVariableMap names rootRanks ownerRanks time index flat entry authoredEntry
     else pure flat
