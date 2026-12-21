@@ -1,5 +1,6 @@
 import Esm.Scoping.Paths
 import Mathlib.Data.List.Forall2
+import Std.Data.HashSet.Lemmas
 
 /-! Flattening's namespacing step (esm-libraries-spec §4.7.5 step 2, esm-spec
 §10.7) and what it preserves.
@@ -11,7 +12,7 @@ every declaration by its dotted path (`qualifiedNames`) and rewrites each
 reference of a component's equations and declarations into a flat name
 (`qualifyName`). The flatten adapter (`Adapter/Flatten.lean`) reads the
 document into a `Tree` and uses these three functions for its name list and
-its name resolution.
+its name resolution, with the flat names indexed in a hash set.
 
 The hierarchical system the flat one must agree with resolves each reference
 in the scope of the component that owns it (§4.6, esm-libraries-spec §4.7.5
@@ -419,12 +420,22 @@ def scopedName (owner name : String) : String := owner ++ "." ++ name
 
 /-- The flat name of a reference `name` read in the component whose dotted path
 is `owner`: the independent variable stays itself, then the owner-relative
-name, then the name as written, whichever is in the flat name list. -/
-def qualifyName (names : List String) (time owner name : String) : Option String :=
+name, then the name as written, whichever is in the flat name index. -/
+def qualifyNameWith (contains : String → Bool) (time owner name : String) : Option String :=
   if isTime time name then some name
-  else if names.contains (scopedName owner name) then some (scopedName owner name)
-  else if names.contains name then some name
+  else if contains (scopedName owner name) then some (scopedName owner name)
+  else if contains name then some name
   else none
+
+/-- Resolve a reference with the model's flat name list. -/
+def qualifyName (names : List String) (time owner name : String) : Option String :=
+  qualifyNameWith names.contains time owner name
+
+/-- The adapter's hash index gives the same resolution as the model's list. -/
+theorem qualifyNameWith_ofList (names : List String) (time owner name : String) :
+    qualifyNameWith (Std.HashSet.ofList names).contains time owner name =
+      qualifyName names time owner name := by
+  simp [qualifyNameWith, qualifyName]
 
 /-- Flatten: name every declaration by its dotted path and rewrite every
 reference of each component in that component's scope. -/
@@ -532,7 +543,7 @@ theorem qualifyName_read {models reactionSystems : List (String × Model L)}
   obtain ⟨nonempty, pathAvoids, _⟩ := valid.component_avoids c belongs
   have ownerSegments : segments (dotted c.path) = c.path :=
     segments_dotted c.path pathAvoids nonempty
-  unfold qualifyName resolveAt
+  unfold qualifyName qualifyNameWith resolveAt
   by_cases timeName : isTime time name = true
   · simp [timeName, readName]
   · simp only [timeName, Bool.false_eq_true, ite_false, List.contains_iff_mem]

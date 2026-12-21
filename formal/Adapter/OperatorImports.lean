@@ -185,6 +185,9 @@ private partial def loadLibrary (stack : List String) (source : FilePath) (ref :
     throw ⟨"operator_import_cycle", " → ".intercalate (stack.reverse ++ [identity])⟩
   if let some cached := (← StateT.get)[identity]? then return cached
   let document ← liftResult (← readDocument path)
+  -- esm-spec §10.9: `coupling_roles` identifies a coupling library.
+  if (get document "coupling_roles").isSome then
+    throw ⟨"operator_import_is_coupling_library", path.toString⟩
   if !(forbiddenLibraryKeys document).isEmpty || (get document "operators").isNone then
     throw ⟨"operator_import_not_library", path.toString⟩
   let some (.obj _) := get document "operators"
