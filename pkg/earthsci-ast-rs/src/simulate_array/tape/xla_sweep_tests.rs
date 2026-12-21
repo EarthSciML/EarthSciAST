@@ -207,6 +207,45 @@ fn scalar_callee_gathers_at_a_sweep_coordinate() {
     assert_bits_eq(&eval(&xla, &state, 0.0).unwrap(), &want, "callee gather");
 }
 
+#[test]
+fn a_guarded_sweep_call_reports_only_reached_gather_faults() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![ix("u", vec![json!("i")]), json!(0)]),
+                    apply("lookup", json!({"k": op("+", vec![json!("t"), json!(2)])})),
+                    json!(7),
+                ],
+            ),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(3, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 2}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": ix("tbl", vec![json!("k")])}
+    });
+    let (native, xla) = programs(doc);
+    let state = [-1.0, 1.0, -1.0];
+    for (state, t, seeds) in [(state, 0.0, [7.0, 20.0, 7.0]), ([-1.0; 3], 1.0, [7.0; 3])] {
+        let want = seeds.map(|seed| -0.01 * seed);
+        assert_bits_eq(&eval(&native, &state, t).unwrap(), &want, "native");
+        assert_bits_eq(&eval(&xla, &state, t).unwrap(), &want, "xla");
+    }
+    let want = eval(&native, &state, 1.0).unwrap_err().to_string();
+    assert!(want.contains("E_TREEWALK_CONSTARRAY_OOB"), "{want}");
+    assert_eq!(eval(&xla, &state, 1.0).unwrap_err().to_string(), want);
+}
+
 /// What [`agree`] saw.
 #[derive(Debug, Default)]
 struct Seen {

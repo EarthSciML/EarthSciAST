@@ -141,6 +141,16 @@ pub(super) enum SiteKind {
     },
 }
 
+/// A local instruction's place in the sweep-wide fault channel. Each call
+/// site has its own map even when several calls share a function program.
+#[derive(Clone)]
+enum LaneSite {
+    Fault(usize),
+    Call(Rc<SiteMap>),
+}
+
+type SiteMap = HashMap<usize, LaneSite>;
+
 /// What a sweep's body holds, found before anything is emitted.
 struct Survey {
     /// Per slot: defined by a body instruction.
@@ -153,7 +163,7 @@ struct Survey {
     forcings: Vec<(u32, SlotId)>,
     /// The fault sites, in body order, and each one's position.
     sites: Vec<SiteKind>,
-    site_at: HashMap<usize, usize>,
+    site_at: SiteMap,
     /// The most subscripts a site records.
     n_subs: usize,
 }
@@ -180,7 +190,7 @@ pub(super) struct LaneCtx {
     /// Body values known when the body is emitted.
     known: HashMap<SlotId, f64>,
     hits: Vec<Hit>,
-    site_at: HashMap<usize, usize>,
+    site_at: SiteMap,
     shape: Vec<usize>,
     order: Vec<usize>,
     /// The serial axes in walk order.
@@ -324,7 +334,6 @@ impl Emitter<'_> {
                             sw.var
                         )));
                     }
-                    self.lane_callee_ok(&prog.funcs[spec.func as usize], &sw.var)?;
                 }
                 Instr::Sweep { .. } => {
                     return Err(self.err("a recurrence sweep nested in another sweep's body"));
@@ -385,7 +394,6 @@ impl Emitter<'_> {
         };
         let mut sites = Vec::new();
         let mut site_at = HashMap::new();
-        let mut n_subs = 0usize;
         state(&sw.result);
         for pc in b0..b1 {
             let src_state = |s: &SrcRef| match s {
@@ -426,6 +434,14 @@ impl Emitter<'_> {
                             state(&o);
                         }
                     }
+                    let callee = self.survey_lane_callee(
+                        &prog.funcs[spec.func as usize],
+                        &sw.var,
+                        &mut sites,
+                    )?;
+                    if !callee.is_empty() {
+                        site_at.insert(pc, LaneSite::Call(Rc::new(callee)));
+                    }
                 }
                 Instr::DataGather {
                     src, spec, faults, ..
@@ -436,8 +452,7 @@ impl Emitter<'_> {
                     let gs = &prog.tables.data_gathers[*spec as usize];
                     gs.subs.iter().for_each(&mut state);
                     if *faults {
-                        site_at.insert(pc, sites.len());
-                        n_subs = n_subs.max(gs.subs.len());
+                        site_at.insert(pc, LaneSite::Fault(sites.len()));
                         sites.push(SiteKind::Gather(Box::new(gs.clone())));
                     }
                 }
@@ -464,8 +479,7 @@ impl Emitter<'_> {
                         ScalarReadKind::ZeroGhost => continue,
                         ScalarReadKind::ConstArray { .. } => {}
                     }
-                    site_at.insert(pc, sites.len());
-                    n_subs = n_subs.max(sp.subs.len());
+                    site_at.insert(pc, LaneSite::Fault(sites.len()));
                     sites.push(SiteKind::Read {
                         spec: sp.clone(),
                         src_shape,
@@ -473,7 +487,7 @@ impl Emitter<'_> {
                 }
                 Instr::Fault { fault } => {
                     let (rule, key) = prog.tables.fault_order[*fault as usize].clone();
-                    site_at.insert(pc, sites.len());
+                    site_at.insert(pc, LaneSite::Fault(sites.len()));
                     sites.push(SiteKind::Fault {
                         rule,
                         key,
@@ -483,6 +497,15 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        let n_subs = sites
+            .iter()
+            .map(|site| match site {
+                SiteKind::Gather(spec) => spec.subs.len(),
+                SiteKind::Read { spec, .. } => spec.subs.len(),
+                SiteKind::Fault { .. } => 0,
+            })
+            .max()
+            .unwrap_or(0);
         Ok(Survey {
             body,
             free,
@@ -1060,20 +1083,24 @@ impl Emitter<'_> {
     fn hit(&mut self, pc: usize, pred: XlaOp, subs: Vec<XlaOp>) -> R<()> {
         let pred = self.masked(&pred)?;
         let l = self.lane.as_mut().expect("in a recurrence body");
-        let site = *l.site_at.get(&pc).expect("every fault site was surveyed");
+        let Some(&LaneSite::Fault(site)) = l.site_at.get(&pc) else {
+            unreachable!("every fault site was surveyed");
+        };
         l.hits.push(Hit { site, pred, subs });
         Ok(())
     }
 
-    /// One body instruction (or a whole branch) over the lanes; returns the
-    /// position after it.
-    /// A function a sweep body calls is emitted over the lanes too, so it
-    /// may hold only what a lane body lowers without a fault channel of its
-    /// own: elementwise scalar arithmetic, branches, gathers from its
-    /// array arguments, and calls of the same kind.
-    fn lane_callee_ok(&self, f: &TapeProgram, var: &str) -> R<()> {
+    /// Validate a scalar callee and register its gathers in the caller's
+    /// sweep fault channel.
+    fn survey_lane_callee(
+        &self,
+        f: &TapeProgram,
+        var: &str,
+        sites: &mut Vec<SiteKind>,
+    ) -> R<SiteMap> {
         let tables = f.slot_tables();
-        for ins in &f.instrs {
+        let mut site_at = SiteMap::new();
+        for (pc, ins) in f.instrs.iter().enumerate() {
             match ins {
                 Instr::Bin { .. }
                 | Instr::Un { .. }
@@ -1086,9 +1113,22 @@ impl Emitter<'_> {
                 | Instr::Count { .. }
                 | Instr::JmpIfZero { .. }
                 | Instr::Export { .. } => {}
+                // Captured constant tables keep their own shape across lanes.
+                Instr::ConstArray { .. } => continue,
+                Instr::DataGather { spec, faults, .. } => {
+                    if *faults {
+                        let gs = &f.tables.data_gathers[*spec as usize];
+                        site_at.insert(pc, LaneSite::Fault(sites.len()));
+                        sites.push(SiteKind::Gather(Box::new(gs.clone())));
+                    }
+                }
                 Instr::Call { call, .. } => {
                     let spec = &f.tables.calls[*call as usize];
-                    self.lane_callee_ok(&f.funcs[spec.func as usize], var)?;
+                    let callee =
+                        self.survey_lane_callee(&f.funcs[spec.func as usize], var, sites)?;
+                    if !callee.is_empty() {
+                        site_at.insert(pc, LaneSite::Call(Rc::new(callee)));
+                    }
                 }
                 other => {
                     return Err(self.err(format!(
@@ -1107,13 +1147,12 @@ impl Emitter<'_> {
                 )));
             }
         }
-        Ok(())
+        Ok(site_at)
     }
 
-    /// A call in a sweep body ([`Self::lane_callee_ok`]): the function's body
-    /// emitted over the caller's lanes, under its mask, its scalar arguments
-    /// passed as a `[n, lanes...]` parameter block.
-    fn lane_call(&mut self, call: u32) -> R<XlaOp> {
+    /// Emit a call over the caller's lanes and under its mask, with scalar
+    /// arguments in a `[n, lanes...]` parameter block.
+    fn lane_call(&mut self, pc: usize, call: u32) -> R<XlaOp> {
         let spec = &self.prog.tables.calls[call as usize];
         let f: &TapeProgram = &self.prog.funcs[spec.func as usize];
         if f.state_vars.len() != spec.arrays.len() {
@@ -1158,7 +1197,10 @@ impl Emitter<'_> {
             mask: l.mask.clone(),
             known: HashMap::new(),
             hits: Vec::new(),
-            site_at: HashMap::new(),
+            site_at: match l.site_at.get(&pc) {
+                Some(LaneSite::Call(sites)) => sites.as_ref().clone(),
+                _ => SiteMap::new(),
+            },
             shape: l.shape.clone(),
             order: l.order.clone(),
             serial: l.serial.clone(),
@@ -1196,6 +1238,8 @@ impl Emitter<'_> {
             lane: Some(Box::new(lane)),
         };
         sub.emit_range(0, f.instrs.len())?;
+        let callee = sub.lane.take().expect("callee runs over lanes");
+        self.lane.as_mut().expect("lane").hits.extend(callee.hits);
         let (_, result) = f
             .exports
             .first()
@@ -1233,7 +1277,7 @@ impl Emitter<'_> {
             Instr::LoadForcing { .. } => {} // Already captured from the packed input.
             Instr::Call { call, out } => {
                 let (call, out) = (*call, *out);
-                let v = self.lane_call(call)?;
+                let v = self.lane_call(pc, call)?;
                 self.slots[out as usize] = Some(v);
             }
             Instr::Fault { .. } => {
