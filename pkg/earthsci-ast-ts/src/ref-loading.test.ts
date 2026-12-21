@@ -524,6 +524,16 @@ describe('the selector at a top-level mount', () => {
     }
   })
 
+  it('refuses a leaf with a duplicate component key before selecting its model', async () => {
+    const ref = fixturesDir('invalid', 'duplicate_component_key.esm')
+    for (const error of await resolveBoth({ models: { M: { ref, model: 'X' } } })) {
+      expect(error).toMatchObject({
+        code: 'duplicate_component_key',
+        details: { name: 'X', pointer: '/reaction_systems/X' },
+      })
+    }
+  })
+
   it('refuses several models and no selector', async () => {
     await expectRefused({ models: { Atm: { ref: './two_models.esm' } } }, '/models/Atm')
   })

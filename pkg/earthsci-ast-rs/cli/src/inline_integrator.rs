@@ -537,7 +537,8 @@ fn schedule_tolerances(
 }
 
 impl RunPlan {
-    /// Load the plan with run-time slots for the run's array overrides.
+    /// Load the plan with run-time slots for the array overrides named by `array_names`.
+    /// All other array parameters are baked into the plan.
     fn load<'a>(
         &self,
         req: &ExternalSolveRequest<'_>,
@@ -811,6 +812,7 @@ fn run_loaded(
         state_dofs,
         timeline,
         initial,
+        passes,
     } = lp;
     let preserve_adaptive_stops =
         preserve_schedule && rc.step.as_ref().is_some_and(|s| s.limits.is_some());
@@ -886,6 +888,7 @@ fn run_loaded(
         state_dofs,
         timeline,
         initial,
+        passes,
     };
     (Some(lp), fwd)
 }

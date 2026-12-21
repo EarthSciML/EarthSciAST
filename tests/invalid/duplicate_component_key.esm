@@ -1,0 +1,71 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "DuplicateComponentKey",
+    "description": "Invalid: a model and a reaction system share the key `X` (esm-spec §4.6, §4.9.1.4). The top-level `models` and `reaction_systems` maps share one namespace, since the first segment of a scoped reference is looked up in either; `X.c` would be ambiguous. Expected error: duplicate_component_key @ /reaction_systems/X.",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "X": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "u"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "reaction_systems": {
+    "X": {
+      "species": {
+        "c": {
+          "units": "mol/mol",
+          "default": 1.0,
+          "description": "Species."
+        }
+      },
+      "parameters": {
+        "k": {
+          "units": "1/s",
+          "default": 0.1,
+          "description": "Rate constant."
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "c",
+              "stoichiometry": 1
+            }
+          ],
+          "products": null,
+          "rate": "k"
+        }
+      ]
+    }
+  }
+}

@@ -252,8 +252,10 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         # A flattened bound is written back as a reference string.
         doc = EarthSciAST.flattened_to_esm(flat)
         vars = doc["models"]["Flattened"]["variables"]
-        @test vars["Chem.x"]["ub"] == "Met.cap_src"
-        @test !haskey(vars["Chem.x_min"], "lb")
+        reloaded = EarthSciAST.load_document(doc).models["Flattened"].variables
+        @test vars["Chem__x"]["ub"] == "Met__cap_src"
+        @test reloaded["Chem__x"].lb == "Chem__x_min"
+        @test !haskey(vars["Chem__x_min"], "lb")
     end
 
     @testset "a scaled variable_map leaves the replacement expression" begin

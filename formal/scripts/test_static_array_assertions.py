@@ -89,6 +89,18 @@ class StaticArrayAssertions(unittest.TestCase):
                 with self.subTest(fixture=fixture["id"]):
                     self.check_passes(manifest_path, fixture)
 
+    def test_bare_index_refusals(self):
+        # CONFORMANCE §5.36.2: each refused bare-index definition carries the
+        # tier's diagnostic and names the variable.
+        manifest_path = CONFORMANCE / "pde_inline_observed_indexed_lhs" / "manifest.json"
+        for fixture in json.loads(manifest_path.read_text())["refusals"]:
+            with self.subTest(fixture=fixture["id"]):
+                result = ADAPTER.run_fixture(manifest_path, fixture)
+                self.assertNotIn("assertions", result, result)
+                self.assertEqual(result.get("status"), "refused", result)
+                self.assertEqual(result.get("code"), fixture["diagnostic"], result)
+                self.assertIn(fixture["names_variable"], result.get("reason", ""), result)
+
     def test_unbound_gather_fails_closed(self):
         fixture = {
             "id": "undefined_variable_in_gather",

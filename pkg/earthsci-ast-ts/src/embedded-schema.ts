@@ -69,7 +69,7 @@ export const schema: AnySchemaObject = {
     },
     "models": {
       "propertyNames": {
-        "$ref": "#/$defs/Identifier"
+        "$ref": "#/$defs/ComponentKey"
       },
       "type": "object",
       "description": "ODE-based model components, keyed by unique identifier. Each component may be defined inline or included by reference to an external ESM file containing exactly one top-level model (esm-spec.md §4.7).",
@@ -86,7 +86,7 @@ export const schema: AnySchemaObject = {
     },
     "reaction_systems": {
       "propertyNames": {
-        "$ref": "#/$defs/Identifier"
+        "$ref": "#/$defs/ComponentKey"
       },
       "type": "object",
       "description": "Reaction network components, keyed by unique identifier. Each component may be defined inline or included by reference to an external ESM file containing exactly one top-level reaction system (esm-spec.md §4.7).",
@@ -194,7 +194,7 @@ export const schema: AnySchemaObject = {
     },
     "coupling_roles": {
       "propertyNames": {
-        "$ref": "#/$defs/Identifier"
+        "$ref": "#/$defs/ComponentKey"
       },
       "type": "object",
       "description": "Coupling-library formal component roles (esm-spec §10.9). Present only in a coupling-library file, which pairs it with a role-scoped `coupling` array and declares no models/reaction_systems/data_loaders/domain/index_sets/metaparameters/expression_templates (enforced by the resolver as `coupling_library_illegal_payload`). Presence of this key is the sole positive identifier of the coupling-library file kind. Each entry is a role descriptor carrying an optional human-readable `description`; roles are formal parameters (names, not types), bound to actual components at a `coupling_import` (esm-spec §10.10).",
@@ -214,6 +214,15 @@ export const schema: AnySchemaObject = {
       "type": "string",
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "description": "A declared name: a component, variable, species, parameter, index set, data source, enum, table, template or metaparameter key. It MUST NOT contain a NUL or any other C0 control character or DEL (esm-spec §4.9.1.2): such a name cannot be written in the expression syntax, and a binding that interns names (Julia `Symbol`) cannot represent a NUL at all."
+    },
+    "ComponentKey": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Identifier"
+        }
+      ],
+      "pattern": "^[^.]*$",
+      "description": "A key that scoped references walk: a top-level model, reaction system or coupling role, or a component's subsystem, variable, species or parameter. Besides the Identifier rule it MUST NOT contain `.` (esm-spec §4.9.1.3, `dotted_declaration_key`): a scoped reference is split on `.`, so such a key could not be reached and could collide with a path that is."
     },
     "Metadata": {
       "type": "object",
@@ -1912,7 +1921,7 @@ export const schema: AnySchemaObject = {
         },
         "variables": {
           "propertyNames": {
-            "$ref": "#/$defs/Identifier"
+            "$ref": "#/$defs/ComponentKey"
           },
           "type": "object",
           "description": "All variables, keyed by name.",
@@ -1966,7 +1975,7 @@ export const schema: AnySchemaObject = {
         },
         "subsystems": {
           "propertyNames": {
-            "$ref": "#/$defs/Identifier"
+            "$ref": "#/$defs/ComponentKey"
           },
           "type": "object",
           "description": "Named child subsystems, keyed by unique identifier. A subsystem is a child model, or a reference to an external file containing exactly one. Enables hierarchical model composition. Variables in subsystems are referenced via dot notation: \"ParentModel.ChildModel.var\". Each subsystem can be defined inline or included by reference via a local file path or URL. A `data_sources` entry is NOT a component and cannot be a subsystem: a model reaches external data through a parameter whose `update` names the source.",
@@ -2357,7 +2366,7 @@ export const schema: AnySchemaObject = {
         },
         "species": {
           "propertyNames": {
-            "$ref": "#/$defs/Identifier"
+            "$ref": "#/$defs/ComponentKey"
           },
           "type": "object",
           "description": "Named reactive species.",
@@ -2367,7 +2376,7 @@ export const schema: AnySchemaObject = {
         },
         "parameters": {
           "propertyNames": {
-            "$ref": "#/$defs/Identifier"
+            "$ref": "#/$defs/ComponentKey"
           },
           "type": "object",
           "description": "Named parameters (rate constants, temperature, photolysis rates, etc.).",
@@ -2404,7 +2413,7 @@ export const schema: AnySchemaObject = {
         },
         "subsystems": {
           "propertyNames": {
-            "$ref": "#/$defs/Identifier"
+            "$ref": "#/$defs/ComponentKey"
           },
           "type": "object",
           "description": "Named child reaction systems (subsystems), keyed by unique identifier. Enables hierarchical system composition. Variables in subsystems are referenced via dot notation: \"ParentSystem.ChildSystem.species\". Each subsystem can be defined inline or included by reference via a local file path or URL.",

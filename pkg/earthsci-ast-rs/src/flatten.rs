@@ -223,6 +223,24 @@ pub enum FlattenError {
         pointer: String,
     },
 
+    /// A `couple` connector equation's `expression` reads a bare name that is
+    /// not a loop symbol the expression binds and not the independent
+    /// variable: a connector expression follows the transform rule, so every
+    /// other name MUST be fully scoped (esm-spec §10.3, §10.4).
+    #[error(
+        "{code}: {pointer}: couple({systems}): the connector expression reads '{name}', which is not fully scoped (`System.var`), not a loop symbol the expression binds, and not the independent variable (esm-spec §10.3)",
+        code = crate::diagnostic::codes::UNDEFINED_VARIABLE
+    )]
+    ConnectorExpressionUnscopedReference {
+        /// The coupled systems, comma-joined.
+        systems: String,
+        /// The bare name.
+        name: String,
+        /// The expression's JSON pointer,
+        /// `/coupling/<i>/connector/equations/<j>/expression`.
+        pointer: String,
+    },
+
     /// A `variable_map` endpoint names nothing the flattened system carries
     /// (esm-spec §4.6, §10.4).
     ///
@@ -416,6 +434,10 @@ pub enum FlattenError {
     #[error("{0}")]
     Migration(crate::diagnostic::DiagnosticError),
 
+    /// A model and a reaction system share a top-level key.
+    #[error("[duplicate_component_key] {path}: {message}")]
+    DuplicateComponentKey { path: String, message: String },
+
     /// The file contains no models or reaction systems to flatten.
     #[error("No models or reaction systems to flatten")]
     Empty,
@@ -442,11 +464,15 @@ impl FlattenError {
             FlattenError::OperatorComposeAmbiguousBareName { .. } => {
                 "operator_compose_ambiguous_bare_name"
             }
+            FlattenError::DuplicateComponentKey { .. } => codes::DUPLICATE_COMPONENT_KEY,
             FlattenError::ConflictingDerivative { .. } => codes::CONFLICTING_DERIVATIVE,
             FlattenError::VariableMapExpressionMissingFrom { .. } => {
                 codes::VARIABLE_MAP_TRANSFORM_MISSING_FROM
             }
-            FlattenError::VariableMapTransformUnscopedReference { .. } => codes::UNDEFINED_VARIABLE,
+            FlattenError::VariableMapTransformUnscopedReference { .. }
+            | FlattenError::ConnectorExpressionUnscopedReference { .. } => {
+                codes::UNDEFINED_VARIABLE
+            }
             FlattenError::DimensionPromotion { .. }
             | FlattenError::UnmappedDomain { .. }
             | FlattenError::UnsupportedMapping { .. }
@@ -1024,9 +1050,23 @@ pub fn flatten_with_options(
     }
 }
 
+pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
+    if let Some(finding) = crate::structural::duplicate_component_key_errors(file)
+        .into_iter()
+        .next()
+    {
+        return Err(FlattenError::DuplicateComponentKey {
+            path: finding.path,
+            message: finding.message,
+        });
+    }
+    Ok(())
+}
+
 /// The core flattening algorithm, operating over an already-`coupling_import`-
 /// expanded [`EsmFile`] (see [`flatten_with_options`]).
 fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
+    check_component_keys(file)?;
     let has_models = file.models.as_ref().is_some_and(|m| !m.is_empty());
     let has_rs = file
         .reaction_systems
@@ -4420,7 +4460,7 @@ fn check_expression_transform(
             pointer: pointer(),
         });
     }
-    match unscoped_transform_names(node, independent)
+    match unscoped_coupling_names(&Expr::operator(node.clone()), independent)
         .into_iter()
         .next()
     {
@@ -4434,14 +4474,15 @@ fn check_expression_transform(
     }
 }
 
-/// The names a `variable_map` expression transform reads that esm-spec §10.4
-/// does not admit: bare (not `System.var`), not a loop symbol the transform
-/// binds, and not the independent variable. Sorted and deduplicated, so
-/// `validate()` and flatten report the same first name.
-pub(crate) fn unscoped_transform_names(node: &ExpressionNode, independent: &str) -> Vec<String> {
-    let transform = Expr::operator(node.clone());
+/// The names a coupling expression — a `variable_map` expression transform
+/// (esm-spec §10.4) or a `couple` connector equation's `expression` (§10.3,
+/// which follows the same rule) — reads that the rule does not admit: bare
+/// (not `System.var`), not a loop symbol the expression binds, and not the
+/// independent variable. Sorted and deduplicated, so `validate()` and flatten
+/// report the same first name.
+pub(crate) fn unscoped_coupling_names(expr: &Expr, independent: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
-    crate::binders::for_each_free_name(&transform, Binders::SCOPE, &mut |name| {
+    crate::binders::for_each_free_name(expr, Binders::SCOPE, &mut |name| {
         if !name.contains('.') && name != independent {
             names.insert(name.to_string());
         }
@@ -4497,7 +4538,7 @@ fn apply_coupling_entry(
             // the entry, so a spelling an earlier merge deleted has to be
             // resolved here — nothing else reaches them (issue #230).
             let connector = retarget_connector(connector, merged_renames);
-            apply_couple(systems, connector.as_ref(), index, per_system)?;
+            apply_couple(systems, connector.as_ref(), index, per_system, independent)?;
             coupling_rules_applied.push(
                 description
                     .clone()
@@ -5487,13 +5528,29 @@ fn apply_couple(
     connector: &serde_json::Value,
     index: usize,
     per_system: &mut Vec<SystemBlock>,
+    independent: &str,
 ) -> Result<(), FlattenError> {
     let Some(eqs_json) = connector.get("equations").and_then(|e| e.as_array()) else {
         return Ok(());
     };
     let block_name = format!("couple({})", systems.join(","));
     let mut new_equations = Vec::new();
-    for eq_val in eqs_json {
+    for (eq_idx, eq_val) in eqs_json.iter().enumerate() {
+        // esm-spec §10.3: a connector `expression` names what it reads the way
+        // a variable_map transform does (§10.4); a bare name would reach the
+        // flattened system naming nothing.
+        let expression = eq_val.get("expression").map(Expr::deserialize);
+        if let Some(Ok(expr)) = &expression
+            && let Some(name) = unscoped_coupling_names(expr, independent)
+                .into_iter()
+                .next()
+        {
+            return Err(FlattenError::ConnectorExpressionUnscopedReference {
+                systems: systems.join(","),
+                name,
+                pointer: format!("/coupling/{index}/connector/equations/{eq_idx}/expression"),
+            });
+        }
         // esm-spec §4.7.2 gives a connector equation TWO spellings, and a
         // document may mix them:
         //
@@ -5518,7 +5575,7 @@ fn apply_couple(
                 TermOrigin::Coupling { coupling: index },
             ));
         } else if eq_val.get("to").is_some() {
-            inject_connector_term(eq_val, systems, index, per_system)?;
+            inject_connector_term(eq_val, expression, systems, index, per_system, independent)?;
         } else {
             return Err(FlattenError::MalformedConnectorEquation {
                 systems: systems.join(","),
@@ -5599,9 +5656,11 @@ fn last_defining_equation(
 /// when a bare `to ~ …` equation comes after it.
 fn inject_connector_term(
     eq_val: &serde_json::Value,
+    expression: Option<Result<Expr, serde_json::Error>>,
     systems: &[String],
     index: usize,
     per_system: &mut [SystemBlock],
+    independent: &str,
 ) -> Result<(), FlattenError> {
     let Some(target) = eq_val.get("to").and_then(|v| v.as_str()) else {
         return Ok(());
@@ -5621,12 +5680,10 @@ fn inject_connector_term(
 
     // The term: the declared `expression`, or a bare reference to `from` when
     // the entry carries none.
-    let term = match eq_val.get("expression") {
-        Some(v) => serde_json::from_value::<Expr>(v.clone()).map_err(|_| {
-            FlattenError::MalformedConnectorEquation {
-                systems: systems.join(","),
-                side: "expression".to_string(),
-            }
+    let term = match expression {
+        Some(parsed) => parsed.map_err(|_| FlattenError::MalformedConnectorEquation {
+            systems: systems.join(","),
+            side: "expression".to_string(),
         })?,
         None => match eq_val.get("from").and_then(|v| v.as_str()) {
             Some(from) => Expr::Variable(from.to_string()),
@@ -5662,7 +5719,7 @@ fn inject_connector_term(
         let lhs = Expr::operator(ExpressionNode {
             op: "D".to_string(),
             args: vec![Expr::Variable(target.to_string())],
-            wrt: Some("t".to_string()),
+            wrt: Some(independent.to_string()),
             ..Default::default()
         });
         owner.equations.push(FlatEq {

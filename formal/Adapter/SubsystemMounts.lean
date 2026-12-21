@@ -97,6 +97,14 @@ private def required (value : Option Json) (detail : String) : Except String Jso
   | some value => .ok value
   | none => .error detail
 
+/-- §4.9.1.4: models and reaction systems share one top-level namespace. -/
+def checkComponentKeys (document : Json) : Except Failure Unit := do
+  let models := entries document "models"
+  if let some (name, _) := (entries document "reaction_systems").find?
+      (fun (name, _) => models.any (·.1 == name)) then
+    let token := (name.replace "~" "~0").replace "/" "~1"
+    throw ⟨"duplicate_component_key", s!"/reaction_systems/{token}"⟩
+
 private def readDocument (source : Source) : IO (Except Failure Json) := do
   try
     let input ← IO.FS.readFile source.path
@@ -104,8 +112,10 @@ private def readDocument (source : Source) : IO (Except Failure Json) := do
       | some "md" => required (Esm.Document.Source.Md.parseMd input) "invalid ESM Markdown"
       | some "typ" => required (Esm.Document.Source.Typ.parseTyp input) "invalid ESM Typst"
       | _ => OrderedJson.parse input
-    return parsed.map (Doc.spellRules false · (omitFaqDefaults := false))
-      |>.mapError (fun error => readError s!"{source.path}: {error}")
+    return do
+      let raw ← parsed.mapError (fun error => readError s!"{source.path}: {error}")
+      checkComponentKeys raw
+      pure (Doc.spellRules false raw (omitFaqDefaults := false))
   catch error => return .error (readError s!"{source.path}: {error}")
 
 private def selectComponent (source : Source) (document edge : Json) (expected : Option Kind) :
@@ -335,13 +345,26 @@ private def rootPrecision (document : Json) : Option Json :=
     else none
   | _ => none
 
-private partial def carryPrecision (kind : Kind) (name : String) (precision component : Json) :
-    Except Failure Json := do
-  if kind == .reaction then throw ⟨"element_type_uncarried", name⟩
+/-- The §4.7 refusal names the edge and says what the mounting document's
+precision is and how to resolve the conflict. -/
+private def uncarried (name : String) (precision : Json) (enclosing : Option Json) : Failure :=
+  let leaf := (string? precision).getD "?"
+  let mounter := match enclosing.bind string? with
+    | some declared => s!"The document mounting it evaluates in {declared}"
+    | none => "The document mounting it has unspecified precision (esm-spec §11.3.3)"
+  ⟨"element_type_uncarried", s!"{name}: the mounted document declares " ++
+    s!"`domain.element_type: \"{leaf}\"`, but the component is, or carries, a reaction " ++
+    s!"system, whose species and parameters cannot declare a precision of their own. " ++
+    s!"{mounter}, so the mount cannot keep the leaf's precision. Declare " ++
+    s!"`domain.element_type: \"{leaf}\"` on the mounting document, or remove it from the leaf"⟩
+
+private partial def carryPrecision (kind : Kind) (name : String) (enclosing : Option Json)
+    (precision component : Json) : Except Failure Json := do
+  if kind == .reaction then throw (uncarried name precision enclosing)
   let declarations := (entries component "variables").map fun (key, decl) =>
     (key, if (get decl "element_type").isSome then decl else set decl "element_type" precision)
   let children ← (entries component "subsystems").mapM fun (key, child) => do
-    return (key, ← carryPrecision (kindOf child) (s!"{name}.{key}") precision child)
+    return (key, ← carryPrecision (kindOf child) (s!"{name}.{key}") enclosing precision child)
   return updateEntries (updateEntries component "variables" declarations) "subsystems" children
 
 private structure Context where
@@ -478,7 +501,7 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let component ← match declaredPrecision authored with
       | some precision =>
         if env.precision.any (sameValue precision) then pure component
-        else liftResult (carryPrecision kind name precision component)
+        else liftResult (carryPrecision kind name env.precision precision component)
       | none => pure component
     let component := if expected.isSome then remove component "tests" else component
     let transforms := if renames.isEmpty then mounted.transforms
@@ -509,6 +532,7 @@ each external file and the coupling roots it receives in its lexical
 vocabulary before splicing a selected component. -/
 def resolve (source : FilePath) (document : Json) (lowerMounted : Option LowerMounted := none)
     (additions : Additions := []) : IO (Except Failure Json) := do
+  if let .error error := checkComponentKeys document then return .error error
   let path ← try IO.FS.realPath source
     catch error => return .error (readError s!"{source}: {error}")
   let action : Loader Json := do

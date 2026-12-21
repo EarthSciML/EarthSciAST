@@ -859,14 +859,15 @@ function _apply_couple!(
         opaque_refs::Vector{String};
         index::Int,
         states::AbstractDict,
-        components::Vector{String}
+        components::Vector{String},
+        independent::AbstractString = "t"
     )
     raw = get(entry.connector, "equations", nothing)
     raw isa AbstractVector || return
     # The expression a connector writes is authored by this ENTRY: its
     # contribution carries `{"coupling": index}` (esm-libraries-spec §4.7.5).
     origin = _coupling_origin(index)
-    for item in raw
+    for (j, item) in enumerate(raw)
         if item isa Equation
             push!(pool, _FlatEq(item, _authored(item.rhs, origin)))
             continue
@@ -878,7 +879,9 @@ function _apply_couple!(
         if _raw_haskey(item, "transform")
             _apply_connector_transform!(
                 pool, item, entry, opaque_refs;
-                origin = origin, states = states, components = components
+                origin = origin, states = states, components = components,
+                independent = independent,
+                pointer = _pointer("", "coupling", index + 1, "connector", "equations", j, "expression")
             )
             continue
         end
@@ -899,7 +902,7 @@ function _apply_couple!(
 end
 
 """
-    _apply_connector_transform!(pool, item, entry, opaque_refs; origin, states, components)
+    _apply_connector_transform!(pool, item, entry, opaque_refs; origin, states, components, independent, pointer)
 
 Apply one `{from, to, transform, expression}` connector-transform equation
 (esm-spec §10.3). The `transform` string selects how `expression` (parsed to an
@@ -925,7 +928,10 @@ definition:
                        guess, this raises a clear error.
 
 `expression` may already be an `ASTExpr` (in-memory construction) or raw JSON
-(the usual load path), in which case it is parsed. A malformed item (missing
+(the usual load path), in which case it is parsed. Its names follow the §10.4
+transform rule (§10.3): a bare name other than a loop symbol it binds or the
+`independent` variable is refused with `undefined_variable`, the message led by
+the expression's `pointer`. A malformed item (missing
 `to`/`expression`, or a non-string `transform`) is recorded on `opaque_refs`
 rather than misapplied — the same fallback the plain-equation arm uses.
 """
@@ -936,7 +942,9 @@ function _apply_connector_transform!(
         opaque_refs::Vector{String};
         origin::TermOrigin,
         states::AbstractDict,
-        components::Vector{String}
+        components::Vector{String},
+        independent::AbstractString = "t",
+        pointer::AbstractString = ""
     )
     transform_raw = _raw_get(item, "transform", nothing)
     to_raw = _raw_get(item, "to", nothing)
@@ -954,6 +962,10 @@ function _apply_connector_transform!(
     transform = String(transform_raw)
     to = String(to_raw)
     expression = expr_raw isa ASTExpr ? expr_raw : expression_from_json(expr_raw)
+    _refuse_unscoped_names(
+        expression, independent, pointer,
+        "couple($(join(entry.systems, "<->"))): the connector expression", "§10.3"
+    )
 
     if transform == "additive"
         _combine_tendency_term!(
@@ -1139,6 +1151,40 @@ function _apply_variable_map!(
     return rewrite
 end
 
+"""
+    _unscoped_names(expr, independent) -> Vector{String}
+
+The bare names a cross-system expression reads that it may not: every free name
+of `expr` that is not fully scoped (`System.var`) and is not the independent
+variable, sorted. The loop symbols `expr` binds are not free
+([`free_variables`](@ref) subtracts them). This is the one rule for a
+`variable_map` expression transform (esm-spec §10.4) and a `couple` connector
+expression (§10.3); `validate` reports each name as `undefined_variable` and
+flatten refuses the first ([`_refuse_unscoped_names`](@ref)).
+"""
+_unscoped_names(expr::ASTExpr, independent::AbstractString) =
+    sort!([n for n in free_variables(expr) if !occursin('.', n) && n != independent])
+
+# Flatten's half of `_unscoped_names`: refuse the first bare name `expr` reads
+# with `undefined_variable`, the code `validate` reports, rather than emit a
+# name that resolves to nothing in the flattened system. `pointer` leads the
+# message; `what` names the expression.
+function _refuse_unscoped_names(
+        expr::ASTExpr, independent::AbstractString, pointer::AbstractString,
+        what::AbstractString, section::AbstractString
+    )
+    names = _unscoped_names(expr, independent)
+    isempty(names) && return nothing
+    throw(
+        FlattenRefusal(
+            ERROR_CODES.UNDEFINED_VARIABLE,
+            "$(pointer): $(what) reads '$(first(names))', which is not fully scoped " *
+                "(`System.var`), not a loop symbol the expression binds, and not the " *
+                "independent variable '$(independent)' (esm-spec $(section))"
+        )
+    )
+end
+
 # Expression transform (esm-spec §10.4): the entry binds the target to a
 # DERIVED value. Remove the `to` parameter and introduce in its place an
 # observed variable — same name, units, shape, description — whose defining
@@ -1172,21 +1218,10 @@ function _apply_expression_transform!(
             )
         )
     end
-    # Every other name the transform reads MUST be fully scoped: only the loop
-    # symbols it binds (which `free_variables` subtracts) and the independent
-    # variable are exempt (esm-spec §10.4).
-    for name in sort!(collect(free_variables(transform)))
-        (occursin('.', name) || name == independent) && continue
-        throw(
-            FlattenRefusal(
-                ERROR_CODES.UNDEFINED_VARIABLE,
-                "$(pointer): variable_map($(from) -> $(to)): the expression transform " *
-                    "reads '$(name)', which is not fully scoped (`System.var`), not a " *
-                    "loop symbol the transform binds, and not the independent variable " *
-                    "'$(independent)' (esm-spec §10.4)"
-            )
-        )
-    end
+    _refuse_unscoped_names(
+        transform, independent, pointer,
+        "variable_map($(from) -> $(to)): the expression transform", "§10.4"
+    )
     to_var = get(params, to, nothing)
     if to_var !== nothing
         delete!(params, to)

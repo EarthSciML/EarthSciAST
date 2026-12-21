@@ -51,6 +51,8 @@ mod cadence_conformance;
 mod canonical_conformance;
 #[path = "cell_program.rs"]
 mod cell_program;
+#[path = "cell_program_scans.rs"]
+mod cell_program_scans;
 #[path = "classification_conformance.rs"]
 mod classification_conformance;
 #[path = "compiled_rhs_adapter.rs"]

@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1087,
+    "symbols": 1088,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 385,
       "typescript": 242,
       "python": 279,
-      "rust": 459,
+      "rust": 460,
       "go": 479
     },
     "by_tier": {
-      "extension": 768,
+      "extension": 769,
       "stable": 319
     }
   },
@@ -5358,6 +5358,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "LaneProgram"
+      }
+    },
+    {
+      "name": "lane_slots",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "LaneSlots"
       }
     },
     {

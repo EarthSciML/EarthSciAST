@@ -43,6 +43,42 @@ class TestStructuralValidation:
             ("undefined_variable", "/coupling/0/transform")
         ]
 
+    @pytest.mark.parametrize("name", ["k", "_var"])
+    def test_connector_expression_follows_the_transform_rule(self, name):
+        """esm-spec §10.3: a connector expression reads the coupled systems by
+        scoped reference, exactly as a transform does (§10.4). A bare ``k``
+        meaning ``A.k`` is ``undefined_variable`` at the expression; the
+        independent variable and a loop symbol the expression binds stay bare."""
+        doc = json.loads(
+            (
+                FIXTURES_ROOT / "invalid" / "undefined_variable_in_connector_expression.esm"
+            ).read_text()
+        )
+        doc["coupling"][0]["connector"]["equations"][0]["expression"]["args"][1] = name
+        findings = validate_text(json.dumps(doc)).structural_errors
+        assert [(e.code, e.path, e.details) for e in findings] == [
+            (
+                "undefined_variable",
+                "/coupling/0/connector/equations/0/expression",
+                {"variable": name},
+            )
+        ]
+        aggregate = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"i": [1, 2]},
+            "semiring": "sum_product",
+            "expr": "i",
+        }
+        doc["esm"] = "2.4.0"
+        doc["coupling"][0]["connector"]["equations"][0]["expression"] = {
+            "op": "*",
+            "args": ["A.u", "A.k", {"op": "sin", "args": ["t"]}, aggregate],
+        }
+        result = validate_text(json.dumps(doc))
+        assert result.is_valid, [(e.code, e.path) for e in result.structural_errors]
+
     @pytest.fixture
     def fixtures_dir(self):
         """Get path to validation fixtures."""
@@ -1332,6 +1368,106 @@ class TestReservedDeclarationNames:
         assert not result.is_valid
         errors = self._reserved(result)
         assert [e.path for e in errors] == ["/models/Parent/subsystems/Child/variables/t"]
+
+
+class TestDottedDeclarationKeys:
+    """esm-spec §4.9.1.3 -- a key containing ``.`` in a map scoped references
+    walk is ``dotted_declaration_key`` at the key's pointer. The schema refuses
+    the key too; the coded finding is reported either way."""
+
+    @staticmethod
+    def _dotted(result):
+        return [
+            (e.path, e.details)
+            for e in result.structural_errors
+            if e.code == "dotted_declaration_key"
+        ]
+
+    @pytest.mark.parametrize(
+        ("name", "pointer", "key"),
+        [
+            ("dotted_declaration_key_model", "/models/A.B", "A.B"),
+            ("dotted_declaration_key_variable", "/models/M/variables/x.y", "x.y"),
+        ],
+    )
+    def test_fixtures(self, name, pointer, key):
+        result = validate_path(FIXTURES_ROOT / "invalid" / f"{name}.esm")
+        assert not result.is_valid
+        assert self._dotted(result) == [(pointer, {"name": key})]
+
+    def test_every_walked_map_at_any_depth(self):
+        from earthsci_ast.structural_checks import _check_dotted_declaration_keys
+
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {"ok": {}},
+                    "subsystems": {
+                        "S": {"variables": {"a.b": {}}, "subsystems": {"T.U": {}}},
+                    },
+                }
+            },
+            "reaction_systems": {"R": {"species": {"x.y": {}}, "parameters": {"k.1": {}}}},
+            "coupling_roles": {"Role.A": {}},
+            # Not walked by scoped references: an import prefix writes these.
+            "index_sets": {"coarse.x": {}},
+            "operators": {"coarse.op": {}},
+        }
+        found: list = []
+        _check_dotted_declaration_keys(doc, found)
+        assert sorted((path, details["name"]) for path, _msg, details in found) == [
+            ("/coupling_roles/Role.A", "Role.A"),
+            ("/models/M/subsystems/S/subsystems/T.U", "T.U"),
+            ("/models/M/subsystems/S/variables/a.b", "a.b"),
+            ("/reaction_systems/R/parameters/k.1", "k.1"),
+            ("/reaction_systems/R/species/x.y", "x.y"),
+        ]
+
+
+class TestDuplicateComponentKeys:
+    """esm-spec §4.9.1.4 -- the top-level ``models`` and ``reaction_systems``
+    maps share one namespace, so a key in both is ``duplicate_component_key``
+    at the reaction system's pointer, refused by validate, load and flatten."""
+
+    FIXTURE = FIXTURES_ROOT / "invalid" / "duplicate_component_key.esm"
+
+    def test_validate_reports_it(self):
+        result = validate_path(self.FIXTURE)
+        assert not result.is_valid
+        assert [
+            (e.path, e.details)
+            for e in result.structural_errors
+            if e.code == "duplicate_component_key"
+        ] == [("/reaction_systems/X", {"name": "X"})]
+
+    def test_load_refuses_it(self):
+        with pytest.raises(SchemaValidationError) as exc:
+            load_path(self.FIXTURE)
+        assert "duplicate_component_key" in {code for code, _msg in exc.value.findings}
+
+    def test_flatten_refuses_an_in_memory_collision(self):
+        from earthsci_ast.flatten import DuplicateComponentKeyError, flatten
+
+        esm_file = load_path(FIXTURES_ROOT / "valid" / "minimal_chemistry.esm")
+        name = next(iter(esm_file.reaction_systems))
+        esm_file.models[name] = load_path(
+            FIXTURES_ROOT / "valid" / "events_all_types.esm"
+        ).models.popitem()[1]
+        with pytest.raises(DuplicateComponentKeyError) as exc:
+            flatten(esm_file)
+        assert exc.value.code == "duplicate_component_key"
+        assert exc.value.pointer == f"/reaction_systems/{name}"
+
+    def test_distinct_keys_pass(self):
+        from earthsci_ast.structural_checks import duplicate_component_key_findings
+
+        assert duplicate_component_key_findings({"A": {}}, {"B": {}}) == []
+        assert [
+            p for p, _m, _d in duplicate_component_key_findings({"A": 1, "B": 1}, {"B": 1, "A": 1})
+        ] == [
+            "/reaction_systems/A",
+            "/reaction_systems/B",
+        ]
 
 
 class TestReferenceIntegrityEveryExpressionBearingField:

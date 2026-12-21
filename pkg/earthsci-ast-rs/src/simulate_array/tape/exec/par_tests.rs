@@ -161,12 +161,17 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
         .expect("an atol parameter")
         .clone();
     // Each pair of target strips has one full overlap and two half overlaps.
-    let cases = [(1e-12, 48), (0.6, 16)].map(|(a, pairs)| {
+    // A cutoff of 0.6 drops the half overlaps. Both widths reuse the same two
+    // oracle evaluations as the cutoff drops and then restores those overlaps.
+    let references = [(1e-12, 48), (0.6, 16)].map(|(a, pairs)| {
         let p = HashMap::from([(atol.clone(), a)]);
         let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
         (a, pairs, c.debug_resolve_params(&p), oracle)
     });
-    assert_ne!(cases[0].3, cases[1].3, "the cutoff changes the RHS");
+    assert_ne!(
+        references[0].3, references[1].3,
+        "the cutoff changes the RHS"
+    );
     with_test_pool(|| {
         for ways in [1, 3] {
             let mut scratch = c
@@ -174,8 +179,7 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
                 .expect("the tape lowers every rule");
             let mut stats = crate::simulate_array::RhsStats::default();
             let mut dy = vec![0.0; n];
-            // An atol of 0.6 drops every half overlap; going back re-admits them.
-            for (a, pairs, params, oracle) in [&cases[0], &cases[1], &cases[0]] {
+            for (a, pairs, params, oracle) in [&references[0], &references[1], &references[0]] {
                 force_split(Some(ways));
                 for _ in 0..2 {
                     let before = dispatches();

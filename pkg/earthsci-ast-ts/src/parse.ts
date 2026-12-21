@@ -62,6 +62,10 @@ import {
   type OldSpellingSites,
 } from './old-spellings.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import {
+  rejectDuplicateComponentKeys,
+  validateDottedDeclarationKeys,
+} from './validate/model-checks.js'
 import { resolveDataSourceUrls } from './data-source-urls.js'
 import {
   checkIcArguments,
@@ -603,12 +607,21 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   if (options?.assumeValid !== true) {
     const schemaErrors = validateSchema(validationView)
     if (schemaErrors.length > 0) {
+      const [finding] = validateDottedDeclarationKeys(validationView)
+      if (finding !== undefined) {
+        throw new EsmDiagnosticError(finding.code, `${finding.path}: ${finding.message}`, {
+          ...finding.details,
+          pointer: finding.path,
+        })
+      }
       throw new SchemaValidationError(
         `Schema validation failed with ${schemaErrors.length} error(s)`,
         schemaErrors,
       )
     }
   }
+
+  rejectDuplicateComponentKeys(validationView)
 
   // Step 3a: Resolve esm-spec §9.7 machinery first — template-library
   // imports (depth-first post-order, per-edge metaparameter instantiation),

@@ -2916,17 +2916,19 @@ fn refuse_parameter_definitions(
     Ok(())
 }
 
-/// Refuse two declarations the document can hold but no build may run, each a
+/// Refuse declarations the document can hold but no build may run, each a
 /// structural error `validate` also reports, which built anyway would be
 /// finite, plausible and wrong:
 ///
 /// * a declaration spelled with the independent variable or `_var`
 ///   (`reserved_variable_name`, esm-spec §4.9.1.1): every reader of the name
 ///   gets the implicit symbol, never the declared quantity;
+/// * a declaration key containing `.` (`dotted_declaration_key`, esm-spec
+///   §4.9.1.3), which no scoped reference can reach;
 /// * an `ic` equation among a reaction system's `constraint_equations`
 ///   (`ic_in_reaction_system`, esm-spec §11.4.1), which no evaluator applies.
 ///
-/// Julia and Python refuse both at their front doors too. A shaped variable
+/// Julia and Python refuse these at their front doors too. A shaped variable
 /// read by bare name in a `faq` (`faq_bare_array_operand`) is refused later,
 /// on the model the build compiles
 /// ([`crate::simulate_array::refuse_faq_bare_array_operands`]).
@@ -2939,6 +2941,10 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
     if let Some(e) = crate::structural::reserved_declaration_errors(file).first() {
         return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.1"));
     }
+    if let Some(e) = crate::structural::dotted_declaration_key_errors(file).first() {
+        return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.3"));
+    }
+    crate::flatten::check_component_keys(file).map_err(|e| SimulateError::Compile(e.into()))?;
     if let Some(systems) = &file.reaction_systems {
         for (rs_name, rs) in systems {
             for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {
