@@ -166,19 +166,23 @@ def loadLibrary (path : System.FilePath) : IO (Except Failure Json) := do
 
 /-- §10.10.3: replace every `coupling_import` entry of `resolved` (the
 document the flattener reads) and `authored` with the edges of its library,
-bound to its `bind` map, in the position of the entry. -/
+bound to its `bind` map, in the position of the entry. Return the expanded
+indices whose transforms resolve after the rewrite fixpoint. -/
 def expand (file : System.FilePath) (resolved authored : Json) :
-    IO (Except Failure (Json × Json)) := do
-  let .some (.arr coupling) := get resolved "coupling" | return .ok (resolved, authored)
-  let .some (.arr authoredCoupling) := get authored "coupling" | return .ok (resolved, authored)
-  if coupling.length != authoredCoupling.length then return .ok (resolved, authored)
+    IO (Except Failure (Json × Json × Std.HashSet Nat)) := do
+  let .some (.arr coupling) := get resolved "coupling" | return .ok (resolved, authored, {})
+  let .some (.arr authoredCoupling) := get authored "coupling" | return .ok (resolved, authored, {})
+  if coupling.length != authoredCoupling.length then return .ok (resolved, authored, {})
   let dir := file.parent.getD "."
   let mut expanded : List Json := []
   let mut expandedAuthored : List Json := []
+  let mut deferred : Std.HashSet Nat := {}
+  let mut index := 0
   for (entry, authoredEntry) in coupling.zip authoredCoupling do
     unless (get entry "type" >>= string?) == some "coupling_import" do
       expanded := entry :: expanded
       expandedAuthored := authoredEntry :: expandedAuthored
+      index := index + 1
       continue
     let some ref := get entry "ref" >>= string? | return .error (readFailure "coupling_import has no ref")
     let bind : List (String × String) := match get entry "bind" with
@@ -199,8 +203,12 @@ def expand (file : System.FilePath) (resolved authored : Json) :
     let substitute := Import.substitute bind
     let edges := edges.map (mapEdge substitute fun name =>
       if name.contains '.' then substitute name else name)
+    for edge in edges do
+      if let some (.obj _) := get edge "transform" then
+        deferred := deferred.insert index
+      index := index + 1
     expanded := edges.reverse ++ expanded
     expandedAuthored := edges.reverse ++ expandedAuthored
-  return .ok (set resolved "coupling" (.arr expanded.reverse), set authored "coupling" (.arr expandedAuthored.reverse))
+  return .ok (set resolved "coupling" (.arr expanded.reverse), set authored "coupling" (.arr expandedAuthored.reverse), deferred)
 
 end Adapter.CouplingImports

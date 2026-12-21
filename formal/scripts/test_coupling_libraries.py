@@ -10,6 +10,7 @@ its substituted inline form (§10.10.3).
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,71 @@ def check_imported_transforms(directory: Path) -> list[str]:
     return failures
 
 
+def check_mounted_and_deferred_transforms(directory: Path) -> list[str]:
+    fixture = ROOT / "tests/conformance/expression_templates/coupling_transform_rule_and_import"
+    assembly = json.loads((fixture / "mounted.esm").read_text(encoding="utf-8"))
+    shutil.copyfile(fixture / "sink.esm", directory / "sink.esm")
+    shutil.copyfile(fixture / "lib_scale.esm", directory / "lib_scale.esm")
+    inline_path = directory / "mounted-inline.esm"
+    imported_path = directory / "mounted-imported.esm"
+    library_path = directory / "mounted-library.esm"
+
+    def run(transform):
+        edge = {**assembly["coupling"][0], "transform": transform}
+        inline_path.write_text(json.dumps({**assembly, "coupling": [edge]}), encoding="utf-8")
+        library_path.write_text(json.dumps({
+            "esm": "2.6.0", "metadata": {"name": "MountedTransform"},
+            "coupling_roles": {"Src": {}, "Sink": {}}, "coupling": [edge],
+        }), encoding="utf-8")
+        imported_path.write_text(json.dumps({
+            **assembly, "coupling": [{
+                "type": "coupling_import", "ref": "./mounted-library.esm",
+                "bind": {"Src": "Src", "Sink": "Sink"},
+            }],
+        }), encoding="utf-8")
+        return flatten(imported_path), flatten(inline_path)
+
+    failures = []
+    scale_by = assembly["coupling"][0]["transform"]["args"][0]
+    imported, inline = run(scale_by)
+    if imported.returncode or inline.returncode or imported.stdout != inline.stdout:
+        failures.append(f"mounted receiver: import differs from inline: {imported.stderr}{inline.stderr}")
+
+    def rhs(result):
+        if result.returncode:
+            return result.stderr
+        return next(eq["rhs"] for eq in json.loads(result.stdout)["equations"]
+                    if eq["lhs"] == "Sink.F_in")
+
+    division = {"op": "/", "args": ["Src.F", 2]}
+    # Use an inline receiver here so its rule remains in scope during projection.
+    receiver = json.loads((fixture / "sink.esm").read_text(encoding="utf-8"))["models"]["Receiver"]
+    assembly["models"]["Sink"] = receiver
+    imported, inline = run(division)
+    if rhs(imported) != division or rhs(inline) != {"op": "*", "args": [0.5, "Src.F"]}:
+        failures.append(f"deferred transform root: imported {rhs(imported)}, inline {rhs(inline)}")
+
+    operators = receiver["expression_templates"]
+    operators["body"] = {"params": ["x"], "body": {"op": "/", "args": ["x", 2]}}
+    operators["grad"] = {
+        "params": ["x"], "match": {"op": "grad", "args": ["x"]}, "body": "x",
+    }
+    call = {"op": "apply_expression_template", "args": [], "name": "body", "bindings": {"x": "Src.F"}}
+    imported, inline = run(call)
+    if rhs(imported) != division or rhs(inline) != {"op": "*", "args": [0.5, "Src.F"]}:
+        failures.append(f"deferred definition body: imported {rhs(imported)}, inline {rhs(inline)}")
+
+    operators["leaf"] = {"params": ["x"], "body": {"op": "grad", "args": ["x"]}}
+    operators["body"]["body"] = {
+        "op": "apply_expression_template", "args": [], "name": "leaf", "bindings": {"x": "x"},
+    }
+    imported, inline = run(call)
+    if (imported.returncode != 1 or json.loads(imported.stderr)["code"] != "coupling_library_illegal_payload"
+            or rhs(inline) != "Src.F"):
+        failures.append(f"deferred unlowered definition: imported {imported.stderr}, inline {rhs(inline)}")
+    return failures
+
+
 def main() -> int:
     expected = json.loads((CATEGORY / "expected_errors.json").read_text(encoding="utf-8"))
     failures = []
@@ -110,8 +176,9 @@ def main() -> int:
                 or imported_result.stdout != inline_result.stdout):
             failures.append(f"{imported} does not flatten like {inline}")
     with tempfile.TemporaryDirectory() as directory:
-        scored += 2
+        scored += 6
         failures.extend(check_imported_transforms(Path(directory)))
+        failures.extend(check_mounted_and_deferred_transforms(Path(directory)))
     for failure in failures:
         print(failure)
     print(f"coupling_libraries: {scored - len(failures)}/{scored} checks")

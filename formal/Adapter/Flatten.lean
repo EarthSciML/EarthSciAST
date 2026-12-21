@@ -438,7 +438,8 @@ private def qualifyScoped (names : Std.HashSet String) (time site : String) (ren
   let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, s!"{site}: {name}"⟩
 
-private def applyVariableMap (names : Std.HashSet String) (roots owners : List String) (time : String) (index : Nat) (flat : Flat)
+private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks : Std.HashMap String Nat)
+    (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
   if (get entry "type" >>= string?) != some "variable_map" || hasContent entry "lifting" then
     throw (unsupported s!"coupling[{index}] is outside scalar variable_map")
@@ -466,10 +467,12 @@ private def applyVariableMap (names : Std.HashSet String) (roots owners : List S
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
     let equation : Equation := ⟨targetVariable.owner, rootOf targetVariable.owner, .str target, body,
       [(body, [.obj [("coupling", int index)]])]⟩
+    let ownerRank := ownerRanks[equation.owner]?.getD ownerRanks.size
+    let rootRank := rootRanks[equation.slot]?.getD rootRanks.size
     let (before, after) := flat.equations.span fun old =>
       if old.slot == equation.slot then
-        rootOf old.owner == old.slot && owners.idxOf old.owner ≤ owners.idxOf equation.owner
-      else roots.idxOf old.slot < roots.idxOf equation.slot
+        rootOf old.owner == old.slot && ownerRanks[old.owner]?.getD ownerRanks.size ≤ ownerRank
+      else rootRanks[old.slot]?.getD rootRanks.size < rootRank
     let equations := before ++ equation :: after
     let couplingRules :=
       flat.couplingRules ++ [(index, s!"variable_map({authoredSource} -> {authoredTarget}, transform=expression)")]
@@ -922,8 +925,10 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
     if kind entry == "operator_compose" then applyCompose roots index flat entry else pure flat
   let flat ← entries.foldlM (init := flat) fun flat ((entry, _), index) =>
     if kind entry == "couple" then applyCouple names roots time index flat entry else pure flat
+  let rootRanks := Std.HashMap.ofList roots.zipIdx
+  let ownerRanks := Std.HashMap.ofList (components.map (·.path)).zipIdx
   let flat ← entries.foldlM (init := flat) fun flat ((entry, authoredEntry), index) =>
-    if kind entry == "variable_map" then applyVariableMap names roots (components.map (·.path)) time index flat entry authoredEntry
+    if kind entry == "variable_map" then applyVariableMap names rootRanks ownerRanks time index flat entry authoredEntry
     else pure flat
   -- §6.4: a placeholder no operator_compose expanded names no state.
   for equation in flat.equations do
@@ -946,11 +951,14 @@ private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) :
     return readEntries authored "coupling_roles" >>= (checkWalkedKeys "" "/coupling_roles" <| ·.map Prod.fst) >>=
       fun () => CouplingImports.checkLibrary file.toString authored >>= fun () =>
       .error (invalid "flatten requires a model or reaction system")
-  let resolved ← match ← Rewrite.resolveSource file authored with
+  let hasImports := (get authored "coupling").any fun
+    | .arr entries => entries.any fun entry => (get entry "type" >>= string?) == some "coupling_import"
+    | _ => false
+  let resolved ← match ← Rewrite.resolveSource file authored (keepMountedDefinitions := hasImports) with
     | .error error => return .error error
     | .ok resolved => pure resolved
-  pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored) => do
-    return (← Rewrite.expandedProjection document authored, authored))
+  pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored, deferred) => do
+    return (← Rewrite.expandedProjection document authored deferred, authored))
 
 def main (args : List String) : IO UInt32 := do
   let [file] := args | IO.eprintln "usage: esm-lean flatten <document.esm>"; return 2

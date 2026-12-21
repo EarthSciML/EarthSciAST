@@ -17,3 +17,15 @@ private def diamonds (name : String) : Option (List String) := do
   let isState := fun name => name == "first" || name == "second"
   unless readsState observed isState 3 ["long", "shared"] == some ["shared", "first"] do
     throw (IO.userError "a short-fuel miss must not hide the first reachable state")
+
+-- The two paths to each cell have different lengths, so indexing by fuel
+-- creates quadratically many entries even though there are only two reads per cell.
+private def cells (name : String) : Option (List String) := do
+  let i ← name.toNat?
+  if i < 2 then none else some [toString (i - 1), toString (i - 2)]
+
+#eval show IO Unit from do
+  unless (readsState cells (fun _ => false) 10001 ["10000"]).isNone do
+    throw (IO.userError "parameter-only cells should not reach a state")
+  unless readsState cells (· == "0") 5 ["6"] == some ["6", "5", "4", "2", "0"] do
+    throw (IO.userError "the first viable chain must win over a shorter later chain")

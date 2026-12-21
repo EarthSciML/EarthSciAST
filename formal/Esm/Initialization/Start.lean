@@ -1,5 +1,5 @@
 import Mathlib.Data.List.Basic
-import Std.Data.HashSet.Lemmas
+import Std.Data.HashMap.Lemmas
 
 /-! Initialization at the start of a run (esm-spec §11.4.2, §11.4.3).
 
@@ -87,104 +87,233 @@ theorem readsState_spec (fuel : Nat) (reads : List String) :
     exact List.findSome?_isSome_iff.2
       ⟨name, mem, chain_complete observed isState fuel name path reaches short⟩
 
-private abbrev Misses := Std.HashSet (Nat × String)
+private abbrev Distances := Std.HashMap String Nat
 
-private def findWithCache (search : String → Misses → Option (List String) × Misses) :
-    List String → Misses → Option (List String) × Misses
-  | [], cache => (none, cache)
-  | name :: rest, cache =>
-    match search name cache with
-    | (some path, cache) => (some path, cache)
-    | (none, cache) => findWithCache search rest cache
-
-private def chainCached : Nat → String → Misses → Option (List String) × Misses
-  | 0, _, cache => (none, cache)
-  | fuel + 1, name, cache =>
-    if (fuel + 1, name) ∈ cache then (none, cache)
-    else if isState name then (some [name], cache)
+/-- Collect the bounded forward graph in breadth-first order, then propagate
+distances from states through its reverse edges. An unexplored boundary has
+distance two: it is not a state, and any continuation is already out of fuel. -/
+private def stateDistances (fuel : Nat) (reads : List String) : Distances := Id.run do
+  let mut vertices : Distances := {}
+  let mut pending := #[]
+  for name in reads do
+    unless vertices.contains name do
+      vertices := vertices.insert name (fuel + 2)
+      pending := pending.push (name, fuel)
+  let mut parents : Std.HashMap String (List String) := {}
+  let mut states := #[]
+  let mut boundary := #[]
+  let mut i := 0
+  while i < pending.size do
+    let (name, remaining) := pending[i]!
+    i := i + 1
+    if isState name then
+      vertices := vertices.insert name 1
+      states := states.push (name, 1)
+    else if remaining ≤ 1 then
+      vertices := vertices.insert name 2
+      boundary := boundary.push (name, 2)
     else
-      let (path, cache) := findWithCache (chainCached fuel) ((observed name).getD []) cache
-      match path with
-      | some path => (some (name :: path), cache)
-      | none => (none, cache.insert (fuel + 1, name))
+      for child in (observed name).getD [] do
+        parents := parents.insert child (name :: parents[child]?.getD [])
+        unless vertices.contains child do
+          vertices := vertices.insert child (fuel + 2)
+          pending := pending.push (child, remaining - 1)
+  let mut queue := states ++ boundary
+  i := 0
+  while i < queue.size do
+    let (name, distance) := queue[i]!
+    i := i + 1
+    for parent in parents[name]?.getD [] do
+      if distance < fuel + 1 && vertices[parent]?.getD 0 == fuel + 2 then
+        vertices := vertices.insert parent (distance + 1)
+        queue := queue.push (parent, distance + 1)
+  return vertices
 
-private def ValidCache (cache : Misses) : Prop :=
-  ∀ key ∈ cache, chain observed isState key.1 key.2 = none
+private def distance (distances : Distances) (name : String) : Nat :=
+  max 1 (distances[name]?.getD 1)
 
-private theorem findWithCache_spec (search : String → Misses → Option (List String) × Misses)
-    (expected : String → Option (List String))
-    (valid : ∀ name cache, ValidCache observed isState cache →
-      (search name cache).1 = expected name ∧ ValidCache observed isState (search name cache).2) :
-    ∀ reads cache, ValidCache observed isState cache →
-      (findWithCache search reads cache).1 = reads.findSome? expected ∧
-      ValidCache observed isState (findWithCache search reads cache).2
-  | [], cache, sound => ⟨rfl, sound⟩
-  | name :: rest, cache, sound => by
-    have h := valid name cache sound
-    cases result : search name cache with
-    | mk path next =>
-      rw [result] at h
-      cases path with
-      | none =>
-        simpa [findWithCache, result, List.findSome?, ← h.1] using findWithCache_spec
-          search expected valid rest next h.2
+/-- A local certificate suffices to use the distances as lower bounds.
+Unlisted names have the trivial lower bound of one. -/
+private def checkDistances (distances : Distances) : Bool :=
+  distances.toList.all fun (name, bound) =>
+    if isState name then decide (max 1 bound ≤ 1)
+    else max 1 bound ≤ 2 || ((observed name).getD []).all fun child =>
+      decide (max 1 bound ≤ distance distances child + 1)
+
+private theorem distance_le_fuel (distances : Distances)
+    (valid : checkDistances observed isState distances = true) :
+    ∀ fuel name path, chain observed isState fuel name = some path → distance distances name ≤ fuel
+  | 0, _, _, found => by simp [chain] at found
+  | fuel + 1, name, path, found => by
+    cases lookup : distances[name]? with
+    | none => simp [distance, lookup]
+    | some bound =>
+      have row := List.all_eq_true.mp valid (name, bound)
+        (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr lookup)
+      simp only [distance, lookup, Option.getD_some]
+      by_cases state : isState name = true
+      · simp [state] at row
+        omega
+      · simp only [chain, state] at found
+        cases reads : observed name with
+        | none => simp [reads] at found
+        | some children =>
+          rw [reads] at found
+          obtain ⟨child, mem, found⟩ := List.exists_of_findSome?_eq_some found
+          obtain ⟨tail, inner, _⟩ := Option.map_eq_some_iff.1 found
+          have short := distance_le_fuel distances valid fuel child tail inner
+          simp [state, reads] at row
+          rcases row with near | edges
+          · have : 1 ≤ distance distances child := Nat.le_max_left _ _
+            omega
+          · have := edges child mem
+            omega
+
+private def chainPruned (distances : Distances) : Nat → String → Option (List String)
+  | 0, _ => none
+  | fuel + 1, name =>
+    if fuel + 1 < distance distances name then none
+    else if isState name then some [name]
+    else match observed name with
+      | none => none
+      | some reads => reads.findSome? fun next =>
+          (chainPruned distances fuel next).map (name :: ·)
+
+private theorem chainPruned_eq (distances : Distances)
+    (valid : checkDistances observed isState distances = true) :
+    ∀ fuel name, chainPruned observed isState distances fuel name = chain observed isState fuel name
+  | 0, _ => rfl
+  | fuel + 1, name => by
+    rw [chainPruned]
+    split
+    · rename_i tooFar
+      cases found : chain observed isState (fuel + 1) name with
+      | none => rfl
       | some path =>
-        simpa [findWithCache, result, List.findSome?, ← h.1] using h.2
+        have := distance_le_fuel observed isState distances valid _ _ path found
+        omega
+    · simp only [chain, chainPruned_eq distances valid fuel]
 
-private theorem chainCached_spec :
-    ∀ fuel name cache, ValidCache observed isState cache →
-      (chainCached observed isState fuel name cache).1 = chain observed isState fuel name ∧
-      ValidCache observed isState (chainCached observed isState fuel name cache).2
-  | 0, _, _, sound => ⟨rfl, sound⟩
-  | fuel + 1, name, cache, sound => by
-    rw [chainCached]
-    split
-    · rename_i hit
-      exact ⟨(sound _ hit).symm, sound⟩
-    split
-    · rename_i state
-      exact ⟨by simp [chain, state], sound⟩
-    rename_i notState
-    have h := findWithCache_spec observed isState (chainCached observed isState fuel)
-      (chain observed isState fuel) (chainCached_spec fuel) ((observed name).getD []) cache sound
-    have expected : chain observed isState (fuel + 1) name =
-        (((observed name).getD []).findSome? (chain observed isState fuel)).map (name :: ·) := by
-      simp only [chain, notState]
-      cases observed name <;> simp [Function.comp_def]
-    cases result : findWithCache (chainCached observed isState fuel) ((observed name).getD []) cache with
-    | mk path next =>
-      rw [result] at h
-      rw [expected, ← h.1]
-      cases path with
-      | some path => exact ⟨rfl, h.2⟩
+private abbrev Seen := Std.HashSet String
+private abbrev Probe := Except Unit (Option (List String) × Seen)
+
+private def probeReads (visit : String → Seen → Probe) : List String → Seen → Probe
+  | [], seen => .ok (none, seen)
+  | name :: rest, seen =>
+    match visit name seen with
+    | .error e => .error e
+    | .ok (some path, seen) => .ok (some path, seen)
+    | .ok (none, seen) => probeReads visit rest seen
+
+-- Start in diagnostic order. A tree (or an early diagnostic) needs no
+-- reverse graph; the first repeated name triggers the breadth-first search.
+private def probeChain : Nat → String → Seen → Probe
+  | 0, _, seen => .ok (none, seen)
+  | fuel + 1, name, seen =>
+    if isState name then .ok (some [name], seen)
+    else
+      let reads := (observed name).getD []
+      if reads.isEmpty then .ok (none, seen)
+      else if seen.contains name then .error ()
+      else (probeReads (probeChain fuel) reads (seen.insert name)).map
+        fun (path, seen) => (path.map (name :: ·), seen)
+
+private theorem probeReads_eq (visit : String → Seen → Probe) (expected : String → Option (List String))
+    (correct : ∀ name seen path next, visit name seen = .ok (path, next) → expected name = path) :
+    ∀ reads seen path next, probeReads visit reads seen = .ok (path, next) →
+      reads.findSome? expected = path
+  | [], _, _, _, found => by
+    simp [probeReads] at found
+    exact found.1
+  | name :: rest, seen, path, next, found => by
+    rw [probeReads] at found
+    cases visitEq : visit name seen with
+    | error e => simp [visitEq] at found
+    | ok result =>
+      obtain ⟨candidate, visited⟩ := result
+      have candidateEq := correct name seen candidate visited visitEq
+      cases candidate with
       | none =>
-        refine ⟨rfl, ?_⟩
-        intro key mem
-        rcases Std.HashSet.mem_insert.mp mem with fresh | old
-        · have eq := beq_iff_eq.mp fresh
-          subst key
-          simp [expected, ← h.1]
-        · exact h.2 key old
+        simp [visitEq] at found
+        simpa [List.findSome?, candidateEq] using
+          probeReads_eq visit expected correct rest visited path next found
+      | some chain =>
+        simp [visitEq] at found
+        rw [← found.1]
+        simp [List.findSome?, candidateEq]
 
-private theorem emptyValid : ValidCache observed isState (∅ : Misses) := by
-  intro key mem
-  simp at mem
+private theorem probeChain_eq :
+    ∀ fuel name seen path next, probeChain observed isState fuel name seen = .ok (path, next) →
+      chain observed isState fuel name = path
+  | 0, _, _, _, _, found => by
+    simp [probeChain] at found
+    exact found.1
+  | fuel + 1, name, seen, path, next, found => by
+    by_cases state : isState name = true
+    · simp [probeChain, state] at found
+      simpa [chain, state] using found.1
+    · have expected : chain observed isState (fuel + 1) name =
+          (((observed name).getD []).findSome? (chain observed isState fuel)).map (name :: ·) := by
+        simp only [chain, state]
+        cases observed name <;> simp [Function.comp_def]
+      rw [expected]
+      cases childrenEq : (observed name).getD [] with
+      | nil =>
+        simp [probeChain, state, childrenEq] at found
+        exact found.1
+      | cons child rest =>
+        have search := probeReads_eq (probeChain observed isState fuel) (chain observed isState fuel)
+          (probeChain_eq fuel) (child :: rest) (seen.insert name)
+        cases readsEq : probeReads (probeChain observed isState fuel) (child :: rest)
+            (seen.insert name) with
+        | error e =>
+          simp [probeChain, state, childrenEq, readsEq, Except.map] at found
+        | ok result =>
+          obtain ⟨candidate, visited⟩ := result
+          have eq := search candidate visited readsEq
+          simp [probeChain, state, childrenEq, readsEq, Except.map] at found
+          rw [eq]
+          split at found
+          · contradiction
+          · injection found with pairEq
+            exact congrArg Prod.fst pairEq
 
-private def chainFromEmpty (fuel : Nat) (name : String) : Option (List String) :=
-  (chainCached observed isState fuel name ∅).1
+private def readsStateBfs (fuel : Nat) (reads : List String) : Option (List String) :=
+  match probeReads (probeChain observed isState fuel) reads {} with
+  | .ok (path, _) => path
+  | .error _ =>
+    let distances := stateDistances observed isState fuel reads
+    let checked := if checkDistances observed isState distances then distances else {}
+    reads.findSome? (chainPruned observed isState checked fuel)
 
-@[csimp] private theorem chain_eq_cached : @chain = @chainFromEmpty := by
-  funext observed isState fuel name
-  exact (chainCached_spec observed isState fuel name ∅ (emptyValid observed isState)).1.symm
-
-private def readsStateCached (fuel : Nat) (reads : List String) : Option (List String) :=
-  (findWithCache (chainCached observed isState fuel) reads ∅).1
-
-/-- Use the same bounded depth-first search at runtime, reusing failed subsearches. -/
-@[csimp] theorem readsState_eq_cached : @readsState = @readsStateCached := by
+/-- Use the same bounded, read-ordered diagnostic with reverse reachability
+to prune branches that cannot reach a state within the remaining fuel. -/
+@[csimp] theorem readsState_eq_bfs : @readsState = @readsStateBfs := by
   funext observed isState fuel reads
-  exact (findWithCache_spec observed isState _ _ (chainCached_spec observed isState fuel)
-    reads ∅ (emptyValid observed isState)).1.symm
+  simp only [readsState, readsStateBfs]
+  split
+  · rename_i path next found
+    exact probeReads_eq _ _ (probeChain_eq observed isState fuel) reads {} path next found
+  · let distances := stateDistances observed isState fuel reads
+    let checked := if checkDistances observed isState distances then distances else {}
+    have valid : checkDistances observed isState checked = true := by
+      dsimp only [checked]
+      split
+      · assumption
+      · simp [checkDistances]
+    have eq : chainPruned observed isState checked fuel = chain observed isState fuel :=
+      funext (chainPruned_eq observed isState checked valid fuel)
+    change reads.findSome? (chain observed isState fuel) =
+      reads.findSome? (chainPruned observed isState checked fuel)
+    rw [eq]
+
+private def chainBfs (fuel : Nat) (name : String) : Option (List String) :=
+  readsStateBfs observed isState fuel [name]
+
+@[csimp] private theorem chain_eq_bfs : @chain = @chainBfs := by
+  funext observed isState fuel name
+  rw [chainBfs, ← readsState_eq_bfs]
+  cases result : chain observed isState fuel name <;> simp [readsState, List.findSome?, result]
 
 /-! ## Triangular initialization systems (§11.4.3) -/
 

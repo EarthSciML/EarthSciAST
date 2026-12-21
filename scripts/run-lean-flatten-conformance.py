@@ -632,6 +632,35 @@ def check_nested_transform_order(adapter):
     ]
 
 
+def check_last_cell_transform_order(adapter):
+    cells = {
+        f"Cell{i:04}": {
+            "variables": {"q": {"type": "unknown"}},
+            "equations": [{"lhs": "q", "rhs": 0}],
+        }
+        for i in range(2048)
+    }
+    last = next(reversed(cells))
+    cells[last]["variables"]["gain"] = {"type": "parameter"}
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "LastCellTransform"},
+        "models": {
+            "Parent": {"subsystems": cells},
+            "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
+        },
+        "coupling": [{
+            "type": "variable_map", "from": "Source.x", "to": f"Parent.{last}.gain",
+            "transform": {"op": "+", "args": ["Source.x", 1]},
+        }],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        flat = flatten(adapter, write_document(Path(directory) / "cells.esm", document))
+    assert [eq["lhs"] for eq in flat["equations"]] == [
+        *(f"Parent.{name}.q" for name in cells), f"Parent.{last}.gain",
+    ]
+
+
 def check_coupled_mount(adapter):
     directory = "conformance/expression_templates/coupling_transform_rule_and_import"
     mounted = flatten(adapter, f"{directory}/mounted.esm")
@@ -661,6 +690,7 @@ def main():
     check_couple_refusals(args.adapter)
     check_indexed_connectors(args.adapter)
     check_nested_transform_order(args.adapter)
+    check_last_cell_transform_order(args.adapter)
     check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)

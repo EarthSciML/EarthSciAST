@@ -80,6 +80,7 @@ private structure Scope where
   shapes : ShapeEnv
   independent : String
   enums : Json
+  rewriteMatches : Bool := true
   deriving Inhabited
 
 private def referenceNameField (items : Values) (key : String) : Bool :=
@@ -117,6 +118,7 @@ private def bindingShape (scope : Scope) (arguments : Arguments) (shadowed : Lis
 
 private def lowerTree (scope : Scope) (arguments : Arguments) (tree : Json) (depth : Nat)
     (owner : String) : Except Failure RewriteResult := do
+  unless scope.rewriteMatches do return ⟨tree, [], 0⟩
   let lowered ← (rewriteTracked scope.rules
     (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) tree depth)
     |>.mapError fun error => ⟨"rewrite_rule_nonterminating", s!"{owner}: {error.rule} at {error.path}"⟩
@@ -255,6 +257,12 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         else state
       return if materialize then view else ⟨tree, targets⟩
     else
+      if !scope.rewriteMatches then
+        if let some (.str op) := entries.lookup "op" then
+          let wrt := (field tree "wrt").map (substitute arguments.expanded) >>= Imports.string?
+          if !Notation.coreOpNames.contains op ||
+              (op == "D" && wrt.getD scope.independent != scope.independent) then
+            throw ⟨"coupling_library_illegal_payload", s!"unlowered operator {op} at {pathText path}"⟩
       let shadowed := loopNames entries ++ shadowed
       let children ← entries.mapM fun (key, value) => do
         if key == "attrs" then
@@ -450,7 +458,7 @@ private partial def reachableEntries (entries : Std.HashMap String Json) (pendin
       reachableEntries entries (children ++ rest) (seen.insert name)
 
 private def emitProjection (scope : Scope) (component : Json) (authored : List String)
-    (view : TreeView) (state : ExpansionState) : Except Failure Json := do
+    (view : TreeView) (state : ExpansionState) (keepDefinitions : Bool) : Except Failure Json := do
   let groups := state.instanceOrder.foldl (init := ({} : InstanceGroups)) fun groups key =>
     groups.insert key.definition (key :: groups[key.definition]?.getD [])
   let graph := dependencyGraph state groups
@@ -458,6 +466,13 @@ private def emitProjection (scope : Scope) (component : Json) (authored : List S
     if groups.contains rule.name then some rule.name else none).foldlM (placementOrder graph []) ({}, [])
   let order := order.reverse
   let exposed := exposedDefinitions scope groups (multibodyDefinitions state groups order)
+  -- A deferred transform can still name any matchless definition by its
+  -- original name. Give rewritten instances variants when their bodies differ.
+  let retained := if keepDefinitions then scope.rules.filterMap fun rule =>
+    if rule.pattern.isNone then some rule.name else none
+    else []
+  let exposed := retained.foldl Std.HashSet.insert exposed
+  let authored := authored ++ retained.filter (fun name => !authored.contains name)
   let entries := (fields ((field component "operators").getD .null)).foldl (init := {})
     fun entries (name, entry) => entries.insert name (.obj (definitionEntry name entry))
   let placement := order.foldl (placeDefinition state groups exposed) { entries }
@@ -476,12 +491,13 @@ private structure ScopeProjection where
   transforms : List (Nat × Json)
 
 private def projectScope (document component : Json) (path : CouplingRewrite.ScopePath) (reaction : Bool)
-    (mode : Projection) (authoredNames : List String) (incoming : List CouplingRewrite.Transform) :
+    (mode : Projection) (authoredNames : List String) (incoming : List CouplingRewrite.Transform)
+    (deferred : Std.HashSet Nat := {}) (keepDefinitions : Bool := false) :
     Except Failure ScopeProjection := do
   let rules ← readRules document component
   let arities ← (buildDefinitionArities rules).mapError fun error => ⟨error.code, error.detail⟩
   let scope := ⟨rules, arities, shapes component, (Doc.docIndependentVariable document).getD "t",
-    (field document "enums").getD .null⟩
+    (field document "enums").getD .null, true⟩
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
@@ -489,13 +505,15 @@ private def projectScope (document component : Json) (path : CouplingRewrite.Sco
   let action : Expansion (List (String × TreeView) × List TreeView) := do
     let roots ← (collections.filter fun (key, _) => (field component key).isSome).mapM
       fun (collection, expressions) => projectItems scope component mode collection expressions
-    return (roots, ← incoming.mapM fun transform => lowerRoot scope mode transform.body)
+    let transforms ← incoming.mapM fun transform =>
+      lowerRoot { scope with rewriteMatches := !deferred.contains transform.index } mode transform.body
+    return (roots, transforms)
   let ((roots, transforms), state) ← action.run {}
   let tree := Json.obj ((roots.map fun (key, view) => (key, view.tree)) ++
     [("coupling", .arr (transforms.map (·.tree)))])
   let targets := roots.flatMap (·.2.targets) ++ transforms.zipIdx.flatMap fun (view, index) =>
     view.targets.map fun (path, target) => ("coupling" :: toString index :: path, target)
-  let result ← if mode == .emitted then emitProjection scope component authoredNames ⟨tree, targets⟩ state
+  let result ← if mode == .emitted then emitProjection scope component authoredNames ⟨tree, targets⟩ state keepDefinitions
     else pure tree
   let .arr lowered := (field result "coupling").getD (.arr [])
     | throw ⟨"invalid_document", "invalid lowered coupling projection"⟩
@@ -507,12 +525,13 @@ private def applyScopeProjection (mode : Projection) (component projection : Jso
 
 private partial def projectTree (document component : Json) (authored : Option Json)
     (path : CouplingRewrite.ScopePath) (reaction : Bool) (mode : Projection) (inherited : Values)
-    (transforms : List CouplingRewrite.Transform) : Except Failure ScopeProjection := do
+    (transforms : List CouplingRewrite.Transform) (deferred : Std.HashSet Nat)
+    (keepDefinitions : Bool) : Except Failure ScopeProjection := do
   let own := operatorEntries component
   let visible := own ++ inherited.filter (fun (name, _) => (own.lookup name).isNone)
   let withScope := Imports.set component "operators" (.obj visible)
   let lowered ← projectScope document withScope path reaction mode (authoredOperatorNames authored component)
-    (transforms.filter (fun transform => transform.target == path))
+    (transforms.filter (fun transform => transform.target == path)) deferred keepDefinitions
   let component := applyScopeProjection mode component lowered.component
   let some subsystems := field component "subsystems" | return { lowered with component }
   let children ← (fields subsystems).mapM fun (name, child) => do
@@ -521,7 +540,7 @@ private partial def projectTree (document component : Json) (authored : Option J
     -- The mount loader already lowered a referenced leaf in its own scope
     -- plus its edge injections. Only inline children still see this scope.
     let inherited := if raw.any (fun child => (field child "ref").isNone) then visible else []
-    let lower ← projectTree document child raw (path ++ [name]) reaction mode inherited transforms
+    let lower ← projectTree document child raw (path ++ [name]) reaction mode inherited transforms deferred keepDefinitions
     return (name, lower)
   let component := Imports.set component "subsystems" (.obj (children.map fun (name, lower) => (name, lower.component)))
   return ⟨component, lowered.transforms ++ children.flatMap (·.2.transforms)⟩
@@ -550,7 +569,8 @@ private def stampRegistryVersion (document : Json) : Json :=
     if atLeast240 then document else Imports.set document "esm" (.str "2.4.0")
 
 private def projectDocument (document authored : Json) (mode : Projection)
-    (transforms : List CouplingRewrite.Transform) : Except Failure (Json × List (Nat × Json)) := do
+    (transforms : List CouplingRewrite.Transform) (deferred : Std.HashSet Nat := {})
+    (keepDefinitions : Bool := false) : Except Failure (Json × List (Nat × Json)) := do
   CouplingRewrite.checkTargets document transforms
   let mut rewritten : List (Nat × Json) := []
   let mut result := document
@@ -558,20 +578,22 @@ private def projectDocument (document authored : Json) (mode : Projection)
     if let some block := field document collection then
       let children ← (fields block).mapM fun (name, component) => do
         let raw := field authored collection >>= (field · name)
-        let lower ← projectTree document component raw [name] (collection == "reaction_systems") mode [] transforms
+        let lower ← projectTree document component raw [name] (collection == "reaction_systems") mode [] transforms deferred keepDefinitions
         return (name, lower)
       result := Imports.set result collection (.obj (children.map fun (name, lower) => (name, lower.component)))
       rewritten := rewritten ++ children.flatMap (·.2.transforms)
   let normalized := Doc.spellRules false (CouplingRewrite.replaceBodies result rewritten)
   return ((if mode == .emitted then stampRegistryVersion normalized else normalized), rewritten)
 
-private def documentProjection (document authored : Json) (mode : Projection) : Except Failure Json := do
+private def documentProjection (document authored : Json) (mode : Projection)
+    (deferred : Std.HashSet Nat := {}) : Except Failure Json := do
   let transforms ← CouplingRewrite.readTransforms document
-  let (result, _) ← projectDocument document authored mode transforms
+  let (result, _) ← projectDocument document authored mode transforms deferred
   return if mode == .emitted then sortEmitted result else result
 
-private def lowerMounted : SubsystemMounts.LowerMounted :=
+private def lowerMounted (keepDefinitions : Bool) : SubsystemMounts.LowerMounted :=
   fun resolved authored transforms => projectDocument resolved authored .emitted transforms
+    (keepDefinitions := keepDefinitions)
 
 private def project (document authored : Json) (componentName : String) (mode : Projection) :
     Except Failure Json := do
@@ -596,12 +618,13 @@ def loadSource (file : System.FilePath) : IO (Except Failure Json) := do
   return (OrderedJson.parse input).mapError (fun error => ⟨"invalid_document", error⟩) |>.map
     (fun raw => Doc.spellRules false raw (omitFaqDefaults := false))
 
-def resolveSource (file : System.FilePath) (authored : Json) : IO (Except Failure Json) :=
-  SubsystemMounts.resolve file authored (some lowerMounted)
+def resolveSource (file : System.FilePath) (authored : Json) (keepMountedDefinitions : Bool := false) :
+    IO (Except Failure Json) :=
+  SubsystemMounts.resolve file authored (some (lowerMounted keepMountedDefinitions))
 
 /-- Expand the operators in a resolved document using its authored scopes. -/
-def expandedProjection (document authored : Json) : Except Failure Json :=
-  documentProjection document authored .expanded
+def expandedProjection (document authored : Json) (deferred : Std.HashSet Nat := {}) : Except Failure Json :=
+  documentProjection document authored .expanded deferred
 
 private def loadProjection {α : Type} (file : System.FilePath) (view : Json → Json → Except Failure α) :
     IO (Except Failure α) := do
