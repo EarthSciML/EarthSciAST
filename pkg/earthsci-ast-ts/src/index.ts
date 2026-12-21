@@ -272,7 +272,9 @@ export {
   // (§4.7.6's taxonomy) so a caller catching by name behaves uniformly.
   FlattenError,
   ConflictingDerivativeError,
+  CoupleAdditiveNoTendencyError,
   CoupleMultiplicativeNoTendencyError,
+  CoupleReplacementNotAlgebraicError,
   OperatorComposeNoMergeError,
   OperatorComposeRequireMatchError,
   OperatorComposeAmbiguousBareNameError,

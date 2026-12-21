@@ -26,6 +26,8 @@ import pytest
 from conftest import CONFORMANCE_DIR, FIXTURES_ROOT, canonical_expr
 
 from earthsci_ast import (
+    CoupleAdditiveNoTendencyError,
+    CoupleReplacementNotAlgebraicError,
     Contribution,
     FlattenedEquation,
     TermOrigin,
@@ -242,18 +244,33 @@ def test_chained_compose_names_every_author():
     assert eq.source_system == "Src"
 
 
-def test_additive_couple_appends_and_creates_with_the_coupling_index():
-    flat = _flatten(TP_DIR / "couple_additive.esm")
+def test_additive_couple_appends_with_the_coupling_index():
+    flat = _flatten(TP_DIR / "couple_additive_tendency.esm")
     co2 = _equation(flat, _ddt("Atm.CO2"))
     assert [_origins(c) for c in co2.contributions] == [[{"component": "Atm"}], [{"coupling": 1}]]
     # The variable_map that ran afterwards rewrote the input, not the author.
     assert canonical_expr(co2.contributions[1].expr) == canonical_expr("Ocean.Fref")
-    o2 = _equation(flat, _ddt("Atm.O2"))
-    assert [_origins(c) for c in o2.contributions] == [[{"coupling": 1}], [{"coupling": 1}]]
-    # A parameter target takes no tendency.
-    assert not [
-        eq for eq in flat.equations if "Atm.flux" in expression_names(_serialize_expression(eq.lhs))
-    ]
+
+
+def test_additive_couple_without_a_tendency_is_refused():
+    # esm-spec §10.3: an additive term needs an existing D(to); it never
+    # creates one (Atm.O2) and never drops silently.
+    with pytest.raises(CoupleAdditiveNoTendencyError, match="Atm.O2"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_additive_unknown_no_tendency.esm")
+    with pytest.raises(CoupleAdditiveNoTendencyError, match="Atm.ratio"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_additive_no_tendency.esm")
+
+
+def test_replacement_couple_replaces_the_algebraic_value():
+    flat = _flatten(TP_DIR / "couple_replacement.esm")
+    ratio = _equation(flat, "Atm.ratio")
+    assert [_origins(c) for c in ratio.contributions] == [[{"coupling": 0}]]
+    assert canonical_expr(ratio.rhs) == canonical_expr("Ocean.R")
+    mix = _equation(flat, "Atm.mix")
+    assert [_origins(c) for c in mix.contributions] == [[{"coupling": 0}]]
+    assert "Atm.mix" in flat.observed_variables and "Atm.mix" not in flat.state_variables
+    with pytest.raises(CoupleReplacementNotAlgebraicError, match="Atm.CO2"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_replacement_not_algebraic.esm")
 
 
 def test_multiplicative_couple_collapses_to_the_union():

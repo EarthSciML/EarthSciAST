@@ -714,6 +714,7 @@ with a pending question among its own clauses.
 - What the bindings do: Python (`_apply_couple`) creates `D(to) ~ e` only for a state with no equation; it adds the term to the LAST equation that defines `to`, `D(to)` or bare, so an observed's definition `to ~ g` becomes `to ~ g + e`, and an algebraic `to ~ g` after a `D(to)` takes the term instead of the tendency; and it SILENTLY SKIPS a parameter target and an undeclared target. The shared flatten case `term_provenance_couple_additive` (`tests/conformance/term_provenance/fixtures/couple_additive.esm`, connector onto the parameter `Atm.flux`) pins the silent skip for a parameter. Julia, Rust, Go and TypeScript pass that case, so they skip a parameter too; their handling of an observed or undeclared target was not probed. The Lean adapter skips a parameter (to match the shared case), creates `D(to) ~ e` for an unknown with no defining equation, adds to the last `D(to)` equation otherwise, refuses an unknown that has a defining equation but no tendency with `unsupported_construct` naming this question, and refuses an undeclared `to` or `from` with `unresolved_scoped_ref`.
 - Readings: (a) as the bindings do: skip a parameter or undeclared target, add to an observed's definition; (b) mirror `multiplicative`: an `additive` target must be a state or an unknown with no defining equation, and any other target is refused (a new code such as `couple_additive_target_not_unknown`, or `couple_multiplicative_no_tendency` generalized), and an undeclared `to` is `unresolved_scoped_ref`; (c) literal: always write `D(to) ~ e`, so a parameter target is `equation_defines_parameter` and an observed target `equation_count_mismatch`. Separately, whichever reading: does `additive` add to the last `D(to)` equation (as `multiplicative` scales it, §4.7.2) or to the last equation that defines `to` (Python)?
 - Recommendation: (b), and the last `D(to)` equation for both transforms. A dropped connector is the silent failure §10.3 forbids for `multiplicative`, and adding a source term to an observed's definition changes what the observed means rather than adding a tendency. The shared case's `Atm.flux` connector would move to a refusal fixture.
+- Ruling: Ruled 2026-12-21: an `additive` connector is refused exactly as a `multiplicative` one is in the same situation. DONE in PR #1122: esm-spec §10.3 and esm-libraries-spec §4.7.2 say both transforms act on the last `D(to)` equation and, with none (a parameter, an observed, an algebraic unknown, an unknown with no equation, a name nothing declares), are refused with `couple_additive_no_tendency` or `couple_multiplicative_no_tendency`; never dropped, never a created tendency. All five bindings and the Lean adapter implement it. The shared case `term_provenance_couple_additive` is gone: its fixture is now the refusal fixture `tests/coupling/couple_additive_unknown_no_tendency.esm`, with `couple_additive_no_tendency.esm` (an observed target) beside it, and the passing case is `term_provenance_couple_additive_tendency`. Lean: `Esm.Coupling.Couple.needs_tendency`, `additive_adds`. A separate code for `additive`, rather than reusing the multiplicative one, is my call.
 
 ## Q-141 esm-spec.md §10.3, esm-libraries-spec §4.7.2: what a `replacement` connector replaces
 - Clauses: `spec.10.3.multiplicative-needs-tendency-table`
@@ -723,6 +724,55 @@ with a pending question among its own clauses.
 - What the bindings do: Python replaces the contribution list of the LAST equation whose dependent variable is `to` (a `D(to)` or a bare `to ~ …` equation, whichever comes last) with the expression, and silently skips a target with no equation. No shared flatten case uses `replacement`. The Lean adapter refuses `replacement` with `unsupported_construct` naming this question.
 - Readings: (a) as Python: the right-hand side of the last equation defining `to`, of either kind, skipped when there is none; (b) the value: `to`'s algebraic definition becomes `to ~ e`, created when `to` is an unknown with no defining equation, and a `to` that has a tendency is refused (its value is the integrator's, not an expression's); (c) the tendency: like `multiplicative`, the last `D(to)` equation, `couple_multiplicative_no_tendency`-style refusal without one.
 - Recommendation: (b), which matches "used for algebraic constraints", with a refusal (not a skip) for a target that has a tendency or is not an unknown, and a shared fixture.
+- Ruling: Ruled 2026-12-21: a `replacement` connector replaces the algebraic value (reading b). DONE in PR #1122: the last bare `to ~ g` becomes `to ~ e`; an unknown with no equation gets `to ~ e`, appended after its component's equations, and becomes an observed; a target with a tendency, a parameter, or a name nothing declares is refused with the new code `couple_replacement_not_algebraic` (the code name is my call). All five bindings and the Lean adapter implement it; shared case `term_provenance_couple_replacement` and refusal fixture `tests/coupling/couple_replacement_not_algebraic.esm`. Lean: `Esm.Coupling.Couple.replacement_refused_iff`, `replacement_sets_value`.
+
+## Q-142 esm-spec.md §10.9: a coupling library with no roles or no edges
+- Clauses: `spec.10.9.coupling-library-payload`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: §10.9 says what a library MUST NOT declare and that every role must occur in an edge, but not whether an empty `coupling_roles` object or an empty `coupling` array is allowed. The Lean model (`Import.checkLibrary`) and Python refuse either with `coupling_library_illegal_payload`; with no roles, "every role is used" holds vacuously, so the refusal is not implied by the text.
+- Readings: (a) refuse either with `coupling_library_illegal_payload` (as now); (b) allow both: an empty library imports nothing; (c) refuse an empty `coupling_roles` only, since a library with no roles names no components.
+- Recommendation: (a), and say so in §10.9: an import of an empty library is almost certainly a mistake.
+
+## Q-143 esm-libraries-spec §4.7.1 step 3: a translation that names no equation of `A`
+- Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: Step 3 tries a direct match, then the `translate` map, then the bare-name fallback. It does not say what happens when the map names `B`'s variable but its `A` endpoint has no equation in `A`. The Lean model (`Compose.findMatch`) leaves the variable unmatched and does not try the bare-name fallback; the Python binding does the same.
+- Readings: (a) unmatched, no fallback (as now); (b) fall through to the bare-name fallback; (c) refuse the entry (a `translate` endpoint naming no equation is an authoring error).
+- Recommendation: (a) or (c). An authored translation states intent, and a silent fallback to a different variable would override it; (c) is louder but needs a new code.
+
+## Q-144 esm-spec.md §10.2: which spellings of the placeholder a `translate` value may use
+- Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: §10.2 calls a `translate` value of `_var` or `B._var` redundant. The Lean model's `isPlaceholder` (and so the adapter) accepts any value ending in `._var`, including `A._var` or `Other._var`, and drops it as redundant.
+- Readings: (a) only `_var` and `B._var` are the placeholder; any other `X._var` is an ordinary name (and so unresolved, since `_var` is reserved); (b) any `X._var` is the placeholder (as now).
+- Recommendation: (a). `A._var` names nothing, and silently dropping it hides the mistake.
+
+## Q-145 esm-libraries-spec §4.7.1: does the plan run before or after placeholder expansion?
+- Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: §4.7.1 lists the `translate` match (step 2) before placeholder expansion (step 3). The Lean adapter, like Python, expands `_var` first and then plans the matches over the expanded equations, so a cloned `_var` equation can match by translation. Under the written order the clones would exist only after matching was decided.
+- Readings: (a) expand, then match (as the bindings do), and renumber the steps; (b) match, then expand, as written.
+- Recommendation: (a): it is what every binding does, and under (b) a clone has no match decision at all.
+
+## Q-146 esm-spec.md §10.2: what "the same flattened system" means for two `translate` maps
+- Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: §10.2 says writing an endpoint bare or scoped, or adding a `_var` value, yields "the same flattened system", but the flattened output also carries `metadata.coupling_rules`, which prints the rule as authored, so the two outputs differ there.
+- Ruling: Ruled 2026-12-21: the same equations and declarations; `metadata.coupling_rules` keeps the authored spelling and is excluded. DONE in PR #1122: §10.2 says so; `Compose.compose_of_plan` proves the merged equations depend on `translate` only through the plan, and the adapter merges through `Compose.compose`; the Lean conformance scorer compares the whole flattened output except `metadata.coupling_rules`.
+
+## Q-147 esm-spec.md §10.10.2: is a bare `translate` endpoint in a coupling library a role occurrence?
+- Clauses: `spec.10.9.coupling-library-payload`
+- Phase: 5
+- Found by: hollow-proof review of PR #1122
+- Problem: The §10.10.2 table lists "each key and each value" of `translate` as an occurrence site. But §10.2 lets an endpoint be bare, relative to `systems[0]` or `systems[1]`, and a bare endpoint (`"O3"`, or the placeholder `_var`) has no top-level system segment. Read literally, a library with `"translate": {"O3": "ozone"}` is refused with `coupling_edge_unknown_role`, since `O3` is not a role. The same holds for `_var` on the left of an event affect.
+- What the adapter does now: a bare `translate` endpoint and `_var` anywhere are not occurrence sites: they are neither checked against the roles nor substituted, and only scoped endpoints are. `formal/scripts/test_coupling_libraries.py` checks that such an import flattens like its inline form.
+- Readings: (a) as the adapter: the table's "each key and each value" means the top-level segment of each scoped one; (b) literal: a library must write every endpoint scoped.
+- Recommendation: (a), with the table row reworded to "the top-level segment of each scoped key and value".
 
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`

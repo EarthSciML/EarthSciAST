@@ -1296,7 +1296,8 @@ function _apply_coupling!(st::FlattenState)
         _apply_couple!(
             st.equations, _retarget_pending_entry(entry, st.merged_renames),
             st.opaque_refs; index = k - 1, states = st.states,
-            components = st.components, independent = independent
+            observeds = st.observeds, components = st.components,
+            independent = independent
         )
     end
 

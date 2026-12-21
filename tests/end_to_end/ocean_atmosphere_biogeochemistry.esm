@@ -81,6 +81,8 @@
         }
       },
       "equations": [
+        { "lhs": { "op": "D", "args": ["CO2"], "wrt": "t" }, "rhs": 0 },
+        { "lhs": { "op": "D", "args": ["O2"], "wrt": "t" }, "rhs": 0 },
         {
           "lhs": {
             "op": "ic",

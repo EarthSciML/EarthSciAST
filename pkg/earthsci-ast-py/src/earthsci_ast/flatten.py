@@ -116,11 +116,34 @@ class CoupleMultiplicativeNoTendencyError(FlattenError):
     is the one outcome a coupling mis-specification must not have: the document
     declares a coupling and the flattened system carries no trace of it.
 
-    ``additive`` has no counterpart error because zero is the additive identity,
-    so an additive term against an absent tendency simply becomes the tendency.
+    ``additive`` is refused in the same situation, with
+    :class:`CoupleAdditiveNoTendencyError`.
     """
 
     code = "couple_multiplicative_no_tendency"
+
+
+class CoupleAdditiveNoTendencyError(FlattenError):
+    """An ``additive`` connector transform targets something with no tendency.
+
+    esm-spec §10.3 and esm-libraries-spec §4.7.2 define ``additive`` against the
+    target's EXISTING ODE right-hand side, exactly as ``multiplicative``: a
+    parameter, an observed, an algebraic unknown or an undefined name has no
+    ``D(to)`` to add to, and the term neither creates one nor is dropped.
+    """
+
+    code = "couple_additive_no_tendency"
+
+
+class CoupleReplacementNotAlgebraicError(FlattenError):
+    """A ``replacement`` connector transform targets something that is not algebraic.
+
+    ``replacement`` replaces the algebraic value of ``to`` (esm-spec §10.3,
+    esm-libraries-spec §4.7.2). A target with a ``D(to)`` equation, a parameter,
+    or an undefined name has no algebraic value to replace.
+    """
+
+    code = "couple_replacement_not_algebraic"
 
 
 class OperatorComposeNoMergeError(FlattenError):
@@ -2463,33 +2486,30 @@ def _apply_couple(
     the existing list and the factor into one contribution whose origins are the
     union; ``replacement`` replaces the list.
 
-    An ``additive`` term whose target is an UNKNOWN with no defining equation
-    yet BECOMES its tendency, ``D(to, t) ~ expression`` (§4.7.2), appended to the
-    equation list of the component that owns ``to``. A target that is a
-    parameter, or names nothing, is skipped.
+    ``additive`` and ``multiplicative`` act on the LAST ``D(to)`` equation and
+    are refused when there is none; ``replacement`` acts on the LAST bare
+    ``to ~ g`` equation (or adds ``to ~ expression`` to the owner of an unknown
+    with no defining equation) and is refused when ``to`` has a ``D(to)``
+    equation, is a parameter, or names nothing (§10.3, §4.7.2).
     """
     if not entry.connector or not entry.connector.equations:
         return
 
-    # Build a global index of equations for fast LHS lookup.
-    eq_index: dict[str, tuple[str, int]] = {}
+    # The last TENDENCY (`D(x)`) of each target and its last bare definition
+    # (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+    # (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g`
+    # comes later; `replacement` reads the second.
+    tendencies: dict[str, tuple[str, int]] = {}
+    definitions: dict[str, tuple[str, int]] = {}
     for sys_name, comp in components.items():
         for i, eq in enumerate(comp.equations):
             dep = _lhs_dependent_var(eq.lhs)
-            if dep is not None:
-                eq_index[dep] = (sys_name, i)
-
-    # The last TENDENCY (`D(x)`) of each target, as opposed to merely its last
-    # defining equation: `multiplicative` is defined against the ODE RHS
-    # (§10.3, §4.7.2), so it scales `D(x) ~ f` even when a bare `x ~ g` comes
-    # later. The presence check and the target selection both read this map.
-    tendencies: dict[str, tuple[str, int]] = {}
-    for sys_name, comp in components.items():
-        for i, eq in enumerate(comp.equations):
+            if dep is None:
+                continue
             if isinstance(eq.lhs, ExprNode) and eq.lhs.op == "D":
-                dep = _lhs_dependent_var(eq.lhs)
-                if dep is not None:
-                    tendencies[dep] = (sys_name, i)
+                tendencies[dep] = (sys_name, i)
+            else:
+                definitions[dep] = (sys_name, i)
 
     for j, ceq in enumerate(entry.connector.equations):
         if ceq.expression is not None:
@@ -2502,53 +2522,75 @@ def _apply_couple(
         target = ceq.to_var
         if not target:
             continue
-        if ceq.transform == "multiplicative" and target not in tendencies:
-            raise CoupleMultiplicativeNoTendencyError(
-                f"couple connector 'multiplicative' transform targets {target!r}, "
-                f"which has no tendency (D({target})) to multiply (esm-spec §10.3). "
-                f"To scale a constant parameter by a factor, use a variable_map "
-                f"entry with an Expression transform (esm-spec §10.4) instead."
-            )
+        transform = ceq.transform or "additive"
         expression: Expr = ceq.expression if ceq.expression is not None else ceq.from_var
         authored = Contribution(expression, [TermOrigin(coupling=index)])
-        if target not in eq_index:
-            # Only an UNKNOWN can take a tendency: a parameter target, or a name
-            # no component owns, is skipped.
-            owner = components.get(target.split(".", 1)[0])
-            if (
-                owner is None
-                or target not in owner.state_vars
-                or ceq.transform not in ("additive", None, "")
-            ):
-                continue
-            owner.equations.append(
-                FlattenedEquation(
-                    lhs=ExprNode(op="D", args=[target], wrt=independent_variable),
-                    rhs=expression,
-                    source_system=owner.name,
-                    contributions=[authored],
-                )
+        if transform == "replacement":
+            # The component that declares `to` as an unknown (a state or an
+            # observed); a parameter or an undeclared name has none.
+            owner = next(
+                (
+                    comp
+                    for comp in components.values()
+                    if target in comp.state_vars or target in comp.observed
+                ),
+                None,
             )
-            # The new tendency is a target for the next connector equation too.
-            eq_index[target] = (target.split(".", 1)[0], len(owner.equations) - 1)
-            tendencies[target] = eq_index[target]
+            if target in tendencies or owner is None:
+                raise CoupleReplacementNotAlgebraicError(
+                    f"couple connector 'replacement' transform targets {target!r}, "
+                    f"which is not an unknown without a tendency, so it has no algebraic "
+                    f"value to replace (esm-spec §10.3)."
+                )
+            if target not in definitions:
+                # The unknown is now defined by an equation, so it is an
+                # observed (§6.3.1); an arrayed one stays in the solved-for
+                # vector too, as an authored arrayed observed does.
+                var = owner.state_vars[target] if target in owner.state_vars else None
+                if var is not None:
+                    var = replace(var, type="observed")
+                    owner.observed[target] = var
+                    owner.state_vars[target] = var
+                    if not var.shape:
+                        del owner.state_vars[target]
+                owner.equations.append(
+                    FlattenedEquation(
+                        lhs=target,
+                        rhs=expression,
+                        source_system=owner.name,
+                        contributions=[authored],
+                    )
+                )
+                definitions[target] = (owner.name, len(owner.equations) - 1)
+                continue
+            sys_name, i = definitions[target]
+            comp = components[sys_name]
+            comp.equations[i] = _equation_from(comp.equations[i], [authored])
             continue
-        sys_name, i = tendencies[target] if ceq.transform == "multiplicative" else eq_index[target]
+        if target not in tendencies:
+            error = (
+                CoupleMultiplicativeNoTendencyError
+                if transform == "multiplicative"
+                else CoupleAdditiveNoTendencyError
+            )
+            raise error(
+                f"couple connector {transform!r} transform targets {target!r}, "
+                f"which has no tendency (D({target})) to change (esm-spec §10.3). "
+                f"To set a parameter from another system, use a variable_map "
+                f"entry (esm-spec §10.4) instead."
+            )
+        sys_name, i = tendencies[target]
         comp = components[sys_name]
         existing = comp.equations[i]
-
-        if ceq.transform == "multiplicative":
+        if transform == "multiplicative":
             contributions = [
                 Contribution(
                     _multiply_exprs(existing.body, expression),
                     _union_origins(existing.contributions, TermOrigin(coupling=index)),
                 )
             ]
-        elif ceq.transform == "replacement":
-            contributions = [authored]
         else:
             contributions = existing.contributions + [authored]
-
         comp.equations[i] = _equation_from(existing, contributions)
 
 

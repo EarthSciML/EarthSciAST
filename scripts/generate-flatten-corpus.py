@@ -468,7 +468,8 @@ CASES: list[tuple[str, str, str]] = [
             "systems_order_ab",
             "systems_order_ba",
             "placeholder_expansion",
-            "couple_additive",
+            "couple_additive_tendency",
+            "couple_replacement",
             "couple_multiplicative",
             "couple_multiplicative_tendency_first",
             "variable_map",
@@ -623,6 +624,41 @@ REFUSALS: list[dict[str, str]] = [
             "It lives in tests/coupling/ and NOT in tests/invalid/ because it is schema-valid and "
             "structurally valid -- `tests/invalid/` means `validate()` must reject, and this "
             "document is refused at FLATTEN. Same placement rule as valid/template_import_lib.esm."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_additive_unknown_no_tendency.esm",
+        "error": "CoupleAdditiveNoTendencyError",
+        "code": "couple_additive_no_tendency",
+        "reason": (
+            "a `couple` additive connector onto `Atm.O2`, an unknown with no `D(Atm.O2)` "
+            "equation. esm-spec \u00a710.3 and libraries \u00a74.7.2 define `additive`, like "
+            "`multiplicative`, against the target's EXISTING tendency, and an additive term "
+            "does not create one. This fixture used to be the term_provenance case "
+            "`couple_additive` and pinned the opposite (the term became the tendency, and a "
+            "parameter target was skipped silently); the ruling on formal question Q-140 "
+            "made it a refusal. The additive provenance it also pinned "
+            "is now `couple_additive_tendency.esm`."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_additive_no_tendency.esm",
+        "error": "CoupleAdditiveNoTendencyError",
+        "code": "couple_additive_no_tendency",
+        "reason": (
+            "a `couple` additive connector onto `Atm.ratio`, an OBSERVED: its definition is "
+            "not a tendency, and adding the term to it would change what the observed "
+            "means (esm-spec \u00a710.3, libraries \u00a74.7.2)."
+        ),
+    },
+    {
+        "fixture": "coupling/couple_replacement_not_algebraic.esm",
+        "error": "CoupleReplacementNotAlgebraicError",
+        "code": "couple_replacement_not_algebraic",
+        "reason": (
+            "a `couple` replacement connector onto `Atm.CO2`, a state. `replacement` "
+            "replaces an algebraic value (esm-spec \u00a710.3, libraries \u00a74.7.2; "
+            "formal question Q-141), and a state's value is the integrator's."
         ),
     },
     {

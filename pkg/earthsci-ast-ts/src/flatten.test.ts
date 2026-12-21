@@ -13,7 +13,13 @@
  * canonical JSON.
  */
 import { describe, it, expect } from 'vitest'
-import { flatten, CoupleMultiplicativeNoTendencyError, FlattenError } from './flatten.js'
+import {
+  flatten,
+  CoupleAdditiveNoTendencyError,
+  CoupleMultiplicativeNoTendencyError,
+  CoupleReplacementNotAlgebraicError,
+  FlattenError,
+} from './flatten.js'
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
 import { loadPath } from './parse.js'
 import { printMath } from './document/index.js'
@@ -458,11 +464,11 @@ describe('operator_compose translate direction (§10.2 / §4.7.1 step 2)', () =>
 })
 
 /**
- * `couple` + `transform: "multiplicative"` against a target with no tendency
- * (esm-spec §10.3, esm-libraries-spec §4.7.2), and the deliberate asymmetry
- * with `additive`.
+ * `couple` connector transforms against their target's existing equations
+ * (esm-spec §10.3, esm-libraries-spec §4.7.2): `additive` and `multiplicative`
+ * need a `D(to)` tendency, `replacement` needs an unknown without one.
  */
-describe('couple multiplicative requires an existing tendency (§10.3)', () => {
+describe('couple transforms require the right kind of target (§10.3)', () => {
   function coupled(to: string, transform: string): EsmFile {
     return {
       esm: '1.0.0',
@@ -531,11 +537,115 @@ describe('couple multiplicative requires an existing tendency (§10.3)', () => {
     expectExpr(algebraic!.rhs, 3)
   })
 
-  it('does NOT raise for `additive` against an absent tendency', () => {
-    // The asymmetry is deliberate: zero is the additive identity, so an
-    // additive term against an absent tendency has an obvious reading. There is
-    // no multiplicative counterpart, which is why only one of the two errors.
-    expect(() => flatten(coupled('A.s', 'additive'))).not.toThrow()
+  it('adds to the D(to) tendency, never a later bare `to ~ g` equation', () => {
+    const file = coupled('A.x', 'additive') as unknown as {
+      models: { A: { equations: unknown[] } }
+    }
+    file.models.A.equations.push({ lhs: 'x', rhs: 3 })
+    const flat = flatten(file as unknown as EsmFile)
+    const tendency = flat.equations.find((e) => sameExpr(e.lhs, D('A.x')))
+    const algebraic = flat.equations.find((e) => sameExpr(e.lhs, 'A.x'))
+    expect(tendency!.contributions!.map((c) => c.origins)).toEqual([
+      [{ component: 'A' }],
+      [{ coupling: 0 }],
+    ])
+    expectExpr(algebraic!.rhs, 3)
+  })
+
+  it.each([
+    ['a parameter', 'A.s'],
+    ['an undeclared name', 'A.nope'],
+    ['an unknown with no equation', 'B.z'],
+  ])('refuses `additive` onto %s — it neither creates a tendency nor drops', (_what, to) => {
+    const file = coupled(to, 'additive') as unknown as {
+      models: { B: { variables: Record<string, unknown> } }
+    }
+    file.models.B.variables.z = { type: 'unknown' }
+    let caught: unknown
+    try {
+      flatten(file as unknown as EsmFile)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CoupleAdditiveNoTendencyError)
+    expect((caught as FlattenError).code).toBe('couple_additive_no_tendency')
+    expect((caught as Error).message).toContain(to)
+  })
+
+  it('treats an absent or empty transform as `additive`', () => {
+    expect(() => flatten(coupled('A.s', ''))).toThrow(CoupleAdditiveNoTendencyError)
+    const flat = flatten(coupled('A.x', ''))
+    const eq = flat.equations.find((e) => sameExpr(e.lhs, D('A.x')))
+    expectExpr(eq!.rhs, { op: '+', args: ['A.x', 'B.y'] })
+  })
+
+  it('refuses `additive` onto an observed (shared fixture)', () => {
+    const run = () => flatten(loadPath(fixturesDir('coupling', 'couple_additive_no_tendency.esm')))
+    expect(run).toThrow(CoupleAdditiveNoTendencyError)
+    expect(run).toThrow(/Atm\.ratio/)
+  })
+
+  it.each([
+    ['a parameter', 'A.s'],
+    ['an undeclared name', 'A.nope'],
+    ['an unknown with a tendency', 'A.x'],
+  ])('refuses `replacement` onto %s', (_what, to) => {
+    let caught: unknown
+    try {
+      flatten(coupled(to, 'replacement'))
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CoupleReplacementNotAlgebraicError)
+    expect((caught as FlattenError).code).toBe('couple_replacement_not_algebraic')
+    expect((caught as Error).message).toContain(to)
+  })
+
+  it('replaces an observed definition and defines an undefined unknown', () => {
+    const flat = flatten(
+      loadPath(fixturesDir('conformance', 'term_provenance', 'fixtures', 'couple_replacement.esm')),
+    )
+    const ratio = flat.equations.filter((e) => sameExpr(e.lhs, 'Atm.ratio'))
+    expect(ratio).toHaveLength(1)
+    expectExpr(ratio[0].rhs, 'Ocean.R')
+    expect(ratio[0].contributions!.map((c) => c.origins)).toEqual([[{ coupling: 0 }]])
+    const mix = flat.equations.filter((e) => sameExpr(e.lhs, 'Atm.mix'))
+    expect(mix).toHaveLength(1)
+    expectExpr(mix[0].rhs, { op: '*', args: [2, 'Ocean.R'] })
+    expect(mix[0].contributions!.map((c) => c.origins)).toEqual([[{ coupling: 0 }]])
+    // The newly defined unknown is an observed now, no longer a state.
+    expect(Object.keys(flat.observedVariables)).toContain('Atm.mix')
+    expect(Object.keys(flat.stateVariables)).not.toContain('Atm.mix')
+  })
+
+  it('keeps an arrayed unknown a state too when replacement defines it', () => {
+    const file = coupled('B.z', 'replacement') as unknown as {
+      index_sets?: unknown
+      models: { B: { variables: Record<string, unknown> } }
+    }
+    file.models.B.variables.z = { type: 'unknown', shape: ['i'] }
+    file.index_sets = { i: { kind: 'interval', size: 3 } }
+    const flat = flatten(file as unknown as EsmFile)
+    expect(Object.keys(flat.observedVariables)).toContain('B.z')
+    expect(Object.keys(flat.stateVariables)).toContain('B.z')
+  })
+
+  it('makes a replacement definition visible to the next connector equation', () => {
+    const file = coupled('B.z', 'replacement') as unknown as {
+      models: { B: { variables: Record<string, unknown> } }
+      coupling: Array<{ connector: { equations: unknown[] } }>
+    }
+    file.models.B.variables.z = { type: 'unknown' }
+    file.coupling[0].connector.equations.push({
+      from: 'A.x',
+      to: 'B.z',
+      transform: 'replacement',
+      expression: 'A.x',
+    })
+    const flat = flatten(file as unknown as EsmFile)
+    const z = flat.equations.filter((e) => sameExpr(e.lhs, 'B.z'))
+    expect(z).toHaveLength(1)
+    expectExpr(z[0].rhs, 'A.x')
   })
 })
 

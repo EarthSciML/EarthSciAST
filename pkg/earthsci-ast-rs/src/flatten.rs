@@ -330,9 +330,8 @@ pub enum FlattenError {
     /// no trace of it, and nothing downstream can distinguish "applied" from
     /// "ignored".
     ///
-    /// `additive` deliberately has no counterpart error — zero is the additive
-    /// identity, so an additive term against an absent tendency simply BECOMES
-    /// the tendency. There is no multiplicative identity that would do the same.
+    /// `additive` is refused in the same situation, with
+    /// [`FlattenError::CoupleAdditiveNoTendency`].
     #[error(
         "couple_multiplicative_no_tendency: couple connector 'multiplicative' transform targets \
          '{target}', which has no tendency (D({target})) to multiply (esm-spec §10.3). To scale a \
@@ -340,6 +339,34 @@ pub enum FlattenError {
          (esm-spec §10.4) instead."
     )]
     CoupleMultiplicativeNoTendency { target: String },
+
+    /// A `couple` connector equation applies the `additive` transform (the
+    /// default when `transform` is absent or empty) to a `to` target that has
+    /// NO `D(to)` tendency in the flattened system — a parameter, an observed,
+    /// an algebraic unknown, an unknown with no equation, or an undefined name
+    /// (esm-spec §10.3, esm-libraries-spec §4.7.2).
+    ///
+    /// `additive` is defined against the target's EXISTING ODE right-hand
+    /// side, exactly as `multiplicative` is: the term neither creates a
+    /// tendency nor is dropped.
+    #[error(
+        "couple_additive_no_tendency: couple connector 'additive' transform targets '{target}', \
+         which has no tendency (D({target})) to add to (esm-spec §10.3). To set a parameter from \
+         another system, use a variable_map entry (esm-spec §10.4) instead."
+    )]
+    CoupleAdditiveNoTendency { target: String },
+
+    /// A `couple` connector equation applies the `replacement` transform to a
+    /// `to` target that is not algebraic: one with a `D(to)` tendency, a
+    /// parameter, or a name no component declares as an unknown (esm-spec
+    /// §10.3, esm-libraries-spec §4.7.2). `replacement` replaces the algebraic
+    /// value of `to`, and none of these has one to replace.
+    #[error(
+        "couple_replacement_not_algebraic: couple connector 'replacement' transform targets \
+         '{target}', which is not an unknown without a tendency, so it has no algebraic value to \
+         replace (esm-spec §10.3)."
+    )]
+    CoupleReplacementNotAlgebraic { target: String },
 
     /// An `operator_compose` entry merged NOTHING (esm-libraries-spec §4.7.1
     /// step 5).
@@ -456,6 +483,10 @@ impl FlattenError {
             | FlattenError::Migration(d) => d.code,
             FlattenError::CoupleMultiplicativeNoTendency { .. } => {
                 "couple_multiplicative_no_tendency"
+            }
+            FlattenError::CoupleAdditiveNoTendency { .. } => "couple_additive_no_tendency",
+            FlattenError::CoupleReplacementNotAlgebraic { .. } => {
+                "couple_replacement_not_algebraic"
             }
             FlattenError::OperatorComposeNoMerge { .. } => "operator_compose_no_merge",
             FlattenError::OperatorComposeRequireMatchUnmatched { .. } => {
@@ -5575,7 +5606,7 @@ fn apply_couple(
                 TermOrigin::Coupling { coupling: index },
             ));
         } else if eq_val.get("to").is_some() {
-            inject_connector_term(eq_val, expression, systems, index, per_system, independent)?;
+            inject_connector_term(eq_val, expression, systems, index, per_system)?;
         } else {
             return Err(FlattenError::MalformedConnectorEquation {
                 systems: systems.join(","),
@@ -5599,21 +5630,22 @@ fn apply_couple(
 }
 
 /// The `(block, equation)` position of the LAST equation in document order
-/// whose dependent variable is `target` — restricted to a `D(target, t)` left
-/// side when `tendency_only` (a multiplicative factor scales the tendency,
-/// never a bare `target ~ …` equation, esm-libraries-spec §4.7.2).
-fn last_defining_equation(
+/// whose left side is `D(target, t)` (`tendency`) or a bare `target`
+/// (`!tendency`), read through the crate's canonical
+/// [`crate::classification::lhs_form`] so the indexed and `faq`-wrapped
+/// spellings resolve too.
+fn last_equation_of(
     per_system: &[SystemBlock],
     target: &str,
-    tendency_only: bool,
+    tendency: bool,
 ) -> Option<(usize, usize)> {
     use crate::classification::{LhsForm, lhs_form};
     let mut found = None;
     for (b, block) in per_system.iter().enumerate() {
         for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
             let dep = match lhs_form(&eq.lhs) {
-                LhsForm::Derivative(name) => name,
-                LhsForm::Bare(name) if !tendency_only => name,
+                LhsForm::Derivative(name) if tendency => name,
+                LhsForm::Bare(name) if !tendency => name,
                 _ => continue,
             };
             if dep == target {
@@ -5625,57 +5657,68 @@ fn last_defining_equation(
 }
 
 /// Fold one INJECTED connector equation — `{from, to, transform, expression}`
-/// (esm-spec §4.7.2) — into the equation that already defines its `to` target.
+/// (esm-spec §4.7.2) — into the flattened system.
 ///
 /// `from` / `to` are scoped references (`A.x`) and the `expression`'s own
 /// references are, by contract, already fully scoped, so nothing is namespaced
 /// here — the term is used verbatim, exactly as the Python oracle uses it.
 ///
-/// The target equation is found by its LHS DEPENDENT VARIABLE, read through the
-/// crate's canonical [`crate::classification::lhs_form`], so `D(x, t)`,
-/// `D(x[i], t)`, a bare `x`, and the `faq`-wrapped spellings all resolve
-/// to `x`; when several equations define `to`, the LAST in document order
-/// takes the term. An `additive` term whose `to` is an UNKNOWN no equation
-/// defines BECOMES its tendency, a new `D(to, t) ~ term` (§4.7.2). Any other
-/// `to` that names no equation's LHS — a parameter, a name no component owns,
-/// or the target of a `replacement` — is SKIPPED, not an error, as in the
-/// oracle.
+/// The target's TENDENCY is its LAST `D(to, t)` equation and its DEFINITION its
+/// LAST bare `to ~ …` equation, in document order (esm-spec §10.3,
+/// esm-libraries-spec §4.7.2). `transform` selects what the term does:
 ///
-/// `transform` selects how the term combines with the existing RHS: `additive`
-/// sums, `multiplicative` multiplies, `replacement` overwrites. An absent or
-/// unrecognised transform falls through to `additive`, mirroring the oracle.
+/// * `additive` (also an absent, empty or unrecognised transform) appends the
+///   term to the tendency's contribution list, even when a definition comes
+///   later; with no tendency it is
+///   [`FlattenError::CoupleAdditiveNoTendency`];
+/// * `multiplicative` scales the tendency, collapsing its list and the factor
+///   into one contribution; with no tendency it is
+///   [`FlattenError::CoupleMultiplicativeNoTendency`];
+/// * `replacement` needs an unknown (state or observed) some component declares
+///   and that has no tendency, else
+///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition's list
+///   becomes the one term; an unknown with no definition gains `to ~ term` in
+///   the declaring component and becomes an observed.
 ///
-/// `multiplicative` is the ONE transform with a precondition: esm-spec §10.3
-/// and esm-libraries-spec §4.7.2 define it against the target's EXISTING ODE
-/// right-hand side, so a `to` with no `D(to)` tendency raises
-/// [`FlattenError::CoupleMultiplicativeNoTendency`] rather than taking the
-/// skip. The check runs BEFORE the skip and is keyed on a TENDENCY
-/// specifically, not on "some equation defines `to`" — an observed or an
-/// algebraic unknown has a defining equation and still has nothing to multiply.
-/// For the same reason the factor scales the LAST `D(to, t)` equation, even
-/// when a bare `to ~ …` equation comes after it.
+/// Every check is keyed on the equations as they stand, so an equation an
+/// earlier connector equation created is visible to the next one.
 fn inject_connector_term(
     eq_val: &serde_json::Value,
     expression: Option<Result<Expr, serde_json::Error>>,
     systems: &[String],
     index: usize,
     per_system: &mut [SystemBlock],
-    independent: &str,
 ) -> Result<(), FlattenError> {
     let Some(target) = eq_val.get("to").and_then(|v| v.as_str()) else {
         return Ok(());
     };
 
     let transform = eq_val.get("transform").and_then(|v| v.as_str());
-    let multiplicative = transform == Some("multiplicative");
-    // The target equation: the LAST whose dependent variable is `to`, and for
-    // a multiplicative factor the last whose left side is `D(to, t)` — the
-    // presence check below and the fold read the same lookup.
-    let found = last_defining_equation(per_system, target, multiplicative);
-    if multiplicative && found.is_none() {
-        return Err(FlattenError::CoupleMultiplicativeNoTendency {
+    let tendency = last_equation_of(per_system, target, true);
+    // The block that declares `to` as an unknown; a parameter or an
+    // undeclared name has none. Only `replacement` reads it.
+    let owner = per_system.iter().position(|blk| {
+        blk.state_vars.contains_key(target) || blk.observed_vars.contains_key(target)
+    });
+    let refusal = match transform {
+        Some("replacement") if tendency.is_some() || owner.is_none() => {
+            Some(FlattenError::CoupleReplacementNotAlgebraic {
+                target: target.to_string(),
+            })
+        }
+        Some("replacement") => None,
+        Some("multiplicative") if tendency.is_none() => {
+            Some(FlattenError::CoupleMultiplicativeNoTendency {
+                target: target.to_string(),
+            })
+        }
+        _ if tendency.is_none() => Some(FlattenError::CoupleAdditiveNoTendency {
             target: target.to_string(),
-        });
+        }),
+        _ => None,
+    };
+    if let Some(err) = refusal {
+        return Err(err);
     }
 
     // The term: the declared `expression`, or a bare reference to `from` when
@@ -5701,44 +5744,39 @@ fn inject_connector_term(
         origins: vec![TermOrigin::Coupling { coupling: index }],
     };
 
-    let Some((b, i)) = found else {
-        // No equation defines `to`. An additive term onto an UNKNOWN BECOMES
-        // its tendency (§4.7.2), filed with the top-level component `to`'s
-        // first path segment names. A parameter target, a name no component
-        // owns, or any other transform has nothing to fold into and is skipped.
-        if !matches!(transform, None | Some("additive") | Some("")) {
+    if transform == Some("replacement") {
+        if let Some((b, i)) = last_equation_of(per_system, target, false) {
+            per_system[b].equations[i].set_contributions(vec![authored]);
             return Ok(());
         }
-        let root = target.split('.').next().unwrap_or(target);
-        let Some(owner) = per_system
-            .iter_mut()
-            .find(|blk| blk.name == root && blk.state_vars.contains_key(target))
-        else {
-            return Ok(());
-        };
-        let lhs = Expr::operator(ExpressionNode {
-            op: "D".to_string(),
-            args: vec![Expr::Variable(target.to_string())],
-            wrt: Some(independent.to_string()),
-            ..Default::default()
-        });
+        // No definition: `to ~ term` defines the unknown, so it is now an
+        // observed (§6.3.1). An arrayed one stays in the solved-for vector
+        // too, as an authored arrayed observed does.
+        let owner = &mut per_system[owner.expect("checked above")];
+        if let Some(var) = owner.state_vars.get(target).cloned() {
+            if var.shape.as_ref().is_none_or(|s| s.is_empty()) {
+                owner.state_vars.shift_remove(target);
+            }
+            owner.observed_vars.insert(target.to_string(), var);
+        }
         owner.equations.push(FlatEq {
             eq: Equation {
                 comment: None,
-                lhs,
+                lhs: Expr::Variable(target.to_string()),
                 rhs: term,
             },
             contributions: vec![authored],
             lifted: false,
         });
         return Ok(());
-    };
+    }
 
+    let (b, i) = tendency.expect("checked above");
     let fe = &mut per_system[b].equations[i];
-    let contributions = match transform {
+    let contributions = if transform == Some("multiplicative") {
         // Non-additive: the existing list and the factor collapse into one
         // indivisible contribution whose origins are the union.
-        Some("multiplicative") => vec![Contribution {
+        vec![Contribution {
             expr: Expr::operator(ExpressionNode {
                 op: "*".to_string(),
                 args: vec![fe.body().clone(), term],
@@ -5748,14 +5786,12 @@ fn inject_connector_term(
                 &fe.contributions,
                 Some(TermOrigin::Coupling { coupling: index }),
             ),
-        }],
-        Some("replacement") => vec![authored],
+        }]
+    } else {
         // `additive`, absent, or unrecognised.
-        _ => {
-            let mut list = std::mem::take(&mut fe.contributions);
-            list.push(authored);
-            list
-        }
+        let mut list = std::mem::take(&mut fe.contributions);
+        list.push(authored);
+        list
     };
     fe.set_contributions(contributions);
     Ok(())

@@ -618,93 +618,89 @@ end
         @test found_connector
     end
 
-    @testset "8a. couple additive connector transform (esm-spec §10.3)" begin
-        # Chem: one species A in NO reaction, so esm-libraries-spec §4.6.1 emits
-        # no equation for it and A has NO tendency yet. Sink: a parameter k.
-        #
-        # That makes this the case §4.7.2 spells out for `additive`: "If `to` has
-        # no tendency yet, `expression` BECOMES it (`D(to) ~ expression`) — an
-        # additive term against an absent tendency is well defined, because zero
-        # is the additive identity." So D(Chem.A) ~ (-Sink.k) * Chem.A exactly,
-        # with no summation node.
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 2.0)], EarthSciAST.Reaction[]
+    # A one-reaction system, `A --k--> ∅`, so `D(Chem.A) ~ -k*A` is a tendency
+    # for a connector to act on; with `decays = false` A is in no reaction and
+    # esm-libraries-spec §4.6.1 emits no equation for it.
+    function _chem_A(; decays::Bool = true)
+        species = [EarthSciAST.Species("A", default = 1.0)]
+        decays || return EarthSciAST.ReactionSystem(species, EarthSciAST.Reaction[])
+        rxns = [
+            EarthSciAST.Reaction(
+                "r1", [EarthSciAST.StoichiometryEntry("A", 1)],
+                EarthSciAST.StoichiometryEntry[], _op("*", _V("k"), _V("A"))
+            ),
+        ]
+        return EarthSciAST.ReactionSystem(
+            species, rxns, parameters = [EarthSciAST.Parameter("k", 0.1)]
         )
-        sink = Model(
-            Dict{String, ModelVariable}("k" => ModelVariable(ParameterVariable, default = 0.1)),
-            Equation[]
-        )
-        # `expression` supplied as an already-parsed ASTExpr: (-Sink.k) * Chem.A.
-        expr = _op("*", _op("-", _V("Sink.k")), _V("Chem.A"))
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.k", "to" => "Chem.A",
-                    "transform" => "additive", "expression" => expr
-                ),
-            ]
-        )
-        coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8a"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = coupling
-        )
-        flat = flatten(file)
+    end
+    _sink(name, default) = Model(
+        Dict{String, ModelVariable}(name => ModelVariable(ParameterVariable, default = default)),
+        Equation[]
+    )
+    _connector_file(rsys, sink, item) = EarthSciAST.EsmFile(
+        "0.8.0", EarthSciAST.Metadata("t8"),
+        models = Dict("Sink" => sink),
+        reaction_systems = Dict("Chem" => rsys),
+        coupling = CouplingEntry[
+            CouplingCouple(["Chem", "Sink"], Dict{String, Any}("equations" => Any[item])),
+        ]
+    )
+    function _flatten_error(file)
+        try
+            flatten(file); nothing
+        catch e
+            e
+        end
+    end
 
-        # The edge is APPLIED, not dropped onto the opaque-coupling channel.
+    @testset "8a. additive connector without a tendency is refused (esm-spec §10.3)" begin
+        # Chem.A is in NO reaction, so it has no tendency. `additive` is defined
+        # against an EXISTING tendency (esm-libraries-spec §4.7.2): the term
+        # neither becomes one nor is dropped.
+        item = Dict{String, Any}(
+            "from" => "Sink.k", "to" => "Chem.A", "transform" => "additive",
+            "expression" => _op("*", _op("-", _V("Sink.k")), _V("Chem.A"))
+        )
+        err = _flatten_error(_connector_file(_chem_A(decays = false), _sink("k", 0.1), item))
+        @test err isa CoupleAdditiveNoTendencyError
+        @test err isa CoupleAdditiveNoTendencyError && err.target == "Chem.A" &&
+            error_code(err) == ERROR_CODES.COUPLE_ADDITIVE_NO_TENDENCY
+        # An empty `transform` is `additive`.
+        item["transform"] = ""
+        @test _flatten_error(_connector_file(_chem_A(decays = false), _sink("k", 0.1), item)) isa
+            CoupleAdditiveNoTendencyError
+        # A parameter target is refused the same way, not skipped.
+        param = Dict{String, Any}(
+            "from" => "Chem.A", "to" => "Sink.k", "transform" => "additive",
+            "expression" => _V("Chem.A")
+        )
+        err = _flatten_error(_connector_file(_chem_A(), _sink("k", 0.1), param))
+        @test err isa CoupleAdditiveNoTendencyError && err.target == "Sink.k"
+    end
+
+    @testset "8b. additive connector: raw-JSON expression is parsed and appended" begin
+        # `expression` arrives as raw JSON (the load path) rather than a
+        # pre-parsed ASTExpr — exercises the expression_from_json branch.
+        item = Dict{String, Any}(
+            "from" => "Sink.s", "to" => "Chem.A", "transform" => "additive",
+            "expression" => Dict{String, Any}(
+                "op" => "*", "args" => Any[
+                    Dict{String, Any}("op" => "-", "args" => Any["Sink.s"]),
+                    "Chem.A",
+                ]
+            )
+        )
+        flat = flatten(_connector_file(_chem_A(), _sink("s", 0.3), item))
         @test isempty(flat.metadata.opaque_coupling_refs)
         eq_A = _find_eq(flat, "Chem.A")
-        @test eq_A !== nothing
-        # The expression BECAME the tendency (§4.7.2), rather than being summed
-        # onto a vacuous zero: `-k*A` is the whole RHS.
-        @test !_has_op(eq_A.rhs, "+")         # no `0 + <term>` left to sum onto
-        @test _has_op(eq_A.rhs, "-")          # negation of Sink.k
-        @test _uses_var(eq_A.rhs, "Sink.k")
-        @test _uses_var(eq_A.rhs, "Chem.A")
-        @test _cj(eq_A.rhs) == _cj(_op("*", _op("-", _V("Sink.k")), _V("Chem.A")))
+        @test eq_A !== nothing && _has_op(eq_A.rhs, "+") &&
+            _uses_var(eq_A.rhs, "Sink.s") && _uses_var(eq_A.rhs, "Chem.k")
         # Exactly one D(Chem.A) equation (no over-determining duplicate).
         @test count(
             eq -> EarthSciAST.differential_lhs_variable(eq.lhs) == "Chem.A",
             flat.equations
         ) == 1
-    end
-
-    @testset "8b. additive connector: raw-JSON expression is parsed" begin
-        # Same edge, but `expression` arrives as raw JSON (the load path) rather
-        # than a pre-parsed ASTExpr — exercises the expression_from_json branch.
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 1.0)], EarthSciAST.Reaction[]
-        )
-        sink = Model(
-            Dict{String, ModelVariable}("k" => ModelVariable(ParameterVariable, default = 0.3)),
-            Equation[]
-        )
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.k", "to" => "Chem.A", "transform" => "additive",
-                    "expression" => Dict{String, Any}(
-                        "op" => "*", "args" => Any[
-                            Dict{String, Any}("op" => "-", "args" => Any["Sink.k"]),
-                            "Chem.A",
-                        ]
-                    )
-                ),
-            ]
-        )
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8b2"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        )
-        flat = flatten(file)
-        @test isempty(flat.metadata.opaque_coupling_refs)
-        eq_A = _find_eq(flat, "Chem.A")
-        @test eq_A !== nothing && _uses_var(eq_A.rhs, "Sink.k") &&
-            _uses_var(eq_A.rhs, "Chem.A")
     end
 
     @testset "8c. multiplicative connector scales the tendency" begin
@@ -748,35 +744,23 @@ end
         @test _uses_var(eq_A.rhs, "Sink.s") && _uses_var(eq_A.rhs, "Chem.A")
     end
 
-    @testset "8d. replacement connector raises a clear error" begin
-        rsys = EarthSciAST.ReactionSystem(
-            [EarthSciAST.Species("A", default = 1.0)], EarthSciAST.Reaction[]
+    @testset "8d. replacement connector onto a state is refused" begin
+        # `replacement` replaces an ALGEBRAIC value (esm-spec §10.3); Chem.A has
+        # a tendency, so its value is the integrator's.
+        item = Dict{String, Any}(
+            "from" => "Sink.v", "to" => "Chem.A",
+            "transform" => "replacement", "expression" => _V("Sink.v")
         )
-        sink = Model(
-            Dict{String, ModelVariable}("v" => ModelVariable(ParameterVariable, default = 1.0)),
-            Equation[]
-        )
-        conn = Dict{String, Any}(
-            "equations" => Any[
-                Dict{String, Any}(
-                    "from" => "Sink.v", "to" => "Chem.A",
-                    "transform" => "replacement", "expression" => _V("Sink.v")
-                ),
-            ]
-        )
-        file = EarthSciAST.EsmFile(
-            "0.8.0", EarthSciAST.Metadata("t8d"),
-            models = Dict("Sink" => sink),
-            reaction_systems = Dict("Chem" => rsys),
-            coupling = CouplingEntry[CouplingCouple(["Chem", "Sink"], conn)]
-        )
-        err = try
-            flatten(file); nothing
-        catch e
-            e
-        end
-        @test err isa EarthSciAST.FlattenRefusal
-        @test error_code(err) == ERROR_CODES.UNSUPPORTED_CONSTRUCT
+        err = _flatten_error(_connector_file(_chem_A(), _sink("v", 1.0), item))
+        @test err isa CoupleReplacementNotAlgebraicError
+        @test err isa CoupleReplacementNotAlgebraicError && err.target == "Chem.A" &&
+            error_code(err) == ERROR_CODES.COUPLE_REPLACEMENT_NOT_ALGEBRAIC
+        # Without one it is algebraic: it takes `Chem.A ~ Sink.v` and becomes an
+        # observed.
+        flat = flatten(_connector_file(_chem_A(decays = false), _sink("v", 1.0), item))
+        eq_A = _find_eq(flat, "Chem.A")
+        @test eq_A !== nothing && eq_A.lhs isa EarthSciAST.VarExpr && _cj(eq_A.rhs) == _cj(_V("Sink.v"))
+        @test haskey(flat.observed_variables, "Chem.A") && !haskey(flat.state_variables, "Chem.A")
     end
 
     @testset "8e. unknown connector transform raises a clear error" begin

@@ -61,8 +61,8 @@ func (e *ConflictingDerivativeError) Error() string { return e.Message }
 // unknown, or a name nothing defines, there is no tendency to multiply and the
 // operation has no meaning — so the entry is rejected rather than dropped.
 //
-// `additive` has no counterpart error: zero is the additive identity, so an
-// additive term against an absent tendency simply becomes the tendency.
+// `additive` is refused in the same situation, with
+// CoupleAdditiveNoTendencyError.
 type CoupleMultiplicativeNoTendencyError struct {
 	// Target is the connector equation's `to` scoped reference.
 	Target  string
@@ -76,6 +76,52 @@ func (e *CoupleMultiplicativeNoTendencyError) Error() string {
 // DiagnosticCode returns the stable diagnostic code (DiagnosticError).
 func (e *CoupleMultiplicativeNoTendencyError) DiagnosticCode() string {
 	return CodeCoupleMultiplicativeNoTendency
+}
+
+// CoupleAdditiveNoTendencyError reports that a `couple` connector equation
+// applies the `additive` transform (the default) to a target with no `D(to)`
+// equation in the flattened system (esm-spec §10.3, esm-libraries-spec §4.7.2).
+//
+// Both sections define `additive`, exactly as `multiplicative`, against the
+// target's EXISTING ODE right-hand side: a parameter, an observed, an algebraic
+// unknown or an undeclared name has no `D(to)` to add to, and the term neither
+// creates one nor is dropped.
+type CoupleAdditiveNoTendencyError struct {
+	// Target is the connector equation's `to` scoped reference.
+	Target  string
+	Message string
+}
+
+func (e *CoupleAdditiveNoTendencyError) Error() string {
+	return fmt.Sprintf("[%s] %s", CodeCoupleAdditiveNoTendency, e.Message)
+}
+
+// DiagnosticCode returns the stable diagnostic code (DiagnosticError).
+func (e *CoupleAdditiveNoTendencyError) DiagnosticCode() string {
+	return CodeCoupleAdditiveNoTendency
+}
+
+// CoupleReplacementNotAlgebraicError reports that a `couple` connector equation
+// applies the `replacement` transform to a target that is not algebraic
+// (esm-spec §10.3, esm-libraries-spec §4.7.2).
+//
+// `replacement` replaces the algebraic value of `to`, so `to` must be an
+// unknown (a state or an observed) of some component with no `D(to)` equation.
+// A target with a tendency, a parameter, or an undeclared name has no algebraic
+// value to replace.
+type CoupleReplacementNotAlgebraicError struct {
+	// Target is the connector equation's `to` scoped reference.
+	Target  string
+	Message string
+}
+
+func (e *CoupleReplacementNotAlgebraicError) Error() string {
+	return fmt.Sprintf("[%s] %s", CodeCoupleReplacementNotAlgebraic, e.Message)
+}
+
+// DiagnosticCode returns the stable diagnostic code (DiagnosticError).
+func (e *CoupleReplacementNotAlgebraicError) DiagnosticCode() string {
+	return CodeCoupleReplacementNotAlgebraic
 }
 
 // OperatorComposeNoMergeError reports that an `operator_compose` entry merged
@@ -2416,8 +2462,8 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 }
 
 // applyCouple resolves a `couple` connector by injecting source/sink terms: each
-// connector equation appends its expression to (or multiplies it with, or
-// replaces) the target variable's equation.
+// connector equation appends its expression to (or multiplies it with) the
+// target's tendency, or replaces the target's algebraic definition.
 //
 // index is the entry's position in the expanded coupling sequence: the
 // expression a connector writes is authored by the entry, so its contribution
@@ -2425,14 +2471,14 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // contribution; `multiplicative` collapses the existing list and the factor into
 // one contribution whose origins are the union; `replacement` replaces the list.
 //
-// An `additive` term whose target is an UNKNOWN with no defining equation yet
-// BECOMES its tendency, `D(to, t) ~ expression` (§4.7.2), appended to the
-// equation list of the top-level component the target's first path segment
-// names. A target that is a parameter, or names nothing, is skipped.
-//
-// It fails with *CoupleMultiplicativeNoTendencyError when a `multiplicative`
-// equation targets something with no `D(to)` tendency to multiply (esm-spec
-// §10.3, esm-libraries-spec §4.7.2).
+// `additive` (the default) and `multiplicative` act on the LAST `D(to)`
+// equation, even when a bare `to ~ g` comes later, and fail with
+// *CoupleAdditiveNoTendencyError / *CoupleMultiplicativeNoTendencyError when
+// there is none. `replacement` acts on the LAST bare `to ~ g` equation, or adds
+// `to ~ expression` to the component that declares an unknown with no defining
+// equation, and fails with *CoupleReplacementNotAlgebraicError when `to` has a
+// `D(to)` equation, is a parameter, or names nothing (esm-spec §10.3,
+// esm-libraries-spec §4.7.2).
 func applyCouple(components map[string]*componentSystem, order []string, entry CouplingCouple, index int, independent string) error {
 	if len(entry.Connector.Equations) == 0 {
 		return nil
@@ -2454,12 +2500,12 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		system string
 		index  int
 	}
-	eqIndex := map[string]eqRef{}
-	// The last TENDENCY (`D(x)`) for each target, as opposed to merely SOME
-	// defining equation: `multiplicative` is defined against an ODE right-hand
-	// side, not against an algebraic or observed definition (§10.3, §4.7.2), so
-	// it both checks for and scales this equation.
+	// The last TENDENCY (`D(x)`) of each target and its last bare definition
+	// (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+	// (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+	// later; `replacement` reads the second.
 	tendencies := map[string]eqRef{}
+	definitions := map[string]eqRef{}
 	for _, sysName := range order {
 		comp := components[sysName]
 		for i, eq := range comp.equations {
@@ -2467,9 +2513,10 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			if dep == "" {
 				continue
 			}
-			eqIndex[dep] = eqRef{system: sysName, index: i}
 			if node, ok := asExprNode(eq.LHS); ok && node.Op == OpDerivative {
 				tendencies[dep] = eqRef{system: sysName, index: i}
+			} else {
+				definitions[dep] = eqRef{system: sysName, index: i}
 			}
 		}
 	}
@@ -2478,62 +2525,88 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		if ceq.To == "" {
 			continue
 		}
-		tendency, hasTendency := tendencies[ceq.To]
-		if ceq.Transform == "multiplicative" && !hasTendency {
-			return &CoupleMultiplicativeNoTendencyError{
-				Target: ceq.To,
-				Message: fmt.Sprintf(
-					"couple connector 'multiplicative' transform targets %q, which has no "+
-						"tendency (D(%s)) to multiply (esm-spec §10.3). To scale a constant "+
-						"parameter by a factor, use a variable_map entry with an Expression "+
-						"transform (esm-spec §10.4) instead.", ceq.To, ceq.To),
-			}
+		transform := ceq.Transform
+		if transform == "" {
+			transform = "additive"
 		}
 		expression := ceq.Expression
 		if expression == nil {
 			expression = ceq.From
 		}
 		authored := Contribution{Expr: expression, Origins: []TermOrigin{couplingOrigin(index)}}
-		ref, ok := eqIndex[ceq.To]
-		if !ok {
-			// Only an UNKNOWN can take a tendency: a parameter target, a name no
-			// component owns, or a non-additive transform is skipped.
-			ownerName, _, _ := strings.Cut(ceq.To, ".")
-			owner := components[ownerName]
-			additive := ceq.Transform == "" || ceq.Transform == "additive"
-			if owner == nil || !owner.stateVars.has(ceq.To) || !additive {
+		tendency, hasTendency := tendencies[ceq.To]
+
+		if transform == "replacement" {
+			// The component that declares `to` as an unknown (a state or an
+			// observed); a parameter or an undeclared name has none.
+			var owner *componentSystem
+			var ownerKey string
+			for _, sysName := range order {
+				comp := components[sysName]
+				if comp.stateVars.has(ceq.To) || comp.observed.has(ceq.To) {
+					owner, ownerKey = comp, sysName
+					break
+				}
+			}
+			if hasTendency || owner == nil {
+				return &CoupleReplacementNotAlgebraicError{
+					Target: ceq.To,
+					Message: fmt.Sprintf(
+						"couple connector 'replacement' transform targets %q, which is not an "+
+							"unknown without a tendency, so it has no algebraic value to replace "+
+							"(esm-spec §10.3).", ceq.To),
+				}
+			}
+			if def, ok := definitions[ceq.To]; ok {
+				comp := components[def.system]
+				existing := comp.equations[def.index]
+				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, existing.LHS)
 				continue
 			}
-			wrt := independent
+			// The unknown is now defined by an equation, so it is an observed
+			// (§6.3.1); an arrayed one stays in the solved-for vector too, as an
+			// authored arrayed observed does.
+			if v, ok := owner.stateVars.m[ceq.To]; ok {
+				v.Role = "observed"
+				owner.stateVars.set(v)
+				owner.observed.set(v)
+				if len(v.Shape) == 0 {
+					owner.stateVars.remove(ceq.To)
+				}
+			}
 			owner.equations = append(owner.equations, FlattenedEquation{
-				LHS:           ExprNode{Op: OpDerivative, Args: []any{ceq.To}, Wrt: &wrt},
+				LHS:           ceq.To,
 				RHS:           expression,
 				SourceSystem:  owner.name,
 				Contributions: []Contribution{authored},
 			})
-			// The new tendency is a target for the next connector equation too.
-			eqIndex[ceq.To] = eqRef{system: ownerName, index: len(owner.equations) - 1}
-			tendencies[ceq.To] = eqRef{system: ownerName, index: len(owner.equations) - 1}
+			// The new definition is a target for the next connector equation too.
+			definitions[ceq.To] = eqRef{system: ownerKey, index: len(owner.equations) - 1}
 			continue
 		}
-		if ceq.Transform == "multiplicative" {
-			ref = tendency
+
+		if !hasTendency {
+			message := fmt.Sprintf(
+				"couple connector %q transform targets %q, which has no tendency (D(%s)) "+
+					"to change (esm-spec §10.3). To set a parameter from another system, "+
+					"use a variable_map entry (esm-spec §10.4) instead.", transform, ceq.To, ceq.To)
+			if transform == "multiplicative" {
+				return &CoupleMultiplicativeNoTendencyError{Target: ceq.To, Message: message}
+			}
+			return &CoupleAdditiveNoTendencyError{Target: ceq.To, Message: message}
 		}
-		comp := components[ref.system]
-		existing := comp.equations[ref.index]
+		comp := components[tendency.system]
+		existing := comp.equations[tendency.index]
 		var contributions []Contribution
-		switch ceq.Transform {
-		case "multiplicative":
+		if transform == "multiplicative" {
 			contributions = []Contribution{{
 				Expr:    multiplyExprs(foldContributions(existing.contributionList()), expression),
 				Origins: unionOrigins(existing.contributionList(), couplingOrigin(index)),
 			}}
-		case "replacement":
-			contributions = []Contribution{authored}
-		default: // "additive" and any unrecognized transform
+		} else { // "additive" and any unrecognized transform
 			contributions = append(append([]Contribution(nil), existing.contributionList()...), authored)
 		}
-		comp.equations[ref.index] = equationFrom(existing, contributions, existing.LHS)
+		comp.equations[tendency.index] = equationFrom(existing, contributions, existing.LHS)
 	}
 	return nil
 }

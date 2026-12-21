@@ -161,16 +161,22 @@ write, each saying which variable is affected and how.
 
 | Transform | Meaning |
 |---|---|
-| `additive` | Add the expression as a source/sink term. If `to` has no tendency, the expression becomes it. |
+| `additive` | Add the expression as a source/sink term to the existing tendency. |
 | `multiplicative` | Multiply the existing tendency by the expression. |
-| `replacement` | Replace the variable's value entirely. |
+| `replacement` | Replace the variable's algebraic value with the expression. |
 
-`multiplicative` is defined against an **existing** tendency. If `to` names
-something with no `D(to)` equation — a parameter, an observed, an algebraic
-unknown, or an undefined name — there is nothing to multiply, and the library
-raises `couple_multiplicative_no_tendency` rather than silently dropping the
-equation. `additive` has no such requirement, because zero is the additive
-identity.
+`additive` and `multiplicative` are defined against an **existing** tendency,
+the last `D(to)` equation. If `to` names something with no `D(to)` equation —
+a parameter, an observed, an algebraic unknown, or an undefined name — there is
+nothing to add to or multiply, and the library raises
+`couple_additive_no_tendency` or `couple_multiplicative_no_tendency` rather
+than silently dropping the equation or creating a tendency.
+
+`replacement` sets the algebraic value: `to`'s last definition `to ~ g`
+becomes `to ~ expression`, and an unknown with no equation gets
+`to ~ expression` and becomes an observed. If `to` has a tendency, is a
+parameter, or names nothing, the library raises
+`couple_replacement_not_algebraic`.
 
 ## `variable_map`
 

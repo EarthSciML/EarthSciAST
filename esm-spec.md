@@ -6973,6 +6973,12 @@ spellings denote the same variable and MUST produce the same flattened system. A
 already contains a `.` is taken as written. `_var` is exempt in either position, being a global
 sentinel (§6.4) that is never namespaced.
 
+**"The same flattened system" means the same equations and declarations.** Both invariants above
+compare the flattened system's equations (with their contributions) and its variable declarations.
+`metadata.coupling_rules` records each coupling entry as authored, `translate` spelling included,
+so it is excluded from the comparison: two spellings of one map produce the same flattened system
+and may produce different `coupling_rules` text.
+
 **A translation match consumes the merged-away name.** Because a `translate` pair names one physical
 quantity under two spellings, only `A`'s spelling survives the composition: `B`'s declaration of the
 translated variable is removed from the flattened system and every remaining reference to it —
@@ -6985,16 +6991,21 @@ For `couple`, `connector` defines the `ConnectorSystem` — the set of equations
 
 | Transform | Description |
 |---|---|
-| `additive` | Add expression as source/sink term. If `to` has no tendency, the expression becomes it |
+| `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
 | `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the variable value entirely |
+| `replacement` | Replace the algebraic value of `to`: its last defining equation `to ~ g` becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
 
-`multiplicative` is defined against an **existing** tendency. When `to` names something with no
-`D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or an
-undefined name — there is nothing to multiply, and a library MUST raise
-`couple_multiplicative_no_tendency` rather than silently dropping the connector equation
-(`esm-libraries-spec.md` §4.7.2). `additive` has no such requirement because zero is the additive
-identity; there is no multiplicative counterpart that would give the degenerate case a meaning.
+`additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
+the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`
+equation — a parameter, an observed, an algebraic unknown, or an undefined name — there is no
+tendency to add to or to multiply, and a library MUST raise `couple_additive_no_tendency` or
+`couple_multiplicative_no_tendency` respectively, naming the target, rather than silently dropping
+the connector equation or creating a tendency for it (`esm-libraries-spec.md` §4.7.2).
+
+`replacement` is defined against the **algebraic value** of `to`. When `to` has a `D(to)` equation
+(its value is the integrator's, not an expression's), is a parameter, or names nothing, a library
+MUST raise `couple_replacement_not_algebraic` naming the target. An unknown with no defining
+equation takes `to ~ expression` as its definition.
 
 **Names in a connector expression.** A connector equation's `expression` reads
 the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a

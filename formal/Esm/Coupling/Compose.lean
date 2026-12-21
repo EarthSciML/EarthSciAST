@@ -241,4 +241,136 @@ theorem findMatch_translate (a b : String) (aDeps : List String) (before after :
   simp only [findMatch, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
     List.lookup_cons, beq_self_eq_true, target, ite_true]
 
+/-- **`translate` is consulted by `B`'s name, under any renames.** The adapter
+moves every endpoint through the renames earlier entries made (`rename`).
+When a dependent variable of `B` has no direct match and is the renamed,
+qualified value of the first non-placeholder entry naming it, it merges into
+the equation of `A` named by that entry's renamed, qualified key, with that
+entry's factor, whenever `A` has one. -/
+theorem findMatch_translate_renamed (a b : String) (rename : String → String) (aDeps : List String)
+    (before after : List (Entry F)) (entry : Entry F) (dep : String)
+    (first : ∀ e ∈ before, isPlaceholder e.value = false → rename (qualify b e.value) ≠ dep)
+    (notPlaceholder : isPlaceholder entry.value = false) (named : rename (qualify b entry.value) = dep)
+    (notDirect : dep ∉ aDeps) (target : rename (qualify a entry.key) ∈ aDeps) :
+    findMatch aDeps (inverse a b rename (before ++ entry :: after)) dep =
+      some ⟨rename (qualify a entry.key), some entry.factor, false⟩ := by
+  have skip : ∀ p ∈ inverse a b rename before, p.1 ≠ dep := by
+    intro p mem
+    simp only [inverse, List.mem_map, List.mem_filter, Bool.not_eq_true'] at mem
+    obtain ⟨e, ⟨mem, keep⟩, rfl⟩ := mem
+    exact first e mem keep
+  have split : inverse a b rename (before ++ entry :: after) =
+      inverse a b rename before ++ (dep, rename (qualify a entry.key), entry.factor) ::
+        inverse a b rename after := by
+    simp [inverse, List.filter_append, notPlaceholder, named]
+  simp only [findMatch, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
+    List.lookup_cons, beq_self_eq_true, target, ite_true]
+
+/-! ## The merge (§4.7.1 step 4) is a function of the plan -/
+
+/-- What merging `B`'s equations into `A`'s produces. -/
+structure Merged (E : Type) where
+  /-- `A`'s equations, each matched equation of `B` merged into its target. -/
+  a : List E
+  /-- The positions in `a` that took a merge, in merge order. -/
+  mergedAt : List Nat := []
+  /-- `B`'s equations that merged nowhere, in order. -/
+  bKept : List E := []
+  /-- Each merged-away dependent variable of `B` and the one it became. -/
+  moved : List (String × String) := []
+  /-- The pairs of `moved` that came from the bare-name fallback. -/
+  bare : List (String × String) := []
+  /-- How many of `B`'s equations name a dependent variable. -/
+  authored : Nat := 0
+  /-- The dependent variables that matched nothing, in order. -/
+  unmatched : List String := []
+
+/-- The position of the last element satisfying `p`. -/
+def lastIndex {E : Type} (p : E → Bool) (list : List E) : Option Nat :=
+  (list.zipIdx.filter fun (e, _) => p e).getLast?.map Prod.snd
+
+/-- Step 4, over `B`'s equations and the plan's decisions for their dependent
+variables, in order. `absorb old e dep target` is the caller's merge of `B`'s
+equation `e` (dependent variable `dep`) into `A`'s equation `old`. -/
+def mergeLoop {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
+    (absorb : E → E → String → Target F → m E) :
+    List E → List (String × Option (Target F)) → Merged E → m (Merged E)
+  | [], _, state => pure state
+  | e :: rest, decisions, state =>
+    match dep e, decisions with
+    | none, _ => mergeLoop dep absorb rest decisions { state with bKept := state.bKept ++ [e] }
+    | some _, [] => mergeLoop dep absorb rest [] { state with bKept := state.bKept ++ [e] }
+    | some d, (_, decision) :: more =>
+      let state := { state with authored := state.authored + 1 }
+      let unmatched := { state with unmatched := state.unmatched ++ [d], bKept := state.bKept ++ [e] }
+      match decision with
+      | none => mergeLoop dep absorb rest more unmatched
+      | some target =>
+        match lastIndex (fun old => dep old == some target.dep) state.a with
+        | none => mergeLoop dep absorb rest more unmatched
+        | some position =>
+          match state.a[position]? with
+          | none => mergeLoop dep absorb rest more unmatched
+          | some old => do
+            let updated ← absorb old e d target
+            let renamed := target.dep != d
+            mergeLoop dep absorb rest more
+              { state with
+                a := state.a.set position updated
+                mergedAt := state.mergedAt ++ [position]
+                moved := if renamed then state.moved ++ [(d, target.dep)] else state.moved
+                bare := if renamed && target.bare then state.bare ++ [(d, target.dep)] else state.bare }
+
+/-- `operator_compose` step 4 for systems `a` and `b`: plan the matches of
+`B`'s equations from the `translate` entries, then merge. The flatten adapter
+runs this, with JSON equations, and reads `translate` nowhere else except to
+print `metadata.coupling_rules`. -/
+def compose {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
+    (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
+    (entries : List (Entry F)) (aEqs bEqs : List E) : m (Merged E) :=
+  mergeLoop dep absorb bEqs (plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep))
+    { a := aEqs }
+
+/-- **The merge reads `translate` only through the plan.** Two `translate`
+maps with the same plan merge to the same equations, kept equations, renames
+and counts. -/
+theorem compose_of_plan {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
+    (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
+    (aEqs bEqs : List E) (entries entries' : List (Entry F))
+    (same : plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep) =
+      plan a b rename (aEqs.filterMap dep) entries' (bEqs.filterMap dep)) :
+    compose dep absorb a b rename entries aEqs bEqs = compose dep absorb a b rename entries' aEqs bEqs := by
+  simp only [compose, same]
+
+/-- **A `translate` value of `_var` or `B._var` changes no merge.** For any
+equations, renames and merge operation, inserting such an entry anywhere in
+the map yields the same merged equations, kept equations, renames and counts. -/
+theorem compose_placeholder_redundant {m : Type → Type} [Monad m] {E : Type}
+    (dep : E → Option String) (absorb : E → E → String → Target F → m E) (a b : String)
+    (rename : String → String) (aEqs bEqs : List E) (before after : List (Entry F)) (entry : Entry F)
+    (placeholder : entry.value = "_var" ∨ entry.value = b ++ "._var") :
+    compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs =
+      compose dep absorb a b rename (before ++ after) aEqs bEqs :=
+  compose_of_plan dep absorb a b rename aEqs bEqs _ _
+    (plan_placeholder_redundant a b rename _ before after entry _ placeholder)
+
+/-- **A bare `translate` endpoint merges like its scoped spelling.** For any
+equations, renames and merge operation, writing an entry's bare key `k` as
+`A.k`, or its bare value `v` as `B.v`, yields the same merge. -/
+theorem compose_bare_scoped_equivalent {m : Type → Type} [Monad m] {E : Type}
+    (dep : E → Option String) (absorb : E → E → String → Target F → m E) (a b : String)
+    (rename : String → String) (aEqs bEqs : List E) (before after : List (Entry F)) (entry : Entry F) :
+    (hasDot entry.key = false → isPlaceholder entry.key = false →
+      compose dep absorb a b rename (before ++ { entry with key := a ++ "." ++ entry.key } :: after)
+          aEqs bEqs =
+        compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧
+    (hasDot entry.value = false → isPlaceholder entry.value = false →
+      compose dep absorb a b rename (before ++ { entry with value := b ++ "." ++ entry.value } :: after)
+          aEqs bEqs =
+        compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) :=
+  ⟨fun bare notPlaceholder => compose_of_plan dep absorb a b rename aEqs bEqs _ _
+      ((plan_bare_scoped_equivalent a b rename _ before after entry _).1 bare notPlaceholder),
+    fun bare notPlaceholder => compose_of_plan dep absorb a b rename aEqs bEqs _ _
+      ((plan_bare_scoped_equivalent a b rename _ before after entry _).2 bare notPlaceholder)⟩
+
 end Esm.Coupling.Compose

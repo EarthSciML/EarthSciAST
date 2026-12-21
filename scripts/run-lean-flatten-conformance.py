@@ -136,21 +136,40 @@ def check_scoped_refusals(adapter):
 
 
 def check_couple_refusals(adapter):
-    # §10.3: a multiplicative connector onto a target with no tendency.
-    expect_failure(
-        adapter,
-        TESTS / "coupling/couple_multiplicative_no_tendency.esm",
-        "couple_multiplicative_no_tendency",
-        "Surface.resistance",
-    )
-    # §10.3 (Q-127): a connector expression reads the systems by scoped name;
-    # a bare name is `undefined_variable`, an unresolved scoped one
-    # `unresolved_scoped_ref`, both at the expression.
-    fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive.esm"
+    # §10.3 (Q-140): an additive or multiplicative connector needs a tendency
+    # to change; with none, either transform is refused, whether the target is
+    # an observed, an unknown with no equation or an undeclared name.
+    for fixture, code, name in (
+        (
+            "couple_multiplicative_no_tendency.esm",
+            "couple_multiplicative_no_tendency",
+            "Surface.resistance",
+        ),
+        ("couple_additive_no_tendency.esm", "couple_additive_no_tendency", "Atm.ratio"),
+        ("couple_additive_unknown_no_tendency.esm", "couple_additive_no_tendency", "Atm.O2"),
+        # §10.3 (Q-141): a replacement needs an algebraic value to replace.
+        ("couple_replacement_not_algebraic.esm", "couple_replacement_not_algebraic", "Atm.CO2"),
+    ):
+        expect_failure(adapter, TESTS / "coupling" / fixture, code, name)
+    fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive_tendency.esm"
     document = json.loads(fixture.read_bytes())
     connector = document["coupling"][1]["connector"]["equations"][0]
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "connector_names.esm"
+        # esm-libraries-spec §4.7.2: a `to` naming nothing declared has no
+        # tendency, so it is refused by transform, not as an unresolved name.
+        for transform, code in (
+            ("additive", "couple_additive_no_tendency"),
+            ("multiplicative", "couple_multiplicative_no_tendency"),
+            ("replacement", "couple_replacement_not_algebraic"),
+        ):
+            undeclared = {**connector, "to": "Atm.Missing", "transform": transform}
+            document["coupling"][1]["connector"]["equations"][0] = undeclared
+            expect_failure(adapter, write_document(path, document), code, "Atm.Missing")
+        document["coupling"][1]["connector"]["equations"][0] = connector
+        # §10.3 (Q-127): a connector expression reads the systems by scoped
+        # name; a bare name is `undefined_variable`, an unresolved scoped one
+        # `unresolved_scoped_ref`, both at the expression.
         connector["expression"] = {"op": "*", "args": ["F", "t"]}
         expect_failure(
             adapter, write_document(path, document), "undefined_variable", "expression: F"
@@ -164,6 +183,18 @@ def check_couple_refusals(adapter):
         )
         connector["expression"] = {"op": "*", "args": ["Ocean.F", "t"]}
         flatten(adapter, write_document(path, document))
+
+
+def without_coupling_rules(flat):
+    """The flattened system: everything but the authored coupling spelling.
+
+    esm-spec §10.2: two `translate` maps are equivalent when they flatten to
+    the same equations and declarations; `metadata.coupling_rules` keeps each
+    rule as authored, so it is the one field allowed to differ.
+    """
+    flat = json.loads(json.dumps(flat))
+    flat["metadata"].pop("coupling_rules")
+    return flat
 
 
 def check_operator_compose(adapter):
@@ -199,14 +230,15 @@ def check_operator_compose(adapter):
         path = Path(directory) / "placeholder.esm"
         # §4.9.1, §6.4: `_var` is never undeclared; it is cloned once per
         # ODE state of systems[0] and each clone merges into that state.
-        flat = flatten(adapter, write_document(path, document))
+        flat = without_coupling_rules(flatten(adapter, write_document(path, document)))
         assert [eq["rhs"] for eq in flat["equations"]] == [
             {"op": "+", "args": [decay("Chem.k", name), decay("Sink.kd", name)]}
             for name in ("Chem.O3", "Chem.NO")
         ], flat["equations"]
         # §10.2: a translate value of `B._var` is redundant.
         document["coupling"][0]["translate"] = {"O3": "Sink._var"}
-        assert flatten(adapter, write_document(path, document))["equations"] == flat["equations"]
+        redundant = flatten(adapter, write_document(path, document))
+        assert without_coupling_rules(redundant) == flat, redundant
         # §10.2: a bare translate endpoint means its scoped spelling.
         sink = document["models"]["Sink"]
         sink["variables"]["ozone"] = {"type": "unknown", "default": 3}
@@ -215,10 +247,11 @@ def check_operator_compose(adapter):
         for key, value in (("O3", "ozone"), ("Chem.O3", "Sink.ozone"), ("O3", "Sink.ozone")):
             document["coupling"][0]["translate"] = {key: value}
             document["coupling"][0]["require_match"] = True
-            merged.append(flatten(adapter, write_document(path, document))["equations"])
+            merged.append(without_coupling_rules(flatten(adapter, write_document(path, document))))
         assert merged[0] == merged[1] == merged[2], merged
-        assert merged[0][0]["rhs"] == {
-            "op": "+", "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")]
+        assert merged[0]["equations"][0]["rhs"] == {
+            "op": "+",
+            "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")],
         }, merged[0]
         # A placeholder no operator_compose expands is refused, but never as
         # an undeclared name.
@@ -226,10 +259,12 @@ def check_operator_compose(adapter):
         sink["equations"] = [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}]
         expect_failure(adapter, write_document(path, document), "unsupported_construct", "_var")
         # §4.9.1, §6.4: an event may write `_var`, which is never undeclared.
-        sink["continuous_events"] = [{
-            "conditions": [{"op": "-", "args": ["_var", 1]}],
-            "affects": [{"lhs": "_var", "rhs": 0}],
-        }]
+        sink["continuous_events"] = [
+            {
+                "conditions": [{"op": "-", "args": ["_var", 1]}],
+                "affects": [{"lhs": "_var", "rhs": 0}],
+            }
+        ]
         expect_failure(adapter, write_document(path, document), "unsupported_construct", "events")
 
 
@@ -595,7 +630,8 @@ def main():
         "ic_tendency",
         "ornstein_uhlenbeck",
         "tendency_resolution",
-        "term_provenance_couple_additive",
+        "term_provenance_couple_additive_tendency",
+        "term_provenance_couple_replacement",
         "term_provenance_variable_map",
         "variable_bounds",
         "variable_bounds_coupled",

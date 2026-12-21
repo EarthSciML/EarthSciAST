@@ -552,14 +552,16 @@ def test_flatten_refuses_bare_name_in_connector_expression(name):
     assert exc.value.pointer == "/coupling/0/connector/equations/0/expression"
 
 
-def test_connector_creates_tendency_with_renamed_clock():
+def test_connector_adds_to_tendency_with_renamed_clock():
     file = load_path(FIXTURES_ROOT / "valid" / "coupling_connector_renamed_clock.esm")
     eq = flatten(file).equations[1]
-    assert _serialize_expression(eq.lhs) == {"op": "D", "args": ["B.v"], "wrt": "clock"}
-    assert _serialize_expression(eq.rhs) == {
+    assert _serialize_expression(eq.lhs)["args"] == ["B.v"]
+    # The connector term reads the renamed clock and is authored by the entry.
+    assert _serialize_expression(eq.contributions[-1].expr) == {
         "op": "*",
         "args": ["A.u", {"op": "sin", "args": ["clock"]}],
     }
+    assert [o.coupling for o in eq.contributions[-1].origins] == [0]
 
 
 def test_validate_inline_variable_map_target_after_loading():

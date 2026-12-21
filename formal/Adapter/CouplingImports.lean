@@ -58,9 +58,11 @@ private def mapArray (f : Json → Json) : Json → Json
   | .arr items => .arr (items.map f)
   | other => other
 
-/-- §10.10.2: rewrite the structural references of an edge with `structural`
-and the references inside its expressions with `expression`. -/
-private def mapEdge (structural expression : String → String) (edge : Json) : Json :=
+/-- §10.10.2: rewrite the structural references of an edge with `structural`,
+the `translate` endpoints with `endpoint`, and the references inside its
+expressions with `expression`. A `translate` endpoint may be bare (§10.2), and
+a bare one is relative to `systems[0]` or `systems[1]`, not a role. -/
+private def mapEdge (structural endpoint expression : String → String) (edge : Json) : Json :=
   let affect (node : Json) : Json :=
     mapField (mapField node "lhs" (mapString structural)) "rhs" (mapExpr expression)
   match get edge "type" >>= string? with
@@ -80,9 +82,9 @@ private def mapEdge (structural expression : String → String) (edge : Json) : 
     let edge := mapField edge "systems" (mapArray (mapString structural))
     mapField edge "translate" fun
       | .obj pairs => .obj (pairs.map fun (key, value) =>
-          (structural key, match value with
-            | .str name => .str (structural name)
-            | .obj _ => mapField value "var" (mapString structural)
+          (endpoint key, match value with
+            | .str name => .str (endpoint name)
+            | .obj _ => mapField value "var" (mapString endpoint)
             | other => other))
       | other => other
   | some "event" =>
@@ -101,14 +103,27 @@ private partial def marked : Json → List String
   | .obj fields => fields.flatMap fun (_, value) => marked value
   | _ => []
 
+/-- A reference that can carry a role: not the placeholder `_var` (§4.9.1,
+which names a variable of `systems[1]`, not a system), and, where `scopedOnly`,
+scoped (contains a `.`). -/
+private def roleSite (scopedOnly : Bool) (ref : String) : Bool :=
+  ref != "_var" && (!scopedOnly || ref.contains '.')
+
 /-- The top-level segment at each occurrence site: every structural
-reference, and each expression reference that is scoped (contains a `.`).
-`mapEdge` visits exactly the sites, so the segments are read back from a
-rewrite that marks each one. -/
+reference, and each `translate` endpoint and expression reference that is
+scoped; never `_var`. `mapEdge` visits exactly the sites, so the segments are
+read back from a rewrite that marks each one. -/
 private def segments (edge : Json) : List String :=
   let mark (scopedOnly : Bool) (ref : String) : String :=
-    if scopedOnly && !ref.contains '.' then "" else "\u0000" ++ (Import.split ref).1
-  marked (mapEdge (mark false) (mark true) edge)
+    if roleSite scopedOnly ref then "\u0000" ++ (Import.split ref).1 else ""
+  marked (mapEdge (mark false) (mark true) (mark true) edge)
+
+/-- §10.10.2: substitute the roles of `bind` at every occurrence site, and
+nowhere else. -/
+private def substituteEdge (bind : List (String × String)) : Json → Json :=
+  let at_ (scopedOnly : Bool) (ref : String) : String :=
+    if roleSite scopedOnly ref then Import.substitute bind ref else ref
+  mapEdge (at_ false) (at_ true) (at_ true)
 
 private def readEdge (edge : Json) : Import.Edge :=
   { type := (get edge "type" >>= string?).getD ""
@@ -142,13 +157,17 @@ private partial def systemOf : Json → Esm.Scoping.System
   | _ => .mk [] []
 
 /-- §10.10.1: walk a `bind` value through the resolved document's top-level
-components and nested `subsystems`; data sources are never components. -/
+components and nested `subsystems`; data sources are never components. The
+parser refuses a repeated object key and the loader `duplicate_component_key`,
+so the tree meets `Import.walk_component_iff`'s distinct-key hypotheses; its
+no-`.` hypothesis is `dotted_declaration_key`. -/
 private def isComponent (document : Json) (value : String) : Bool :=
-  let top := ["models", "reaction_systems"].flatMap fun key =>
-    match get document key with
+  let components (key : String) := match get document key with
     | some (.obj components) => components.map fun (name, child) => (name, systemOf child)
     | _ => []
-  !value.isEmpty && Import.walk (.mk [] top) (value.splitOn ".")
+  let tree : Esm.Scoping.Document :=
+    { models := components "models", reactionSystems := components "reaction_systems" }
+  !value.isEmpty && Import.walk tree.system (Esm.Scoping.segments value)
 
 private def readFailure (detail : String) : Failure := ⟨"coupling_import_unresolved", detail⟩
 
@@ -177,8 +196,10 @@ def expand (file : System.FilePath) (resolved authored : Json) :
       expandedAuthored := expandedAuthored ++ [authoredEntry]
       continue
     let some ref := get entry "ref" >>= string? | return .error (readFailure "coupling_import has no ref")
+    -- A value that is not a string names no component; `""` is never one,
+    -- so it keeps its key for the role checks.
     let bind : List (String × String) := match get entry "bind" with
-      | some (.obj pairs) => pairs.filterMap fun (key, value) => (string? value).map (key, ·)
+      | some (.obj pairs) => pairs.map fun (key, value) => (key, (string? value).getD "")
       | _ => []
     let path ← match ← (LibraryPath.resolve dir ref).run with
       | .ok path => pure path
@@ -192,7 +213,7 @@ def expand (file : System.FilePath) (resolved authored : Json) :
     if let .error code := Import.checkBind roles bind (isComponent resolved) then
       return .error ⟨codeName code, ref⟩
     let .some (.arr edges) := get library "coupling" | return .error ⟨codeName .illegalPayload, ref⟩
-    let edges := edges.map (mapEdge (Import.substitute bind) (Import.substitute bind))
+    let edges := edges.map (substituteEdge bind)
     expanded := expanded ++ edges
     expandedAuthored := expandedAuthored ++ edges
   return .ok (set resolved "coupling" (.arr expanded), set authored "coupling" (.arr expandedAuthored))

@@ -1570,20 +1570,30 @@ fn couple_connector_expression_may_read_the_independent_variable() {
     flatten(&file).expect("a connector expression may read `t` bare");
 }
 
+/// esm-spec §10.3: an `additive` connector term reading the renamed clock is
+/// appended to the target's existing tendency, authored by the entry.
 #[test]
-fn couple_connector_creates_tendency_with_renamed_clock() {
+fn couple_connector_adds_to_tendency_with_renamed_clock() {
     let source = include_str!("../../../tests/valid/coupling_connector_renamed_clock.esm");
     let file = earthsci_ast::load_string(source).expect("document loads");
-    let flat = flatten(&file).expect("connector supplies the target's tendency");
+    let flat = flatten(&file).expect("the connector term joins B.v's tendency");
     assert_eq!(flat.equations.len(), 2);
-    let eq = &flat.equations[1];
+    // Flatten writes every tendency against its canonical time symbol, so
+    // only the target is pinned here, as in the Python test.
     assert_eq!(
-        serde_json::to_value(&eq.lhs).unwrap(),
-        serde_json::json!({"op":"D", "args":["B.v"], "wrt":"clock"})
+        serde_json::to_value(&flat.equations[1].lhs).unwrap()["args"],
+        json!(["B.v"])
+    );
+    let term = flat.equation_contributions[1]
+        .last()
+        .expect("the tendency has contributions");
+    assert_eq!(
+        serde_json::to_value(&term.expr).unwrap(),
+        json!({"op": "*", "args": ["A.u", {"op": "sin", "args": ["clock"]}]})
     );
     assert_eq!(
-        serde_json::to_value(&eq.rhs).unwrap(),
-        serde_json::json!({"op":"*", "args":["A.u", {"op":"sin", "args":["clock"]}]})
+        term.origins,
+        vec![earthsci_ast::TermOrigin::Coupling { coupling: 0 }]
     );
 }
 
@@ -1640,39 +1650,138 @@ fn couple_multiplicative_scales_the_tendency_not_a_later_bare_equation() {
     );
 }
 
-/// The deliberate asymmetry (§4.7.2): `additive` against an absent tendency is
-/// well defined — zero is the additive identity — so the same shape with
-/// `transform: "additive"` must NOT raise.
-#[test]
-fn couple_additive_without_a_tendency_is_not_an_error() {
-    let doc = r#"{
+/// Two `Chem`/`Surface` models and one couple connector equation onto `to`
+/// with `transform`. `Chem` has an ODE state `O3`, an observed `ratio`, an
+/// unknown `mix` no equation defines, and a parameter `k`.
+fn couple_onto(to: &str, transform: &str) -> String {
+    format!(
+        r#"{{
       "esm": "2.0.0",
-      "metadata": {"name": "T"},
-      "models": {
-        "Chem": {
-          "variables": {
-            "O3": {"type": "unknown", "default": 1.0},
-            "k":  {"type": "parameter", "default": 0.5}
-          },
+      "metadata": {{"name": "T"}},
+      "models": {{
+        "Chem": {{
+          "variables": {{
+            "O3": {{"type": "unknown", "default": 1.0}},
+            "ratio": {{"type": "unknown"}},
+            "mix": {{"type": "unknown"}},
+            "k":  {{"type": "parameter", "default": 0.5}}
+          }},
           "equations": [
-            {"lhs": {"op": "D", "args": ["O3"], "wrt": "t"}, "rhs": "k"}
+            {{"lhs": {{"op": "D", "args": ["O3"], "wrt": "t"}}, "rhs": "k"}},
+            {{"lhs": "ratio", "rhs": {{"op": "*", "args": ["k", "O3"]}}}}
           ]
-        },
-        "Surface": {
-          "variables": {"resistance": {"type": "parameter", "default": 100.0}},
+        }},
+        "Surface": {{
+          "variables": {{"resistance": {{"type": "parameter", "default": 100.0}}}},
           "equations": []
-        }
-      },
+        }}
+      }},
       "coupling": [
-        {"type": "couple", "systems": ["Chem", "Surface"],
-         "connector": {"equations": [
-           {"from": "Chem.O3", "to": "Surface.resistance",
-            "transform": "additive", "expression": "Chem.O3"}
-         ]}}
+        {{"type": "couple", "systems": ["Chem", "Surface"],
+         "connector": {{"equations": [
+           {{"from": "Surface.resistance", "to": "{to}",
+            "transform": "{transform}", "expression": "Surface.resistance"}}
+         ]}}}}
       ]
-    }"#;
-    let file = earthsci_ast::load_string(doc).expect("document loads");
-    flatten(&file).expect("an additive connector against an absent tendency is legal");
+    }}"#
+    )
+}
+
+fn flatten_doc(doc: &str) -> Result<earthsci_ast::FlattenedSystem, FlattenError> {
+    flatten(&earthsci_ast::load_string(doc).expect("document loads"))
+}
+
+/// esm-spec §10.3 / §4.7.2: `additive` is defined against an EXISTING
+/// tendency, exactly as `multiplicative` is. A parameter, an observed, an
+/// unknown with no equation and an undeclared name are all refused.
+#[test]
+fn couple_additive_without_a_tendency_is_an_error() {
+    for to in [
+        "Surface.resistance",
+        "Chem.ratio",
+        "Chem.mix",
+        "Chem.nothing",
+    ] {
+        match flatten_doc(&couple_onto(to, "additive")) {
+            Err(err @ FlattenError::CoupleAdditiveNoTendency { .. }) => {
+                assert_eq!(err.code(), Some("couple_additive_no_tendency"));
+                let FlattenError::CoupleAdditiveNoTendency { target } = err else {
+                    unreachable!()
+                };
+                assert_eq!(target, to);
+            }
+            other => panic!("{to}: expected CoupleAdditiveNoTendency, got {other:?}"),
+        }
+    }
+}
+
+/// esm-spec §10.3: an additive term onto a target WITH a tendency is appended
+/// to that tendency's contribution list.
+#[test]
+fn couple_additive_appends_to_the_tendency() {
+    let flat = flatten_doc(&couple_onto("Chem.O3", "additive")).expect("flattens");
+    assert_eq!(
+        rendered_rhs(&flat, "Chem.O3"),
+        json!({"op": "+", "args": ["Chem.k", "Surface.resistance"]})
+    );
+}
+
+/// esm-spec §10.3: `replacement` replaces an ALGEBRAIC value, so a target with
+/// a tendency, a parameter and an undeclared name are refused.
+#[test]
+fn couple_replacement_of_a_non_algebraic_target_is_an_error() {
+    for to in ["Chem.O3", "Chem.k", "Surface.resistance", "Chem.nothing"] {
+        match flatten_doc(&couple_onto(to, "replacement")) {
+            Err(err @ FlattenError::CoupleReplacementNotAlgebraic { .. }) => {
+                assert_eq!(err.code(), Some("couple_replacement_not_algebraic"));
+                let FlattenError::CoupleReplacementNotAlgebraic { target } = err else {
+                    unreachable!()
+                };
+                assert_eq!(target, to);
+            }
+            other => panic!("{to}: expected CoupleReplacementNotAlgebraic, got {other:?}"),
+        }
+    }
+}
+
+/// The bare `to ~ …` equation defining `target`, if any.
+fn definition<'a>(
+    flat: &'a earthsci_ast::FlattenedSystem,
+    target: &str,
+) -> Option<&'a earthsci_ast::Equation> {
+    flat.equations
+        .iter()
+        .find(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == target))
+}
+
+/// esm-spec §10.3: `replacement` onto an observed swaps its definition for the
+/// connector term, with the coupling as its one origin.
+#[test]
+fn couple_replacement_replaces_an_observed_definition() {
+    let flat = flatten_doc(&couple_onto("Chem.ratio", "replacement")).expect("flattens");
+    let eqs: Vec<_> = flat
+        .equations
+        .iter()
+        .filter(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "Chem.ratio"))
+        .collect();
+    assert_eq!(eqs.len(), 1, "the definition is replaced, not duplicated");
+    assert_eq!(
+        crate::common::canon(&eqs[0].rhs),
+        json!("Surface.resistance")
+    );
+    assert!(flat.observed_variables.contains_key("Chem.ratio"));
+}
+
+/// esm-spec §10.3: `replacement` onto an unknown no equation defines adds
+/// `to ~ term` to the declaring component, and the unknown becomes an
+/// observed (a scalar one leaves the solved-for vector).
+#[test]
+fn couple_replacement_defines_an_undefined_unknown() {
+    let flat = flatten_doc(&couple_onto("Chem.mix", "replacement")).expect("flattens");
+    let eq = definition(&flat, "Chem.mix").expect("`Chem.mix ~ term` was added");
+    assert_eq!(crate::common::canon(&eq.rhs), json!("Surface.resistance"));
+    assert!(flat.observed_variables.contains_key("Chem.mix"));
+    assert!(!flat.state_variables.contains_key("Chem.mix"));
 }
 
 /// esm-spec §6.2: a nested subsystem is lowered with the compound prefix

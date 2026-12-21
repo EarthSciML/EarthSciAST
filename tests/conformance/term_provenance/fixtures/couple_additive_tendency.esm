@@ -1,0 +1,90 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "CoupleAdditiveTendency",
+    "description": "Per-term provenance: a `couple` additive connector equation onto Atm.CO2, which has a tendency, so the connector's expression is APPENDED as a contribution whose origin is the coupling entry ({\"coupling\": 1} -- the entry's 0-based index in the coupling sequence). Entry 0 is a variable_map that binds Ocean.F to Ocean.Fref; it runs after the couple and rewrites Ocean.F inside the coupling's contribution without changing that contribution's origin.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-10-24T00:00:00Z"
+  },
+  "models": {
+    "Atm": {
+      "variables": {
+        "CO2": {
+          "type": "unknown",
+          "units": "ppm",
+          "default": 400.0
+        },
+        "kloss": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.001
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "CO2"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "kloss"
+                ]
+              },
+              "CO2"
+            ]
+          }
+        }
+      ]
+    },
+    "Ocean": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "ppm/s",
+          "default": 0.5
+        },
+        "Fref": {
+          "type": "parameter",
+          "units": "ppm/s",
+          "default": 0.5
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Ocean.Fref",
+      "to": "Ocean.F",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "couple",
+      "systems": [
+        "Ocean",
+        "Atm"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "Ocean.F",
+            "to": "Atm.CO2",
+            "transform": "additive",
+            "expression": "Ocean.F"
+          }
+        ]
+      }
+    }
+  ]
+}

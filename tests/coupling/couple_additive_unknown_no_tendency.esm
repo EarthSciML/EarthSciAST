@@ -2,7 +2,7 @@
   "esm": "1.0.0",
   "metadata": {
     "name": "CoupleAdditive",
-    "description": "Per-term provenance: `couple` additive connector equations. Atm.CO2 has a tendency, so the connector's expression is APPENDED as a contribution whose origin is the coupling entry ({\"coupling\": 1} -- the entry's 0-based index in the coupling sequence). Atm.O2 is an unknown with no tendency, so the first additive term BECOMES D(Atm.O2) (esm-libraries-spec 4.7.2) and the second is appended to it. Atm.flux is a parameter and takes no tendency: that connector equation is skipped. Entry 0 is a variable_map that binds Ocean.F to Ocean.Fref; it runs after the couple and rewrites Ocean.F inside the coupling's contribution without changing that contribution's origin.",
+    "description": "A `couple` additive connector onto a target with no tendency is refused (esm-spec 10.3, esm-libraries-spec 4.7.2): the first connector equation appends to D(Atm.CO2), but Atm.O2 is an unknown with no D(Atm.O2) equation, so flatten MUST raise couple_additive_no_tendency naming Atm.O2 rather than create a tendency for it. (Atm.flux, a parameter, would be refused the same way.) This was the term_provenance fixture couple_additive.esm, which pinned the opposite; the provenance of an additive term onto an existing tendency is now pinned by tests/conformance/term_provenance/fixtures/couple_additive_tendency.esm. Refused at FLATTEN, so it lives in tests/coupling/.",
     "authors": [
       "EarthSciAST test suite"
     ],

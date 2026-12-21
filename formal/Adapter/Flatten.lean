@@ -509,26 +509,49 @@ private def definitionTarget (equation : Equation) : Option String :=
   | .str name => some name
   | lhs => scalarTarget lhs "D"
 
-/-- The adapter's instance of the generic connector application: JSON terms,
-equations placed after their owner's (as a merged equation is, §4.7.1 step 4). -/
-private def coupleOps (decls : List Variable) (roots : List String) (equations : List Equation) :
+private theorem scalarTarget_str (name head : String) : scalarTarget (.str name) head = none := by
+  simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields]
+
+/-- The adapter's instance of the generic connector application: JSON terms, a
+new definition placed after its owner's equations by top-level component order
+(as a merged equation is, §4.7.1 step 4). The laws are proven here, so every
+theorem of `Esm.Coupling.Couple` holds of this instance. -/
+private def coupleOps (decls : List Variable) (roots : List String) :
     Esm.Coupling.Couple.Ops Head Contribution where
   tendencyOf head := scalarTarget head.2.2 "D"
+  definitionOf head := match head.2.2 with
+    | .str name => some name
+    | _ => none
+  isUnknown target := decls.any fun var => var.name == target && !var.isParameter
   scale terms term := (times (foldTerms terms) term.1, unionOrigins terms term.2)
-  newHead target :=
+  newDefinition target :=
     let owner := ((decls.find? (·.name == target)).map (·.owner)).getD ""
-    (owner, rootOf owner, .obj [("op", .str "D"), ("args", .arr [.str target]), ("wrt", .str "t")])
-  place equation equations :=
-    let rank (slot : String) := roots.idxOf slot
-    let (before, after) := equations.span (fun old => rank old.head.2.1 ≤ rank equation.head.2.1)
-    before ++ equation :: after
-  absent target :=
-    match decls.find? (·.name == target) with
-    | some var =>
-      if var.isParameter then .skip
-      else if equations.any (definitionTarget · == some target) then .refuse
-      else .create
-    | none => .refuse
+    (owner, rootOf owner, .str target)
+  place := Esm.Coupling.Couple.placeByRank fun head => roots.idxOf head.2.1
+  definition_not_tendency head x defines := by
+    obtain ⟨owner, slot, lhs⟩ := head
+    cases lhs <;> simp_all [scalarTarget_str]
+  newDefinition_defines _ := rfl
+  place_inserts := Esm.Coupling.Couple.placeByRank_inserts _
+
+open Esm.Coupling.Couple in
+/-- The connector rules for the adapter's own instance: `additive` and
+`multiplicative` are refused exactly when no equation of the pool is
+`D(to)`, and `replacement` exactly when one is or `to` is no declared unknown.
+The value statements (`additive_adds`, `multiplicative_scales_last`,
+`replacement_sets_value`) hold of this instance too: they take a valuation of
+the JSON terms, and `multiplicative_scales_last` also the evaluator's law that
+the collapsed term is the product. -/
+private theorem coupleOps_rules (decls : List Variable) (roots : List String)
+    (eqs : List (Esm.Coupling.Couple.Equation Head Contribution)) (target : String) (term : Contribution) :
+    (∀ transform, transform ≠ .replacement →
+      (apply (coupleOps decls roots) eqs target transform term = .error transform.noTendency ↔
+        ∀ e ∈ eqs, scalarTarget e.head.2.2 "D" ≠ some target)) ∧
+    (apply (coupleOps decls roots) eqs target .replacement term = .error .replacementNotAlgebraic ↔
+      (∃ e ∈ eqs, scalarTarget e.head.2.2 "D" = some target) ∨
+        (decls.any fun var => var.name == target && !var.isParameter) = false) :=
+  ⟨fun transform scaling => (needs_tendency (coupleOps decls roots) eqs target term transform scaling).1,
+    (replacement_refused_iff (coupleOps decls roots) eqs target term).1⟩
 
 private def applyCouple (names roots : List String) (time : String) (index : Nat) (flat : Flat)
     (entry : Json) : Except Failure Flat := do
@@ -541,23 +564,23 @@ private def applyCouple (names roots : List String) (time : String) (index : Nat
     let site := s!"coupling[{index}].connector.equations[{j}]"
     let some source := get connectorEquation "from" >>= string? | throw (invalid s!"{site} has no from")
     let some target := get connectorEquation "to" >>= string? | throw (invalid s!"{site} has no to")
-    for endpoint in [source, target] do
-      unless names.contains endpoint do throw ⟨"unresolved_scoped_ref", s!"{site}: {endpoint}"⟩
+    -- An undeclared `to` is refused by the transform's own rule (§4.7.2:
+    -- "or simply an undefined name"), not as an unresolved reference.
+    unless names.contains source do throw ⟨"unresolved_scoped_ref", s!"{site}: {source}"⟩
     let target := (flat.merged.lookup target).getD target
     let expression ← mapExpr (qualifyScoped names time s!"{site}.expression" flat.merged) .equation
       ((get connectorEquation "expression").getD (.str source))
-    let transform ← match get connectorEquation "transform" >>= string? with
-      | some "additive" => pure Esm.Coupling.Couple.Transform.additive
-      | some "multiplicative" => pure .multiplicative
-      | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-141)")
-      | _ => throw (invalid s!"{site} has no connector transform")
-    let ops := coupleOps flat.decls roots equations
-    match Esm.Coupling.Couple.apply ops (equations.map Equation.toCouple) target transform
-        (expression, [.obj [("coupling", int index)]]) with
+    let transform ← match (get connectorEquation "transform" >>= string?).getD "additive" with
+      | "additive" | "" => pure Esm.Coupling.Couple.Transform.additive
+      | "multiplicative" => pure .multiplicative
+      | "replacement" => pure .replacement
+      | other => throw (invalid s!"{site} has an unknown connector transform {other}")
+    match Esm.Coupling.Couple.apply (coupleOps flat.decls roots) (equations.map Equation.toCouple)
+        target transform (expression, [.obj [("coupling", int index)]]) with
     | .ok updated => equations := updated.map Equation.ofCouple
-    | .error .noTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
-    | .error .notCreatable =>
-      throw (unsupported s!"{site}: additive term onto {target}, which has no tendency (Q-140)")
+    | .error .additiveNoTendency => throw ⟨"couple_additive_no_tendency", target⟩
+    | .error .multiplicativeNoTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
+    | .error .replacementNotAlgebraic => throw ⟨"couple_replacement_not_algebraic", target⟩
   let rule := s!"couple({" <-> ".intercalate systems})"
   return { flat with equations, couplingRules := flat.couplingRules ++ [(index, rule)] }
 
@@ -619,45 +642,30 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
         expanded := expanded ++ [← Equation.mapNames (replaceName [("_var", .str state.name)]) equation]
     else expanded := expanded ++ [equation]
   let equations := expanded
-  -- Steps 2-3: the plan, on A's and B's equations as they now stand.
+  -- Steps 2-4: the plan, on A's and B's equations as they now stand, then
+  -- each matched equation of B merges into A's equation for its target.
+  -- `Compose.compose` reads `translate` only through the plan.
   let aEquations := equations.filter (·.slot == a)
-  let aDeps := aEquations.filterMap definitionTarget
   let bEquations := equations.filter (·.slot == b)
   let renamed (name : String) := (flat.merged.lookup name).getD name
-  let map := inverse a b renamed translate
-  -- Step 4: merge each matched equation of B into A's equation for its target.
-  let mut aMerged := aEquations
-  let mut mergedAt : List Nat := []
-  let mut bKept : List Equation := []
-  let mut moved : List (String × String) := []
-  let mut bare : List (String × String) := []
-  let mut authored := 0
-  let mut unmatched : List String := []
-  for equation in bEquations do
-    match definitionTarget equation with
-    | none => bKept := bKept ++ [equation]
-    | some dep =>
-    authored := authored + 1
-    match findMatch aDeps map dep with
-    | none =>
-      unmatched := unmatched ++ [dep]
-      bKept := bKept ++ [equation]
-    | some target =>
-      let some position := (aMerged.zipIdx.filter fun (old, _) => definitionTarget old == some target.dep).getLast?.map Prod.snd
-        | throw (invalid s!"operator_compose target {target.dep} has no equation")
-      let some old := aMerged[position]? | throw (invalid "operator_compose position")
-      let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
-      let terms := match target.factor with
-        | some factor =>
-          if isInt 1 factor then onto.contributions
-          else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
-        | none => onto.contributions
-      let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
-      aMerged := aMerged.set position ({ old with lhs }.withTerms (old.contributions ++ terms))
-      mergedAt := mergedAt ++ [position]
-      if target.dep != dep then
-        moved := moved ++ [(dep, target.dep)]
-        if target.bare then bare := bare ++ [(dep, target.dep)]
+  let absorb (old equation : Equation) (dep : String) (target : Target Json) :
+      Except Failure Equation := do
+    let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
+    let terms := match target.factor with
+      | some factor =>
+        if isInt 1 factor then onto.contributions
+        else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
+      | none => onto.contributions
+    let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
+    return { old with lhs }.withTerms (old.contributions ++ terms)
+  let result ← compose definitionTarget absorb a b renamed translate aEquations bEquations
+  let aMerged := result.a
+  let mergedAt := result.mergedAt
+  let bKept := result.bKept
+  let mut moved := result.moved
+  let bare := result.bare
+  let authored := result.authored
+  let unmatched := result.unmatched
   -- Step 5: report what the entry merged.
   let where_ := s!"operator_compose({a} + {b})"
   let names := ", ".intercalate unmatched

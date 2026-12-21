@@ -930,9 +930,18 @@
       "note": "A bare translate endpoint resolved against its side's system flattens identically to its fully scoped spelling."
     },
     {
+      "id": "spec.10.3.additive-needs-tendency-table",
+      "section": "10.3",
+      "quote": "Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "Table form of spec.10.3.multiplicative-no-tendency for additive (Q-140 ruling 2026-12-21): an additive connector target must have a D(to) equation."
+    },
+    {
       "id": "spec.10.3.multiplicative-needs-tendency-table",
       "section": "10.3",
-      "quote": "`to` MUST already have one — see below",
+      "quote": "Multiply existing tendency by expression. `to` MUST already have one",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
@@ -941,11 +950,29 @@
     {
       "id": "spec.10.3.multiplicative-no-tendency",
       "section": "10.3",
-      "quote": "a library MUST raise `couple_multiplicative_no_tendency` rather than silently dropping the connector equation",
+      "quote": "a library MUST raise `couple_additive_no_tendency` or `couple_multiplicative_no_tendency` respectively",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
-      "note": "A multiplicative connector equation whose target has no D(to) equation in the flattened system is rejected with couple_multiplicative_no_tendency."
+      "note": "An additive or multiplicative connector equation whose target has no D(to) equation in the flattened system is rejected with couple_additive_no_tendency or couple_multiplicative_no_tendency (Q-140 ruling 2026-12-21 extended it to additive)."
+    },
+    {
+      "id": "spec.10.3.replacement-needs-algebraic-table",
+      "section": "10.3",
+      "quote": "`to` MUST be an unknown with no tendency",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "Table form of spec.10.3.replacement-not-algebraic (Q-141 ruling 2026-12-21)."
+    },
+    {
+      "id": "spec.10.3.replacement-not-algebraic",
+      "section": "10.3",
+      "quote": "MUST raise `couple_replacement_not_algebraic` naming the target",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "A replacement connector equation whose target has a D(to) equation, is a parameter, or names nothing is rejected with couple_replacement_not_algebraic; otherwise the target's algebraic definition becomes to ~ expression, created for an unknown with none (Q-141 ruling 2026-12-21)."
     },
     {
       "id": "spec.10.4.transform-refs-fully-scoped",

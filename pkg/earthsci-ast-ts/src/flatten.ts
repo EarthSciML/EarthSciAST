@@ -159,13 +159,44 @@ export class ConflictingDerivativeError extends FlattenError {
  * the one outcome a coupling mis-specification must not have: the document
  * declares a coupling and the flattened system carries no trace of it.
  *
- * `additive` has no counterpart error because zero is the additive identity, so
- * an additive term against an absent tendency simply becomes the tendency.
+ * `additive` is refused in the same situation, with
+ * {@link CoupleAdditiveNoTendencyError}.
  */
 export class CoupleMultiplicativeNoTendencyError extends FlattenError {
   constructor(message: string) {
     super(message, ERROR_CODES.COUPLE_MULTIPLICATIVE_NO_TENDENCY)
     this.name = 'CoupleMultiplicativeNoTendencyError'
+  }
+}
+
+/**
+ * A `couple` connector equation with `transform: "additive"` (or no transform)
+ * targets something with no tendency to add to.
+ *
+ * esm-spec §10.3 and esm-libraries-spec §4.7.2 define `additive` against the
+ * target's EXISTING ODE right-hand side, exactly as `multiplicative`: a
+ * parameter, an observed, an algebraic unknown or an undefined name has no
+ * `D(to)` to add to, and the term neither creates one nor is dropped.
+ */
+export class CoupleAdditiveNoTendencyError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.COUPLE_ADDITIVE_NO_TENDENCY)
+    this.name = 'CoupleAdditiveNoTendencyError'
+  }
+}
+
+/**
+ * A `couple` connector equation with `transform: "replacement"` targets
+ * something that is not algebraic.
+ *
+ * `replacement` replaces the algebraic value of `to` (esm-spec §10.3,
+ * esm-libraries-spec §4.7.2). A target with a `D(to)` equation, a parameter, or
+ * an undefined name has no algebraic value to replace.
+ */
+export class CoupleReplacementNotAlgebraicError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.COUPLE_REPLACEMENT_NOT_ALGEBRAIC)
+    this.name = 'CoupleReplacementNotAlgebraicError'
   }
 }
 
@@ -2080,10 +2111,11 @@ function mapVariableBounds(
  * into one contribution whose origins are the union; `replacement` replaces the
  * list.
  *
- * An `additive` term whose target is an UNKNOWN with no defining equation yet
- * BECOMES its tendency, `D(to, t) ~ expression` (§4.7.2), appended to the
- * equation list of the top-level component `to`'s first path segment names. A
- * target that is a parameter, or names nothing, is skipped.
+ * `additive` and `multiplicative` act on the LAST `D(to)` equation and are
+ * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
+ * equation (or adds `to ~ expression` to the component that declares an
+ * unknown with no defining equation) and is refused when `to` has a `D(to)`
+ * equation, is a parameter, or names nothing (§10.3, §4.7.2).
  */
 function applyCouple(
   components: Record<string, ComponentSystem>,
@@ -2095,25 +2127,18 @@ function applyCouple(
   const connectorEquations = connector?.equations
   if (connectorEquations === undefined || connectorEquations.length === 0) return
 
-  const eqIndex: Record<string, [string, number]> = {}
+  // The last TENDENCY (`D(x)`) of each target and its last bare definition
+  // (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+  // (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+  // later; `replacement` reads the second.
+  const tendencies = new Map<string, [string, number]>()
+  const definitions = new Map<string, [string, number]>()
   for (const [sysName, comp] of Object.entries(components)) {
     comp.equations.forEach((eq, i) => {
       const dep = lhsDependentVar(eq.lhs)
-      if (dep !== undefined) eqIndex[dep] = [sysName, i]
-    })
-  }
-
-  // The last TENDENCY (`D(x)`) for each target, as opposed to merely SOME
-  // defining equation: `multiplicative` is defined against an ODE RHS (§10.3,
-  // §4.7.2), so an observed or algebraic equation for `x` does not qualify, and
-  // the check and the equation scaled are this one lookup.
-  const tendencies: Record<string, [string, number]> = {}
-  for (const [sysName, comp] of Object.entries(components)) {
-    comp.equations.forEach((eq, i) => {
-      if (isNode(eq.lhs) && eq.lhs.op === 'D') {
-        const dep = lhsDependentVar(eq.lhs)
-        if (dep !== undefined) tendencies[dep] = [sysName, i]
-      }
+      if (dep === undefined) return
+      if (isNode(eq.lhs) && eq.lhs.op === 'D') tendencies.set(dep, [sysName, i])
+      else definitions.set(dep, [sysName, i])
     })
   }
 
@@ -2129,62 +2154,74 @@ function applyCouple(
     }
     const target = ceq.to
     if (target === undefined) continue
-    const multiplicative = ceq.transform === 'multiplicative'
-    if (multiplicative && !Object.prototype.hasOwnProperty.call(tendencies, target)) {
-      throw new CoupleMultiplicativeNoTendencyError(
-        `couple connector 'multiplicative' transform targets '${target}', ` +
-          `which has no tendency (D(${target})) to multiply (esm-spec §10.3). ` +
-          `To scale a constant parameter by a factor, use a variable_map ` +
-          `entry with an Expression transform (esm-spec §10.4) instead.`,
-      )
-    }
+    const transform = ceq.transform || 'additive'
     const expression: Expression =
       ceq.expression !== undefined ? ceq.expression : (ceq.from as Expression)
     const authored: Contribution = { expr: expression, origins: [{ coupling: index }] }
-    if (!Object.prototype.hasOwnProperty.call(eqIndex, target)) {
-      // Only an UNKNOWN can take a tendency: a parameter target, a name no
-      // component owns, or a non-additive transform is skipped.
-      const ownerName = target.split('.')[0]
-      const owner = Object.prototype.hasOwnProperty.call(components, ownerName)
-        ? components[ownerName]
-        : undefined
-      const additive =
-        ceq.transform === undefined || ceq.transform === '' || ceq.transform === 'additive'
-      if (
-        owner === undefined ||
-        !Object.prototype.hasOwnProperty.call(owner.stateVars, target) ||
-        !additive
-      ) {
+
+    if (transform === 'replacement') {
+      // The component that declares `to` as an unknown (a state or an
+      // observed); a parameter or an undeclared name has none.
+      const owner = Object.values(components).find(
+        (comp) => Object.hasOwn(comp.stateVars, target) || Object.hasOwn(comp.observed, target),
+      )
+      if (tendencies.has(target) || owner === undefined) {
+        throw new CoupleReplacementNotAlgebraicError(
+          `couple connector 'replacement' transform targets '${target}', which is ` +
+            `not an unknown without a tendency, so it has no algebraic value to ` +
+            `replace (esm-spec §10.3).`,
+        )
+      }
+      const definition = definitions.get(target)
+      if (definition === undefined) {
+        // The unknown is now defined by an equation, so it is an observed
+        // (§6.3.1); an arrayed one stays in the solved-for vector too, as an
+        // authored arrayed observed does.
+        if (Object.hasOwn(owner.stateVars, target)) {
+          const variable = { ...owner.stateVars[target], type: 'observed' as const }
+          owner.observed[target] = variable
+          owner.stateVars[target] = variable
+          if (variable.shape === undefined || variable.shape.length === 0) {
+            delete owner.stateVars[target]
+          }
+        }
+        owner.equations.push({
+          lhs: target,
+          rhs: expression,
+          sourceSystem: owner.name,
+          contributions: [authored],
+        })
+        definitions.set(target, [owner.name, owner.equations.length - 1])
         continue
       }
-      owner.equations.push({
-        lhs: { op: 'D', args: [target], wrt: independent },
-        rhs: expression,
-        sourceSystem: owner.name,
-        contributions: [authored],
-      })
-      // The new tendency is a target for the next connector equation too.
-      eqIndex[target] = [ownerName, owner.equations.length - 1]
-      tendencies[target] = [ownerName, owner.equations.length - 1]
+      const [sysName, i] = definition
+      const comp = components[sysName]
+      comp.equations[i] = equationFrom(comp.equations[i], [authored])
       continue
     }
-    const [sysName, i] = multiplicative ? tendencies[target] : eqIndex[target]
+
+    const tendency = tendencies.get(target)
+    if (tendency === undefined) {
+      const message =
+        `couple connector '${transform}' transform targets '${target}', which has ` +
+        `no tendency (D(${target})) to change (esm-spec §10.3). To set a parameter ` +
+        `from another system, use a variable_map entry (esm-spec §10.4) instead.`
+      throw transform === 'multiplicative'
+        ? new CoupleMultiplicativeNoTendencyError(message)
+        : new CoupleAdditiveNoTendencyError(message)
+    }
+    const [sysName, i] = tendency
     const comp = components[sysName]
     const existing = comp.equations[i]
-
-    let contributions: Contribution[]
-    if (multiplicative) {
-      contributions = [
-        {
-          expr: multiplyExprs(foldContributions(contributionsOf(existing)), expression),
-          origins: unionOrigins(contributionsOf(existing), { coupling: index }),
-        },
-      ]
-    } else if (ceq.transform === 'replacement') {
-      contributions = [authored]
-    } else {
-      contributions = [...contributionsOf(existing), authored]
-    }
+    const contributions: Contribution[] =
+      transform === 'multiplicative'
+        ? [
+            {
+              expr: multiplyExprs(foldContributions(contributionsOf(existing)), expression),
+              origins: unionOrigins(contributionsOf(existing), { coupling: index }),
+            },
+          ]
+        : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
   }
 }
@@ -3749,9 +3786,15 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
  *   non-additive equations for the same dependent variable.
+ * @throws {CoupleAdditiveNoTendencyError} when a `couple` connector equation
+ *   with `transform: "additive"` (or none) targets something with no `D(to)`
+ *   tendency to add to (esm-spec §10.3).
  * @throws {CoupleMultiplicativeNoTendencyError} when a `couple` connector
  *   equation with `transform: "multiplicative"` targets something with no
  *   `D(to)` tendency to multiply (esm-spec §10.3).
+ * @throws {CoupleReplacementNotAlgebraicError} when a `couple` connector
+ *   equation with `transform: "replacement"` targets a parameter, an undeclared
+ *   name, or an unknown with a `D(to)` tendency (esm-spec §10.3).
  * @throws {DomainUnitMismatchError} when an `identity` `variable_map` bridges two
  *   variables whose declared, non-empty units differ.
  */

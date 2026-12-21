@@ -241,8 +241,11 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
     // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
-    expect(corpus.cases.length).toBe(70)
-    // 10 = template_import_lib, couple_multiplicative_no_tendency, the
+    expect(corpus.cases.length).toBe(71)
+    // 16 = template_import_lib, couple_multiplicative_no_tendency,
+    // couple_additive_no_tendency (an observed target),
+    // couple_additive_unknown_no_tendency (an unknown with no equation),
+    // couple_replacement_not_algebraic (a target with a tendency), the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
     // `lift_synthetic_name_clash`, a declared index set that takes the
@@ -255,7 +258,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
     // §10.4 transform that never reads its `from`.
-    expect(corpus.refusals.length).toBe(13)
+    expect(corpus.refusals.length).toBe(16)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -477,12 +480,16 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
   })
 
-  it('creates an additive connector tendency with the renamed clock', () => {
-    const result = flatten(load('valid/coupling_connector_renamed_clock.esm'))
+  it('adds an additive connector term that reads the renamed clock', () => {
+    // `B.v` has the tendency `D(v, clock) ~ 0`, so the connector term is appended
+    // to it (esm-spec §10.3).
+    const file = load('valid/coupling_connector_renamed_clock.esm')
+    const result = flatten(file as unknown as EsmFile)
     expect(result.equations).toHaveLength(2)
-    expect(result.equations[1]).toMatchObject({
-      lhs: { op: 'D', args: ['B.v'], wrt: 'clock' },
-      rhs: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+    expect(result.equations[1]).toMatchObject({ lhs: { op: 'D', args: ['B.v'] } })
+    expect(result.equations[1].contributions?.[1]).toEqual({
+      expr: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+      origins: [{ coupling: 0 }],
     })
   })
 
