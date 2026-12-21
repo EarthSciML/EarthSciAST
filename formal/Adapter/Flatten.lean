@@ -549,7 +549,7 @@ private def applyCouple (names roots : List String) (time : String) (index : Nat
     let transform ← match get connectorEquation "transform" >>= string? with
       | some "additive" => pure Esm.Coupling.Couple.Transform.additive
       | some "multiplicative" => pure .multiplicative
-      | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-140)")
+      | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-141)")
       | _ => throw (invalid s!"{site} has no connector transform")
     let ops := coupleOps flat.decls roots equations
     match Esm.Coupling.Couple.apply ops (equations.map Equation.toCouple) target transform

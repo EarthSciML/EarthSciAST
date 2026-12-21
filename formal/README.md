@@ -26,6 +26,11 @@ It serves two purposes:
 | `Esm/Reactions/Lowering.lean` | The §4.6.2 reaction lowering (rate law, net coefficient, per-species sum), generic in the coefficient and output types; the flatten adapter instantiates it |
 | `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
 | `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
+| `Esm/Coupling/Couple.lean` | `couple` connectors (§10.3): a multiplicative connector scales the last `D(to)` and is refused exactly when there is none; an additive one adds a term to it |
+| `Esm/Coupling/Compose.lean` | `operator_compose` matching (§4.7.1, §10.2): the inverted translate map, the direct / translated / bare-name match and the `require_match` report; `_var` values and bare endpoints change no matching decision |
+| `Esm/Coupling/Import.lean` | Coupling libraries and `coupling_import` (§10.9, §10.10): the purity and bind checks accept exactly what the spec allows, the bind path walk, role substitution |
+| `Esm/Events/Affects.lean` | Event affect targets (§5.3): only unknowns, `event_affects_parameter` / `event_var_undeclared`, `_var` never faulted |
+| `Esm/Initialization/Start.lean` | Start of run (§11.4.2, §11.4.3): the `ic_reads_state` chain search and forward substitution over a triangular initialization system |
 | `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
 | `Esm/Simulation/PeriodicHeat.lean` | Exact real trajectory for the four-cell periodic heat stencil, checked for every initial field and diffusion coefficient |
 | `Esm/Simulation/PeriodicHeatEight.lean` | Exact real trajectory for the eight-cell periodic heat stencil, including the two modes with square-root eigenvalues |
