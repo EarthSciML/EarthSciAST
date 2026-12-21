@@ -743,6 +743,7 @@ impl Emitter<'_> {
             func_hoists: Rc::clone(&self.func_hoists),
             fault_checks: None,
             branch_depth: 0,
+            guard: None,
             written_only: false,
             outputs: Vec::new(),
             uniform_hoisted: self.uniform_hoisted.clone(),
@@ -917,6 +918,8 @@ impl Emitter<'_> {
             rule: self.cur_rule.clone(),
             what: FaultCheckKind::Sweep(Box::new(check)),
             vals,
+            // A sweep inside a branch is refused above.
+            guard: None,
         });
         Ok(())
     }
@@ -1185,6 +1188,7 @@ impl Emitter<'_> {
             func_hoists: Rc::clone(&self.func_hoists),
             fault_checks: None,
             branch_depth: self.branch_depth,
+            guard: None,
             written_only: false,
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),

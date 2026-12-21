@@ -22,8 +22,11 @@
 //! call ([`RuntimeCheck`]). Each fault latches as the tape latches it
 //! (`latch_ordered_fault`, at the element the tape's evaluation order reaches
 //! first), so `RhsProgram::eval_into` returns the code and message the
-//! `native` program returns. A check the emitter cannot place (one inside a
-//! branch) is still a refusal at build time, never a silent `NaN`.
+//! `native` program returns. Both arms of a branch are evaluated and
+//! selected, so a check inside one also returns whether the tape takes its
+//! arm, and the host runs it only where it does. A check the emitter cannot
+//! place (a recurrence sweep inside a branch) is still a refusal at build
+//! time, never a silent `NaN`.
 //!
 //! A failure of the runtime itself (the execution, the result's size, the
 //! copy back) is no fault of the model: it is returned as
