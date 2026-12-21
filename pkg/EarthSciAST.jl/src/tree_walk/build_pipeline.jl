@@ -41,7 +41,7 @@ function _build_lower_and_classify(
     # (see `_discover_geometry_vars`: build-once setup vars, live-field inline
     # vars, and the has_* gate)
     geo = _discover_geometry_vars(
-        model, equations, graph, param_arrays, vi_vars; index_sets = index_sets
+        model, equations, graph, param_arrays, vi_vars; index_sets
     )
     geom_inline_vars = geo.inline_vars
 
@@ -108,8 +108,26 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
+    guarded = Set{String}()
+    if !_array_obs_inline_forced()
+        reclassified = intersect(geo.reclassified, array_inline_vars)
+        if !(isempty(geom_inline_vars) && isempty(reclassified))
+            guarded = _guarded_geometry_reads(equations, graph, model)
+            intersect!(reclassified, guarded)
+            if !isempty(reclassified)
+                unsafe = _unsafe_guarded_fills(
+                    reclassified, geo.setup_vars, graph, model, index_sets,
+                    derived_extents, const_arrays, param_arrays
+                )
+                intersect!(reclassified, unsafe)
+                # Keep these producers on the existing lazy inline path.
+                setdiff!(array_inline_vars, reclassified)
+                union!(geom_inline_vars, reclassified)
+            end
+        end
+    end
     gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
+        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars, guarded
     )
     # Geometry recurrences need the same ordered fill even when their self-read
     # is guarded or the interpreter leaves other geometry observeds inline.
