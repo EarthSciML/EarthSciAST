@@ -26,6 +26,7 @@ It serves two purposes:
 | `Esm/Reactions/Lowering.lean` | The §4.6.2 reaction lowering (rate law, net coefficient, per-species sum), generic in the coefficient and output types; the flatten adapter instantiates it |
 | `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
 | `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
+| `Esm/Flatten/Namespacing.lean` | Flattening's namespacing step: the flat name list is the document's dotted variable paths, and the flat system read back is the hierarchical one, each reference resolved in its owner's scope; the flatten adapter uses its component list, name list and name resolution |
 | `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
 | `Esm/Simulation/PeriodicHeat.lean` | Exact real trajectory for the four-cell periodic heat stencil, checked for every initial field and diffusion coefficient |
 | `Esm/Simulation/PeriodicHeatEight.lean` | Exact real trajectory for the eight-cell periodic heat stencil, including the two modes with square-root eigenvalues |
@@ -335,6 +336,14 @@ Reaction equations follow the tree and binary64 coefficient rules in
 esm-libraries-spec §4.6.2. Scalar right-hand-side time derivatives resolve
 against the assembled equations after coupling. Scheduled update expressions
 retain `Pre` reads of qualified variables.
+
+The adapter reads the components into the tree of `Esm/Flatten/Namespacing.lean`
+and takes its component list, flat names and per-reference resolution from
+there. For scalar components with derivative or bare-variable equations, the
+model proves that namespacing keeps every right-hand side and every update
+expression's value and refuses exactly the references that resolve nowhere
+(`properties/flatten.json`); the JSON expression walk that applies the
+resolution is not proved.
 
 Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
 the scalar pilot against the shared fixtures. The pilot covers a mounted
