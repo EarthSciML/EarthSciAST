@@ -1,6 +1,7 @@
 import Adapter.FlattenReactions
 import Adapter.FlattenTendencies
 import Adapter.Rewrite
+import Esm.Coupling.Couple
 import Esm.Document.Source.InitMigration
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
@@ -209,11 +210,42 @@ private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) : Except 
     return set expr "args" (.arr [.str renamed])
   mapExpr f (if isLhs then .value else .equation) expr
 
+/-- One summand of a right-hand side and its authors (esm-libraries-spec
+§4.7.5, "Per-term provenance"). -/
+private abbrev Contribution := Json × List Json
+
+private def isInt (value : Int) : Json → Bool
+  | .num (.int z) => z == value
+  | _ => false
+
+/-- A sum that drops a literal-zero operand. -/
+private def plus (a b : Json) : Json :=
+  if isInt 0 a then b else if isInt 0 b then a else op "+" [a, b]
+
+/-- A product that drops a literal-one operand and folds a literal zero. -/
+private def times (a b : Json) : Json :=
+  if isInt 1 a then b else if isInt 1 b then a
+  else if isInt 0 a || isInt 0 b then .num (.int 0) else op "*" [a, b]
+
+/-- The right-hand side a contribution list stands for: their left fold under `+`. -/
+private def foldTerms : List Contribution → Json
+  | [] => .num (.int 0)
+  | (first, _) :: rest => rest.foldl (fun sum (expr, _) => plus sum expr) first
+
+/-- Every origin of `terms` then `extra`, deduplicated in first-appearance order. -/
+private def unionOrigins (terms : List Contribution) (extra : List Json) : List Json :=
+  (terms.flatMap Prod.snd ++ extra).foldl
+    (fun out origin => if out.any (Esm.Rewrite.sameValue origin) then out else out ++ [origin]) []
+
 private structure Equation where
   owner : String
   lhs : Json
   rhs : Json
-  origin : Json
+  contributions : List Contribution
+
+/-- The equation with a new contribution list and the right-hand side it folds to. -/
+private def Equation.withTerms (equation : Equation) (contributions : List Contribution) : Equation :=
+  { equation with rhs := foldTerms contributions, contributions }
 
 /-- The conventional coordinate names of §4.9.1 clause (iii). -/
 private def conventionalCoordinates : List String := ["x", "y", "z", "lon", "lat", "lev"]
@@ -249,14 +281,17 @@ private def Equation.mapNames (f : NameMap) (equation : Equation) (coordinates :
     let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
       if opName expr == some "ic" then mapEquationSide f isLhs expr
       else mapExpr f .initialization expr
-    return { equation with lhs := ← side true equation.lhs, rhs := ← side false equation.rhs }
+    let terms ← equation.contributions.mapM fun (expr, origins) => return (← side false expr, origins)
+    return ({ equation with lhs := ← side true equation.lhs }).withTerms terms
   let lhs ← mapEquationSide f true equation.lhs
-  let rhs ← mapEquationSide f false equation.rhs
-  return { equation with lhs, rhs }
+  let terms ← equation.contributions.mapM fun (expr, origins) =>
+    return (← mapEquationSide f false expr, origins)
+  return ({ equation with lhs }).withTerms terms
 
 private def Equation.encode (equation : Equation) : Json :=
   .obj [("lhs", equation.lhs), ("rhs", equation.rhs), ("source_system", .str equation.owner),
-    ("contributions", .arr [.obj [("expr", equation.rhs), ("origins", .arr [equation.origin])]])]
+    ("contributions", .arr (equation.contributions.map fun (expr, origins) =>
+      .obj [("expr", expr), ("origins", .arr origins)]))]
 
 private partial def referenceNames (expr : Json) : List String :=
   match expr with
@@ -322,7 +357,7 @@ private def readEquations (names coordinates : List String) (time : String) (com
     let some lhs := get equation "lhs" | throw (invalid s!"{component.path}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{component.path}: missing equation rhs")
     Equation.mapNames (qualify names time component.path)
-      ⟨component.path, lhs, rhs, .obj [("component", .str component.path)]⟩ coordinates
+      ⟨component.path, lhs, rhs, [(rhs, [.obj [("component", .str component.path)]])]⟩ coordinates
 
 private def replaceName (replacements : Entries) (name : String) : Except Failure Json :=
   pure ((replacements.lookup name).getD (.str name))
@@ -331,20 +366,23 @@ private structure Flat where
   decls : List Variable
   equations : List Equation
   replacements : Entries := []
-  couplingRules : List String := []
+  /-- Each applied entry's description, with its index: entries apply by kind
+  but are reported in declaration order (esm-libraries-spec §4.7). -/
+  couplingRules : List (Nat × String) := []
 
 private def insertEquation (owners : List String) (equation : Equation) (equations : List Equation) :
     List Equation :=
   let (before, after) := equations.span (fun old => owners.idxOf old.owner ≤ owners.idxOf equation.owner)
   before ++ (equation :: after)
 
-/-- §10.4 (Q-63): a transform may name the independent variable unscoped; any
-other bare name is `undefined_variable`. -/
-private def qualifyTransform (names : List String) (time : String) (index : Nat) (name : String) :
+/-- §10.3, §10.4 (Q-63, Q-127): a coupling-authored expression (a `variable_map`
+transform, a `couple` connector expression) may name the independent variable
+unscoped; any other bare name is `undefined_variable` at `site`. -/
+private def qualifyScoped (names : List String) (time site : String) (name : String) :
     Except Failure Json := do
   if name == time || names.contains name then return .str name
   let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
-  throw ⟨code, s!"coupling[{index}].transform: {name}"⟩
+  throw ⟨code, s!"{site}: {name}"⟩
 
 private def applyVariableMap (names owners : List String) (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
@@ -362,16 +400,18 @@ private def applyVariableMap (names owners : List String) (time : String) (index
   -- still denotes an expression transform and authors an observed equation.
   if let some (.obj _) := get authored "transform" then
     if factor.isSome then throw (invalid "an expression transform cannot carry a factor")
-    let body ← mapExpr (qualifyTransform names time index) .equation transform
+    let body ← mapExpr (qualifyScoped names time s!"coupling[{index}].transform") .equation transform
     unless references source body do
       throw ⟨"variable_map_transform_missing_from", s!"coupling[{index}]: {source}"⟩
     let body ← mapExpr (replaceName flat.replacements) .equation body
     let declaration := ["update", "distribution", "default"].foldl remove targetVariable.declaration
     let declaration := set declaration "type" (.str "unknown")
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
-    let equation : Equation := ⟨targetVariable.owner, .str target, body, .obj [("coupling", int index)]⟩
+    let equation : Equation :=
+      ⟨targetVariable.owner, .str target, body, [(body, [.obj [("coupling", int index)]])]⟩
     let equations := insertEquation owners equation flat.equations
-    let couplingRules := flat.couplingRules ++ [s!"variable_map({source} -> {target}, transform=expression)"]
+    let couplingRules :=
+      flat.couplingRules ++ [(index, s!"variable_map({source} -> {target}, transform=expression)")]
     return { flat with decls, equations, couplingRules }
   let .str transform := transform | throw (invalid "variable_map transform is not a name or expression")
   let scaled := ["additive", "multiplicative", "conversion_factor"].contains transform
@@ -383,7 +423,7 @@ private def applyVariableMap (names owners : List String) (time : String) (index
   let unscaled := Esm.Rewrite.sameValue factor (int 1)
   let rule := s!"variable_map({source} -> {target}, transform={transform})"
   let rule := if unscaled then rule else rule ++ s!" [factor={Doc.render factor}]"
-  let flat := { flat with couplingRules := flat.couplingRules ++ [rule] }
+  let flat := { flat with couplingRules := flat.couplingRules ++ [(index, rule)] }
   if source == target && unscaled then return flat
   let body ← replaceName flat.replacements source
   if source != target && references target body then
@@ -398,10 +438,72 @@ private def applyVariableMap (names owners : List String) (time : String) (index
   let replacements := if source == target then replacements else replacements ++ [(target, replacement)]
   return { flat with decls, equations, replacements }
 
+/-! ### `couple` (esm-spec §10.3, esm-libraries-spec §4.7.2) -/
+
+private def Equation.toCouple (equation : Equation) :
+    Esm.Coupling.Couple.Equation (String × Json) Contribution :=
+  ⟨(equation.owner, equation.lhs), equation.contributions⟩
+
+private def Equation.ofCouple (equation : Esm.Coupling.Couple.Equation (String × Json) Contribution) :
+    Equation :=
+  ({ owner := equation.head.1, lhs := equation.head.2, rhs := .null, contributions := [] } : Equation).withTerms
+    equation.terms
+
 private def definitionTarget (equation : Equation) : Option String :=
   match equation.lhs with
   | .str name => some name
   | lhs => scalarTarget lhs "D"
+
+/-- The adapter's instance of the generic connector application: JSON terms,
+equations placed after their owner's (as a merged equation is, §4.7.1 step 4). -/
+private def coupleOps (decls : List Variable) (owners : List String) (equations : List Equation) :
+    Esm.Coupling.Couple.Ops (String × Json) Contribution where
+  tendencyOf head := scalarTarget head.2 "D"
+  scale terms term := (times (foldTerms terms) term.1, unionOrigins terms term.2)
+  newHead target :=
+    (((decls.find? (·.name == target)).map (·.owner)).getD "",
+      .obj [("op", .str "D"), ("args", .arr [.str target]), ("wrt", .str "t")])
+  place equation equations :=
+    let rank (owner : String) := owners.idxOf owner
+    let (before, after) := equations.span (fun old => rank old.head.1 ≤ rank equation.head.1)
+    before ++ equation :: after
+  absent target :=
+    match decls.find? (·.name == target) with
+    | some var =>
+      if var.isParameter then .skip
+      else if equations.any (definitionTarget · == some target) then .refuse
+      else .create
+    | none => .refuse
+
+private def applyCouple (names owners : List String) (time : String) (index : Nat) (flat : Flat)
+    (entry : Json) : Except Failure Flat := do
+  let systems ← (← readList entry "systems").mapM fun system => match system with
+    | .str name => pure name
+    | _ => throw (invalid s!"coupling[{index}].systems must name systems")
+  let some connector := get entry "connector" | throw (invalid s!"coupling[{index}] has no connector")
+  let mut equations := flat.equations
+  for (connectorEquation, j) in (← readList connector "equations").zipIdx do
+    let site := s!"coupling[{index}].connector.equations[{j}]"
+    let some source := get connectorEquation "from" >>= string? | throw (invalid s!"{site} has no from")
+    let some target := get connectorEquation "to" >>= string? | throw (invalid s!"{site} has no to")
+    for endpoint in [source, target] do
+      unless names.contains endpoint do throw ⟨"unresolved_scoped_ref", s!"{site}: {endpoint}"⟩
+    let expression ← mapExpr (qualifyScoped names time s!"{site}.expression") .equation
+      ((get connectorEquation "expression").getD (.str source))
+    let transform ← match get connectorEquation "transform" >>= string? with
+      | some "additive" => pure Esm.Coupling.Couple.Transform.additive
+      | some "multiplicative" => pure .multiplicative
+      | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-140)")
+      | _ => throw (invalid s!"{site} has no connector transform")
+    let ops := coupleOps flat.decls owners equations
+    match Esm.Coupling.Couple.apply ops (equations.map Equation.toCouple) target transform
+        (expression, [.obj [("coupling", int index)]]) with
+    | .ok updated => equations := updated.map Equation.ofCouple
+    | .error .noTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
+    | .error .notCreatable =>
+      throw (unsupported s!"{site}: additive term onto {target}, which has no tendency (Q-140)")
+  let rule := s!"couple({" <-> ".intercalate systems})"
+  return { flat with equations, couplingRules := flat.couplingRules ++ [(index, rule)] }
 
 private def sortedNames (names : List String) : List String :=
   names.eraseDups.mergeSort (fun a b => decide (a ≤ b))
@@ -488,7 +590,9 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     parameters := (Variable.keys parameters).foldl Std.HashSet.insert {}
   }
   equations ← equations.mapM fun equation => do
-    return { equation with rhs := ← Tendencies.resolve tendencies equation.rhs }
+    let terms ← equation.contributions.mapM fun (expr, origins) =>
+      return (← Tendencies.resolve tendencies expr, origins)
+    return equation.withTerms terms
   initial ← initial.mapM fun (name, rhs) => do
     return (name, ← Tendencies.resolve tendencies rhs)
   checkObservedCycles observed equations
@@ -500,7 +604,7 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   let loaders ← parameters.mapM (loaderFields document)
   let kind := if !brownian.isEmpty then "sde" else if dynamicNames.isEmpty then "nonlinear" else "ode"
   let metadata := Json.obj [("source_systems", .arr (roots.map Json.str)),
-    ("coupling_rules", .arr (flat.couplingRules.map Json.str)), ("operator_applies", .arr []),
+    ("coupling_rules", .arr ((flat.couplingRules.mergeSort (fun a b => a.1 ≤ b.1)).map (Json.str ·.2))), ("operator_applies", .arr []),
     ("callbacks", .arr []), ("merged_variable_renames", .obj [])]
   return .obj [("independent_variables", .arr [.str "t"]), ("state_variables", Variable.mapOf states),
     ("parameters", Variable.mapOf parameters), ("observed_variables", Variable.mapOf observed),
@@ -551,9 +655,17 @@ def flatten (document authored : Json) : Except Failure Json := do
   let coupling ← readList document "coupling"
   let authoredCoupling ← readList authored "coupling"
   if coupling.length != authoredCoupling.length then throw (unsupported "expanded coupling library")
-  let flat ← (coupling.zip authoredCoupling).zipIdx.foldlM (init := ⟨decls, equations, [], []⟩)
-    fun flat ((entry, authoredEntry), index) =>
-      applyVariableMap names owners time index flat entry authoredEntry
+  -- esm-libraries-spec §4.7: entries apply by kind, each kind in array order.
+  let entries := (coupling.zip authoredCoupling).zipIdx
+  let kind (entry : Json) := (get entry "type" >>= string?).getD ""
+  for ((entry, _), index) in entries do
+    unless ["couple", "variable_map"].contains (kind entry) do
+      throw (unsupported s!"coupling[{index}] is outside scalar couple and variable_map")
+  let flat ← entries.foldlM (init := ⟨decls, equations, [], []⟩) fun flat ((entry, _), index) =>
+    if kind entry == "couple" then applyCouple names owners time index flat entry else pure flat
+  let flat ← entries.foldlM (init := flat) fun flat ((entry, authoredEntry), index) =>
+    if kind entry == "variable_map" then applyVariableMap names owners time index flat entry authoredEntry
+    else pure flat
   encode document roots flat
 
 def main (args : List String) : IO UInt32 := do

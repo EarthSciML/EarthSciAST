@@ -131,6 +131,37 @@ def check_scoped_refusals(adapter):
         expect_failure(adapter, path, "dotted_declaration_key", "/coupling_roles/a.b")
 
 
+def check_couple_refusals(adapter):
+    # §10.3: a multiplicative connector onto a target with no tendency.
+    expect_failure(
+        adapter,
+        TESTS / "coupling/couple_multiplicative_no_tendency.esm",
+        "couple_multiplicative_no_tendency",
+        "Surface.resistance",
+    )
+    # §10.3 (Q-127): a connector expression reads the systems by scoped name;
+    # a bare name is `undefined_variable`, an unresolved scoped one
+    # `unresolved_scoped_ref`, both at the expression.
+    fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive.esm"
+    document = json.loads(fixture.read_bytes())
+    connector = document["coupling"][1]["connector"]["equations"][0]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "connector_names.esm"
+        connector["expression"] = {"op": "*", "args": ["F", "t"]}
+        expect_failure(
+            adapter, write_document(path, document), "undefined_variable", "expression: F"
+        )
+        connector["expression"] = {"op": "*", "args": ["Ocean.Missing", "t"]}
+        expect_failure(
+            adapter,
+            write_document(path, document),
+            "unresolved_scoped_ref",
+            "expression: Ocean.Missing",
+        )
+        connector["expression"] = {"op": "*", "args": ["Ocean.F", "t"]}
+        flatten(adapter, write_document(path, document))
+
+
 def check_initialization_coordinates(adapter):
     # §4.9.1 clause (iii): an undeclared name in any equation that mentions
     # `ic` is a coordinate, in an explicit initial condition, in one with `ic`
@@ -479,6 +510,7 @@ def main():
     check_invalid_documents(args.adapter)
     check_duplicate_component_load_refusal(args.adapter)
     check_scoped_refusals(args.adapter)
+    check_couple_refusals(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     for case in (
@@ -491,6 +523,7 @@ def main():
         "ic_tendency",
         "ornstein_uhlenbeck",
         "tendency_resolution",
+        "term_provenance_couple_additive",
         "term_provenance_variable_map",
         "variable_bounds",
         "variable_bounds_coupled",

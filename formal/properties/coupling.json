@@ -1,0 +1,36 @@
+{
+ "properties": [
+  {
+   "id": "P-couple-multiplicative-refused-iff-no-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-no-tendency",
+    "spec.10.3.multiplicative-needs-tendency-table"
+   ],
+   "statement": "For any equation list, target and connector expression, applying a multiplicative connector equation fails with couple_multiplicative_no_tendency exactly when no equation of the list is a tendency D(target), and succeeds exactly when one is; it is never dropped.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .error .noTendency ↔ ∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs') ↔ ∃ e ∈ eqs, ops.tendencyOf e.head = some target)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.multiplicative_refused_iff"
+  },
+  {
+   "id": "P-couple-multiplicative-scales-last-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.multiplicative-no-tendency"
+   ],
+   "statement": "When a multiplicative connector applies, the equation it scales is the one the refusal check found: a D(target) equation after which no D(target) equation follows. That equation keeps its left-hand side and its right-hand side's value becomes the old value times the expression's value (for any commutative-semiring valuation under which the collapsed contribution is worth the sum of the old contributions times the expression); every other equation is unchanged, the list keeps its length, and the value of D(target) is multiplied by the expression's value.",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), (∀ ts m, val (ops.scale ts m) = (ts.map val).sum * val m) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs' → ∃ i e, Esm.Coupling.Couple.lastTendency ops.tendencyOf eqs target = some i ∧ eqs[i]? = some e ∧ ops.tendencyOf e.head = some target ∧ (∀ j e', i < j → eqs[j]? = some e' → ops.tendencyOf e'.head ≠ some target) ∧ eqs'.length = eqs.length ∧ (∀ j, j ≠ i → eqs'[j]? = eqs[j]?) ∧ eqs'[i]?.map (·.head) = some e.head ∧ eqs'[i]?.map (Esm.Coupling.Couple.rhsValue val) = some (Esm.Coupling.Couple.rhsValue val e * val term) ∧ Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).map (· * val term)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.multiplicative_scales_last"
+  },
+  {
+   "id": "P-couple-additive-adds-to-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table"
+   ],
+   "statement": "When an additive connector applies, either the value of D(target) becomes its old value, or zero when the target had no tendency, plus the expression's value, and every other variable's tendency keeps its value (for any valuation, any placement of a new equation that inserts it once and keeps the others in order, and any head builder whose new head is D(target)); or the target had no tendency, the adapter classified it as skipped (a parameter, pending Q-140), and the equation list is unchanged.",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), Esm.Coupling.Couple.Inserts ops.place → (∀ x, ops.tendencyOf (ops.newHead x) = some x) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .additive term = .ok eqs' → (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = some ((Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).getD 0 + val term) ∧ ∀ x, x ≠ target → Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs x) ∨ ((∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.absent target = .skip ∧ eqs' = eqs)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.additive_adds"
+  }
+ ]
+}
