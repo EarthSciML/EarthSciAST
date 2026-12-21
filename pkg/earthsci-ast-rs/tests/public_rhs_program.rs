@@ -643,10 +643,18 @@ fn a_warm_threaded_call_allocates_nothing() {
     let mut want = vec![0.0; prog.n_states()];
     let mut serial = prog.new_workspace();
     let mut ws = prog.new_workspace_threaded(std::num::NonZeroUsize::new(4).unwrap());
+    let rayon = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
     for fs in &sets {
         prog.eval_into(&u, &[], &p, 0.0, fs, &mut du, &mut ws)
             .expect("eval");
     }
+    rayon.install(|| {
+        prog.eval_into(&u, &[], &p, 0.0, &sets[2], &mut du, &mut ws)
+            .expect("eval in a narrower Rayon pool");
+    });
     let before = allocs();
     for k in 0..30u32 {
         prog.eval_into(

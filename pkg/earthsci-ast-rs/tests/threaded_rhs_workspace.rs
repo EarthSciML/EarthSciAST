@@ -6,8 +6,7 @@
 //! allocates nothing on the calling thread; and a serial workspace starts no
 //! thread.
 //!
-//! One test, run in its own process: whether the pool's threads exist is
-//! process state that another test running beside it would change.
+//! Tests that count the tape pool's threads run in separate processes.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -254,4 +253,39 @@ fn threaded_workspaces_equal_the_serial_results() {
             "one-thread tile"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_custom_rayon_pool_respects_the_process_cap() {
+    const CHILD: &str = "EARTHSCI_TEST_WORKSPACE_CAP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_custom_rayon_pool_respects_the_process_cap"])
+            .env(CHILD, "1")
+            .env("RAYON_NUM_THREADS", "2")
+            .output()
+            .expect("run the cap test in a fresh process");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let prog = program(&lookups(96, 80));
+    let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let fs = prog.default_forcing();
+    let u = vec![1.0; prog.n_states()];
+    let mut du = vec![0.0; u.len()];
+    let mut ws = prog.new_workspace_threaded(NonZeroUsize::new(8).unwrap());
+    let rayon = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+    rayon
+        .install(|| prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws))
+        .expect("eval");
+    assert_eq!(tape_threads(), 1, "one worker plus the caller");
 }

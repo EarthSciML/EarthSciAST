@@ -13,17 +13,15 @@
 //! fold, a scan, a `Reduce`) is ever divided. Work below a floor stays on the
 //! calling thread, so a small call pays nothing for the threading.
 //!
-//! The thread budget is the size of the rayon pool the caller runs in, or,
-//! for a caller outside any rayon pool, `RAYON_NUM_THREADS` when set and
-//! otherwise the machine's available parallelism (read once per process). A
-//! caller already running inside a one-thread pool, or setting
-//! `RAYON_NUM_THREADS=1`, gets the serial executor. The budget is never read
-//! through `rayon::current_num_threads` from outside a pool: that would start
-//! rayon's global pool, one idle thread per core alongside [`super::pool`]'s
-//! workers, which do the actual work. An execution context may cap it
-//! further: a program's workspace runs serially unless its caller opted it
-//! in to threads (API_SPEC §5.8, "No internal threads"), and then on at most
-//! the threads it asked for.
+//! The solve executor uses the size of the current Rayon pool, or the
+//! process default outside a pool. The default is `RAYON_NUM_THREADS` when
+//! set and otherwise the machine's available parallelism, read once per
+//! process. Reading `rayon::current_num_threads` outside a pool would start
+//! Rayon's global pool alongside [`super::pool`]'s workers, which do the
+//! actual work. A program's workspace runs serially unless its caller opts
+//! in to threads (API_SPEC §5.8, "No internal threads"). An opted-in
+//! workspace uses its requested budget capped by the process default,
+//! independently of the caller's Rayon pool.
 //!
 //! A call of a compiled function runs its body on the thread that runs the
 //! call. When that thread is the calling one, outside any fork (a call the
@@ -56,6 +54,10 @@ const MIN_WORK_PER_WORKER: usize = 1 << 14;
 
 /// Elements each worker must get for one instruction to split.
 const MIN_ELEMS_PER_WORKER: usize = 1024;
+
+/// Output elements per region each assembly share must get to amortize
+/// resolving and visiting that region.
+const ASSEMBLY_ELEMS_PER_PART: usize = 16;
 
 /// Accumulator cells each worker of a split reduction must own at least.
 const REDUCE_CELLS_PER_WORKER: usize = 64;
@@ -131,7 +133,7 @@ fn rayon_threads() -> usize {
 
 /// `RAYON_NUM_THREADS` when it is a positive integer (the size rayon itself
 /// would give its global pool), else the available parallelism.
-fn default_threads() -> usize {
+pub(super) fn default_threads() -> usize {
     static DEFAULT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *DEFAULT.get_or_init(|| {
         std::env::var("RAYON_NUM_THREADS")
@@ -294,12 +296,17 @@ pub(super) fn fused_cost(fs: &FusedSpec) -> usize {
 pub(super) fn split_width(prog: &TapeProgram, ins: &Instr, ways: usize) -> usize {
     match ins {
         Instr::Fused { spec } => split_ways(&prog.fused[*spec as usize], ways),
-        Instr::Assemble { out, .. } => {
+        Instr::Assemble { table, out } => {
             let d = &prog.tables.slots[*out as usize];
+            let parts = prog.tables.assemblies[*table as usize].parts.len();
+            // Each share resolves and walks every part. Budget the repeated
+            // region setup as well as the elements that a share writes.
+            let part_floor = parts.saturating_mul(ASSEMBLY_ELEMS_PER_PART).max(1);
             if d.shape.is_empty() {
                 1
             } else {
-                ways_for(d.elems(), ways)
+                let elems = d.elems();
+                ways_for(elems, ways).min((elems / part_floor).max(1))
             }
         }
         // A scan along the leading axis splits by its lanes.

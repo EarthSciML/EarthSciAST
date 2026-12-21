@@ -101,6 +101,38 @@ fn split_calls_are_bit_identical_to_serial() {
     }
 }
 
+#[test]
+fn a_concat_of_scalar_regions_stays_whole() {
+    use super::super::ir::{Cadence, Instr};
+    use super::super::test_support::{compile, d_eq, doc, idx};
+    use serde_json::json;
+
+    let n = 4096;
+    let compiled = compile(doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}, "s": {"type": "unknown"}}),
+        vec![
+            d_eq(
+                "u",
+                n,
+                idx(
+                    json!({"op": "concat", "args": vec!["s"; n as usize], "axis": 0}),
+                    &[json!("i")],
+                ),
+            ),
+            json!({"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0}),
+        ],
+    ));
+    let (prog, _) = taped(compiled.build_tape(&HashSet::new()));
+    let ins = prog.instrs[prog.section_range(Cadence::Continuous)]
+        .iter()
+        .find(|ins| {
+            matches!(ins, Instr::Assemble { table, .. }
+            if prog.tables.assemblies[*table as usize].parts.len() == n as usize)
+        })
+        .expect("one assembly with a region for each scalar");
+    assert_eq!(super::par::split_width(&prog, ins, 4), 1);
+}
+
 /// The scaling regrid's apply — the gather of the source field at each
 /// admitted pair, the product with its weight, the segmented sum and the
 /// fused group over the target cells — is one chain, so a threaded steady
@@ -216,13 +248,13 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
 
     // Populate the calling thread's cache in the old layout and exercise
     // a hit across fresh slab and output borrows.
-    ctx.exec.max_threads = 1;
+    ctx.set_serial();
     for _ in 0..2 {
         dy.fill(f64::NAN);
         run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
         assert_bits_eq(&dy, &expected, "initial slab layout");
     }
-    ctx.exec.max_threads = usize::MAX;
+    ctx.exec.max_threads = None;
     with_test_pool(|| {
         for ways in [2, 3] {
             force_split(Some(ways));
@@ -239,7 +271,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     assert_eq!(ctx.exec.slot_off[slot], next.slot_off[slot]);
 
     // A serial call must also use the planner's new layout.
-    ctx.exec.max_threads = 1;
+    ctx.set_serial();
     dy.fill(f64::NAN);
     run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
     assert_bits_eq(&dy, &expected, "serial after replanning");

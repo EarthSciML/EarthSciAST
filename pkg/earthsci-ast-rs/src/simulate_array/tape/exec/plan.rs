@@ -26,7 +26,7 @@
 //! one dispatch), a lane program, and any instruction that would split but
 //! cannot run share by share. Straight-line tasks carry their own working
 //! precision across the worker boundary. Explicitly typed function calls
-//! still run in the instruction loop.
+//! and calls that can latch a thread-local fault run in the instruction loop.
 //!
 //! A call that is one task of a fork runs its function's body whole on its
 //! thread. A phase of one call alone runs on the calling thread, and when
@@ -172,10 +172,16 @@ fn place(
     if region > 0 {
         return Place::Loop(1 + region);
     }
-    if !ins.may_run_on_worker()
-        || (matches!(ins, Instr::Call { .. }) && prog.precision.get(pc).is_some())
-    {
+    if !ins.may_run_on_worker() {
         return Place::Loop(1);
+    }
+    if let Instr::Call { call, .. } = ins {
+        let callee = &prog.funcs[prog.tables.calls[*call as usize].func as usize];
+        if prog.precision.get(pc).is_some() || callee.prepared().can_fault {
+            // The instruction loop retains batch execution and latches faults
+            // in the caller's scope.
+            return Place::Loop(super::interp::calls_at(prog, pc));
+        }
     }
     // A copy's split is fixed here, on the calling thread: a worker must
     // not choose it again (a test's forced width is the calling thread's
@@ -259,41 +265,40 @@ impl CallPlan {
                 for ph in 0..phases {
                     let start = tasks.len();
                     let mut work = 0usize;
-                    let mut split = false;
                     let mut call_work = 0usize;
                     let mut wholes: Vec<(usize, usize)> = Vec::new();
+                    let mut load = vec![0usize; ways];
+                    let mut used = 1usize;
                     for &(t, p, cost) in seg.iter() {
                         if p != ph {
                             continue;
                         }
                         work = work.saturating_add(cost);
-                        split |= t.ways > 0;
                         if matches!(prog.instrs[t.pc as usize], Instr::Call { .. }) {
                             call_work = call_work.max(cost);
                         }
-                        if t.ways == 0 {
+                        let width = t.ways as usize;
+                        if width == 0 {
                             wholes.push((tasks.len(), cost));
+                        } else {
+                            let share_cost = cost.div_ceil(width);
+                            for l in &mut load[..width] {
+                                *l = l.saturating_add(share_cost);
+                            }
+                            used = used.max(width);
                         }
                         tasks.push(t);
                     }
-                    // Whole tasks to the least loaded thread, largest first;
-                    // every thread carries the same share of the split ones.
+                    // Whole tasks to the least loaded thread, largest first,
+                    // accounting for the shares already assigned.
                     wholes.sort_by_key(|&(i, c)| (std::cmp::Reverse(c), i));
-                    let mut load = vec![0usize; ways];
-                    let mut used = 1usize;
                     for (i, c) in wholes {
                         let t = (0..ways).min_by_key(|&t| (load[t], t)).unwrap_or(0);
-                        load[t] += c;
+                        load[t] = load[t].saturating_add(c);
                         tasks[i].thread = t as u16;
                         used = used.max(t + 1);
                     }
-                    let threads = if work < phase_min_work() {
-                        1
-                    } else if split {
-                        ways
-                    } else {
-                        used
-                    };
+                    let threads = if work < phase_min_work() { 1 } else { used };
                     if threads == 1 {
                         for t in &mut tasks[start..] {
                             t.thread = 0;
@@ -687,4 +692,31 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
         super::pool::run(threads, &|w| unsafe { job.run(tasks, threads, w) });
         steps = rest;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn graded_phases_use_only_assigned_shares() {
+    use crate::simulate_array::tape::taped;
+    use crate::simulate_array::tape::test_support::{compile, d_eq, doc, ix, op, superop_cfg};
+    use serde_json::json;
+
+    let eq = d_eq("u", 2048, op("sin", vec![ix("u", vec![json!("i")])]));
+    let compiled = compile(doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}}),
+        vec![eq],
+    ));
+    let (prog, _) = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg())));
+    let range = prog.section_range(Cadence::Continuous);
+    let plan = CallPlan::build(&prog, prog.prepared(), range, 16).expect("planned");
+    let mut split = false;
+    for step in &plan.steps {
+        if let Step::Fork { tasks, threads, .. } = step
+            && plan.tasks[tasks.clone()].iter().any(|t| t.ways > 0)
+        {
+            split = true;
+            assert_eq!(*threads, 2, "the phase only has two shares to run");
+        }
+    }
+    assert!(split, "the fixture needs a graded split");
 }
