@@ -1,0 +1,93 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableInConnectorExpression",
+    "description": "Invalid: a `couple` connector expression reads `k` bare, meaning `A.k` (esm-spec §10.3). Apart from the loop symbols the expression binds and the independent variable, every name a connector expression reads MUST be fully scoped, the rule §10.4 gives a variable_map transform. Expected error: undefined_variable @ /coupling/0/connector/equations/0/expression.",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State of A."
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "Parameter of A."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "u"
+            ]
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "State of B."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "A",
+        "B"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "A.u",
+            "to": "B.v",
+            "transform": "additive",
+            "expression": {
+              "op": "*",
+              "args": [
+                "A.u",
+                "k"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

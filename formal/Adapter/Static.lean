@@ -1,4 +1,4 @@
-import Adapter.Joins
+import Esm.Expr.JoinResolve
 import Adapter.Templates
 import Adapter.ValueInvention
 import Esm.Units.Grammar
@@ -173,13 +173,28 @@ private def indexedTarget (node : Json) : Except String (String × List String) 
 private def outputSymbols (node : Json) : Except String (List String) := do
   (← (← node.getObjVal? "output_idx").getArr?).toList.mapM (·.getStr?)
 
+/-- The string subscripts of an `index` chain, outermost first. -/
+private partial def subscriptSymbols (node : Json) : List String :=
+  match operation node == "index", (node.getObjValD "args").getArr? with
+  | true, .ok args =>
+    let here := args.toList.drop 1 |>.filterMap fun arg => arg.getStr?.toOption
+    here ++ (args[0]?.map subscriptSymbols).getD []
+  | _, _ => []
+
 /-- Lower a pointwise definition to the array expression it denotes. A bare
 `index` takes its range from the RHS FAQ; a shelled LHS can bind a cell RHS. -/
-private def staticDefinition (lhs rhs : Json) : Except String (Option (String × Json)) := do
+private def staticDefinition (declared : List String) (lhs rhs : Json) :
+    Except String (Option (String × Json)) := do
   if let .ok name := lhs.getStr? then return some (name, rhs)
   let wrapped := operation lhs == "faq"
   let target := if wrapped then lhs.getObjValD "expr" else lhs
   if operation target != "index" then return none
+  if !wrapped then
+    -- CONFORMANCE §5.36.2: a subscript symbol that nothing binds (not the
+    -- right-hand faq's output_idx, not a declaration) makes the document invalid.
+    let bound := (outputSymbols rhs).toOption.getD [] ++ declared
+    if let some symbol := (subscriptSymbols target).find? (!bound.contains ·) then
+      throw s!"unbound_index_symbol: {(variableHead target).getD symbol} ({symbol})"
   let (name, symbols) ← match indexedTarget target with
     | .ok result => pure result
     | .error message =>
@@ -199,6 +214,8 @@ structure Model where
   name : String
   independent : String
   sizes : List (String × Nat)
+  /-- Ragged sets, whose extent in `sizes` is their slot width (below). -/
+  slotAxes : List String
   intervalAxes : List String
   indexBindings : Env Float
   shapes : Shapes
@@ -238,6 +255,8 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
     if (decl.getObjValAs? String "type").toOption == some "parameter" then
       if (decl.getObjVal? "update").isOk then unsupported s!"parameter {name} has an update"
       parameters := (name, decl.getObjValD "default") :: parameters
+  let declared := vars.toArray.toList.map Prod.fst ++
+    ((doc.getObjValD "metaparameters").getObj?.toOption.map (·.toArray.toList.map Prod.fst)).getD []
   let mut equations := []
   let mut producers := []
   let mut differentialStates := []
@@ -246,7 +265,7 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
     if let some name := differentialTarget lhs then
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
-    if let some (name, expr) ← staticDefinition lhs rhs then
+    if let some (name, expr) ← staticDefinition declared lhs rhs then
       if equations.any (fun e => e.1 == name) || producers.any (fun e => e.1 == name) then
         throw s!"multiple equations for {name}"
       unless ((← (Json.obj vars).getObjVal? name).getObjValAs? String "type").toOption == some "unknown" do
@@ -256,6 +275,14 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
         producers := (name, expr) :: producers
       else
         equations := (name, expr) :: equations
+  -- A variable whose shape is a ragged set holds one value per slot position
+  -- (CONFORMANCE §5.5.8): the width of the set's padded `values` factor.
+  let slotWidths := ((sets.getObj?.toOption.map (·.toArray.toList)).getD []).filterMap
+    fun (name, decl) => do
+      guard ((decl.getObjValAs? String "kind").toOption == some "ragged")
+      let values ← (decl.getObjValAs? String "values").toOption
+      let axis ← (shapes.lookup values).bind List.getLast?
+      return (name, ← sizes.lookup axis)
   let declaredData := parameters.map Prod.fst ++ equations.filterMap fun (name, expr) =>
     if operation expr == "const" then some name else none
   let nonconstant := Joins.nonconstantColumns sets (independent :: differentialStates) equations
@@ -266,7 +293,8 @@ def readModel (doc component : Json) (modelName : String) : Except String Model 
   return {
     name := modelName
     independent
-    sizes
+    sizes := sizes ++ slotWidths
+    slotAxes := slotWidths.map Prod.fst
     intervalAxes
     indexBindings
     shapes
@@ -284,14 +312,17 @@ private def Model.shape (model : Model) (name : String) : List String :=
 private def environment (model : Model) (atTime : Float) (overrides : Json) :
     Except String (List (String × Nat) × Env Float) := do
   let overrides ← if overrides.isNull then pure [] else (·.toArray.toList) <$> overrides.getObj?
-  let mut resolved := []
+  let mut exact := []
+  let mut aliases := []
   let modelPrefix := model.name ++ "."
   for (key, value) in overrides do
-    let name := if (model.parameters.lookup key).isNone && key.startsWith modelPrefix then
-      String.ofList (key.toList.drop modelPrefix.length) else key
+    let qualified := (model.parameters.lookup key).isNone && key.startsWith modelPrefix
+    let name := if qualified then String.ofList (key.toList.drop modelPrefix.length) else key
     unless (model.parameters.lookup name).isSome do throw s!"unknown parameter override {key}"
-    if (resolved.lookup name).isSome then throw s!"duplicate parameter override for {name}"
-    resolved := (name, value) :: resolved
+    if qualified then exact := (name, value) :: exact else aliases := (name, value) :: aliases
+  -- §6.6.2 (Q-70): the flattened name is the exact hit and discards the bare
+  -- alias claim on the same parameter.
+  let resolved := exact ++ aliases.filter fun (name, _) => (exact.lookup name).isNone
   let parameterInputs := model.parameters.map fun (name, defaultValue) =>
     (name, (resolved.lookup name).getD defaultValue)
   let parameters ← parameterInputs.filterMapM fun (name, json) => do
@@ -299,7 +330,8 @@ private def environment (model : Model) (atTime : Float) (overrides : Json) :
     let value ← evalResult (constVal (← Templates.constOf json))
     return some (name, value)
   let indexEnv := model.indexBindings ++
-    model.sizes.map (fun (name, size) => (setKey name, .num (Float.ofNat size)))
+    (model.sizes.filter (fun (name, _) => !model.slotAxes.contains name)).map
+      (fun (name, size) => (setKey name, .num (Float.ofNat size)))
   let (newSizes, derivedEnv) ← if model.invention.producers.isEmpty then pure ([], []) else do
     let constantArrays := model.equations.filterMap fun (name, rhs) => match rhs with
       | .ok (.const (.arr arr)) => (constVal (.arr arr)).toOption.map (name, ·)

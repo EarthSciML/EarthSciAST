@@ -1417,7 +1417,9 @@ namespacing:
 
 1. a **loop symbol** of the node carrying the clause, or the **index set** one of
    its ranges draws `{from}`. The key values are that set's declared members (a
-   categorical set) or its integer IDs (an interval), known at build time.
+   categorical set) or its integer IDs (an interval), known at build time. A
+   **ragged** or **derived** set has no such values, and a key that names a
+   range over one this way is refused (`join_key_kind`, below).
 2. otherwise a **data column**: a declared **1-D variable** whose single shape
    index set names one of that node's ranges. Its values are the key values,
    read as data. The variable may be supplied data or a computed observed, as
@@ -1433,6 +1435,35 @@ name resolving to neither is a **build error**, not a silent no-op — with one
 exception preserved from §5.3: a RIGHT key resolving to nothing, where the pair
 is the degenerate positional case and the factors already combine on the shared
 symbol.
+
+**Direct keys at ragged and derived ranges are refused (normative).** A ragged
+range binds the POSITION within each parent row (esm-spec §4.3.1 "Ragged
+ranges"), so one position repeats across parent rows; a derived range's
+positions are dense `1…n`, and its members are the sorted keys of its
+`member_factor` (§5.5.6). The member and the position are different numbers,
+and a case-1 key names neither unambiguously: summing the matched IDs `j`
+against the derived members `[1, 2, 4, 9]` gives 16 by member and 10 by
+position. A key that names a range over a `kind: "ragged"` or `kind: "derived"`
+index set directly — the range's loop symbol, or the index set's name — therefore
+MUST be refused with `join_key_kind`, with or without `syms`.
+
+A declared 1-D data column over such a range (case 2) is not a direct key and
+is not refused: its stored values are the key values. The derived set's own
+`member_factor`, keyed over the derived range, compares the members and gives
+16 above. A ragged key column supplies one stored key per slot position, and
+each parent visits only its active slots. In
+`tests/valid/faq/ragged_column_join_key.esm`, the row lengths are `[2, 1, 0]`
+and the join and its equivalent filter both give `[20, 12, 0]`.
+The explicit `filter` on the gathered member —
+`index(src_cell_of_ppl, d) == j` for a derived range `d`,
+`index(values, i, k) == j` for a ragged range `k` of parent `i` — compares the
+same members. The index-set kinds are declared in the document, so the refusal
+is structural and is reported by `validate()` (the table below); an evaluating
+binding's build refuses the same document with the same code. Fixtures:
+`tests/invalid/faq/build_time/join_key_kind_derived_index_set.esm` and
+`join_key_kind_ragged_symbol.esm` (refused), and
+`tests/conformance/static_array_semantics/fixtures/member_factor_join_key.esm`
+(the `member_factor` key and the filter, both 16).
 
 **Two ranges over one index set — a relation joined to ITSELF (normative).**
 Case 2 resolves a data column to a loop symbol through the column's declared
@@ -1482,8 +1513,8 @@ capability must not remove a diagnostic. A binding that applied the default at
 case 1 would silently turn `on: [["county", "i"]]`, with `i` and `j` both
 drawing `county`, into a tautological pair and an ungated full product.
 
-**The two refusals are STRUCTURAL, and are stated about the document
-(normative).** Both are decidable from the single file — the node's `ranges`,
+**The three refusals are STRUCTURAL, and are stated about the document
+(normative).** Each is decidable from the single file — the node's `ranges`,
 the document `index_sets`, the declared variable shapes and the clause itself
 are all in it, so no evaluation, no runtime data and no other file are needed.
 A binding MUST therefore reject them in `validate()`, not only wherever it
@@ -1496,8 +1527,9 @@ defect that is plainly in the text. Each carries a code:
 |---|---|
 | `join_side_ambiguous` | … determine a range symbol for an `on` key. The key resolves through an index set — named outright, or the sole shape axis of the declared 1-D variable that names it — and that set is drawn `{from}` by more than one of the node's ranges while the clause carries no `syms`. TWO candidates are exempt **only** when the key is a data column, which is the default assignment above. |
 | `join_syms_unknown_symbol` | … bind a `syms` entry: it is not a key of that node's `ranges`. Left unchecked the side resolves to no symbol at all, and §5.3's degenerate-positional rule then silently DROPS the pair — an ungated full product, reported as a number rather than as a failure. |
+| `join_key_kind` | … give an `on` key one value per position: the key names a range over a `kind: "ragged"` or `kind: "derived"` index set directly, by that range's symbol or by the index set's name (above, "Direct keys at ragged and derived ranges are refused"). A declared data column over such a range is not refused. |
 
-Both attach at the containing equation FIELD (`/models/<M>/equations/<i>/rhs`),
+All three attach at the containing equation FIELD (`/models/<M>/equations/<i>/rhs`),
 the pointer convention the other `faq` checks use, and one finding per
 `faq` is enough.
 
@@ -1725,10 +1757,10 @@ with the standard library's `math.Pow`, which can be far outside the 10-ulp
 bound (more than a hundred ulps for a non-integer exponent at a very large or
 very small base), and `sin`, `cos` and `tan` with `math.Sin`, `math.Cos` and
 `math.Tan`, whose argument reduction is too imprecise for the one-ulp bound
-(7 ulps at `sin(π)`, thousands above about `1e5`). Until formal/QUESTIONS.md
-Q-123 is settled, the Go binding is exempt from the bounds for these four
-functions, and cross-binding comparisons that include Go leave its results for
-them out.
+(7 ulps at `sin(π)`, thousands above about `1e5`). The Go binding is a
+parsing and validation binding and is not meant to run models, so it is exempt
+from the bounds for these four functions (formal/QUESTIONS.md Q-123), and
+cross-binding comparisons that include Go leave its results for them out.
 
 **Exemption: Rust XLA CPU power with subnormals.** The `^` accuracy bound
 does not apply on the Rust XLA CPU backend when an operand or the correctly
@@ -8297,6 +8329,8 @@ ever emitted it, and the code had zero real coverage.
 | `inline_array_shape_mismatch` | Structural | Inline array data — a shaped variable's `default`, or a test's `parameter_overrides` / `initial_conditions` value — that does not match the declared `shape` after metaparameter folding: a wrong extent, a wrong rank, or a ragged array (esm-spec §6.3, §6.6.2). `validate()` reports it whenever every axis of the shape has a load-time extent; otherwise the build refuses it with the same code (§5.28.4). Pointer: the value, e.g. `/models/M/variables/p/default`, `/models/M/tests/0/parameter_overrides/p`. Fixtures: `tests/invalid/inline_array_shape_mismatch_*.esm`; build half `tests/conformance/pde_inline_array_overrides/` (`refusals`). |
 | `reference_mentions_time` | Structural | An inline analytic assertion reference reads the document's independent variable free (`domain.independent_variable`, default `t`, esm-spec §6.6.5). Declared assertion target dimensions are in scope, including a dimension whose name matches the independent variable. Pointer: the assertion's `reference` field. Fixtures: `tests/invalid/reference_mentions_time.esm` and `tests/invalid/reference_mentions_renamed_time.esm`. |
 | `reserved_variable_name` | Structural | A declaration spelled with a globally-scoped name — the document's independent variable (`domain.independent_variable`, default `"t"`) or the §6.4 `_var` placeholder (esm-spec §4.9.1.1). Both are in scope in every model and resolve BY NAME, so the declaration is unreachable and every reader silently gets the implicit symbol instead. Covers all three declaration maps: `models[M].variables` (recursing into every INLINE subsystem, at any depth), `reaction_systems[S].species`, `reaction_systems[S].parameters`. Pointer: the offending key, e.g. `/models/M/variables/t`, `/models/M/subsystems/S/variables/t`. Hard error in EVERY binding — the pre-fix behaviour was a validated document whose equations silently read the simulation clock. The reserved set FOLLOWS the document, exactly as `reserved_index_symbol` does; a binding that hard-codes the literal `"t"` fails `tests/valid/independent_variable_renamed.esm`. |
+| `dotted_declaration_key` | Structural | A key containing `.` in a map whose keys scoped references walk (esm-spec §4.9.1.3): the top-level `models`, `reaction_systems` or `coupling_roles`, or a component's `subsystems`, `variables`, `species` or `parameters`, at any depth. The walk splits a reference on `.`, so such a key is unreachable and can collide with a path it does reach. The schema refuses it too (`$defs/ComponentKey`); `validate()` reports it as this structural finding as well, and a build refuses the document with it. Pointer: the key, e.g. `/models/A.B` or `/models/M/variables/x.y`. Fixtures: `tests/invalid/dotted_declaration_key_model.esm`, `tests/invalid/dotted_declaration_key_variable.esm`. |
+| `duplicate_component_key` | Structural | A key that names both a top-level model and a top-level reaction system (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up in either map, so they share one namespace and the reference would be ambiguous. `validate()` reports it as a structural finding, and a build refuses the document with it. Pointer: the reaction system, e.g. `/reaction_systems/X`. Fixture: `tests/invalid/duplicate_component_key.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
 | `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
@@ -8305,6 +8339,7 @@ ever emitted it, and the code had zero real coverage.
 | `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
 | `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
+| `join_key_kind` | Structural | A `join.on` key that names a range over a `kind: "ragged"` or `kind: "derived"` index set directly — the range's loop symbol, or the index set's name (§5.5.8 "Direct keys at ragged and derived ranges are refused"). A declared data column over such a range, such as a derived set's `member_factor`, is not refused. Reported by `validate()` at the containing equation field; an evaluating binding's build refuses the same document with the same code. Fixtures: `tests/invalid/faq/build_time/join_key_kind_*.esm`. |
 | `float_join_key` | Build | A DECLARED data column used as a `join.on` key (an ingested column, a caller-provided factor, a shaped parameter carrying inline data, or a `const`-defined unknown) holds a value that is not finite and exactly integral at a position the node's range reads (§5.5.8, §5.5.1 rule 1). Raised at build by every evaluating binding, naming the column, the position and the value; never a declined gate. A computed key column is exempt (§5.5.8). Fixtures: `tests/conformance/join_keys/`. |
 | `pushdown_computed_cell_position` | Build | The projection-pushdown desugar found a binning `faq` that reads a cell-axis array at a computed cell position (`index(F, c + 1)`, or any subscript that mentions the cell symbol without being it), which the compact derived axis cannot re-point (§5.5.7). Hard error naming the array and the subscript. Fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`. |
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |

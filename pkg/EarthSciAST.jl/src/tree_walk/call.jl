@@ -1295,26 +1295,28 @@ to an expression the build cannot pass as an array (`_call_passable_array`),
 `nothing` otherwise. The expansion substitutes the bindings into the body (and
 every reference in it) as load's expansion does, so the expression is read
 where the body reads the parameter; an implicit parameter the reference binds
-to another name reads that name. Element and lane bindings are substituted
-into the prepared body, where their internal slots are defined.
+to another name reads that name. Element calls substitute into their prepared
+body, where output indices are coordinate arguments. Calls with lanes use the
+hoisted body and substitute the caller's lane reads as well.
 """
 function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
     b = call.bindings
     b === nothing && return nothing
     arrs = _call_array_slots(tt, call)
     arrs === nothing && return nothing
-    any(
-        kv -> !_call_passable_array(tt, kv[2]) &&
-            ((startswith(kv[1], _TPL_FREE) ? kv[1] : _TPL_ARG * kv[1]) in arrs),
-        b
-    ) || return nothing
-    if _tpl_is_elem(call) || _call_has_lanes(call)
-        info = _tpl_call_info(tt, call.name)::_TplCallInfo
-        def = _tpl_def(tt, call.name)
-        fixed = _call_fixed!(Dict{String, Any}(), call.name, info, b)
-        outs = _call_outs(info, call)
-        body = _call_has_lanes(call) ? _call_hoist_plan(tt, def, fixed, outs).body :
-            _call_ibody(tt, def, fixed, outs)
+    any(kv -> _tpl_binding_sentinel(kv[1]) in arrs && !_call_passable_array(tt, kv[2]), b) ||
+        return nothing
+    has_lanes = _call_has_lanes(call)
+    if _tpl_is_elem(call) || has_lanes
+        body = if has_lanes
+            info = _tpl_call_info(tt, call.name)::_TplCallInfo
+            def = _tpl_def(tt, call.name)
+            fixed = _call_fixed!(Dict{String, Any}(), call.name, info, b)
+            _call_hoist_plan(tt, def, fixed, _call_outs(info, call)).body
+        else
+            _call_inst_body(call)
+        end
+        body === nothing && return nothing
         slots = Dict{String, ASTExpr}(_tpl_binding_sentinel(k) => v for (k, v) in b)
         return _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
     end

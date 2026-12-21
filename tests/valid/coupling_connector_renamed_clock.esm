@@ -1,0 +1,25 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "CouplingConnectorRenamedClock"},
+  "domain": {"independent_variable": "clock"},
+  "models": {
+    "A": {
+      "variables": {"u": {"type": "unknown", "units": "1", "default": 1}},
+      "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "clock"}, "rhs": 0}]
+    },
+    "B": {
+      "variables": {"v": {"type": "unknown", "units": "1", "default": 0}},
+      "equations": []
+    }
+  },
+  "coupling": [{
+    "type": "couple",
+    "systems": ["A", "B"],
+    "connector": {"equations": [{
+      "from": "A.u",
+      "to": "B.v",
+      "transform": "additive",
+      "expression": {"op": "*", "args": ["A.u", {"op": "sin", "args": ["clock"]}]}
+    }]}
+  }]
+}

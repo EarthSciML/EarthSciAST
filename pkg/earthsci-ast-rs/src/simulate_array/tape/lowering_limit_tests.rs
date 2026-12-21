@@ -677,16 +677,16 @@ fn counted_bracket_unsorted_literal_axis() {
 }
 
 /// The template spelling of the `mesh_rank` workload of
-/// `bench/closed_templates/generate.py` on an `n` x `n` triangulated grid:
+/// `bench/closed_templates/generate.py` on an `nx` x `ny` triangulated grid:
 /// a `distinct` over every face's three vertex pairs (keyed by `edge_key`)
 /// invents the edge set, and each face reads one edge's state through
 /// `rank_of_set` over that derived set. The faces are visited in a strided
 /// order so neighbouring queries are not neighbouring keys.
-fn mesh_rank_template_doc(n: usize) -> Value {
-    let vid = |i: usize, j: usize| 1 + j * (n + 1) + i;
+fn mesh_rank_template_doc(nx: usize, ny: usize) -> Value {
+    let vid = |i: usize, j: usize| 1 + j * (nx + 1) + i;
     let mut faces: Vec<[(usize, usize); 3]> = Vec::new();
-    for j in 0..n {
-        for i in 0..n {
+    for j in 0..ny {
+        for i in 0..nx {
             let (a, b, c, d) = (vid(i, j), vid(i + 1, j), vid(i, j + 1), vid(i + 1, j + 1));
             for t in [[a, b, d], [a, d, c]] {
                 let e = |k: usize| {
@@ -703,8 +703,8 @@ fn mesh_rank_template_doc(n: usize) -> Value {
         "the stride must be coprime with the face count"
     );
     let faces: Vec<_> = (0..nf).map(|k| faces[(k * 7) % nf]).collect();
-    let nv = (n + 1) * (n + 1);
-    let ne = 3 * n * n + 2 * n;
+    let nv = (nx + 1) * (ny + 1);
+    let ne = 3 * nx * ny + nx + ny;
     let lo: Vec<Vec<usize>> = faces
         .iter()
         .map(|f| f.iter().map(|e| e.0).collect())
@@ -783,7 +783,9 @@ fn mesh_rank_template_doc(n: usize) -> Value {
 /// workload, against the oracle bit for bit.
 #[test]
 fn counted_bracket_rank_of_set_over_a_derived_set() {
-    let prog = oracle_ab(mesh_rank_template_doc(8)).0;
+    // A 5 × 8 mesh has 133 distinct edges, enough to exercise the runtime
+    // bisection, and the stride-seven permutation still reorders its faces.
+    let prog = oracle_ab(mesh_rank_template_doc(5, 8)).0;
     assert_eq!(counts(&prog), vec![(CountRel::Ge, true)]);
 }
 

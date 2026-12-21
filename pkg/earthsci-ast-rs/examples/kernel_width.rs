@@ -1002,6 +1002,15 @@ fn selects(a: Args) -> Result<(), String> {
         .map(|s| s.name.as_str())
         .collect();
     eprintln!("  forcing entries read: {} {slots:?}", slots.len());
+    // The selects inside operator bodies: their conditions are not observed,
+    // and a function's arguments count as the state.
+    let calls = &first.in_calls;
+    eprintln!(
+        "  selects inside called functions per cell, by condition \
+         [constant, parameter, argument or state]: element selects {:?}, arithmetic in their \
+         branches {:?}",
+        calls.select_ops, calls.branch_work
+    );
     let mut widths: Vec<usize> = a.widths.iter().copied().filter(|&w| w < n).collect();
     widths.push(n);
     let mut rows = Vec::new();

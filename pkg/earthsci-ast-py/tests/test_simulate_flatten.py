@@ -29,6 +29,7 @@ from earthsci_ast.flatten import (
     UnsupportedDimensionalityError,
     flatten,
 )
+from earthsci_ast.numpy_interpreter import _compile_expr
 from earthsci_ast.problem import ReturnCode, _rhs_of, esm_problem, remake, solve
 from earthsci_ast.sympy_bridge import _compile_flat_rhs
 
@@ -227,6 +228,18 @@ def test_sympy_cache_tracks_lowered_equations():
     assert r1.retcode is r2.retcode is ReturnCode.Success
     a_idx = r1.vars.index("Decay.A")
     assert r2.y[a_idx, -1] < r1.y[a_idx, -1] - 1e-3
+
+
+def test_sympy_cache_reuses_rhs_after_numpy_compiles_a_node():
+    flat = flatten(_decay_file())
+    equation = next(eq for eq in flat.equations if eq.lhs.args == ["Decay.A"])
+    rhs = ExprNode("*", [-1, "Decay.A"])
+    equation.rhs = rhs
+    compiled = _compile_flat_rhs(flat)
+
+    numpy_fn = _compile_expr(rhs)
+    assert rhs._compiled_fn is numpy_fn
+    assert _compile_flat_rhs(flat) is compiled
 
 
 def test_sympy_cache_rebuilds_unsigned_rhs_after_equation_edit():

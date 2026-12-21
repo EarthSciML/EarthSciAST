@@ -1783,6 +1783,41 @@ fn test_self_join_syms_unknown_symbol() {
     );
 }
 
+// The join key KIND refusal (CONFORMANCE_SPEC §5.5.8 `join_key_kind`, ruling
+// formal/QUESTIONS.md Q-116): a key naming a range over a ragged or derived
+// index set directly, in each of its two spellings. A declared data column over
+// such a range is not refused (tests/join_keys_conformance.rs).
+
+/// The name of a derived set that one of the node's ranges draws.
+#[test]
+fn test_join_key_kind_derived_index_set() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_derived_index_set.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/JoinKeyKind/equations/7/rhs",
+    );
+}
+
+/// A drawn set name is still direct when it is also a JavaScript prototype name.
+#[test]
+fn test_join_key_kind_inherited_set_name() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_inherited_set_name.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/Probe/equations/1/rhs",
+    );
+}
+
+/// The loop symbol of a ragged range.
+#[test]
+fn test_join_key_kind_ragged_symbol() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/build_time/join_key_kind_ragged_symbol.esm"),
+        StructuralErrorCode::JoinKeyKind,
+        "/models/JoinKeyKind/equations/2/rhs",
+    );
+}
+
 /// A `distinct` producer whose bare integer key `u[f]` reads a state
 /// variable classifies CONTINUOUS and is rejected (no relational engine on the
 /// hot path).
@@ -2163,6 +2198,218 @@ fn a_subsystem_declaration_is_covered() {
 }
 
 // ---------------------------------------------------------------------------
+// esm-spec §4.9.1.3 — a declaration key MUST NOT contain `.`.
+//
+// A scoped reference is split on `.` and walked, so a model keyed `A.B` or a
+// variable keyed `x.y` is unreachable, and collides with the nested path
+// spelled the same way. The schema's `$defs/ComponentKey` pattern refuses the
+// key too, so a loaded document carries the findings on its load refusal; a
+// document built in code reaches the typed walk in `validate`.
+// ---------------------------------------------------------------------------
+
+/// Every `dotted_declaration_key` finding of a document as text, as
+/// `(path, name)`, sorted.
+fn dotted_key_findings(source: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = validate_text(source, None)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DottedDeclarationKey))
+        .map(|e| (e.path, e.details["name"].as_str().unwrap_or("").to_string()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_dotted_declaration_key_is_rejected_in_the_pinned_fixtures() {
+    assert_eq!(
+        dotted_key_findings(include_str!(
+            "../../../tests/invalid/dotted_declaration_key_model.esm"
+        )),
+        vec![("/models/A.B".to_string(), "A.B".to_string())]
+    );
+    assert_eq!(
+        dotted_key_findings(include_str!(
+            "../../../tests/invalid/dotted_declaration_key_variable.esm"
+        )),
+        vec![("/models/M/variables/x.y".to_string(), "x.y".to_string())]
+    );
+}
+
+/// Every declaration map the rule names, inline subsystems at any depth
+/// included; index sets and operators keep dotted names legitimately.
+#[test]
+fn every_declaration_map_is_checked_for_dotted_keys() {
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "dotted"},
+        "index_sets": {"coarse.x": {"kind": "interval", "size": 2}},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}],
+            "subsystems": {
+                "S.T": {"variables": {}, "equations": []},
+                "S": {
+                    "variables": {},
+                    "equations": [],
+                    "subsystems": {"Inner": {
+                        "variables": {"a.b": {"type": "parameter", "units": "1", "default": 1.0}},
+                        "equations": []
+                    }}
+                }
+            }
+        }},
+        "reaction_systems": {"R.Q": {
+            "species": {"x.y": {"units": "mol/mol", "default": 0.0}},
+            "parameters": {"k.1": {"units": "1/s", "default": 1.0}},
+            "reactions": []
+        }}
+    });
+    assert_eq!(
+        dotted_key_findings(&doc.to_string()),
+        vec![
+            ("/models/M/subsystems/S.T".to_string(), "S.T".to_string()),
+            (
+                "/models/M/subsystems/S/subsystems/Inner/variables/a.b".to_string(),
+                "a.b".to_string()
+            ),
+            ("/reaction_systems/R.Q".to_string(), "R.Q".to_string()),
+            (
+                "/reaction_systems/R.Q/parameters/k.1".to_string(),
+                "k.1".to_string()
+            ),
+            (
+                "/reaction_systems/R.Q/species/x.y".to_string(),
+                "x.y".to_string()
+            ),
+        ]
+    );
+}
+
+/// A document built in code never meets the schema, so the typed walk in
+/// `validate` reports the key, and a build refuses it with the same code.
+#[test]
+fn a_dotted_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
+    let source = include_str!("../../../tests/valid/minimal_chemistry.esm");
+    let mut file = load_string(source).expect("fixture loads");
+    let model = file
+        .models
+        .as_mut()
+        .and_then(|m| m.values_mut().next())
+        .expect("fixture has a model");
+    let (_, var) = model.variables.first().expect("model declares a variable");
+    let var = var.clone();
+    model.variables.insert("p.q".to_string(), var);
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DottedDeclarationKey))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with("/variables/p.q"), "{found:?}");
+
+    let raw = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../tests/invalid/dotted_declaration_key_model.esm"
+    ))
+    .unwrap();
+    let Err(err) = esm_problem(&raw, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a dotted declaration key must be refused at build");
+    };
+    assert!(err.to_string().contains("dotted_declaration_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §4.9.1.4 — a model and a reaction system MUST NOT share a key.
+//
+// The first segment of a scoped reference is looked up in `models` or
+// `reaction_systems`, so the two maps share one namespace. The schema cannot
+// relate two maps' keys, so the load refuses the document with the finding,
+// and a document built in code meets the typed check in `validate` and the
+// build.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_model_and_reaction_system_sharing_a_key_is_rejected_at_load() {
+    let fixture = include_str!("../../../tests/invalid/duplicate_component_key.esm");
+    let result = validate_text(fixture, None);
+    assert!(!result.is_valid);
+    assert!(
+        result.schema_errors.is_empty(),
+        "{:?}",
+        result.schema_errors
+    );
+    let found: Vec<(String, String)> = result
+        .structural_errors
+        .iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DuplicateComponentKey))
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.details["name"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![("/reaction_systems/X".to_string(), "X".to_string())]
+    );
+    assert_fixture_load_rejected(
+        "duplicate_component_key.esm",
+        fixture,
+        &["duplicate_component_key", "/reaction_systems/X"],
+    );
+
+    let raw = serde_json::from_str::<serde_json::Value>(fixture).unwrap();
+    let Err(err) = esm_problem(&raw, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a model and a reaction system sharing a key must be refused at build");
+    };
+    assert!(err.to_string().contains("duplicate_component_key"), "{err}");
+}
+
+/// A document built in code never meets the load, so the typed check in
+/// `validate` reports the collision, and a build refuses it with the same code.
+#[test]
+fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_build() {
+    let mut file = load_string(include_str!("../../../tests/valid/minimal_chemistry.esm"))
+        .expect("fixture loads");
+    let systems = file
+        .reaction_systems
+        .as_mut()
+        .expect("fixture has reaction systems");
+    let system = systems
+        .values()
+        .next()
+        .cloned()
+        .expect("fixture has a reaction system");
+    let name = "a/b".to_string();
+    systems.insert(name.clone(), system);
+    let models = file.models.as_mut().expect("fixture has a model");
+    let model = models
+        .values()
+        .next()
+        .cloned()
+        .expect("fixture has a model");
+    models.insert(name.clone(), model);
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DuplicateComponentKey))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found, ["/reaction_systems/a~1b"]);
+
+    let refusal = earthsci_ast::flatten(&file).expect_err("flatten must refuse the collision");
+    assert_eq!(refusal.code(), Some("duplicate_component_key"));
+    assert!(refusal.to_string().contains("/reaction_systems/a~1b"));
+
+    let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a model and a reaction system sharing a key must be refused at build");
+    };
+    assert!(err.to_string().contains("duplicate_component_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
 // esm-spec §6.3 — inline array data is only a SHAPED variable's value.
 //
 // On a variable with no `shape` there is nothing for the array to fill and no
@@ -2377,10 +2624,10 @@ fn esm_problem_refuses_an_unbound_index_symbol_with_its_code() {
     assert!(err.to_string().contains("unbound_index_symbol"), "{err}");
 }
 
-/// esm-spec §4.9.1 (iii): a free symbol of an explicit initial condition's
-/// right-hand side that names no declared variable is a spatial coordinate,
-/// in either spelling (`ic(u) ~ e` and `e ~ ic(u)`), not an undefined
-/// variable.
+/// esm-spec §4.9.1 (iii): a free coordinate symbol on either side of an
+/// initialization equation — any equation that mentions `ic`, not only an
+/// explicit initial condition in either spelling (`ic(u) ~ e`, `e ~ ic(u)`) —
+/// is a spatial coordinate, not an undefined variable.
 #[test]
 fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
     for (lhs, rhs) in [
@@ -2391,6 +2638,16 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
         (
             serde_json::json!({"op": "*", "args": [2, "lat"]}),
             serde_json::json!({"op": "ic", "args": ["u"]}),
+        ),
+        // Any equation that mentions `ic` is an initialization equation, and
+        // its free coordinate symbols are in scope on either side (§11.4.3).
+        (
+            serde_json::json!({"op": "*", "args": [{"op": "ic", "args": ["u"]}, 2]}),
+            serde_json::json!({"op": "*", "args": [2, "lat"]}),
+        ),
+        (
+            serde_json::json!({"op": "+", "args": [{"op": "ic", "args": ["u"]}, "lat"]}),
+            serde_json::json!(0.0),
         ),
     ] {
         let doc = serde_json::json!({
@@ -2413,6 +2670,71 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
             r.structural_errors
         );
     }
+}
+
+/// The coordinate fixture, and the deprecated `initialization_equations`
+/// spelling the loader rewrites into `ic(u) ~ 2·lon`: both validate, the
+/// latter with only its `deprecated_field` warning.
+#[test]
+fn a_coordinate_in_any_initialization_equation_validates() {
+    let r = validate_text(
+        include_str!(
+            "../../../tests/valid/initial_conditions/coordinate_in_initialization_equation.esm"
+        ),
+        None,
+    );
+    assert!(
+        r.is_valid,
+        "{:?} {:?}",
+        r.schema_errors, r.structural_errors
+    );
+
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "deprecated_init"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "units": "1"}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}],
+            "initialization_equations": [{"lhs": "u", "rhs": {"op": "*", "args": [2, "lon"]}}]
+        }}
+    });
+    let r = validate_text(&doc.to_string(), None);
+    assert!(
+        r.is_valid,
+        "{:?} {:?}",
+        r.schema_errors, r.structural_errors
+    );
+}
+
+#[test]
+fn initialization_coordinates_do_not_enter_other_models() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/valid/initial_conditions/coordinate_in_initialization_equation.esm"
+    ))
+    .unwrap();
+    doc["models"]["Other"] = serde_json::json!({
+        "variables": {"v": {"type": "unknown", "units": "1"}},
+        "equations": [{"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": "lon"}]
+    });
+    let result = validate_text(&doc.to_string(), None);
+    let undefined: Vec<_> = result
+        .structural_errors
+        .iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
+        .map(|e| e.path.as_str())
+        .collect();
+    assert_eq!(undefined, ["/models/Other/equations/0/rhs"]);
+
+    doc["index_sets"] = serde_json::json!({"lon": {"kind": "interval", "size": 2}});
+    let result = validate_text(&doc.to_string(), None);
+    assert!(
+        result
+            .structural_errors
+            .iter()
+            .all(|e| e.code.as_str() != "undefined_variable"),
+        "{:?}",
+        result.structural_errors
+    );
 }
 
 #[test]

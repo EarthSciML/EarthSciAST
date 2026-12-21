@@ -117,6 +117,15 @@ class ErrorCode(Enum):
     # Both resolve BY NAME ahead of the declaration maps, so the declaration is
     # unreachable and its readers silently get the implicit symbol instead.
     RESERVED_VARIABLE_NAME = "reserved_variable_name"
+    # esm-spec §4.9.1.3: a key containing `.` in a map scoped references walk
+    # (top-level models / reaction_systems / coupling_roles, a component's
+    # subsystems / variables / species / parameters). The walk splits on `.`, so
+    # such a key is unreachable and can collide with a path it does reach.
+    DOTTED_DECLARATION_KEY = "dotted_declaration_key"
+    # esm-spec §4.9.1.4: a key present in both the top-level `models` and
+    # `reaction_systems` maps. The first segment of a scoped reference is looked
+    # up in either, so the two maps share one namespace.
+    DUPLICATE_COMPONENT_KEY = "duplicate_component_key"
     # esm-spec §6.6.2: an inline test's `initial_conditions` / `parameter_overrides`
     # key that matches no declared name under the override-key rules. Static, so a
     # typo'd key is named at validation rather than only when a runtime builds it.
@@ -709,6 +718,9 @@ MISSING_REGISTERED_FUNCTION = "missing_registered_function"
 RELATIONAL_NODE_IN_CONTINUOUS = "relational_node_in_continuous"
 UNDEFINED_INDEX_SET = "undefined_index_set"
 JOIN_KEY_INVALID_TYPE = "join_key_invalid_type"
+# A `join.on` key naming a ragged or derived range directly: its loop symbol or
+# the index set (CONFORMANCE_SPEC §5.5.8).
+JOIN_KEY_KIND = "join_key_kind"
 JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol"
 JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous"
 # A declared data column used as a `join.on` key holds a non-integral or

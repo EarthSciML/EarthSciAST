@@ -418,6 +418,18 @@ fn a_gather_over_compile_time_data_is_evaluated_ahead_of_the_program() {
     let compiled = compile(super::template_fixtures::overlap_doc(false));
     let prog = program(&compiled);
     assert_close(&compiled, &prog, 1e-11, 1e-14, "planar overlap, hoisted");
+
+    // With only the third source active, the triangle receives its clipped
+    // overlap (0.5 degrees wide by 0.75 high) and the rectangle receives zero.
+    let names = compiled.state_variable_names();
+    let slot = |name: &str| names.iter().position(|n| n == name).unwrap();
+    let mut state = vec![0.0; names.len()];
+    state[slot("u[3]")] = 1.0;
+    let (got, want) = both(&compiled, &prog, &state, 0.0);
+    for dy in [got, want] {
+        assert!((dy[slot("w[1]")] - 0.375).abs() < 1e-11);
+        assert_eq!(dy[slot("w[2]")], 0.0);
+    }
 }
 
 /// The same gather one generator past the end at every point: a fault on

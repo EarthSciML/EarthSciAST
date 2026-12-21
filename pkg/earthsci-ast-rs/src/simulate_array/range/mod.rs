@@ -32,7 +32,7 @@ mod walk;
 #[cfg(feature = "xla")]
 mod xla;
 
-pub use cells::{CellProgram, CellWorkspace};
+pub use cells::{CellProgram, CellWorkspace, LaneSlots};
 use forcing::column_major;
 pub use forcing::{
     ForcingSet, ForcingSlot, ParamSlot, RhsError, SlotKind, StateBlock, forcing_from_sample,

@@ -1281,7 +1281,7 @@ impl<'m> TapeBuilder<'m> {
     /// A `faq` that is a prefix scan ([`detect_offset_prefix_scan`], detected
     /// once here): over the same interval as its output axis, the running
     /// fold itself ([`Self::lower_prefix_scan`]); over a different one, the
-    /// fold placed by a gather ([`Self::lower_offset_prefix_scan`]). `None`
+    /// fold placed in the output box ([`Self::lower_offset_prefix_scan`]). `None`
     /// when it is neither, and the caller keeps its own lowering.
     pub(super) fn lower_detected_prefix_scan(
         &mut self,
@@ -1318,12 +1318,11 @@ impl<'m> TapeBuilder<'m> {
     /// The scan folds each window from the same identity in the same order
     /// as the per-cell oracle's filtered contraction (ascending, or from the
     /// top for a reverse window), so each entry is the oracle's value bit for
-    /// bit; a [`Instr::Gather`] then places the entries, the empty folds
-    /// reading its `+0.0` ghost.
+    /// bit. Placement copies consecutive entries, broadcasts the full fold
+    /// where the window covers the entire interval, and fills empty windows
+    /// with the reduction identity.
     ///
-    /// Returns `None` (the caller keeps its own lowering) when no cell admits
-    /// any term, or when some cell is an empty fold of a reduction whose
-    /// identity is not `+0.0`.
+    /// Returns `None` when no cell admits any term.
     fn lower_offset_prefix_scan(
         &mut self,
         c: &Contraction,
@@ -1338,80 +1337,140 @@ impl<'m> TapeBuilder<'m> {
         let (o_lo, o_hi) = ranges[ax];
         // The window's open end for output position `k`: the last contracted
         // position a forward window admits, the first a reverse one admits.
-        let edge = |k: i64| match (scan.reverse, scan.inclusive) {
-            (false, true) => k,
-            (false, false) => k - 1,
-            (true, true) => k,
-            (true, false) => k + 1,
+        let shift = match (scan.reverse, scan.inclusive) {
+            (_, true) => 0,
+            (false, false) => -1,
+            (true, false) => 1,
         };
-        // Only the positions some window admits are scanned: the oracle
-        // evaluates the body nowhere else.
+        let first = i128::from(o_lo) + shift;
+        let last = i128::from(o_hi) + shift;
+        // Only scan positions that some window admits. Widen the endpoints
+        // so strict comparisons can place an edge outside the index range.
         let (s_lo, s_hi) = if scan.reverse {
-            (c_lo.max(edge(o_lo)), c_hi)
+            (i128::from(c_lo).max(first), i128::from(c_hi))
         } else {
-            (c_lo, c_hi.min(edge(o_hi)))
+            (i128::from(c_lo), i128::from(c_hi).min(last))
         };
         if s_hi < s_lo {
             return Ok(None);
         }
-        // Each output row's scan entry (0-based in the scanned box), or
-        // `None` for the empty fold.
-        let rows: Vec<Option<usize>> = (o_lo..=o_hi)
-            .map(|k| {
-                let e = edge(k);
-                if scan.reverse {
-                    (e <= s_hi).then(|| (e.max(s_lo) - s_lo) as usize)
-                } else {
-                    (e >= s_lo).then(|| (e.min(s_hi) - s_lo) as usize)
-                }
-            })
-            .collect();
-        if rows.iter().any(Option::is_none) && c.reduce.identity().to_bits() != 0 {
-            return Ok(None);
-        }
-        let mut sranges = ranges.to_vec();
-        sranges[ax] = (s_lo, s_hi);
-        let s = self.lower_prefix_scan(
-            c,
-            &sranges,
-            PrefixScan {
-                axis: ax,
-                inclusive: true,
-                reverse: scan.reverse,
-            },
-        )?;
-        // Runs of consecutive rows reading consecutive entries become one
-        // copy segment each.
-        let mut axis_segs: SmallVec<[(usize, usize, usize); 2]> = SmallVec::new();
-        for (r, src) in rows.iter().enumerate() {
-            let Some(src) = *src else { continue };
-            match axis_segs.last_mut() {
-                Some((o, n, s0)) if *o + *n == r && *s0 + *n == src => *n += 1,
-                _ => axis_segs.push((r, 1, src)),
-            }
-        }
         let shape: DimU = ranges.iter().map(|(l, h)| (h - l + 1) as usize).collect();
         let lo: DimI = ranges.iter().map(|(l, _)| *l).collect();
-        let segs: SmallVec<[SmallVec<[(usize, usize, usize); 2]>; 4]> = (0..ranges.len())
-            .map(|d| {
-                if d == ax {
-                    axis_segs.clone()
-                } else {
-                    SmallVec::from_slice(&[(0, shape[d], 0)])
+        let n = shape[ax];
+        // The output has up to three runs: below the scan, consecutive scan
+        // entries, and above the scan. Which end is empty depends on direction.
+        let copy_at = (s_lo - first).clamp(0, n as i128) as usize;
+        let copy_end = (s_hi + 1 - first).clamp(0, n as i128) as usize;
+        let copy_len = copy_end - copy_at;
+        let copy_src = (first + copy_at as i128 - s_lo).max(0) as usize;
+        let (repeat_at, repeat_len, repeat_src, empty_at, empty_len) = if scan.reverse {
+            (0, copy_at, 0, copy_end, n - copy_end)
+        } else {
+            (copy_end, n - copy_end, (s_hi - s_lo) as usize, 0, copy_at)
+        };
+        let mut sranges = ranges.to_vec();
+        sranges[ax] = (s_lo as i64, s_hi as i64);
+        let inclusive = PrefixScan {
+            inclusive: true,
+            ..scan
+        };
+        let identity = c.reduce.identity();
+        let explicit_empty = empty_len != 0 && identity.to_bits() != 0;
+        let s = if explicit_empty {
+            // This case used the filtered fold. Keep its fault ordering and
+            // fallback for bodies that cannot be lowered through the scan.
+            let txn = self.sub_txn();
+            let fault_seq = self.fault.seq;
+            match self.lower_prefix_scan(c, &sranges, inclusive) {
+                Ok(s) if self.fault.seq == fault_seq => s,
+                _ => {
+                    self.sub_rollback(txn);
+                    return Ok(None);
                 }
-            })
-            .collect();
-        let mapped_src: Vec<usize> = (0..ranges.len()).collect();
-        let mapped: SmallVec<[bool; 4]> = SmallVec::from_elem(true, ranges.len());
-        Ok(Some(self.emit_gather(
-            &s,
-            SmallVec::new(),
-            &mapped_src,
-            mapped,
-            segs,
-            &shape,
-            &lo,
-        )))
+            }
+        } else {
+            self.lower_prefix_scan(c, &sranges, inclusive)?
+        };
+        let gather = |builder: &mut Self,
+                      shape: &[usize],
+                      lo: &[i64],
+                      axis_segs: &[_],
+                      fixed: Option<usize>| {
+            let mapped_src: SmallVec<[usize; 4]> = (0..shape.len())
+                .filter(|&d| d != ax || fixed.is_none())
+                .collect();
+            let mapped = (0..shape.len())
+                .map(|d| d != ax || fixed.is_none())
+                .collect();
+            let segs = shape
+                .iter()
+                .enumerate()
+                .map(|(d, &len)| {
+                    if d == ax {
+                        SmallVec::from_slice(axis_segs)
+                    } else {
+                        SmallVec::from_slice(&[(0, len, 0)])
+                    }
+                })
+                .collect();
+            builder.emit_gather(
+                &s,
+                fixed.into_iter().map(|i| (ax, i)).collect(),
+                &mapped_src,
+                mapped,
+                segs,
+                shape,
+                lo,
+            )
+        };
+        if repeat_len <= 1 && !explicit_empty {
+            // Keep a single gather for a copy with at most one clipped read
+            // and a possible +0.0 ghost.
+            let mut segs = SmallVec::<[_; 2]>::new();
+            if copy_len != 0 {
+                segs.push((copy_at, copy_len, copy_src));
+            }
+            if repeat_len != 0 {
+                segs.push((repeat_at, repeat_len, repeat_src));
+                segs.sort_unstable();
+            }
+            return Ok(Some(gather(self, &shape, &lo, &segs, None)));
+        }
+
+        let mut parts = Vec::with_capacity(3);
+        for (at, len, read) in [
+            (copy_at, copy_len, Some((copy_src, None))),
+            (repeat_at, repeat_len, Some((0, Some(repeat_src)))),
+            (empty_at, empty_len, None),
+        ] {
+            if len == 0 {
+                continue;
+            }
+            let mut sub_shape = shape.clone();
+            sub_shape[ax] = len;
+            let mut dest_lo = DimU::from_elem(0, shape.len());
+            dest_lo[ax] = at;
+            let part = if let Some((src, fixed)) = read {
+                let mut sub_lo = lo.clone();
+                sub_lo[ax] += at as i64;
+                let v = gather(self, &sub_shape, &sub_lo, &[(0, len, src)], fixed);
+                self.op_of(&v)
+            } else {
+                Operand::Lit(identity)
+            };
+            let region = tape_index(self.tables.regions.len(), "scan placement regions")?;
+            self.tables.regions.push(RegionSpec {
+                dest_lo,
+                shape: sub_shape,
+            });
+            parts.push((part, region));
+        }
+        let table = tape_index(self.tables.assemblies.len(), "scan placement assemblies")?;
+        self.tables.assemblies.push(AssembleSpec { parts });
+        let sec = self.placement(self.lv_cadence(&s));
+        let out = self.new_slot(&shape, &lo, false, sec);
+        self.emit(Instr::Assemble { table, out }, sec);
+        Ok(Some(LV::Arr(out)))
     }
 
     /// The per-step form of [`Self::lower_prefix_scan`]: one step box per

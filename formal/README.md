@@ -23,6 +23,9 @@ It serves two purposes:
 | `Esm/Closed/` | Reference definitions (interpolation, calendar, keys and ranks, planar overlap) and the theorems that each standard-library template, expanded and evaluated, computes its reference |
 | `Esm/Determinism.lean` | Ordered distinct keys, dense ranks, exact equality matches and exact additive group-by (CONFORMANCE §5.5). The determinism harness compares model output on the existing producer fixtures and their input variants. |
 | `Esm/Reactions/Stoichiometry.lean` | Exact rational stoichiometry and kernel-checked conservation weights for the real mass-action ODE (§7.4) |
+| `Esm/Reactions/Lowering.lean` | The §4.6.2 reaction lowering (rate law, net coefficient, per-species sum), generic in the coefficient and output types; the flatten adapter instantiates it |
+| `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
+| `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
 | `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
 | `Esm/Simulation/PeriodicHeat.lean` | Exact real trajectory for the four-cell periodic heat stencil, checked for every initial field and diffusion coefficient |
 | `Esm/Simulation/PeriodicHeatEight.lean` | Exact real trajectory for the eight-cell periodic heat stencil, including the two modes with square-root eigenvalues |
@@ -31,7 +34,7 @@ It serves two purposes:
 | `inventory/*.json` | Every normative (`MUST`) clause of the two spec files, classified |
 | `properties/*.json` | The property registry, one file per spec area: what is claimed about which clauses, and its status (`properties.json` lists verified checkers) |
 | `QUESTIONS.md` | Spec ambiguities awaiting a ruling, and the rulings once made |
-| `PHASE3_AUDIT.md` | Status of each phase-3 clause without a property: scored, unchecked, not modelled or reclassified |
+| `PHASE3_AUDIT.md`, `PHASE5_AUDIT.md` | Status of each phase-3 (phase-5) clause without a property: scored, unchecked, not modelled or reclassified |
 | `../scripts/formal-audit.py` | The audit gate |
 
 ## Building locally

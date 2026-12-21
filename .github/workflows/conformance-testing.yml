@@ -551,6 +551,7 @@ jobs:
         with:
           scope: tests
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
+          profile: test-builds
 
       # Registry + git checkouts ONLY -- deliberately NOT `target`.
       #
@@ -684,6 +685,17 @@ jobs:
             --config 'profile.test.package.earthsci-ast.opt-level=0' \
             --features "${FEATURES_ALL:-$FEATURES}"
 
+      # Bank the native and WASM compiler entries before other profiles can
+      # evict them from the bounded cache. The build and cache must both have
+      # succeeded to publish a snapshot for the week.
+      - name: Save Rust compiler cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-sccache
+          key: ${{ steps.compiler-cache.outputs.key }}
+
       # The narrative crate (pkg/earthsci-narrative) prints its equations with
       # this library's document printers and runs its documents' tests with
       # its inline-test runner, so a change here can break it. It is a
@@ -696,6 +708,49 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target
         run: cargo test --manifest-path ../earthsci-narrative/Cargo.toml
 
+      # Cache only the optimized adapter executable. The key covers Cargo
+      # build inputs (including the embedded schema and stdlib), the workflow,
+      # compiler and runner OS image. Fixtures are read at runtime, so changes
+      # to them still run the gate.
+      - name: Rust scaling adapter cache key
+        if: ${{ !cancelled() && matrix.rust == 'stable' }}
+        id: rust-scaling-key
+        working-directory: .
+        shell: bash
+        env:
+          WORKFLOW_HASH: ${{ hashFiles('.github/workflows/conformance-testing.yml') }}
+        run: |
+          rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
+          build_id=$(git ls-files --stage -z -- .cargo pkg/.cargo \
+            pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml,build.rs,src} \
+            | sha256sum | cut -d ' ' -f 1)
+          echo "key=rust-scaling-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id-$build_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Rust scaling adapter
+        if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' }}
+        id: rust-scaling-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &rust-scaling-bin pkg/earthsci-ast-rs/target/release/earthsci-scaling-adapter-rust
+          key: ${{ steps.rust-scaling-key.outputs.key }}
+
+      - name: Build Rust scaling adapter
+        if: ${{ !cancelled() && matrix.rust == 'stable' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
+        id: rust-scaling-build
+        env:
+          RUSTFLAGS: -C llvm-args=-align-loops=64
+        # Keep solve enabled as in the sweep so the timed build includes the
+        # constructor's initialization checks.
+        run: cargo build --locked --release --features conformance-adapters --bin earthsci-scaling-adapter-rust
+
+      - name: Save Rust scaling adapter
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-scaling-build.outcome == 'success' && steps.rust-scaling-cache.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *rust-scaling-bin
+          key: ${{ steps.rust-scaling-key.outputs.key }}
+
       # The scaling tier's gates at the PR sizes
       # (tests/conformance/scaling/README.md): each document builds, the tape
       # length is flat in N, a steady right-hand side allocates nothing, and
@@ -705,15 +760,10 @@ jobs:
       # holds the speed ratio to 3 (a fall-back-sized regression), so the
       # adapter is a release build with aligned loops (README, Timing builds);
       # the exact bars run on the scheduled clean sweep.
-      # Keep `solve` enabled as in the sweep so the timed build includes the
-      # constructor's initialization checks.
       - name: Scaling tier (PR gates, PR sizes)
-        if: ${{ !cancelled() && matrix.rust == 'stable' }}
-        env:
-          RUSTFLAGS: -C llvm-args=-align-loops=64
+        if: ${{ !cancelled() && (steps.rust-scaling-build.outcome == 'success' || steps.rust-scaling-cache.outputs.cache-hit == 'true') }}
         run: |
-          cargo run --locked --release --features conformance-adapters \
-            --bin earthsci-scaling-adapter-rust -- \
+          target/release/earthsci-scaling-adapter-rust \
             --index ../../tests/conformance/scaling/fixtures/index.json --output scaling-rust.json
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
             --hosted --require pr
@@ -747,13 +797,6 @@ jobs:
       - name: Report Rust compiler cache statistics
         if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
         run: sccache --show-stats
-
-      - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/earthsci-sccache
-          key: ${{ steps.compiler-cache.outputs.key }}
 
   go-tests:
     runs-on: ubuntu-latest

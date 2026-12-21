@@ -17,6 +17,7 @@ pub(crate) fn validate_coupling(
     esm_file: &EsmFile,
     errors: &mut Vec<StructuralError>,
 ) {
+    let independent = crate::structural::independent_variable(esm_file);
     for (idx, entry) in coupling.iter().enumerate() {
         let coupling_path = format!("/coupling/{idx}");
 
@@ -104,8 +105,9 @@ pub(crate) fn validate_coupling(
                 // scoped references, and nothing checked its symbols (§4.9.5).
                 if let Some(node) = transform.as_expression() {
                     let transform_path = format!("{coupling_path}/transform");
+                    let transform = crate::Expr::operator(node.clone());
                     validate_coupling_expression(
-                        &crate::Expr::operator(node.clone()),
+                        &transform,
                         &HashSet::new(),
                         system_refs,
                         &transform_path,
@@ -115,8 +117,7 @@ pub(crate) fn validate_coupling(
                     // esm-spec §10.4: a bare name the transform does not bind,
                     // other than the independent variable, is undefined; flatten
                     // refuses it with the same code.
-                    let independent = crate::structural::independent_variable(esm_file);
-                    for name in crate::flatten::unscoped_transform_names(node, &independent) {
+                    for name in crate::flatten::unscoped_coupling_names(&transform, &independent) {
                         errors.push(StructuralError {
                             path: transform_path.clone(),
                             code: StructuralErrorCode::UndefinedVariable,
@@ -175,14 +176,31 @@ pub(crate) fn validate_coupling(
                     let Ok(expr) = serde_json::from_value::<crate::Expr>(raw.clone()) else {
                         continue;
                     };
+                    let expr_path =
+                        format!("{coupling_path}/connector/equations/{eq_idx}/expression");
                     validate_coupling_expression(
                         &expr,
                         &HashSet::new(),
                         system_refs,
-                        &format!("{coupling_path}/connector/equations/{eq_idx}/expression"),
+                        &expr_path,
                         "couple",
                         errors,
                     );
+                    // esm-spec §10.3: the §10.4 transform rule — a bare name the
+                    // expression does not bind, other than the independent
+                    // variable, is undefined; flatten refuses it with the same
+                    // code.
+                    for name in crate::flatten::unscoped_coupling_names(&expr, &independent) {
+                        errors.push(StructuralError {
+                            path: expr_path.clone(),
+                            code: StructuralErrorCode::UndefinedVariable,
+                            message: format!(
+                                "couple({}): '{name}' in the connector expression is not fully scoped (`System.var`), not a loop symbol the expression binds, and not the independent variable '{independent}' (esm-spec §10.3)",
+                                systems.join(", ")
+                            ),
+                            details: serde_json::json!({ "variable": name }),
+                        });
+                    }
                 }
             }
             crate::CouplingEntry::OperatorCompose { systems, .. } => {

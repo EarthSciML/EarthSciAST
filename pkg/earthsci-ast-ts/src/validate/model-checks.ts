@@ -8,7 +8,7 @@ import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { isExprNode, forEachChild } from '../expression.js'
 import { isInitializationEquation } from '../initialization.js'
 import { isFloatLit, numericValue } from '../numeric-literal.js'
-import { ERROR_CODES } from '../errors.js'
+import { ERROR_CODES, EsmDiagnosticError } from '../errors.js'
 import { parseUnit, tryParseUnit, dimsEqual, type ParsedUnit } from '../units.js'
 import type {
   EsmFile,
@@ -30,6 +30,7 @@ import {
   isInlineModel,
 } from './expr-utils.js'
 import { isAffineTempUnit } from './unit-format.js'
+import { pointerToken } from '../json-pointer.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
@@ -127,6 +128,23 @@ export function validateEquationBalance(model: Model, modelPath: string): Struct
  * `_CLOSED_SHORT_AXES`.
  */
 const SPATIAL_COORDINATE_NAMES: readonly string[] = ['x', 'y', 'z']
+
+/**
+ * The conventional coordinate names an INITIALIZATION equation — any equation
+ * that mentions `ic`, on either side — may read undeclared (esm-spec §4.9.1
+ * clause (iii), §11.4.3): its sides are coordinate expressions, so
+ * `ic(u) ~ 2·lon`, `2·ic(u) ~ 2·lon` and `ic(u) + lon ~ 0` all read `lon` as a
+ * coordinate. Any other undeclared name there is still `undefined_variable`
+ * (`tests/invalid/undefined_variable_in_initialization_equation.esm`). The same
+ * list as Julia `_CONVENTIONAL_COORDINATE_NAMES`, Rust
+ * `CONVENTIONAL_COORDINATE_NAMES` and Go `conventionalCoordinateNames`.
+ */
+const INITIALIZATION_COORDINATE_NAMES: ReadonlySet<string> = new Set([
+  ...SPATIAL_COORDINATE_NAMES,
+  'lon',
+  'lat',
+  'lev',
+])
 
 /**
  * The independent (time) variable's name: the domain's `independent_variable`,
@@ -249,6 +267,121 @@ export function validateReservedModelNames(
     )
   }
   return errors
+}
+
+/** The component maps whose keys a scoped reference walks, with a label each. */
+const DOTTED_KEY_TOP_LEVEL: ReadonlyArray<readonly [string, string]> = [
+  ['models', 'Model'],
+  ['reaction_systems', 'Reaction system'],
+  ['coupling_roles', 'Coupling role'],
+]
+const DOTTED_KEY_COMPONENT: ReadonlyArray<readonly [string, string]> = [
+  ['variables', 'Variable'],
+  ['species', 'Species'],
+  ['parameters', 'Parameter'],
+  ['subsystems', 'Subsystem'],
+]
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * `dotted_declaration_key` for every key that scoped references walk and that
+ * contains `.` (esm-spec §4.9.1.3): the top-level `models`, `reaction_systems`
+ * and `coupling_roles`, and each inline component's `variables`, `species`,
+ * `parameters` and `subsystems`, recursing into inline subsystems at any depth.
+ * A scoped reference is split on `.` and walked, so such a key cannot be
+ * reached and can collide with a path that can.
+ *
+ * Runs on the document AS AUTHORED, ahead of the schema gate: the schema's
+ * `ComponentKey` pattern refuses the same key, and a schema failure skips every
+ * structural check, but this finding must still be reported. Index sets,
+ * templates, data sources, enums and metaparameters legitimately carry dotted
+ * names (import prefixes) and are not checked.
+ */
+export function validateDottedDeclarationKeys(document: unknown): StructuralError[] {
+  const errors: StructuralError[] = []
+  if (!isPlainObject(document)) return errors
+  const check = (map: unknown, mapPath: string, label: string): void => {
+    if (!isPlainObject(map)) return
+    for (const name of Object.keys(map).sort()) {
+      if (!name.includes('.')) continue
+      errors.push({
+        path: `${mapPath}/${pointerToken(name)}`,
+        code: ERROR_CODES.DOTTED_DECLARATION_KEY,
+        message: `${label} key '${name}' contains '.', which a scoped reference cannot reach`,
+        details: { name },
+      })
+    }
+  }
+  const walkComponent = (component: unknown, path: string): void => {
+    // A `{ref}` mount carries no declarations until it is resolved.
+    if (!isPlainObject(component) || 'ref' in component) return
+    for (const [field, label] of DOTTED_KEY_COMPONENT) {
+      check(component[field], `${path}/${field}`, label)
+    }
+    const subsystems = component.subsystems
+    if (!isPlainObject(subsystems)) return
+    for (const name of Object.keys(subsystems).sort()) {
+      walkComponent(subsystems[name], `${path}/subsystems/${pointerToken(name)}`)
+    }
+  }
+  for (const [field, label] of DOTTED_KEY_TOP_LEVEL) {
+    const map = document[field]
+    check(map, `/${field}`, label)
+    if (field === 'coupling_roles' || !isPlainObject(map)) continue
+    for (const name of Object.keys(map).sort()) {
+      walkComponent(map[name], `/${field}/${pointerToken(name)}`)
+    }
+  }
+  return errors
+}
+
+/**
+ * The keys present in both the top-level `models` and `reaction_systems` maps,
+ * sorted. The first segment of a scoped reference is looked up in either map
+ * (esm-spec §4.6), so the two share one namespace (§4.9.1.4).
+ */
+export function sharedComponentKeys(document: unknown): string[] {
+  if (!isPlainObject(document)) return []
+  const { models, reaction_systems: reactionSystems } = document
+  if (!isPlainObject(models) || !isPlainObject(reactionSystems)) return []
+  return Object.keys(reactionSystems)
+    .filter((name) => Object.hasOwn(models, name))
+    .sort()
+}
+
+/** The `duplicate_component_key` finding for a key both maps carry. */
+export function duplicateComponentKeyError(name: string): StructuralError {
+  return {
+    path: `/reaction_systems/${pointerToken(name)}`,
+    code: ERROR_CODES.DUPLICATE_COMPONENT_KEY,
+    message: `Reaction system key '${name}' is also a model key; top-level models and reaction systems share one namespace`,
+    details: { name },
+  }
+}
+
+/**
+ * `duplicate_component_key` for every key that names both a top-level model
+ * and a top-level reaction system (esm-spec §4.9.1.4), at the reaction
+ * system's pointer: a scoped reference `X.c` could not tell which `X` it
+ * starts from. Within one map, and within each `subsystems` map, keys are
+ * distinct already, because a JSON object holds one value per key.
+ */
+export function validateDuplicateComponentKeys(document: unknown): StructuralError[] {
+  return sharedComponentKeys(document).map(duplicateComponentKeyError)
+}
+
+/** Refuse a shared component key at the document load boundary. */
+export function rejectDuplicateComponentKeys(document: unknown): void {
+  const [collision] = validateDuplicateComponentKeys(document)
+  if (collision !== undefined) {
+    throw new EsmDiagnosticError(collision.code, `${collision.path}: ${collision.message}`, {
+      ...collision.details,
+      pointer: collision.path,
+    })
+  }
 }
 
 /**
@@ -429,7 +562,12 @@ export function validateReferenceIntegrity(
   const errors: StructuralError[] = []
   const declaredVariables = declaredNamesFor(model, modelName, esmFile, isCoupled)
   let referenceNames: ReadonlySet<string> | undefined
-  const checkExpression = (expr: Expression, sitePath: string, boundSymbols: Set<string>): void => {
+  const checkExpression = (
+    expr: Expression,
+    sitePath: string,
+    boundSymbols: Set<string>,
+    coordinatesInScope: boolean,
+  ): void => {
     const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     for (const varRef of extractVariableReferences(expr)) {
@@ -448,7 +586,11 @@ export function validateReferenceIntegrity(
         }
         // `declaredVariables` is the COMPLETE declaration-site union (see
         // `declaredNamesFor`); `boundSymbols` adds the binders in scope HERE.
-      } else if (!declaredVariables.has(varRef) && !boundSymbols.has(varRef)) {
+      } else if (
+        !declaredVariables.has(varRef) &&
+        !boundSymbols.has(varRef) &&
+        !(coordinatesInScope && INITIALIZATION_COORDINATE_NAMES.has(varRef))
+      ) {
         // Local reference
         errors.push({
           path: sitePath,
@@ -476,8 +618,16 @@ export function validateReferenceIntegrity(
     for (const site of scope) {
       for (const symbol of collectIndexSymbols(site.expr)) boundSymbols.add(symbol)
     }
+    // esm-spec §4.9.1 clause (iii), §11.4.3: an initialization equation — any
+    // equation that mentions `ic`, on either side — may read a conventional
+    // coordinate name undeclared.
+    const coordinatesInScope =
+      scope.length === 2 &&
+      scope[0]!.path.endsWith('/lhs') &&
+      scope[1]!.path.endsWith('/rhs') &&
+      isInitializationEquation({ lhs: scope[0]!.expr, rhs: scope[1]!.expr })
     for (const site of scope) {
-      checkExpression(site.expr, site.path, boundSymbols)
+      checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
     }
   })
 
@@ -1010,14 +1160,23 @@ export function validateAggregateJoinKeys(
  *   the index set can already say which side it means by naming the range
  *   symbol instead, so that spelling is ambiguous at two as well.
  *
- * One finding per aggregate.
+ * - `join_key_kind` — an `on` key that names DIRECTLY a range drawing a RAGGED
+ *   or DERIVED index set, by its loop symbol or by the index set's name. A
+ *   ragged position repeats across parent rows and a derived position is not
+ *   its member, so neither spelling has one agreed key value per position. A
+ *   declared data column over such a range (a derived set's `member_factor`)
+ *   compares its stored values and is not refused. Checked with or without
+ *   `syms`.
+ *
+ * One finding per aggregate for each code.
  */
 export function validateAggregateJoinSides(
   model: Model,
   modelPath: string,
-  _esmFile: EsmFile,
+  esmFile: EsmFile,
 ): StructuralError[] {
   const errors: StructuralError[] = []
+  const indexSets = esmFile.index_sets || {}
   // A join key may name a DATA COLUMN, whose range symbol comes from its
   // declared 1-D shape.
   const varShapes = new Map<string, string[]>()
@@ -1043,6 +1202,9 @@ export function validateAggregateJoinSides(
         }
         for (const list of setToSyms.values()) list.sort()
         const declared = Object.keys(ranges).sort()
+
+        const kindFinding = joinKeyKindFinding(clauses, ranges, setToSyms, indexSets)
+        if (kindFinding) errors.push({ path: site.path, ...kindFinding })
 
         let done = false
         for (const clause of clauses) {
@@ -1108,6 +1270,42 @@ export function validateAggregateJoinSides(
     }
   })
   return errors
+}
+
+/** The first `join_key_kind` finding of one aggregate's clauses, if any. */
+function joinKeyKindFinding(
+  clauses: unknown[],
+  ranges: Record<string, unknown>,
+  setToSyms: Map<string, string[]>,
+  indexSets: Record<string, { kind?: string }>,
+): Omit<StructuralError, 'path'> | undefined {
+  for (const clause of clauses) {
+    if (clause === null || typeof clause !== 'object' || Array.isArray(clause)) continue
+    const on = (clause as Record<string, unknown>).on
+    for (const pair of Array.isArray(on) ? on : []) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue
+      for (let i = 0; i < 2; i++) {
+        const key = pair[i]
+        if (typeof key !== 'string') continue
+        let setName: string | undefined
+        if (Object.hasOwn(ranges, key)) setName = rangeIndexSetName(ranges[key])
+        else if (setToSyms.has(key)) setName = key
+        const kind = setName === undefined ? undefined : indexSets[setName]?.kind
+        if (kind !== 'ragged' && kind !== 'derived') continue
+        return {
+          code: ERROR_CODES.JOIN_KEY_KIND,
+          message: `aggregate join key "${key}" is read at a range over ${kind} index set "${setName}", which has no agreed key value per position; write the equality as a filter (\`index(<member factor>, <symbol>) == <other symbol>\`) or key on a declared data column`,
+          details: {
+            join_key: key,
+            side: i === 0 ? 'left' : 'right',
+            index_set: setName,
+            index_set_kind: kind,
+          },
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 /**

@@ -28,9 +28,11 @@ A document `flatten` refuses for a reason no named flatten error covers:
 library), `unsupported_construct` (a `couple` connector transform this binding
 does not implement), `variable_map_transform_missing_from` (a `variable_map`
 expression transform that does not read its `from` variable), or
-`undefined_variable` (such a transform reads a bare name that is neither a loop
-symbol it binds nor the independent variable; esm-spec §10.4). The message of
-the last two leads with the transform's pointer, `/coupling/<i>/transform`.
+`undefined_variable` (such a transform, or a `couple` connector expression,
+reads a bare name that is neither a loop symbol it binds nor the independent
+variable; esm-spec §10.3, §10.4). The message of the last two leads with the
+expression's pointer, `/coupling/<i>/transform` or
+`/coupling/<i>/connector/equations/<j>/expression`.
 
     FlattenRefusal(code, message)
 """

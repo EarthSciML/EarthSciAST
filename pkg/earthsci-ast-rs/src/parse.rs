@@ -622,14 +622,29 @@ fn pass_content_gates(doc: &mut Doc<'_>) -> Result<(), PassError> {
 /// Validate against the schema, with mount resolution's template-origin marks
 /// taken off.
 fn pass_schema(doc: &mut Doc<'_>) -> Result<(), PassError> {
-    if doc.facts.mounts_marked {
+    let result = if doc.facts.mounts_marked {
         let mut authored = doc.value.clone();
         crate::lower_expression_templates::strip_template_origins(&mut authored);
-        validate_schema_as_read(&authored)?;
+        validate_schema_as_read(&authored)
     } else {
-        validate_schema_as_read(&doc.value)?;
-    }
-    Ok(())
+        validate_schema_as_read(&doc.value)
+    };
+    // esm-spec §4.9.1.3: the schema's `$defs/ComponentKey` pattern refuses a
+    // dotted declaration key, which the typed `validate` therefore never sees;
+    // the refusal carries its `dotted_declaration_key` findings instead, so the
+    // load (and a build from the file) names the rule.
+    result.map_err(|e| {
+        let findings = crate::structural::dotted_declaration_key_errors_json(&doc.value);
+        if findings.is_empty() {
+            return PassError::from(e);
+        }
+        let code = crate::diagnostic::codes::DOTTED_DECLARATION_KEY;
+        PassError::from(EsmError::StructuralDiagnostic {
+            code,
+            message: format!("[{code}] {}: {}", findings[0].path, findings[0].message),
+            findings,
+        })
+    })
 }
 
 /// esm-spec §9.7.10 form B: fold any coupling-entry injection map into its
@@ -1460,6 +1475,14 @@ fn validate_structural_json(json_value: &Value) -> Result<(), EsmError> {
         check_data_loader_temporal_durations(obj, &mut errors);
         check_coupling_role_references(obj, &mut errors, &mut findings);
         check_reaction_stoichiometries(obj, &mut errors);
+    }
+    // esm-spec §4.9.1.4: a model and a reaction system sharing a key.
+    for finding in crate::structural::duplicate_component_key_errors_json(json_value) {
+        errors.push(format!(
+            "[{}] {}: {}",
+            finding.code, finding.path, finding.message
+        ));
+        findings.push(finding);
     }
 
     if errors.is_empty() {

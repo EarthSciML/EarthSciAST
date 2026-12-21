@@ -202,13 +202,16 @@ func (e *variableMapUnresolvedEndpointError) Error() string {
 		e.From, e.To, e.Side, e.Endpoint)
 }
 
-// variableMapTransformError reports that a `variable_map` expression transform
-// breaks an esm-spec §10.4 reference rule: it does not reference the entry's
-// `from` (CodeVariableMapTransformMissingFrom), or it reads a bare name that is
-// neither a loop symbol it binds nor the independent variable, where every
-// other name MUST be fully scoped (ErrorUndefinedVariable). Pointer is the
-// transform's, `/coupling/<i>/transform`. Unexported for the same reason as
-// variableMapUnresolvedEndpointError; callers read the code through
+// variableMapTransformError reports that an expression a coupling entry authors
+// — a `variable_map` Expression transform (esm-spec §10.4) or a `couple`
+// connector equation's `expression` (§10.3) — breaks a reference rule: a
+// transform that does not reference the entry's `from`
+// (CodeVariableMapTransformMissingFrom), or a bare name that is neither a loop
+// symbol the expression binds nor the independent variable, where every other
+// name MUST be fully scoped (ErrorUndefinedVariable). Pointer is the
+// expression's: `/coupling/<i>/transform` or
+// `/coupling/<i>/connector/equations/<j>/expression`. Unexported for the same
+// reason as variableMapUnresolvedEndpointError; callers read the code through
 // DiagnosticError.
 type variableMapTransformError struct {
 	Code, Pointer, Message string
@@ -234,8 +237,19 @@ func checkExpressionTransform(entry VariableMapCoupling, index int, independent 
 				entry.From, entry.To, entry.From),
 		}
 	}
+	return checkCouplingExpressionNames(entry.Transform, pointer, independent,
+		fmt.Sprintf("variable_map expression transform mapping '%s' -> '%s'", entry.From, entry.To), "§10.4")
+}
+
+// checkCouplingExpressionNames applies the one name rule every expression a
+// coupling entry authors follows (esm-spec §10.4, and §10.3 for a `couple`
+// connector expression): a name is fully scoped (`System.var`), a loop symbol
+// the expression itself binds, or the independent variable. The first other
+// bare name is `undefined_variable` at pointer; what names it is said by what,
+// and section is the spec section that states the rule for that site.
+func checkCouplingExpressionNames(expr Expression, pointer, independent, what, section string) error {
 	names := map[string]bool{}
-	collectUnboundNames(entry.Transform, nil, names)
+	collectUnboundNames(expr, nil, names)
 	for _, name := range sortedKeys(names) {
 		if strings.Contains(name, ".") || name == independent {
 			continue
@@ -244,8 +258,8 @@ func checkExpressionTransform(entry VariableMapCoupling, index int, independent 
 			Code:    ErrorUndefinedVariable,
 			Pointer: pointer,
 			Message: fmt.Sprintf(
-				"variable_map expression transform mapping '%s' -> '%s' reads '%s', which is not fully scoped (`System.var`), not a loop symbol the transform binds, and not the independent variable '%s' (esm-spec §10.4)",
-				entry.From, entry.To, name, independent),
+				"%s reads '%s', which is not fully scoped (`System.var`), not a loop symbol the expression binds, and not the independent variable '%s' (esm-spec %s)",
+				what, name, independent, section),
 		}
 	}
 	return nil
@@ -2419,9 +2433,22 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // It fails with *CoupleMultiplicativeNoTendencyError when a `multiplicative`
 // equation targets something with no `D(to)` tendency to multiply (esm-spec
 // §10.3, esm-libraries-spec §4.7.2).
-func applyCouple(components map[string]*componentSystem, order []string, entry CouplingCouple, index int) error {
+func applyCouple(components map[string]*componentSystem, order []string, entry CouplingCouple, index int, independent string) error {
 	if len(entry.Connector.Equations) == 0 {
 		return nil
+	}
+	// esm-spec §10.3: a connector expression follows the §10.4 transform name
+	// rule, so a bare name (`k` meaning `A.k`) is refused here rather than
+	// emitted into the flattened equation, where it would name nothing.
+	for j, ceq := range entry.Connector.Equations {
+		if ceq.Expression == nil {
+			continue
+		}
+		pointer := fmt.Sprintf("/coupling/%d/connector/equations/%d/expression", index, j)
+		if err := checkCouplingExpressionNames(ceq.Expression, pointer, independent,
+			fmt.Sprintf("couple connector expression for '%s'", ceq.To), "§10.3"); err != nil {
+			return err
+		}
 	}
 	type eqRef struct {
 		system string
@@ -2477,7 +2504,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			if owner == nil || !owner.stateVars.has(ceq.To) || !additive {
 				continue
 			}
-			wrt := DefaultIndepVar
+			wrt := independent
 			owner.equations = append(owner.equations, FlattenedEquation{
 				LHS:           ExprNode{Op: OpDerivative, Args: []any{ceq.To}, Wrt: &wrt},
 				RHS:           expression,
@@ -3184,6 +3211,10 @@ func normalizeAngleArguments(expr Expression, env map[string]Unit) (Expression, 
 // collectComponents collects every component system into a per-system bag,
 // walking models then reaction systems in DOCUMENT order.
 func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, error) {
+	// esm-spec §4.9.1.4: a shared key would make two components one name.
+	if err := duplicateComponentKeyError(file.Models, file.ReactionSystems); err != nil {
+		return nil, nil, err
+	}
 	components := map[string]*componentSystem{}
 	var order []string
 	sources := file.DataSources
@@ -3276,17 +3307,14 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	if len(mergedRenames) > 0 {
 		metadata.MergedVariableRenames = mergedRenames
 	}
+	independent := fileIndepVar(file)
 	for _, cp := range couples {
-		if err := applyCouple(components, order, retargetPendingCouple(cp.entry, mergedRenames), cp.index); err != nil {
+		if err := applyCouple(components, order, retargetPendingCouple(cp.entry, mergedRenames), cp.index, independent); err != nil {
 			return err
 		}
 	}
 	shapeless := dataFedWithoutShape(file)
 	replaced := map[string]variableMapBinding{}
-	independent := "t"
-	if file.Domain != nil && file.Domain.IndependentVariable != nil && *file.Domain.IndependentVariable != "" {
-		independent = *file.Domain.IndependentVariable
-	}
 	for _, vm := range varMaps {
 		resolved := retargetPendingVariableMap(vm.entry, mergedRenames)
 		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced, independent); err != nil {

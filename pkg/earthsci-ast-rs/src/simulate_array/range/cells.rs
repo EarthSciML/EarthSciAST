@@ -419,6 +419,25 @@ impl CellProgram {
             return Err(shape("du", self.whole_u, du.len()));
         }
         let d = self.sets.len();
+        self.check_cells(cells)?;
+        let cap = self.lanes.capacity();
+        let n = cells.len() / d;
+        let mut at = 0;
+        while at < n {
+            let nb = (n - at).min(cap);
+            let batch = &cells[at * d..(at + nb) * d];
+            self.with_batch(nb, ws, |b, bws| {
+                gather_batch(b, u, aux, batch, d, bws);
+                eval_scatter_batch(b, p, t, forcing, batch, d, du, bws)
+            })?;
+            at += nb;
+        }
+        Ok(())
+    }
+
+    /// Checks that every cell of `cells` (`[D, n]`) lies on its index sets.
+    fn check_cells(&self, cells: &[i32]) -> Result<(), RhsError> {
+        let d = self.sets.len();
         if !cells.len().is_multiple_of(d) {
             return Err(shape("cells (a multiple of the cell sets)", d, cells.len()));
         }
@@ -433,53 +452,175 @@ impl CellProgram {
                 }
             }
         }
-        let cap = self.lanes.capacity();
-        let n = cells.len() / d;
-        let mut at = 0;
-        while at < n {
-            let nb = (n - at).min(cap);
-            let batch = &cells[at * d..(at + nb) * d];
-            // The smallest capacity that holds the batch.
-            let smaller = self.smaller_for(nb);
-            match smaller.iter().rposition(|b| b.lanes.capacity() >= nb) {
-                Some(k) => {
-                    if ws.smaller.len() < smaller.len() {
-                        ws.smaller.resize_with(smaller.len(), || None);
-                    }
-                    let b = &smaller[k];
-                    let bws = ws.smaller[k].get_or_insert_with(|| BatchWs::of(&b.lanes));
-                    let parts = (&b.lanes, &b.u[..], &b.aux[..], &b.du[..]);
-                    run_batch(parts, u, aux, p, t, forcing, batch, d, du, bws)?;
+        Ok(())
+    }
+
+    /// Runs `f` with the program and buffers a batch of `nb` cells runs at:
+    /// the smallest capacity that holds it (`smaller_batches`), else the
+    /// full capacity.
+    fn with_batch<R>(
+        &self,
+        nb: usize,
+        ws: &mut CellWorkspace,
+        f: impl FnOnce(BatchParts<'_>, &mut BatchWs) -> R,
+    ) -> R {
+        let smaller = self.smaller_for(nb);
+        match smaller.iter().rposition(|b| b.lanes.capacity() >= nb) {
+            Some(k) => {
+                if ws.smaller.len() < smaller.len() {
+                    ws.smaller.resize_with(smaller.len(), || None);
                 }
-                None => {
-                    let parts = (&self.lanes, &self.u[..], &self.aux[..], &self.du[..]);
-                    run_batch(parts, u, aux, p, t, forcing, batch, d, du, &mut ws.main)?;
-                }
+                let b = &smaller[k];
+                let bws = ws.smaller[k].get_or_insert_with(|| BatchWs::of(&b.lanes));
+                f((&b.lanes, &b.u[..], &b.aux[..], &b.du[..]), bws)
             }
-            at += nb;
+            None => f(
+                (&self.lanes, &self.u[..], &self.aux[..], &self.du[..]),
+                &mut ws.main,
+            ),
+        }
+    }
+
+    /// The program and copies a batch of `nb` cells runs at, as
+    /// [`Self::with_batch`] chooses them.
+    fn batch_parts(&self, nb: usize) -> BatchParts<'_> {
+        let smaller = self.smaller_for(nb);
+        match smaller.iter().rposition(|b| b.lanes.capacity() >= nb) {
+            Some(k) => {
+                let b = &smaller[k];
+                (&b.lanes, &b.u[..], &b.aux[..], &b.du[..])
+            }
+            None => (&self.lanes, &self.u[..], &self.aux[..], &self.du[..]),
+        }
+    }
+
+    /// Where the lane buffers of one batch of `batch` (`[D, nb]`, at most
+    /// [`Self::capacity`] cells) come from in the whole-domain layout: per
+    /// element of the batch program's lane `u` and `aux` buffers, the slot
+    /// of the whole-domain `u` or `aux` that [`Self::eval_cells_into`]
+    /// gathers into it, padding lanes included (they repeat the batch's
+    /// first cell). A caller that holds the inputs in another layout fills
+    /// the lane buffers from these slots and evaluates the batch with
+    /// [`Self::eval_batch_filled`], with no whole-domain staging in between.
+    pub fn lane_slots(&self, batch: &[i32]) -> Result<LaneSlots, RhsError> {
+        let mut out = LaneSlots::default();
+        self.lane_slots_into(batch, &mut out)?;
+        Ok(out)
+    }
+
+    /// Writes the map described by [`Self::lane_slots`], reusing the storage
+    /// in `out`. Start with [`LaneSlots::default`] or reuse a previous map.
+    /// If validation fails, `out` is left as it was.
+    pub fn lane_slots_into(&self, batch: &[i32], out: &mut LaneSlots) -> Result<(), RhsError> {
+        let d = self.sets.len();
+        self.check_cells(batch)?;
+        let nb = batch.len() / d;
+        if nb == 0 || nb > self.lanes.capacity() {
+            return Err(shape("cells (one batch)", self.lanes.capacity(), nb));
+        }
+        let (lanes, u_copies, aux_copies, _) = self.batch_parts(nb);
+        let cap = lanes.capacity();
+        let lay = lanes.layout();
+        out.capacity = cap;
+        for (copies, dst, len) in [
+            (u_copies, &mut out.u, lay.u_len),
+            (aux_copies, &mut out.aux, lay.aux_len),
+        ] {
+            let retained = dst.len().min(len);
+            dst.resize(len, usize::MAX);
+            let mut end = 0;
+            for c in copies {
+                // Copies follow lane layout order. Reset retained gaps;
+                // resize already initialized newly added entries.
+                let start = c.lane_offset * cap;
+                dst[end.min(retained)..start.min(retained)].fill(usize::MAX);
+                for l in 0..cap {
+                    // Padding lanes repeat the first cell.
+                    let cell = &batch[if l < nb { l * d } else { 0 }..][..d];
+                    let off = c.cell_offset(cell);
+                    for (e, &slot) in c.column.iter().enumerate() {
+                        dst[start + e * cap + l] = slot + off;
+                    }
+                }
+                end = start + c.column.len() * cap;
+            }
+            dst[end.min(retained)..retained].fill(usize::MAX);
         }
         Ok(())
     }
+
+    /// Evaluates one batch of `batch` (`[D, nb]`, at most
+    /// [`Self::capacity`] cells) from lane buffers that `fill` writes, laid
+    /// out as [`Self::lane_slots`] describes for the same batch, and
+    /// scatters its written blocks into the whole-domain `du` as
+    /// [`Self::eval_cells_into`] does. `fill` receives the lane `u` and
+    /// `aux` buffers holding what the previous batch at that capacity left;
+    /// an element whose slot the program does not read may be left as it
+    /// is. Filled from the slots of whole-domain inputs, this is
+    /// [`Self::eval_cells_into`] at the batch, bit for bit: the same lane
+    /// program runs on the same buffers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_batch_filled(
+        &self,
+        batch: &[i32],
+        p: &[f64],
+        t: f64,
+        forcing: &ForcingSet,
+        du: &mut [f64],
+        ws: &mut CellWorkspace,
+        fill: impl FnOnce(&mut [f64], &mut [f64]),
+    ) -> Result<(), RhsError> {
+        self.lanes.check_workspace(&ws.main.ws)?;
+        if du.len() != self.whole_u {
+            return Err(shape("du", self.whole_u, du.len()));
+        }
+        let d = self.sets.len();
+        self.check_cells(batch)?;
+        let nb = batch.len() / d;
+        if nb == 0 || nb > self.lanes.capacity() {
+            return Err(shape("cells (one batch)", self.lanes.capacity(), nb));
+        }
+        self.with_batch(nb, ws, |b, bws| {
+            fill(&mut bws.u, &mut bws.aux);
+            eval_scatter_batch(b, p, t, forcing, batch, d, du, bws)
+        })
+    }
 }
 
-/// One batch of `cells` (`d` cell sets) through the lane program and block
-/// copies `parts`, with the batch's buffers `ws`: gathered from the
-/// whole-domain `u` and `aux` into the lane layout, evaluated, and its
-/// written blocks scattered into `du`.
-#[allow(clippy::too_many_arguments)]
-fn run_batch(
-    parts: (&LaneProgram, &[CellCopy], &[CellCopy], &[CellCopy]),
+/// Where a batch's lane buffers come from ([`CellProgram::lane_slots`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaneSlots {
+    /// The capacity of the program the batch runs at: element `e` of a
+    /// lane block at lane offset `o` is at `(o + e) * capacity + l` for
+    /// lane `l`.
+    pub capacity: usize,
+    /// Per element of the lane `u` buffer, its slot in the whole-domain
+    /// `u`; `usize::MAX` for an element no block is gathered into.
+    pub u: Vec<usize>,
+    /// The same for the lane `aux` buffer and the whole-domain `aux`.
+    pub aux: Vec<usize>,
+}
+
+/// One capacity's lane program and its gather and scatter copies.
+type BatchParts<'a> = (
+    &'a LaneProgram,
+    &'a [CellCopy],
+    &'a [CellCopy],
+    &'a [CellCopy],
+);
+
+/// Gathers one batch of `batch` (`d` cell sets) from the whole-domain `u`
+/// and `aux` into the lane layout of `ws`, padding lanes repeating the
+/// first cell.
+fn gather_batch(
+    parts: BatchParts<'_>,
     u: &[f64],
     aux: &[f64],
-    p: &[f64],
-    t: f64,
-    forcing: &ForcingSet,
     batch: &[i32],
     d: usize,
-    du: &mut [f64],
     ws: &mut BatchWs,
-) -> Result<(), RhsError> {
-    let (lanes, u_copies, aux_copies, du_copies) = parts;
+) {
+    let (lanes, u_copies, aux_copies, _) = parts;
     let cap = lanes.capacity();
     let nb = batch.len() / d;
     for (copies, src, dst) in [(u_copies, u, &mut ws.u), (aux_copies, aux, &mut ws.aux)] {
@@ -501,7 +642,25 @@ fn run_batch(
             }
         }
     }
-    lanes.eval_into(
+}
+
+/// Evaluates one batch whose lane buffers `ws` holds and scatters its
+/// written blocks into `du`.
+#[allow(clippy::too_many_arguments)]
+fn eval_scatter_batch(
+    parts: BatchParts<'_>,
+    p: &[f64],
+    t: f64,
+    forcing: &ForcingSet,
+    batch: &[i32],
+    d: usize,
+    du: &mut [f64],
+    ws: &mut BatchWs,
+) -> Result<(), RhsError> {
+    let (lanes, _, _, du_copies) = parts;
+    let cap = lanes.capacity();
+    let nb = batch.len() / d;
+    lanes.eval_validated_cells_into(
         &ws.u, &ws.aux, p, t, forcing, batch, nb, &mut ws.du, &mut ws.ws,
     )?;
     for c in du_copies {

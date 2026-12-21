@@ -855,6 +855,9 @@ end
         sample = _DM_ESS.observed_field(remade, "M.sample"; u = prob.u0, t = 0.0)
         @test ForwardDiff.value.(sample) ≈ 6 .* g
         @test ForwardDiff.partials.(sample, 1) ≈ 2 .* g
+
+        remade_float = _DM_ESS.remake(prob; p = Dict("offset" => 3.0))
+        @test _DM_ESS.observed_field(remade_float, "M.h"; t = 0.0) == 6 .* g
     end
     @testset "forcing-only fills ignore scalar parameter changes" begin
         src = [1.0, 2.0]

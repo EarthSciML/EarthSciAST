@@ -1136,8 +1136,11 @@ check.
 | backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
 
 A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
-backends a backend pass exists for), `default_on`, `may_change` (`nothing` or
-`last_bits`) and `summary`. A `PassRecord` carries `name`, `level`, `backend`
+backends a backend pass exists for), `default_on`, `may_change` (`nothing`,
+`last_bits` for document passes, or `nan_payload` for backend passes) and
+`summary`. A pass declaring `nan_payload` may change a NaN result's sign and
+payload. NaNs stay NaN and every finite and infinite result keeps its bits.
+A `PassRecord` carries `name`, `level`, `backend`
 (the backend it ran for; none for a document pass), `ran` and `fired`.
 
 A program built from a Problem carries its own records, in the same form and
@@ -1744,6 +1747,8 @@ cell.
 | `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>` | raises `compiler_unavailable` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
+| evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
+| reuse a lane slot map | — | `CellProgram::lane_slots_into(&self, batch, out: &mut LaneSlots) -> Result<(), RhsError>` fills an existing map, which can start at `LaneSlots::default()` | — |
 | layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | — |
 | workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | — |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |

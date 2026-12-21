@@ -1415,7 +1415,7 @@ These accompany `faq` in Functional Aggregate Query expressions (RFC semiring-fa
 
 **Arg-witnesses: `argmin` / `argmax` definitions.** `lib/relational.esm` is an operator-library file (§9.7.1) whose match-less definitions `argmin(f, n)` and `argmax(f, n)` take the candidate value `f`, written over the definition's loop symbol (`k_argmin_1`, `k_argmax_1`), and the candidate count `n` as a `ranges` bound (§9.6.1). Each body is two `faq` reductions, `m = min_k f(k)` (`max` for `argmax`) and then `min_k ifelse(f(k) == m or (f(k) != f(k) and m != m), k, n + 1)`, so the result is the smallest index attaining the extremum (RFC semiring-faq-unified-ir §5.7 rule 6). Because a NaN term makes a `min`/`max` reduction NaN (§4.2, Elementary Functions), a NaN candidate wins at its first occurrence. The definitions return `+Inf` for `n = 0`. They are ordinary `faq` reductions, so an arg-witness over state-dependent candidates is allowed in a continuous equation; only a `distinct` producer or a value-invention `join` is held to build-time data (below). `argmin_where(f, p, n)` / `argmax_where(f, p, n)` restrict the candidates to those passing the predicate `p` (the `filter` of both reductions) and return `n + 1` when none passes, which is the form of an arg-witness gated by a `join`.
 
-**Keys and ranks.** A composite key is a scalar integer: `pair_key(a, b, lo_a, lo_b, n_a, n_b) = (a − lo_a)·n_b + (b − lo_b)` for `a ∈ [lo_a, lo_a + n_a)` and `b ∈ [lo_b, lo_b + n_b)`, NaN otherwise (or for a non-integral component), exact while `n_a·n_b ≤ 2^53`; it keeps equality and the lexicographic order of the pairs, so a `distinct` over these keys yields the pairs in lexicographic order. `edge_key(u, v, lo, n)` is `pair_key` of `(min(u, v), max(u, v))`, the undirected key. A key read only as a `join.on` column is written instead as one integer column per component, with one `on` pair per component. `rank_of(x, members, n) = 1 + Σ_k ifelse(members[k] ≥ x, 0, 1)` is the 1-based rank of a key among `n` ascending members, `rank_of_set(x, members, S)` the same over the index set `S` (`{"from": S}`, §9.6.1) — a derived set's `member_factor` array, whose size is known only after value invention — and the rank of a set's own member is its loop index. A value-invention layer accepts a `distinct` `key` that is any integer-valued expression and a `join.on` column that is a plain observed over constant factors; a NaN in either is `value_invention_key_out_of_range` (§9.6.6).
+**Keys and ranks.** A composite key is a scalar integer: `pair_key(a, b, lo_a, lo_b, n_a, n_b) = (a − lo_a)·n_b + (b − lo_b)` for `a ∈ [lo_a, lo_a + n_a)` and `b ∈ [lo_b, lo_b + n_b)`, NaN otherwise (or for a non-integral component), exact while `n_a·n_b ≤ 2^53`; it keeps equality and the lexicographic order of the pairs, so a `distinct` over these keys yields the pairs in lexicographic order. `edge_key(u, v, lo, n)` is `pair_key` of `(min(u, v), max(u, v))`, the undirected key. A key read only as a `join.on` column is written instead as one integer column per component, with one `on` pair per component. `rank_of(x, members, n) = 1 + Σ_k ifelse(members[k] ≥ x, 0, 1)` is the 1-based rank of a key among `n` ascending members, `rank_of_set(x, members, S)` the same over the index set `S` (`{"from": S}`, §9.6.1) — a derived set's `member_factor` array, whose size is known only after value invention — and the rank of a set's own member is its loop index. A value-invention layer accepts a `distinct` `key` that is any integer-valued expression and a `join.on` column that is a plain observed over constant factors; a NaN in either is `value_invention_key_out_of_range` (§9.6.6). A derived set's range is not itself a `join.on` key: a key that names it directly — its loop symbol, or the set's name — is refused with `join_key_kind` (CONFORMANCE_SPEC §5.5.8). The member comparison is written with the set's `member_factor` column as the key, which compares its stored values, or as a `filter`, `index(member_factor, d) == j`.
 
 ### 4.3 Array / Tensor Semantics
 
@@ -1442,7 +1442,7 @@ result[O] = reduce over C of expr
 
 evaluated with each index taking every value in its inferred (or declared) range. A `+` reduction is a fold seeded from `+0.0`: `0 + t_1 + t_2 + …` in the term order this section fixes, so a non-empty `+` reduction whose terms are all `-0.0` is `+0.0`; the seed changes no other `+` result.
 
-**Ragged ranges (normative).** A `ranges` entry MAY instead reference a declared index set, `{"from": <name>}` or `{"from": <name>, "of": [<parent symbols>]}` (RFC semiring-faq-unified-ir §5.2). When the named set is `kind: "ragged"`, its `offsets` factor gives the per-parent LENGTH `offsets[i]` — not a cumulative offset — and its `values` factor is a PADDED `[parent, max length]` array whose row `i` holds parent `i`'s members in positions `1..offsets[i]`; entries past `offsets[i]` are padding and are never read. The range symbol `k` of `{"from": <ragged set>, "of": ["i"]}` binds the **position** `k ∈ 1..offsets[i]`, never a member. A body that needs the member gathers it explicitly — `index(values, i, k)`, e.g. `index(dvEdge, index(edgesOnCell, i, k))` for MPAS. A `faq` whose range iterates a ragged set but whose body (`expr` and `filter`) never reads that set's `values` array MUST be rejected by `validate()` with `ragged_values_not_gathered` (§9.6.6): such a body reads positions where members were meant, which yields a plausible wrong number rather than a failure. The body can read the factor by its local name, its full qualified path, or a direct observed alias in the enclosing component. A bare factor name without a local declaration may also match a scoped reference ending in that name. A body that holds an `apply_operator` reference is checked as it reads through the referenced definitions (§9.6.9). The check is deferred for a set the document does not declare itself (a §9.7.10 agnostic leaf, whose registry arrives by injection). The reduction over a ragged range visits the positions `k = 1, 2, …, offsets[i]` in increasing order, the left fold `((t_1 ⊕ t_2) ⊕ t_3) ⊕ …` of each row's own terms, as every other contraction does; a row with `offsets[i] = 0` reduces over the empty set and takes the semiring's additive identity, not an error. A binding may run each row over its own length (no dense padded box is implied) and must reach the same bits.
+**Ragged ranges (normative).** A `ranges` entry MAY instead reference a declared index set, `{"from": <name>}` or `{"from": <name>, "of": [<parent symbols>]}` (RFC semiring-faq-unified-ir §5.2). When the named set is `kind: "ragged"`, its `offsets` factor gives the per-parent LENGTH `offsets[i]` — not a cumulative offset — and its `values` factor is a PADDED `[parent, max length]` array whose row `i` holds parent `i`'s members in positions `1..offsets[i]`; entries past `offsets[i]` are padding and are never read. The range symbol `k` of `{"from": <ragged set>, "of": ["i"]}` binds the **position** `k ∈ 1..offsets[i]`, never a member. A body that needs the member gathers it explicitly — `index(values, i, k)`, e.g. `index(dvEdge, index(edgesOnCell, i, k))` for MPAS. A `faq` whose range iterates a ragged set but whose body (`expr` and `filter`) never reads that set's `values` array MUST be rejected by `validate()` with `ragged_values_not_gathered` (§9.6.6): such a body reads positions where members were meant, which yields a plausible wrong number rather than a failure. The body can read the factor by its local name, its full qualified path, or a direct observed alias in the enclosing component. A bare factor name without a local declaration may also match a scoped reference ending in that name. A body that holds an `apply_operator` reference is checked as it reads through the referenced definitions (§9.6.9). The check is deferred for a set the document does not declare itself (a §9.7.10 agnostic leaf, whose registry arrives by injection). The reduction over a ragged range visits the positions `k = 1, 2, …, offsets[i]` in increasing order, the left fold `((t_1 ⊕ t_2) ⊕ t_3) ⊕ …` of each row's own terms, as every other contraction does; a row with `offsets[i] = 0` reduces over the empty set and takes the semiring's additive identity, not an error. A binding may run each row over its own length (no dense padded box is implied) and must reach the same bits. For the same reason a ragged range is never a `join.on` key: a key that names it directly — its loop symbol, or the set's name — is refused with `join_key_kind` (CONFORMANCE_SPEC §5.5.8); the equality is written as a `filter` on the gathered member, `index(values, i, k) == j`.
 
 **The one exception is value invention.** In a value-invention `faq` — one with `distinct: true` (RFC semiring-faq-unified-ir §5.5) — a range over a ragged set binds the member `values[i, k]` itself, so a symbol over `face_vertices` binds the vertex ids of its parent face. No gather is authored there and `ragged_values_not_gathered` does not apply. Positive control: `tests/valid/faq/ragged_member_gather.esm`; rejection: `tests/invalid/faq/ragged_values_not_gathered.esm`.
 
@@ -2269,7 +2269,7 @@ The **last** segment is always the variable (or species/parameter) name. All pre
 | `"SuperFast.GasPhase.O3"` | Variable `O3` in subsystem `GasPhase` of model `SuperFast` |
 | `"Atmosphere.Chemistry.FastChem.NO2"` | Variable `NO2` in `Atmosphere` → `Chemistry` → `FastChem` |
 
-**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
+**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
 
 **Bare references** (no dot) refer to a variable within the current system context. In coupling entries, all references must be fully qualified from the top-level system name.
 
@@ -2721,7 +2721,7 @@ Three classes of symbol are in scope in a model's expressions **without appearin
 | Symbol | Where it comes from | Pinned by |
 |---|---|---|
 | **The independent variable** — `domain.independent_variable`, default `"t"` | §11.3. Every time-dependent model may write `t` in an equation, a condition, or an event affect; an analytic forcing `A*sin(omega*t)` is the ordinary spelling. Its dimension is the time dimension (`s`). | `tests/valid/cadence/pure_pointwise.esm` |
-| **Spatial coordinate names** | §11.4. A coordinate expression's free symbols name spatial coordinates: `x`, `y`, `z`, `lon`, `lat`, `lev`. A checker resolves as a coordinate any free symbol that is (i) a key of `index_sets`, (ii) the value of a `dim` field on **any** Expression node, or the `wrt` of a `partial` node (the spatial derivative — §4.2; a `D` whose `wrt` names an axis other than the literal `t` and other than the document's own `domain.independent_variable` is read as `partial`, while one naming the independent variable is the time derivative and names no coordinate), anywhere in the document — these are axis-naming scalar fields, resolved **structurally by field, without regard to the enclosing `op`** (a `dim` on a user rewrite-target op names a coordinate exactly as a `dim` on `grad` does), or (iii) a free symbol in the RHS of an `ic` equation — which §11.4 *defines* to be a coordinate expression — that names no declared variable and is not the independent variable (an `ic` RHS reads `t` as the independent variable at the run's start, §11.4.2). Its dimension is the coordinate's; where undeclared, treat it as `unknown` (§4.8.4), never as an error. | `tests/valid/initial_conditions/expression_ignition_front_1d.esm`, `tests/spatial/*.esm` |
+| **Spatial coordinate names** | §11.4. A coordinate expression's free symbols name spatial coordinates: `x`, `y`, `z`, `lon`, `lat`, `lev`. A checker resolves as a coordinate any free symbol that is (i) a key of `index_sets`, (ii) the value of a `dim` field on **any** Expression node, or the `wrt` of a `partial` node (the spatial derivative — §4.2; a `D` whose `wrt` names an axis other than the literal `t` and other than the document's own `domain.independent_variable` is read as `partial`, while one naming the independent variable is the time derivative and names no coordinate), anywhere in the document — these are axis-naming scalar fields, resolved **structurally by field, without regard to the enclosing `op`** (a `dim` on a user rewrite-target op names a coordinate exactly as a `dim` on `grad` does), or (iii) one of the conventional coordinate names `x`, `y`, `z`, `lon`, `lat`, `lev`, written free on either side of an initialization equation — any equation that mentions `ic` (§11.4.3), not only an explicit `ic(u) ~ …`, whose right-hand side §11.4 *defines* to be a coordinate expression — where it names no declared variable. So `ic(u) ~ 2·lon`, `2·ic(u) ~ 2·lon` and `ic(u) + lon ~ 0` all read `lon` as a coordinate. In such an equation an undeclared name is a coordinate only by (i), (ii) or (iii); any other undeclared name, `ic(y) ~ k·undefined_xyz` for instance, is `undefined_variable` (§4.9.5), and the independent variable is never a coordinate (an initialization equation reads `t` at the run's start, §11.4.2). Its dimension is the coordinate's; where undeclared, treat it as `unknown` (§4.8.4), never as an error. | `tests/valid/initial_conditions/expression_ignition_front_1d.esm`, `tests/spatial/*.esm` |
 | **`_var`** | §6.4. The operator-model placeholder, substituted with each matching **ODE state** of the target system at `operator_compose` time — the set `ode_states` returns (§6.3.1), never the observed or algebraic unknowns. It is legal **wherever an ODE state is legal** — including an equation LHS/RHS, a continuous-event `affects` / `affect_neg` LHS, and a parameter update handler's `read_vars`. A checker MUST NOT emit `event_var_undeclared` for `_var` in a model that is operator-composed or that is a coupling target. | `tests/valid/full_coupled.esm` |
 
 ##### 4.9.1.1 A DECLARATION MUST NOT spell one of them (`reserved_variable_name`)
@@ -2814,6 +2814,39 @@ all (Julia's `Symbol` rejects one). The schema enforces the rule through
 at load, in every binding, before any build sees it.
 `tests/future/security/null_byte_injection.esm` exercises it.
 
+##### 4.9.1.3 A component or variable key MUST NOT contain `.` (`dotted_declaration_key`)
+
+A scoped reference is split on `"."` and walked one segment at a time (§4.6,
+§4.9.2), so a segment can never contain a `.`. A key that does could not be
+reached by the walk, and could collide with a path the walk does reach (a
+top-level model `A.B` declaring `c` against model `A`'s subsystem `B` declaring
+`c`). A key of a map whose keys are walked by scoped references MUST NOT
+contain `.`: the top-level `models`, `reaction_systems` and `coupling_roles`,
+and each component's `subsystems`, `variables`, `species` and `parameters`.
+`validate()` reports each such key as `dotted_declaration_key` at the key's
+pointer (`/models/A.B`, `/models/M/variables/x.y`), and a build refuses the
+document with the same code. The schema enforces the rule as well, through
+`$defs/ComponentKey`. The other declaration maps of §4.9.1.2 are not walked by
+scoped references and keep their dotted names: an import's `prefix` writes
+`coarse.x` into `index_sets` and `operators` (§9.7.7), and a mount writes
+`Host.scale` into the flattened `operators` registry (§9.6.4).
+`tests/invalid/dotted_declaration_key_model.esm` and
+`tests/invalid/dotted_declaration_key_variable.esm` pin the two forms.
+
+##### 4.9.1.4 A model and a reaction system MUST NOT share a key (`duplicate_component_key`)
+
+The first segment of a scoped reference is looked up in the top-level `models`
+map or the top-level `reaction_systems` map (§4.6), so the two maps form one
+namespace. A key that appears in both MUST be refused at load: with model `X`
+declaring `u` and reaction system `X` declaring `c`, the walk could not tell
+which `X` the reference `X.c` starts from. `validate()` reports the collision
+as `duplicate_component_key` at the reaction system's pointer
+(`/reaction_systems/X`), and a build refuses the document with the same code.
+Within one map the keys are distinct already, because a JSON object holds one
+value per key; the same holds for each component's `subsystems` map, so with
+this rule the keys the walk looks up are distinct at every level.
+`tests/invalid/duplicate_component_key.esm` pins the rule.
+
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 
 §4.6 defines a scoped reference as a dot path of unbounded length: `A.B.C.variable` walks `A` → `B` → `C`. A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map.
@@ -2855,8 +2888,8 @@ A checker MUST resolve the free symbols of **every** Expression in the document,
 | `reaction_systems[S].{continuous_events,discrete_events}[i]` (every field the `models` rows above list) | …`/discrete_events/i/trigger/expression` | `undefined_variable` |
 | `reaction_systems[S].tests[i].assertions[j].reference` | …`/tests/i/assertions/j/reference` | `undefined_variable` |
 | `models[M].variables[v].update.from.unit_conversion` | …`/variables/v/update/from/unit_conversion` | `undefined_variable` |
-| `coupling[i].connector.equations[j].expression` | …`/connector/equations/j/expression` | `unresolved_scoped_ref` |
-| `coupling[i].transform` (Expression form) | `/coupling/i/transform` | `unresolved_scoped_ref` |
+| `coupling[i].connector.equations[j].expression` | …`/connector/equations/j/expression` | `unresolved_scoped_ref`; a bare name other than a loop symbol the expression binds or the independent variable: `undefined_variable` (§10.3) |
+| `coupling[i].transform` (Expression form) | `/coupling/i/transform` | `unresolved_scoped_ref`; a bare name other than a loop symbol the transform binds or the independent variable: `undefined_variable` (§10.4) |
 
 **The set of DECLARATION sites must be complete, or this rule turns into false REJECTS.** A name resolves if it is declared in `models[M].variables`, is a species of a reaction system, is bound by an enclosing construct (a `faq`/`integral` index or bound `var`, a `dim` name), **or is injected by a `callback` coupling entry — `coupling[i].config.callback_variables[j].name` IS a declaration site.** And there are **no bare/undeclared names**: a forcing field delivered by the host at runtime MUST still be declared — as a `parameter` carrying the `update` that supplies it (§5.4). An undeclared forcing name is indistinguishable from a typo — which is exactly the false negative this section closes — so the escape hatch cannot coexist with the rule.
 
@@ -3216,19 +3249,20 @@ Three rules govern the array form:
   whole value; combining it with scheduled writes is incoherent, and a `wiener`
   entry inside an array is rejected.
 
-The `shape` requirement below reads through the array: a parameter is
-discrete-cadence, and so must declare `shape`, if **any** of its rules is
-`schedule`, `data`, or `remesh`.
+The `shape` requirement below reads through the array: a parameter must
+declare `shape` if **any** of its rules is `schedule` or `remesh`.
 
 #### Cadence
 
 An `update` is the sole seed of the **DISCRETE** cadence class in the
 dependency-partition pass (RFC semiring-faq-unified-ir §6.1). Without it such an
 input would be mis-seeded either as CONST (never refreshed) or as CONTINUOUS
-(recomputed every step). This is why a `schedule`, `data`, or `remesh` parameter
+(recomputed every step). This is why a `schedule` or `remesh` parameter
 MUST declare its `shape`: it is a buffer whose extent is fixed at setup and
 refilled on a discrete cadence, so the extent has to be known ahead of time. An
-empty array is a valid (scalar) shape.
+empty array is a valid (scalar) shape. A `data` parameter MAY leave `shape` out:
+§8.5.1 says what such a parameter receives, and its source fixes that extent at
+setup.
 
 `condition` and `crossing` parameters carry no such requirement — they are
 ordinary values that happen to change at events, which is exactly what
@@ -6144,6 +6178,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `makearray_region_inverted` | A `makearray` region bound pair on the expanded, metaparameter-folded form has `stop < start − 1` (§4.3.2). The empty spelling `stop == start − 1` is legal and contributes no elements; anything further inverted is rejected — typically a §9.6.8 interior region instantiated below the scheme’s minimum extent. Bounds still carrying open metaparameter expressions — a library body on a §9.6.4-rule-5 generic load — are not checked until they fold at a binding site (§4.3.2). |
 | `makearray_region_out_of_range` | A non-empty `makearray` region on the expanded, metaparameter-folded form has `start < 1` on some axis (§4.3.2): positions are absolute and 1-based, so the region names positions the assembled array does not have. Checked where and when `makearray_region_inverted` is, with the same discharge for bounds still carrying open metaparameter expressions; an inverted pair is reported as `makearray_region_inverted`, and an empty region is not checked. |
 | `invalid_broadcast_fn` | A `broadcast` node's `fn` is absent, does not name a scalar operator, or is applied to an argument count that operator's §4.2 arity does not admit (§4.3.4). `broadcast` is the one op whose OPERATOR is carried as data, so no `op`-keyed check reaches it, and an unchecked `fn` is discarded silently rather than failing. Loading MUST fail. |
+| `join_key_kind` | A `join.on` key that names a range over a `kind: "ragged"` or `kind: "derived"` index set directly — the range symbol, or the index set's name (CONFORMANCE_SPEC §5.5.8). A ragged position repeats across parent rows and a derived position is not its member, so neither has one agreed key value per position. A declared data column over such a range, such as a derived set's `member_factor`, is not refused: it compares its stored values. Reported by `validate()` in every binding at the containing expression field; an evaluating binding's build refuses the same document with the same code. Fixtures: `tests/invalid/faq/build_time/join_key_kind_*.esm`. |
 | `ragged_values_not_gathered` | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body (`expr` / `filter`) never reads that set's `values` array (§4.3.1 "Ragged ranges"). The range binds the position `k ∈ 1..offsets[parent]`, not a member, so the body reads positions where members were meant. Reported by `validate()` in every binding at the containing expression field. Not decided for a body holding an `apply_operator` reference, nor for a set the document does not declare. |
 | `duplicate_node_id` | Two or more expression nodes in one document carry the same `id` (§4.7: `id` is unique per document, because `from_faq` resolves at document scope). A load-time error reported by `validate()` in every binding at the pointer of every node carrying the duplicated `id`, with the `id` in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `faq_bare_array_operand` | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (§4.3.1 "Shaped variables inside a `faq` are read through `index`"). The node names its axes by its range symbols, so the read must be `index(v, i, …)`. Reported by `validate()` in every binding at the containing expression field, on the authored equations of every model and inline subsystem, where a definition application is opaque; refused at build by every evaluating binding on the flattened, definition-expanded system after the §9.6.11 elementwise lift, against declared and inferred shapes. A loop symbol of the node or an enclosing node shadows the declaration; an observed or recurrence definition's own variable is left to `recurrence_not_wellfounded` / `observed_cycle`, a derivative's is not. |
@@ -6751,6 +6786,16 @@ taken as planar coordinates), and polygon B likewise. `overlap_area_spherical` t
 `[cells, nv, 3]` stacks of unit vectors. A ring closes implicitly (edge `nv -> 1`) and
 may run either way round.
 
+Unlike §9.8.1 and §9.8.2, the overlap formulas below are **real-valued definitions**:
+they say what is computed, not the binary64 order of the operations. The bodies of
+`lib/geometry.esm` are one admissible binary64 realization (its on-the-line tolerance,
+for example, multiplies by `1e-12` last), and a binding or compiler rewrite that
+evaluates the same formulas in another order still conforms. The overlap areas it
+produces are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (a
+relative plus absolute band with a sliver floor, §5.8.2), not to bit identity; the
+candidate overlap-pair set and the conservation and partition-of-unity invariants stay
+exact there. The padding clause below compares two rings under one realization.
+
 **[spec.9.8.4.overlap-convex-only]** The overlap definitions MUST be applied to convex
 polygons, and on the sphere to polygons that each lie within a hemisphere. A definition
 does not check this: for other input its value is the evaluation of its body and no
@@ -6950,6 +6995,16 @@ undefined name — there is nothing to multiply, and a library MUST raise
 `couple_multiplicative_no_tendency` rather than silently dropping the connector equation
 (`esm-libraries-spec.md` §4.7.2). `additive` has no such requirement because zero is the additive
 identity; there is no multiplicative counterpart that would give the degenerate case a meaning.
+
+**Names in a connector expression.** A connector equation's `expression` reads
+the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a
+`variable_map` Expression transform does (§10.4), with the same two exemptions
+that are never namespaced: a loop symbol the expression itself binds (§4.3
+"Shadowing") and the independent variable (`domain.independent_variable`), so
+`A.u * sin(t)` is a valid expression. Any other bare name, such as `k` meaning
+`A.k`, is `undefined_variable` at the expression's pointer
+(`/coupling/<i>/connector/equations/<j>/expression`); a scoped reference that
+does not resolve is `unresolved_scoped_ref` there.
 
 ### 10.4 The `variable_map` Transforms
 
@@ -7611,7 +7666,7 @@ A precision record uses canonical JSON with sorted object keys. It has
 The RHS is an ordinary Expression:
 
 - **uniform value** → a constant: `ic(u) ~ 0.0`.
-- **closed-form field** → a coordinate expression whose free symbols are **spatial coordinate names** (`x`, `y`, `z`, `lon`, `lat`, `lev` — not necessarily the index-set key, which may be a bare index like `i`): `ic(u) ~ 0.2 * x`, evaluated at every grid point. Those symbols are implicitly declared and MUST NOT be reported as `undefined_variable` (§4.9.1).
+- **closed-form field** → a coordinate expression whose free symbols are **spatial coordinate names** (`x`, `y`, `z`, `lon`, `lat`, `lev` — not necessarily the index-set key, which may be a bare index like `i`): `ic(u) ~ 0.2 * x`, evaluated at every grid point. Those symbols are implicitly declared and MUST NOT be reported as `undefined_variable` (§4.9.1); so are index-set names and named axes, while any other undeclared name in an initialization equation is `undefined_variable` (§4.9.1 clause (iii)).
 - **externally-supplied field** → a reference to a loaded variable.
 - **state-free observed** → a reference to an observed whose defining expression reads no state (§11.4.2): it may read parameters (scalar or shaped), inline `const` data, data-fed parameters, the independent variable `t`, and other such observeds. `ic(u) ~ theta0`, where `theta0` is a `const` gather or a shaped parameter's inline column (§6.3), is the column-physics case: the initial profile is data the document carries, not a closed-form function of the coordinates. `ic(m) ~ dp`, where `dp = dA[k] + dB[k]·PS` is a hydrostatic layer thickness built from shaped hybrid-coefficient parameters and a surface pressure blended between two data records with a weight computed from `t`, is the case that reads time-varying data: the initial field is the observed's value at the start of the run.
 - **any expression over the above** → `ic(s) ~ q * t`, `ic(u) ~ 2 * theta0 + x`.

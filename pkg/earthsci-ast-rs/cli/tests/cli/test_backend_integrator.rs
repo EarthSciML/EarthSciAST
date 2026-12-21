@@ -273,6 +273,68 @@ fn values_only_the_test_gives_are_written_into_a_copy_to_plan() {
 }
 
 #[test]
+fn a_defaulted_array_override_reaches_its_named_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    // c[i]' = r[i] + offset[i]. The test sets r while offset uses its default.
+    let cell = |e: Value| json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]}, "expr": e});
+    let doc = json!({
+        "esm": earthsci_ast::SCHEMA_VERSION,
+        "metadata": {"name": "integrator_named_array_override"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"R": {
+            "variables": {
+                "c": {"type": "unknown", "units": "1", "shape": ["x"], "default": [0.5, -1.0]},
+                "r": {"type": "parameter", "units": "1/s", "shape": ["x"], "default": [1.0, 2.0]},
+                "offset": {"type": "parameter", "units": "1/s", "shape": ["x"], "default": [3.0, 5.0]},
+            },
+            "equations": [{
+                "lhs": cell(json!({"op": "D", "args": [{"op": "index", "args": ["c", "i"]}], "wrt": "t"})),
+                "rhs": cell(json!({"op": "+", "args": [
+                    {"op": "index", "args": ["r", "i"]},
+                    {"op": "index", "args": ["offset", "i"]},
+                ]})),
+            }],
+            "tolerance": {"rel": 1e-8},
+            "tests": [{
+                "id": "override_r",
+                "parameter_overrides": {"r": [4.0, -2.0]},
+                "time_span": {"start": 0.0, "end": 1.0},
+                "assertions": [
+                    {"variable": "c[1]", "time": 1.0, "expected": 7.5},
+                    {"variable": "c[2]", "time": 1.0, "expected": 2.0},
+                ],
+            }],
+        }},
+    });
+    let path = write(dir.path(), "rates.esm", &doc);
+    let (ok, text) = esm_test(&[path.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (2, 0, 0), "{text}");
+}
+
+#[test]
+fn named_array_overrides_do_not_change_the_default_run() {
+    let mut doc = unset_rates();
+    let model = &mut doc["models"]["R"];
+    model["variables"]["c"]["default"] = json!([0.5, -1.0, 2.0]);
+    model["variables"]["r"]["default"] = json!([1.0, 2.0, 3.0]);
+
+    // The final case already expects the default rates with a scalar override.
+    let last = &mut model["tests"][2];
+    last["id"] = json!("default_rates");
+    last["parameter_overrides"]
+        .as_object_mut()
+        .unwrap()
+        .remove("r");
+
+    let dir = tempfile::tempdir().unwrap();
+    let doc = write(dir.path(), "named_rates.esm", &doc);
+    let (ok, text) = esm_test(&[doc.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (18, 0, 0), "{text}");
+}
+
+#[test]
 fn a_parameter_map_allows_state_values_but_refuses_observeds() {
     let dir = tempfile::tempdir().unwrap();
     let model = json!({

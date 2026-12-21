@@ -1,0 +1,114 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CoordinateInInitializationEquation",
+    "description": "A coordinate symbol is in scope in any equation that mentions `ic`, on either side, not only in an explicit initial condition `ic(u) ~ …` (esm-spec §4.9.1 clause (iii), §11.4.3). `lon` is declared nowhere: it is read as a spatial coordinate in each of the three initialization equations, `ic(u) ~ 2·lon` (explicit), `ic(w)·2 ~ 2·lon` and `ic(z) + lon ~ 0` (solved by the initialization system). Validation only: no index set gives `lon` values.",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Set by an explicit initial condition."
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Set by an initialization equation with `ic` inside its left-hand side."
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Set by an initialization equation that reads the coordinate on its left-hand side."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "lon"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "ic",
+                "args": [
+                  "w"
+                ]
+              },
+              2
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "lon"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "ic",
+                "args": [
+                  "z"
+                ]
+              },
+              "lon"
+            ]
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  }
+}

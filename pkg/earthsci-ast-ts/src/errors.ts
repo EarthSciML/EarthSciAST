@@ -29,6 +29,10 @@ export const ERROR_CODES = {
   //   (floats aren't portably equality-comparable; null is unmatchable).
   //   RFC semiring-faq-unified-ir §5.3 / §5.7 rule 1.
   JOIN_KEY_INVALID_TYPE: 'join_key_invalid_type',
+  // `join_key_kind` — an `on` key naming a RAGGED or DERIVED range directly
+  //   (loop symbol or index-set name), which has no agreed key value per position. CONFORMANCE_SPEC
+  //   §5.5.8.
+  JOIN_KEY_KIND: 'join_key_kind',
   // `join_side_ambiguous` — an `on` key for which the DOCUMENT does not
   //   determine a range symbol: its index set is drawn by more than one of the
   //   node's ranges and the clause names no `syms`. CONFORMANCE_SPEC §5.5.8.
@@ -329,6 +333,17 @@ export const ERROR_CODES = {
   //   unreachable and every reader silently receives the implicit symbol
   //   instead — the simulation clock in place of the declared quantity.
   RESERVED_VARIABLE_NAME: 'reserved_variable_name',
+  // A key that scoped references walk — a top-level model, reaction system or
+  //   coupling role, or a component's subsystem, variable, species or parameter
+  //   — that contains `.` (esm-spec §4.9.1.3). A scoped reference is split on
+  //   `.` and walked, so such a key cannot be reached and can collide with a
+  //   path that can.
+  DOTTED_DECLARATION_KEY: 'dotted_declaration_key',
+  // A key that names both a top-level model and a top-level reaction system
+  //   (esm-spec §4.9.1.4). The first segment of a scoped reference is looked
+  //   up in either map, so the two share one namespace and such a reference
+  //   would be ambiguous.
+  DUPLICATE_COMPONENT_KEY: 'duplicate_component_key',
   // Inline array data as the `default` of a variable that declares no `shape`
   //   (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with
   //   no shape there is nothing for the array to fill.

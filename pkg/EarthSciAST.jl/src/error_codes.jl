@@ -147,6 +147,9 @@ const ERROR_CODES = (
     INVALID_REFERENCE_SYNTAX = "invalid_reference_syntax",
     INVALID_STOICHIOMETRY = "invalid_stoichiometry",
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type",
+    # CONFORMANCE_SPEC §5.5.8: an `on` key naming a ragged or derived range
+    # directly (loop symbol or index-set name); no agreed key value per position.
+    JOIN_KEY_KIND = "join_key_kind",
     # CONFORMANCE_SPEC §5.5.8: a declared data key column holds a value that is
     # not a finite integer; refused at build.
     FLOAT_JOIN_KEY = "float_join_key",
@@ -199,6 +202,15 @@ const ERROR_CODES = (
     # silently receives the implicit symbol — the simulation clock in place of
     # the declared quantity.
     RESERVED_VARIABLE_NAME = "reserved_variable_name",
+    # A component or declaration key — a top-level model, reaction system or
+    # coupling role, or a component's subsystem, variable, species or parameter
+    # — that contains `.` (esm-spec §4.9.1.3). A scoped reference is split on
+    # `.` and walked one segment at a time, so it can never reach the key.
+    DOTTED_DECLARATION_KEY = "dotted_declaration_key",
+    # A key that names both a top-level model and a top-level reaction system
+    # (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up
+    # in either map, so the two share one namespace.
+    DUPLICATE_COMPONENT_KEY = "duplicate_component_key",
     # Inline array data as the `default` of a variable that declares no `shape`
     # (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with no
     # shape there is nothing for the array to fill.

@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-wasm"
-version = "0.21.1"
+version = "0.22.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -27,9 +27,6 @@ publish = false
 [patch.crates-io]
 # Use the checkout for transitive dependencies whose requirements match it.
 earthsci-ast = { path = ".." }
-# Match the native workspace's integrator pin for named RuntimeArrayParameters support.
-earthsci-integrator = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
-earthsci-integrator-planner = { git = "https://github.com/EarthSciML/EarthSciIntegrator.git", rev = "e72a1c29a2dde64958da1e7da3d521f493497039" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -41,11 +38,11 @@ wasm = ["earthsci-ast/wasm"]
 
 [dependencies]
 # Keep the browser API available even with --no-default-features.
-earthsci-ast = { path = "..", version = "=0.21.1", features = ["wasm"] }
+earthsci-ast = { path = "..", version = "=0.22.0", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
-earthsci-integrator = { version = "0.9.0", default-features = false }
-earthsci-integrator-planner = "0.9.0"
+earthsci-integrator = { version = "0.10.0", default-features = false }
+earthsci-integrator-planner = "0.10.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
 wasm-bindgen = "0.2"

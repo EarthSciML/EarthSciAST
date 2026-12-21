@@ -34,7 +34,7 @@ use super::{
 use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
 use crate::simulate::SimulateError;
-use crate::simulate_array::eval::scan_window;
+use crate::simulate_array::eval::{detect_offset_prefix_scan, scan_window};
 use crate::simulate_array::tape::{
     CallInputs, ForcingView, Instr, RuleKind, TapeCtx, TapeProgram, TileLowering, ZeroDy,
     funcs_can_fault, rhs_rule_writes_plus_zero, run_tape_inputs,
@@ -361,10 +361,10 @@ impl LaneProgram {
 
     /// Copy `cells` (`[D, L]`, column-major, 1-based global indices) into the
     /// lane rows of `state` starting at `at`, as `f64`. Only lanes `1..=n` are
-    /// read from `cells` (and range-checked); every lane past `n` repeats lane
-    /// 1 (or cell 1 when `n = 0`), so the padding lanes the tape still
-    /// computes read in-range indices whatever the tail of `cells` holds.
-    fn write_cells(
+    /// read from `cells` (and range-checked if `CHECK_RANGE`). Every lane past
+    /// `n` repeats lane 1 (or cell 1 when `n = 0`), so the padding lanes read
+    /// in-range indices whatever the tail of `cells` holds.
+    fn write_cells<const CHECK_RANGE: bool>(
         &self,
         state: &mut [f64],
         at: usize,
@@ -399,7 +399,7 @@ impl LaneProgram {
                     (false, true) => cells[a],
                     (false, false) => 1,
                 };
-                if l < n && (i64::from(c) < 1 || i64::from(c) > ext) {
+                if CHECK_RANGE && l < n && (i64::from(c) < 1 || i64::from(c) > ext) {
                     return Err(shape(
                         "cells (a lane's cell outside its index set)",
                         ext as usize,
@@ -427,7 +427,24 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        self.run(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+        self.run::<true>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+    }
+
+    /// Evaluate a cell batch whose coordinates the cell program has checked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn eval_validated_cells_into(
+        &self,
+        u: &[f64],
+        aux: &[f64],
+        p: &[f64],
+        t: f64,
+        forcing: &ForcingSet,
+        cells: &[i32],
+        n: usize,
+        du: &mut [f64],
+        ws: &mut RhsWorkspace,
+    ) -> Result<(), RhsError> {
+        self.run::<false>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
     }
 
     /// [`Self::eval_into`] with each lane at its own time (U19): lane `l`
@@ -452,7 +469,7 @@ impl LaneProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let t = ts.first().copied().unwrap_or(0.0);
-        self.run(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
+        self.run::<true>(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
     }
 
     /// Whether the lane program may read any of the lane state's elements
@@ -503,7 +520,7 @@ impl LaneProgram {
         }
         check_forcing(forcing, &inner.default_set)?;
         let at = inner.capacity * inner.n_inputs;
-        self.write_cells(&mut inputs.bufs.state, at, cells, n)?;
+        self.write_cells::<true>(&mut inputs.bufs.state, at, cells, n)?;
         let p = self.rounded_params(&mut inputs.params, p);
         self.gather(&mut inputs.bufs, p, t, forcing)?;
         // Kept so the evaluation reads the set these inputs came from (a
@@ -579,7 +596,7 @@ impl LaneProgram {
         let Some(forcing) = &inputs.forcing else {
             return Err(RhsError::NotGathered);
         };
-        self.run(
+        self.run::<true>(
             u,
             aux,
             Some(&inputs.bufs.values),
@@ -619,7 +636,7 @@ impl LaneProgram {
             return Err(RhsError::NotGathered);
         };
         let t = ts.first().copied().unwrap_or(0.0);
-        self.run(
+        self.run::<true>(
             u,
             aux,
             Some(&inputs.bufs.values),
@@ -637,7 +654,7 @@ impl LaneProgram {
     /// One call: the lanes' inputs into the workspace's state, a gather of
     /// the hoisted reads unless `gathered` holds them, then the program.
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    fn run<const CHECK_RANGE: bool>(
         &self,
         u: &[f64],
         aux: &[f64],
@@ -681,7 +698,7 @@ impl LaneProgram {
         let mut params = std::mem::take(&mut ws.ingress.params);
         let p = self.rounded_params(&mut params, p);
         let out = self
-            .fill(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
+            .fill::<CHECK_RANGE>(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
             .and_then(|()| {
                 let WsExec::Lanes { ctx, .. } = &mut ws.exec else {
                     unreachable!("a lane workspace runs a lane tape");
@@ -710,7 +727,7 @@ impl LaneProgram {
     /// the cells, each lane's time and the hoisted values, gathered here
     /// (with `p` rounded) unless `gathered` holds them.
     #[allow(clippy::too_many_arguments)]
-    fn fill(
+    fn fill<const CHECK_RANGE: bool>(
         &self,
         u: &[f64],
         aux: &[f64],
@@ -748,7 +765,7 @@ impl LaneProgram {
                 copy(&mut state[a..hi], &aux[a - nu..hi - nu]);
             }
         }
-        self.write_cells(state, nu + na, cells, n)?;
+        self.write_cells::<CHECK_RANGE>(state, nu + na, cells, n)?;
         let tat = nu + na + cap * inner.sets.len();
         for (l, x) in state[tat..tat + cap].iter_mut().enumerate() {
             *x = match ts {
@@ -1599,7 +1616,7 @@ impl Rewriter<'_> {
             }
             let v = match value {
                 Expr::Number(_) | Expr::Integer(_) => value.clone(),
-                Expr::Operator(f) if f.op == "faq" => self.lane_region_faq(f, &lane_set)?,
+                Expr::Operator(f) if f.op == "faq" => self.lane_array_faq(f, &lane_set)?,
                 _ => return self.refuse("holds a makearray region value with no lane form"),
             };
             new_regions.push(r);
@@ -1620,10 +1637,10 @@ impl Rewriter<'_> {
         Ok((Expr::operator(nm), shape))
     }
 
-    /// A `faq` region value of [`Self::lane_makearray`] over the lane box:
-    /// its outputs along the lane sets (each over the whole set) become the
-    /// one lane output, the others and every contracted range unchanged.
-    fn lane_region_faq(
+    /// An array `faq` over the lane box: its outputs along the lane sets
+    /// (each over the whole set) become the one lane output, the others
+    /// and every contracted range unchanged.
+    fn lane_array_faq(
         &mut self,
         f: &ExpressionNode,
         lane_set: &dyn Fn(usize) -> Option<String>,
@@ -1683,6 +1700,72 @@ impl Rewriter<'_> {
         n.output_idx = Some(new_outs);
         n.ranges = Some(new_ranges.into_iter().collect());
         Ok(Expr::operator(n))
+    }
+
+    /// Keep a wholesale reverse scan over an inner axis as an array so
+    /// native lowering can reuse each suffix as it sweeps the axis.
+    fn lane_reverse_scan(
+        &mut self,
+        var: &str,
+        body: &Expr,
+        output_ranges: &[(i64, i64)],
+        lane_set: &dyn Fn(usize) -> Option<String>,
+    ) -> Option<RResult<AlgebraicRule>> {
+        let Expr::Operator(f) = body else {
+            return None;
+        };
+        if f.op != "faq" {
+            return None;
+        }
+        let outputs = f.output_idx.as_deref()?;
+        let axis = faq_reverse_window_axis(f)?;
+        if lane_set(axis).is_some() {
+            return None;
+        }
+        let (contract, range) = f
+            .ranges
+            .as_ref()?
+            .iter()
+            .find(|(k, _)| !outputs.contains(k))?;
+        let term = f.expr.as_deref()?;
+        let (scan, (c_lo, c_hi)) = detect_offset_prefix_scan(
+            outputs,
+            std::slice::from_ref(contract),
+            Some(&[self.range_bounds(range)?]),
+            term,
+            f.filter.as_deref(),
+        )?;
+        let &(lo, hi) = output_ranges.get(scan.axis)?;
+        let mut f = ExpressionNode::clone(f);
+        if (lo, hi) != (c_lo, c_hi) {
+            // Offset lowering needs at least one admitted term.
+            if c_lo > c_hi || c_hi < lo || (!scan.inclusive && c_hi == lo) {
+                return None;
+            }
+        } else if !scan.inclusive {
+            // No suffix admits the low endpoint. Keep its term unevaluated,
+            // as in the scalar filtered fold, even though Scan takes a full box.
+            let reduce =
+                crate::faq::effective_reduce_kind(f.semiring.as_deref(), f.reduce.as_deref())
+                    .ok()?;
+            let keep = op_node(
+                ">",
+                vec![Expr::Variable(contract.clone()), Expr::Integer(c_lo)],
+            );
+            f.expr = Some(Box::new(op_node(
+                "ifelse",
+                vec![keep, term.clone(), Expr::Number(reduce.identity())],
+            )));
+        }
+        Some(
+            self.lane_array_faq(&f, lane_set)
+                .map(|body| AlgebraicRule::Scalar {
+                    var: var.to_string(),
+                    body: Arc::new(body),
+                    declared_shape: None,
+                    data_shaped: None,
+                }),
+        )
     }
 
     /// Whether the range `r` runs over the whole lane set `set`: `from` it,
@@ -1782,18 +1865,32 @@ impl Rewriter<'_> {
         if !lane_faq_fields_ok(f) {
             return self.refuse(format!("reads an array faq that {LANE_FAQ_FIELDS_REFUSAL}"));
         }
-        if faq_reverse_window_axis(f).is_some() {
-            return self.refuse("scalarizes a reverse-window filter");
-        }
         let Some(body) = f.expr.as_deref() else {
             return self.refuse("reads an array faq with no body");
         };
         let ranges = f.ranges.clone().unwrap_or_default();
         let outs: Vec<&String> = binds.iter().map(|(o, _)| o).collect();
-        let contracted: HashMap<String, crate::types::RangeSpec> = ranges
+        let mut contracted: HashMap<String, crate::types::RangeSpec> = ranges
             .into_iter()
             .filter(|(k, _)| !outs.contains(&k))
             .collect();
+        // A reverse window (esm-spec §4.3.1) folds from the top of its one
+        // contracted range, which a scalar fold, ascending, would not
+        // reproduce the bits of. Read along the reflected index instead,
+        // `c = lo + hi - c'`, it folds the same terms from the top.
+        let reflected = if faq_reverse_window_axis(f).is_some() {
+            let Some(r) = self.reflect_window(f, body, &contracted, &outs) else {
+                return self.refuse("scalarizes a reverse-window filter");
+            };
+            contracted = r.2;
+            Some((r.0, r.1))
+        } else {
+            None
+        };
+        let (body, filter) = match &reflected {
+            Some((b, flt)) => (b, Some(flt)),
+            None => (body, f.filter.as_deref()),
+        };
         for r in contracted.values() {
             let parents = match r {
                 crate::types::RangeSpec::IndexSetRef { of: Some(of), .. }
@@ -1835,7 +1932,7 @@ impl Rewriter<'_> {
         inner.inner.extend(keys.into_iter().cloned());
         let new_body = self.expr(body, &inner)?;
         if contracted.is_empty() {
-            let Some(flt) = f.filter.as_deref() else {
+            let Some(flt) = filter else {
                 return Ok(new_body);
             };
             // The element where the filter holds, else the reduction's
@@ -1856,10 +1953,51 @@ impl Rewriter<'_> {
         n.output_idx = Some(Vec::new());
         n.ranges = Some(contracted);
         n.expr = Some(Box::new(new_body));
-        if let Some(flt) = f.filter.as_deref() {
+        if let Some(flt) = filter {
             n.filter = Some(Box::new(self.expr(flt, &inner)?));
         }
         Ok(Expr::operator(n))
+    }
+
+    /// The reverse-window array `faq` `f` (body `body`, contracted ranges
+    /// `contracted`, output names `outs`) read along its reflected
+    /// contracted index: its one contracted name `c` over `[lo, hi]`
+    /// becomes a fresh `c'` over the same range, read as `lo + hi - c'` in
+    /// the body and the filter, so an ascending fold over `c'` visits the
+    /// terms from the top, as the whole-domain program's reverse scan folds
+    /// them. `None` when the range has no bounds.
+    fn reflect_window(
+        &self,
+        f: &ExpressionNode,
+        body: &Expr,
+        contracted: &HashMap<String, crate::types::RangeSpec>,
+        outs: &[&String],
+    ) -> Option<(Expr, Expr, HashMap<String, crate::types::RangeSpec>)> {
+        let [(c, r)] = contracted.iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let (lo, hi) = self.range_bounds(r)?;
+        let filter = f.filter.as_deref()?;
+        let mut names: HashSet<String> = free_names(body, Binders::SCOPE);
+        names.extend(free_names(filter, Binders::SCOPE));
+        collect_binders(body, Binders::SCOPE, &mut names);
+        collect_binders(filter, Binders::SCOPE, &mut names);
+        let mut fresh = format!("{c}__desc");
+        while names.contains(&fresh) || outs.iter().any(|o| **o == fresh) {
+            fresh.push('_');
+        }
+        let at = op_node(
+            "-",
+            vec![Expr::Integer(lo + hi), Expr::Variable(fresh.clone())],
+        );
+        let sub: HashMap<String, Expr> = [(c.clone(), at)].into_iter().collect();
+        let mut ranges = HashMap::new();
+        ranges.insert(fresh, r.clone());
+        Some((
+            crate::substitute::substitute(body, &sub),
+            crate::substitute::substitute(filter, &sub),
+            ranges,
+        ))
     }
 
     /// The `[lo, hi]` an output or contraction range runs over, when it is
@@ -2418,6 +2556,13 @@ fn rewrite(
                 ..
             } if lane_vars.contains(var) => lane_box(&rw, var, output_idx_names, output_ranges)
                 .and_then(|(sc, syms, ranges)| {
+                    if let AlgebraicRule::Scalar { body, .. } = rule
+                        && let Some(scan) = rw.lane_reverse_scan(var, body, output_ranges, &|d| {
+                            sc.lane_set(&output_idx_names[d]).map(str::to_string)
+                        })
+                    {
+                        return scan;
+                    }
                     Ok(AlgebraicRule::ArrayLoop {
                         var: var.clone(),
                         output_idx_names: syms,

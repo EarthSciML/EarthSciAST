@@ -1,0 +1,99 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CouplingConnectorIndependentVariable",
+    "description": "A `couple` connector expression may read the independent variable unscoped (esm-spec §10.3): `A.u * sin(t)` adds a time-modulated source to `B.v`. Every other name it reads is fully scoped (`A.k`).",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State of A."
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "Parameter of A."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "u"
+            ]
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "State of B."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "A",
+        "B"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "A.u",
+            "to": "B.v",
+            "transform": "additive",
+            "expression": {
+              "op": "*",
+              "args": [
+                "A.u",
+                "A.k",
+                {
+                  "op": "sin",
+                  "args": [
+                    "t"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

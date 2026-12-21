@@ -1,0 +1,161 @@
+{
+ "esm": "2.0.0",
+ "metadata": {
+  "name": "static_select_table"
+ },
+ "index_sets": {
+  "i": {
+   "kind": "interval",
+   "size": 5
+  },
+  "k": {
+   "kind": "interval",
+   "size": 6
+  }
+ },
+ "models": {
+  "M": {
+   "variables": {
+    "u": {
+     "type": "unknown",
+     "shape": [
+      "i",
+      "k"
+     ]
+    },
+    "tbl": {
+     "type": "unknown",
+     "shape": [
+      "k"
+     ]
+    }
+   },
+   "equations": [
+    {
+     "lhs": "tbl",
+     "rhs": {
+      "op": "const",
+      "args": [],
+      "value": [
+       1.0,
+       0.0,
+       3.0,
+       4.0,
+       0.0,
+       6.0
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "k"
+      ],
+      "ranges": {
+       "i": [
+        1,
+        5
+       ],
+       "k": [
+        1,
+        6
+       ]
+      },
+      "expr": {
+       "op": "D",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "u",
+          "i",
+          "k"
+         ]
+        }
+       ],
+       "wrt": "t"
+      }
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "k"
+      ],
+      "ranges": {
+       "i": [
+        1,
+        5
+       ],
+       "k": [
+        1,
+        6
+       ]
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "tbl",
+            "k"
+           ]
+          },
+          0.0
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "u",
+            "i",
+            "k"
+           ]
+          },
+          {
+           "op": "/",
+           "args": [
+            1.0,
+            {
+             "op": "index",
+             "args": [
+              "tbl",
+              "k"
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "op": "log",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "u",
+            "i",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}

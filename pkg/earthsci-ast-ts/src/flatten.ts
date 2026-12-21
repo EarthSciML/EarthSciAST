@@ -99,6 +99,7 @@ import {
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
+import { sharedComponentKeys, duplicateComponentKeyError } from './validate/model-checks.js'
 import {
   contributionsOf,
   equationFrom,
@@ -2088,6 +2089,7 @@ function applyCouple(
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
   index: number,
+  independent: string,
 ): void {
   const connector = (entry as unknown as { connector?: { equations?: unknown[] } }).connector
   const connectorEquations = connector?.equations
@@ -2115,8 +2117,16 @@ function applyCouple(
     })
   }
 
-  for (const raw of connectorEquations) {
+  for (const [j, raw] of connectorEquations.entries()) {
     const ceq = raw as { to?: string; from?: string; transform?: string; expression?: Expression }
+    if (ceq.expression !== undefined) {
+      refuseBareNames(
+        ceq.expression,
+        `/coupling/${index}/connector/equations/${j}/expression`,
+        'couple connector expression',
+        independent,
+      )
+    }
     const target = ceq.to
     if (target === undefined) continue
     const multiplicative = ceq.transform === 'multiplicative'
@@ -2148,7 +2158,7 @@ function applyCouple(
         continue
       }
       owner.equations.push({
-        lhs: { op: 'D', args: [target], wrt: 't' },
+        lhs: { op: 'D', args: [target], wrt: independent },
         rhs: expression,
         sourceSystem: owner.name,
         contributions: [authored],
@@ -2180,6 +2190,32 @@ function applyCouple(
 }
 
 /**
+ * Refuse a bare (undotted) name in a coupling-entry expression — a
+ * `variable_map` Expression transform (esm-spec §10.4) or a `couple` connector
+ * expression (§10.3). Every name such an expression reads MUST be fully scoped;
+ * only the loop symbols it binds and the independent variable are exempt, so
+ * any other bare name names nothing in the flattened system.
+ */
+function refuseBareNames(
+  expr: Expression,
+  pointer: string,
+  context: string,
+  independent: string,
+  details: Record<string, unknown> = {},
+): void {
+  for (const name of [...unboundNames(expr)].sort()) {
+    if (name.includes('.') || name === independent) continue
+    throw new FlattenError(
+      `${pointer}: ${context} reads '${name}', which is not fully scoped (\`System.var\`), ` +
+        `not a loop symbol the expression binds, and not the independent variable ` +
+        `'${independent}' (esm-spec §10.3, §10.4)`,
+      ERROR_CODES.UNDEFINED_VARIABLE,
+      { pointer, ...details, variable: name },
+    )
+  }
+}
+
+/**
  * Resolve a `variable_map` whose `transform` is an Expression (esm-spec
  * §10.4/§10.5).
  *
@@ -2205,18 +2241,13 @@ function applyVariableMapExpression(
       { pointer, from: e.from, to: e.to },
     )
   }
-  // Every other name the transform reads MUST be fully scoped: only the loop
-  // symbols it binds and the independent variable are exempt (esm-spec §10.4).
-  for (const name of [...unboundNames(e.transform)].sort()) {
-    if (name.includes('.') || name === independent) continue
-    throw new FlattenError(
-      `${pointer}: variable_map expression transform mapping '${e.from}' -> '${e.to}' reads ` +
-        `'${name}', which is not fully scoped (\`System.var\`), not a loop symbol the ` +
-        `transform binds, and not the independent variable '${independent}' (esm-spec §10.4)`,
-      ERROR_CODES.UNDEFINED_VARIABLE,
-      { pointer, from: e.from, to: e.to, variable: name },
-    )
-  }
+  refuseBareNames(
+    e.transform,
+    pointer,
+    `variable_map expression transform mapping '${e.from}' -> '${e.to}'`,
+    independent,
+    { from: e.from, to: e.to },
+  )
 
   let targetComp: ComponentSystem | undefined
   let removed: FlattenedVariable | undefined
@@ -2532,13 +2563,13 @@ function applyCouplings(
   }
   Object.assign(metadata.mergedVariableRenames, mergedRenames)
 
+  const independent = file.domain?.independent_variable ?? 't'
   for (const [index, cp] of couples) {
-    applyCouple(components, retargetPendingEntry(cp, mergedRenames), index)
+    applyCouple(components, retargetPendingEntry(cp, mergedRenames), index, independent)
   }
 
   const shapeless = dataFedWithoutShape(file)
   const replaced = new Map<string, VariableMapBinding>()
-  const independent = file.domain?.independent_variable ?? 't'
   for (const [index, vm] of varMaps) {
     const resolved = retargetPendingEntry(vm, mergedRenames)
     applyVariableMap(components, resolved, index, shapeless, replaced, independent)
@@ -3712,7 +3743,8 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * coupling rules resolved INTO the equation set, and the registries needed to
  * consume it without re-reading the source document.
  *
- * @throws {FlattenError} when the file has no models and no reaction systems, or
+ * @throws {FlattenError} when the file has no models and no reaction systems,
+ *   when a model and a reaction system share a key (`duplicate_component_key`),
  *   when a variable carries a type esm 1.0.0 removed, or when a component has
  *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
@@ -3728,6 +3760,13 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   const hasReactions = Object.keys(file.reaction_systems ?? {}).length > 0
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
+  }
+  // esm-spec §4.9.1.4: models and reaction systems share one namespace, so a
+  // key in both leaves a scoped reference `X.c` ambiguous.
+  const [sharedKey] = sharedComponentKeys(file)
+  if (sharedKey !== undefined) {
+    const finding = duplicateComponentKeyError(sharedKey)
+    throw new FlattenError(`${finding.path}: ${finding.message}`, finding.code, finding.details)
   }
 
   forEachComponent(
