@@ -149,7 +149,7 @@ func TestFlatten_RecordsCouplingRules(t *testing.T) {
 		Models: map[string]Model{
 			"A": {
 				Variables: map[string]ModelVariable{"x": {Type: "unknown"}},
-				Equations: []Equation{},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"x"}, Wrt: strPtr("t")}, RHS: 0.0}},
 			},
 			"B": {
 				Variables: map[string]ModelVariable{"y": {Type: "parameter"}},
@@ -624,19 +624,34 @@ func TestFlattenCouple_MultiplicativeOntoAnObservedIsAnError(t *testing.T) {
 // TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic pins
 // that `multiplicative` scales the LAST `D(to)` equation, even when a bare
 // `to ~ g` defining equation comes after it: the presence check and the
-// equation scaled are the same lookup.
+// equation scaled are the same lookup. Such a document defines `x` twice, so
+// the finished flatten refuses it on the balance count (esm-spec §4.9.4); the
+// coupling step is checked on its own.
 func TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic(t *testing.T) {
 	file := coupleTransformFile("A.x", "multiplicative")
 	m := file.Models["A"]
 	m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
 	file.Models["A"] = m
 
-	flat, err := Flatten(file)
+	_, err := Flatten(file)
+	var coded DiagnosticError
+	if !errors.As(err, &coded) || coded.DiagnosticCode() != ErrorEquationCountMismatch {
+		t.Fatalf("Flatten error = %v, want equation_count_mismatch for the doubly defined A.x", err)
+	}
+
+	coupling, err := expandCouplingImports(file, CouplingImportOptions{})
 	if err != nil {
-		t.Fatalf("Flatten: %v", err)
+		t.Fatal(err)
+	}
+	components, order, err := collectComponents(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
+		t.Fatalf("applyCouplings: %v", err)
 	}
 	var sawTendency, sawAlgebraic bool
-	for _, eq := range flat.Equations {
+	for _, eq := range components["A"].equations {
 		switch {
 		case sameExpression(eq.LHS, timeDerivative("A.x")):
 			sawTendency = true

@@ -153,7 +153,9 @@ func TestValidationWithScopedReferences(t *testing.T) {
 				Subsystems: map[string]any{
 					"SubsystemA": map[string]any{
 						"variables": map[string]any{
-							"temp": map[string]any{"type": "unknown"},
+							// A parameter: a subsystem unknown counts toward
+							// MainModel's equation balance (esm-spec §4.9.4).
+							"temp": map[string]any{"type": "parameter"},
 						},
 					},
 				},

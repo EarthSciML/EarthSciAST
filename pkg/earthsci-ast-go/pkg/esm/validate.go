@@ -142,8 +142,10 @@ func Validate(file *ESMFile) *ValidationResult {
 	result.Warnings = append(result.Warnings, operatorParamUnread(file)...)
 
 	// A key containing `.` is unreachable by any scoped reference (esm-spec
-	// §4.9.1.3), in a library document as much as in an assembly.
-	result.StructuralErrors = append(result.StructuralErrors, dottedFileKeyErrors(file)...)
+	// §4.9.1.3), an empty key is no path segment (§4.9.1.6), and a dotted
+	// independent variable could spell a flat name (§4.9.1.5) — in a library
+	// document as much as in an assembly.
+	result.StructuralErrors = append(result.StructuralErrors, fileNameErrors(file)...)
 	// A model and a reaction system share one namespace (esm-spec §4.9.1.4).
 	result.StructuralErrors = append(result.StructuralErrors,
 		duplicateComponentKeyErrors(file.Models, file.ReactionSystems)...)
@@ -203,14 +205,15 @@ func ValidateText(jsonStr string, opts ...LoadOption) *ValidationResult {
 		}
 	}
 	if !schemaResult.IsValid {
-		// The one structural rule reported alongside a schema refusal: the
-		// schema's `ComponentKey` pattern refuses a dotted key too, but the
-		// finding pinned for it is `dotted_declaration_key` at the key's
-		// pointer (esm-spec §4.9.1.3), which the pattern cannot carry.
+		// The structural rules reported alongside a schema refusal: the
+		// schema's `ComponentKey` and `independent_variable` patterns refuse a
+		// dotted or empty key and a dotted independent variable too, but the
+		// finding pinned for each is the structural code at the name's pointer
+		// (esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6), which a pattern cannot carry.
 		structural := []StructuralError{}
 		var view map[string]any
 		if json.Unmarshal([]byte(jsonStr), &view) == nil {
-			structural = append(structural, dottedTopLevelKeyErrors(view)...)
+			structural = append(structural, rawNameErrors(view)...)
 		}
 		return &ValidationResult{
 			IsValid:          false,
@@ -1100,9 +1103,10 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// esm-spec §6.3.1: what an equation's left-hand side may name.
 	s.validateLHSRules(modelName, lhsScopeOfModel(model), basePath)
 
-	// Equation-unknown balance validation (Section 3.2.1). Skipped for a coupled
-	// model: its unknowns may be driven by equations another system contributes,
-	// so a local count is meaningless.
+	// Equation-unknown balance (esm-spec §4.9.4), over the model and its inline
+	// subsystems. Skipped for a model a coupling entry names: its unknowns may
+	// be driven by equations another system contributes, so it is counted at
+	// flatten, after composition.
 	if !isCoupled {
 		s.validateEquationUnknownBalance(modelName, model, basePath)
 	}
@@ -1201,10 +1205,16 @@ func (s *structuralScan) validateExpressionVariables(expr Expression, allVars ma
 		}
 		if s.file != nil && strings.Contains(e, ".") {
 			if _, resolved := resolveScopedReference(e, s.file, currentSystem); !resolved {
+				message := fmt.Sprintf("Unresolved scoped reference '%s'", e)
+				if head, rest, _ := strings.Cut(e, "."); localSubsystemHead(s.file, currentSystem, head) {
+					// esm-spec §4.6: read below the component only, no fallback.
+					message = fmt.Sprintf("Scoped reference '%s' cannot be resolved: '%s' is a subsystem of '%s', "+
+						"which declares no '%s'", e, head, currentSystem, rest)
+				}
 				s.addErr(StructuralError{
 					Path:    path,
 					Code:    ErrorUnresolvedScopedRef,
-					Message: fmt.Sprintf("Unresolved scoped reference '%s'", e),
+					Message: message,
 					Details: map[string]any{
 						"variable":       e,
 						"current_system": currentSystem,
@@ -1684,8 +1694,15 @@ func (s *structuralScan) validateContinuousEvent(event *ContinuousEvent, allVars
 	}
 }
 
-// validateEquationUnknownBalance emits `equation_count_mismatch` when a model's
-// equation count does not match its unknown count (esm-spec §4.9.4).
+// validateEquationUnknownBalance emits `equation_count_mismatch` when a
+// top-level model's equation count does not match its unknown count, both
+// taken over the model and its inline subsystems at every depth (esm-spec
+// §4.9.4, "Where the balance is checked").
+//
+// Two kinds of model are skipped, because their equations only balance after
+// composition, where flatten counts them (checkFlattenedBalance): a model a
+// coupling entry names, which the caller skips, and an operator model (§6.4),
+// one whose equations mention `_var`, skipped here.
 func (s *structuralScan) validateEquationUnknownBalance(modelName string, model *Model, basePath string) {
 	bal, balanced := computeEquationBalance(model)
 	if balanced {
@@ -1709,12 +1726,11 @@ func (s *structuralScan) validateEquationUnknownBalance(modelName string, model 
 
 // EquationBalance is the outcome of the esm-spec §4.9.4 balance check.
 type EquationBalance struct {
-	// Unknowns are the model's declared unknowns, sorted. (Declaration order is
-	// what the shared corpus's `details` happens to show, but Go's variable map
-	// does not preserve it, so this list is sorted for determinism. The pin
-	// contract compares (code, path) pairs, not details.)
+	// Unknowns are the unknowns the model and its inline subsystems declare,
+	// as paths relative to the model (`x`, `Sub.x`), sorted.
 	Unknowns []string
-	// Equations is the number of entries in the model's `equations` block.
+	// Equations is the number of non-`ic` equations the model and its inline
+	// subsystems hold.
 	Equations int
 	// MissingEquationsFor names the unknowns that no equation LHS credits — the
 	// diagnostic detail that preserves the discriminating power of the removed
@@ -1725,8 +1741,54 @@ type EquationBalance struct {
 	ExtraEquationsFor []string
 }
 
-// computeEquationBalance implements esm-spec §4.9.4: the check is UNKNOWNS vs
-// EQUATIONS, not ODE-states vs time-derivative equations.
+// balanceComponent is one model of a top-level model's subtree: the model
+// itself (prefix "") or an inline subsystem (prefix "Sub." / "Sub.Inner.").
+type balanceComponent struct {
+	prefix string
+	model  Model
+}
+
+// balanceSubtree collects a model and every inline MODEL subsystem below it,
+// depth first in key order. A reaction-system subsystem contributes nothing
+// (the equations it lowers to are derived one per emitted species, esm-spec
+// §4.9.4), and neither does an unresolved `{"ref": …}` subsystem.
+func balanceSubtree(prefix string, model Model, out []balanceComponent) []balanceComponent {
+	out = append(out, balanceComponent{prefix: prefix, model: model})
+	for _, name := range sortedKeys(model.Subsystems) {
+		raw, ok := model.Subsystems[name].(map[string]any)
+		if !ok || isReactionSystemMap(raw) {
+			continue
+		}
+		if _, unresolved := raw["ref"]; unresolved {
+			continue
+		}
+		if sub, ok := decodeSubsystemAs[Model](raw); ok {
+			out = balanceSubtree(prefix+name+".", sub, out)
+		}
+	}
+	return out
+}
+
+// isOperatorModel reports whether any equation of the components mentions the
+// §6.4 `_var` placeholder: an operator model, which balances only once
+// composed.
+func isOperatorModel(components []balanceComponent) bool {
+	for _, c := range components {
+		for _, eq := range c.model.Equations {
+			if exprHasVarPlaceholder(eq.LHS) || exprHasVarPlaceholder(eq.RHS) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// computeEquationBalance implements esm-spec §4.9.4 for one top-level model:
+// the check is UNKNOWNS vs EQUATIONS, not ODE-states vs time-derivative
+// equations, counted over the model together with its inline subsystems at
+// every depth. A subsystem is counted with its top-level model and never on
+// its own, because a parent may write an equation for a subsystem's unknown
+// (`D(Sub.x) ~ …`) and the two only balance together.
 //
 // Since esm 1.0.0 it is also the only thing it COULD be. `unknown` is the
 // declared type, and ODE-state-ness is derived from the very equations being
@@ -1747,61 +1809,61 @@ type EquationBalance struct {
 // per-variable diagnostic detail, not the trigger: a system can be square and
 // still leave one unknown undefined, and that is a different defect.
 //
-// `initialization_equations` are a separate block with a separate balance
-// (§4.9.4) and are never counted here; nor is an in-band `ic`-op equation, which
-// is the same prescription spelled inside `equations` (§11.4).
-//
-// One carve-out skips the check entirely:
-//
-//   - a model with SUBSYSTEMS holds its dynamics in those subsystems, so its own
-//     `equations` list may legitimately be empty while it declares unknowns
-//     (tests/valid/scoped_refs_coupling.esm).
-//
-// A coupled model is skipped by the CALLER (validateModel): its unknowns may be
-// driven by equations another system contributes.
+// An initialization equation (one mentioning `ic`, §11.4) is never counted.
+// An operator model (one whose equations mention `_var`, §6.4) is not checked:
+// it reports balanced. A coupled model is skipped by the CALLER
+// (validateModel).
 func computeEquationBalance(model *Model) (EquationBalance, bool) {
 	var bal EquationBalance
-	if len(model.Subsystems) > 0 {
+	components := balanceSubtree("", *model, nil)
+	if isOperatorModel(components) {
 		return bal, true
 	}
 
 	unknowns := make(map[string]bool)
-	for varName, variable := range model.Variables {
-		if variable.Type == VarTypeUnknown {
-			unknowns[varName] = true
-			bal.Unknowns = append(bal.Unknowns, varName)
+	for _, c := range components {
+		for varName, variable := range c.model.Variables {
+			if variable.Type == VarTypeUnknown {
+				unknowns[c.prefix+varName] = true
+				bal.Unknowns = append(bal.Unknowns, c.prefix+varName)
+			}
 		}
 	}
 	sort.Strings(bal.Unknowns)
 
 	credited := make(map[string]bool)
 	extraSet := make(map[string]bool)
-	for _, eq := range model.Equations {
-		// An initialization equation (one that mentions `ic` anywhere, esm-spec
-		// §11.4) holds at the start of the run only: it has the separate balance
-		// of §11.4.3 and does not count here (§11.4.4 "Balance"). An explicit
-		// initial condition still CREDITS its target: an unknown held at its
-		// initial value and exported through a coupling is defined, not missing
-		// (tests/valid/wildfire_atmosphere_ocean.esm's wind_u/wind_v).
-		targets := equationCreditTargets(eq)
-		if isInitializationEquation(eq.LHS, eq.RHS) {
-			targets = nil
-			if target, _, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
-				targets = []string{target}
-			}
-		} else {
-			bal.Equations++
-		}
-		for _, target := range targets {
-			// A SCOPED target (`D(Chemistry.O3, t)`) drives a variable owned by
-			// ANOTHER system and says nothing about this model's balance.
-			if strings.Contains(target, ".") {
-				continue
-			}
-			if unknowns[target] {
-				credited[target] = true
+	for _, c := range components {
+		for _, eq := range c.model.Equations {
+			// An initialization equation (one that mentions `ic` anywhere,
+			// esm-spec §11.4) holds at the start of the run only: it has the
+			// separate balance of §11.4.3 and does not count here (§11.4.4
+			// "Balance"). An explicit initial condition still CREDITS its
+			// target: an unknown held at its initial value and exported through
+			// a coupling is defined, not missing
+			// (tests/valid/wildfire_atmosphere_ocean.esm's wind_u/wind_v).
+			targets := equationCreditTargets(eq)
+			if isInitializationEquation(eq.LHS, eq.RHS) {
+				targets = nil
+				if target, _, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
+					targets = []string{target}
+				}
 			} else {
-				extraSet[target] = true
+				bal.Equations++
+			}
+			for _, target := range targets {
+				// A target read from the top level (`D(Chemistry.O3, t)`)
+				// drives a variable another system owns and says nothing about
+				// this model's balance.
+				local, ok := balanceTargetPath(c, target)
+				if !ok {
+					continue
+				}
+				if unknowns[local] {
+					credited[local] = true
+				} else {
+					extraSet[local] = true
+				}
 			}
 		}
 	}
@@ -1817,6 +1879,22 @@ func computeEquationBalance(model *Model) (EquationBalance, bool) {
 	sort.Strings(bal.ExtraEquationsFor)
 
 	return bal, bal.Equations == len(bal.Unknowns)
+}
+
+// balanceTargetPath is an equation target written in component c as a path
+// relative to the top-level model, by the reading of esm-spec §4.6
+// "References inside a component": a bare name is c's own, a dotted name whose
+// first segment is a key of c's `subsystems` map is below c, and any other
+// dotted name is read from the top level and is not the model's (false).
+func balanceTargetPath(c balanceComponent, target string) (string, bool) {
+	head, _, dotted := strings.Cut(target, ".")
+	if !dotted {
+		return c.prefix + target, true
+	}
+	if _, local := c.model.Subsystems[head]; local {
+		return c.prefix + target, true
+	}
+	return "", false
 }
 
 // equationCreditTargets returns the local variable names an equation's LHS
@@ -2653,67 +2731,98 @@ func validateReservedSubsystemNames(s *structuralScan, subsystems map[string]any
 	}
 }
 
-// dottedKeyErrors emits `dotted_declaration_key` for every key of one
-// declaration map that contains `.` (esm-spec §4.9.1.3), at the key's pointer.
-// kind names the map's entries in the message ("Model", "Variable", ...).
+// declarationKeyErrors checks every key of one declaration map against the
+// two rules on a walked key (esm-spec §4.9.1.3, §4.9.1.6): a key containing `.`
+// is `dotted_declaration_key`, an empty key is `empty_declaration_key`, each at
+// the key's pointer (`/models/` for an empty model key). kind names the map's
+// entries in the message ("Model", "Variable", ...).
 //
 // The sibling of validateReservedDeclarationNames, and a free function for the
 // same reason: Go methods cannot take type parameters, and the maps it is
 // handed hold typed declarations or raw decoded JSON.
-func dottedKeyErrors[V any](decls map[string]V, containerPath, kind string) []StructuralError {
+func declarationKeyErrors[V any](decls map[string]V, containerPath, kind string) []StructuralError {
 	var errs []StructuralError
 	for _, name := range sortedKeys(decls) {
-		if !strings.Contains(name, ".") {
+		var code, message string
+		switch {
+		case name == "":
+			code = ErrorEmptyDeclarationKey
+			message = fmt.Sprintf("%s key is empty, which is not a usable scoped path segment", kind)
+		case strings.Contains(name, "."):
+			code = ErrorDottedDeclarationKey
+			message = fmt.Sprintf("%s key '%s' contains '.', which a scoped reference cannot reach", kind, name)
+		default:
 			continue
 		}
 		errs = append(errs, StructuralError{
-			Path: containerPath + "/" + jsonPointerToken(name),
-			Code: ErrorDottedDeclarationKey,
-			Message: fmt.Sprintf("%s key '%s' contains '.', which a scoped reference cannot reach",
-				kind, name),
+			Path:    containerPath + "/" + jsonPointerToken(name),
+			Code:    code,
+			Message: message,
 			Details: map[string]any{"name": name},
 		})
 	}
 	return errs
 }
 
-// dottedComponentKeyErrors applies the §4.9.1.3 rule to one component held as
-// raw decoded JSON — a model or a reaction system, top-level or an inline
+// componentKeyErrors applies declarationKeyErrors to one component held as raw
+// decoded JSON — a model or a reaction system, top-level or an inline
 // subsystem — and to its inline subsystems at any depth. An unresolved
 // `{"ref": …}` subsystem carries none of these maps and contributes nothing.
-func dottedComponentKeyErrors(comp map[string]any, path string) []StructuralError {
+func componentKeyErrors(comp map[string]any, path string) []StructuralError {
 	var errs []StructuralError
 	for _, field := range []struct{ key, kind string }{
 		{"variables", "Variable"}, {"species", "Species"}, {"parameters", "Parameter"},
 	} {
 		if decls, ok := comp[field.key].(map[string]any); ok {
-			errs = append(errs, dottedKeyErrors(decls, path+"/"+field.key, field.kind)...)
+			errs = append(errs, declarationKeyErrors(decls, path+"/"+field.key, field.kind)...)
 		}
 	}
 	if subs, ok := comp["subsystems"].(map[string]any); ok {
-		errs = append(errs, dottedSubsystemKeyErrors(subs, path+"/subsystems")...)
+		errs = append(errs, subsystemKeyErrors(subs, path+"/subsystems")...)
 	}
 	return errs
 }
 
-// dottedSubsystemKeyErrors checks a `subsystems` map's keys and walks each
-// inline entry (dottedComponentKeyErrors).
-func dottedSubsystemKeyErrors(subs map[string]any, path string) []StructuralError {
-	errs := dottedKeyErrors(subs, path, "Subsystem")
+// subsystemKeyErrors checks a `subsystems` map's keys and walks each inline
+// entry (componentKeyErrors).
+func subsystemKeyErrors(subs map[string]any, path string) []StructuralError {
+	errs := declarationKeyErrors(subs, path, "Subsystem")
 	for _, name := range sortedKeys(subs) {
 		if sub, ok := subs[name].(map[string]any); ok {
-			errs = append(errs, dottedComponentKeyErrors(sub, path+"/"+jsonPointerToken(name))...)
+			errs = append(errs, componentKeyErrors(sub, path+"/"+jsonPointerToken(name))...)
 		}
 	}
 	return errs
 }
 
-// dottedTopLevelKeyErrors applies the §4.9.1.3 rule to a document held as raw
-// decoded JSON. It is what ValidateText reports for a document the schema
-// refuses: the schema's `ComponentKey` pattern catches the same keys, but the
-// pinned finding is this structural one at the key's pointer.
-func dottedTopLevelKeyErrors(view map[string]any) []StructuralError {
+// independentVariableErrors emits `dotted_independent_variable` at
+// `/domain/independent_variable` when the document's independent variable
+// contains `.` (esm-spec §4.9.1.5): every flat name of a declared variable
+// contains a `.`, so a dotted time symbol could spell one of them.
+func independentVariableErrors(name string) []StructuralError {
+	if !strings.Contains(name, ".") {
+		return nil
+	}
+	return []StructuralError{{
+		Path:    "/domain/independent_variable",
+		Code:    ErrorDottedIndependentVariable,
+		Message: fmt.Sprintf("Independent variable '%s' contains '.', which a flat variable name can spell", name),
+		Details: map[string]any{"name": name},
+	}}
+}
+
+// rawNameErrors applies the name rules of esm-spec §4.9.1.3, §4.9.1.5 and
+// §4.9.1.6 to a document held as raw decoded JSON. It is what a load refuses
+// with, and what ValidateText reports for a document the schema refuses: the
+// schema's `ComponentKey` and `independent_variable` patterns catch the same
+// names, but the pinned finding is this structural one at the name's pointer.
+func rawNameErrors(view map[string]any) []StructuralError {
 	var errs []StructuralError
+	if domain, ok := view["domain"].(map[string]any); ok {
+		if iv, ok := domain["independent_variable"].(string); ok {
+			errs = append(errs, independentVariableErrors(iv)...)
+		}
+	}
 	for _, section := range []struct{ key, kind string }{
 		{"models", "Model"}, {"reaction_systems", "Reaction system"},
 	} {
@@ -2721,40 +2830,70 @@ func dottedTopLevelKeyErrors(view map[string]any) []StructuralError {
 		if !ok {
 			continue
 		}
-		errs = append(errs, dottedKeyErrors(comps, "/"+section.key, section.kind)...)
+		errs = append(errs, declarationKeyErrors(comps, "/"+section.key, section.kind)...)
 		for _, name := range sortedKeys(comps) {
 			if comp, ok := comps[name].(map[string]any); ok {
-				errs = append(errs, dottedComponentKeyErrors(comp, "/"+section.key+"/"+jsonPointerToken(name))...)
+				errs = append(errs, componentKeyErrors(comp, "/"+section.key+"/"+jsonPointerToken(name))...)
 			}
 		}
 	}
 	if roles, ok := view["coupling_roles"].(map[string]any); ok {
-		errs = append(errs, dottedKeyErrors(roles, "/coupling_roles", "Coupling role")...)
+		errs = append(errs, declarationKeyErrors(roles, "/coupling_roles", "Coupling role")...)
 	}
 	return errs
 }
 
-// dottedFileKeyErrors is dottedTopLevelKeyErrors over a parsed document. A
-// document loaded from text never has such a key (the schema refuses it), so
-// this guards one built or edited in code. Subsystems are held as raw JSON and
-// go through the same walk.
-func dottedFileKeyErrors(file *ESMFile) []StructuralError {
-	errs := dottedKeyErrors(file.Models, "/models", "Model")
+// fileNameErrors is rawNameErrors over a parsed document. A document loaded
+// from text never has such a name (load refuses it), so this guards one built
+// or edited in code. Subsystems are held as raw JSON and go through the same
+// walk.
+func fileNameErrors(file *ESMFile) []StructuralError {
+	var errs []StructuralError
+	if file.Domain != nil && file.Domain.IndependentVariable != nil {
+		errs = independentVariableErrors(*file.Domain.IndependentVariable)
+	}
+	errs = append(errs, declarationKeyErrors(file.Models, "/models", "Model")...)
 	for _, name := range sortedKeys(file.Models) {
 		model := file.Models[name]
 		path := "/models/" + jsonPointerToken(name)
-		errs = append(errs, dottedKeyErrors(model.Variables, path+"/variables", "Variable")...)
-		errs = append(errs, dottedSubsystemKeyErrors(model.Subsystems, path+"/subsystems")...)
+		errs = append(errs, declarationKeyErrors(model.Variables, path+"/variables", "Variable")...)
+		errs = append(errs, subsystemKeyErrors(model.Subsystems, path+"/subsystems")...)
 	}
-	errs = append(errs, dottedKeyErrors(file.ReactionSystems, "/reaction_systems", "Reaction system")...)
+	errs = append(errs, declarationKeyErrors(file.ReactionSystems, "/reaction_systems", "Reaction system")...)
 	for _, name := range sortedKeys(file.ReactionSystems) {
 		system := file.ReactionSystems[name]
 		path := "/reaction_systems/" + jsonPointerToken(name)
-		errs = append(errs, dottedKeyErrors(system.Species, path+"/species", "Species")...)
-		errs = append(errs, dottedKeyErrors(system.Parameters, path+"/parameters", "Parameter")...)
-		errs = append(errs, dottedSubsystemKeyErrors(system.Subsystems, path+"/subsystems")...)
+		errs = append(errs, declarationKeyErrors(system.Species, path+"/species", "Species")...)
+		errs = append(errs, declarationKeyErrors(system.Parameters, path+"/parameters", "Parameter")...)
+		errs = append(errs, subsystemKeyErrors(system.Subsystems, path+"/subsystems")...)
 	}
-	return append(errs, dottedKeyErrors(file.CouplingRoles, "/coupling_roles", "Coupling role")...)
+	return append(errs, declarationKeyErrors(file.CouplingRoles, "/coupling_roles", "Coupling role")...)
+}
+
+// nameRuleSections is the esm-spec section each name-rule code cites in a
+// refusal.
+var nameRuleSections = map[string]string{
+	ErrorDottedDeclarationKey:      "§4.9.1.3",
+	ErrorDottedIndependentVariable: "§4.9.1.5",
+	ErrorEmptyDeclarationKey:       "§4.9.1.6",
+}
+
+// nameRuleError is the refusal a load or a flatten makes for rawNameErrors /
+// fileNameErrors findings: the first finding's code and pointer, every
+// finding's message, or nil when there is none.
+func nameRuleError(errs []StructuralError) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	msgs := make([]string, len(errs))
+	for i, e := range errs {
+		msgs[i] = e.Path + ": " + e.Message
+	}
+	return &ExpressionTemplateError{
+		Code:    errs[0].Code,
+		Message: strings.Join(msgs, "; ") + " (esm-spec " + nameRuleSections[errs[0].Code] + ")",
+		Path:    errs[0].Path,
+	}
 }
 
 // duplicateComponentKeyErrors emits `duplicate_component_key` for every key

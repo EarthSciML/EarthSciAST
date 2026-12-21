@@ -1146,6 +1146,233 @@ func TestDuplicateComponentKeyScanDoesNotAllocateForDistinctKeys(t *testing.T) {
 	assert.Zero(t, allocations)
 }
 
+// TestEmptyDeclarationKeyIsRejected pins esm-spec §4.9.1.6: an empty key in a
+// map a scoped path walks is `empty_declaration_key` at the key's pointer
+// (`/models/` for a model keyed "") — refused at load, reported by ValidateText
+// alongside the schema refusal and by Validate for a document built in code,
+// and refused by Flatten.
+func TestEmptyDeclarationKeyIsRejected(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/invalid/empty_declaration_key.esm")
+	require.NoError(t, err)
+	_, err = LoadString(string(raw))
+	var etErr *ExpressionTemplateError
+	require.ErrorAs(t, err, &etErr)
+	assert.Equal(t, ErrorEmptyDeclarationKey, etErr.Code)
+	assert.Equal(t, "/models/", etErr.Path)
+	result := ValidateText(string(raw))
+	assert.False(t, result.IsValid)
+	assert.True(t, hasReservedError(result.StructuralErrors, ErrorEmptyDeclarationKey, "/models/"),
+		"want empty_declaration_key @ /models/, got %+v", result.StructuralErrors)
+
+	file := &ESMFile{
+		Models: map[string]Model{
+			"M": {
+				Variables: map[string]ModelVariable{"": {Type: "unknown"}},
+				Subsystems: map[string]any{
+					"": map[string]any{"variables": map[string]any{}},
+				},
+			},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"R": {Species: map[string]Species{"": {}}},
+		},
+	}
+	errs := Validate(file).StructuralErrors
+	for _, path := range []string{
+		"/models/M/variables/", "/models/M/subsystems/", "/reaction_systems/R/species/",
+	} {
+		found := false
+		for _, e := range errs {
+			if e.Code == ErrorEmptyDeclarationKey && e.Path == path {
+				found = true
+				assert.Equal(t, map[string]any{"name": ""}, e.Details)
+			}
+		}
+		assert.True(t, found, "want empty_declaration_key @ %s, got %+v", path, errs)
+	}
+	_, err = Flatten(file)
+	var coded DiagnosticError
+	require.ErrorAs(t, err, &coded)
+	assert.Equal(t, ErrorEmptyDeclarationKey, coded.DiagnosticCode())
+}
+
+// TestDottedIndependentVariableIsRejected pins esm-spec §4.9.1.5: a
+// `domain.independent_variable` containing `.` could equal a flat variable
+// name, so it is `dotted_independent_variable` at
+// `/domain/independent_variable` — refused at load (ahead of the schema's
+// pattern), reported by ValidateText and Validate, and refused by Flatten.
+func TestDottedIndependentVariableIsRejected(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/invalid/dotted_independent_variable.esm")
+	require.NoError(t, err)
+	_, err = LoadString(string(raw))
+	var etErr *ExpressionTemplateError
+	require.ErrorAs(t, err, &etErr)
+	assert.Equal(t, ErrorDottedIndependentVariable, etErr.Code)
+	assert.Equal(t, "/domain/independent_variable", etErr.Path)
+	result := ValidateText(string(raw))
+	assert.False(t, result.IsValid)
+	assert.True(t, hasReservedError(result.StructuralErrors, ErrorDottedIndependentVariable,
+		"/domain/independent_variable"), "got %+v", result.StructuralErrors)
+
+	iv := "A.x"
+	file := &ESMFile{
+		Domain: &Domain{IndependentVariable: &iv},
+		Models: map[string]Model{
+			"A": {
+				Variables: map[string]ModelVariable{"x": {Type: "unknown"}},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"x"}, Wrt: strPtr("A.x")}, RHS: 0.0}},
+			},
+		},
+	}
+	var found []StructuralError
+	for _, e := range Validate(file).StructuralErrors {
+		if e.Code == ErrorDottedIndependentVariable {
+			found = append(found, e)
+		}
+	}
+	require.Len(t, found, 1)
+	assert.Equal(t, "/domain/independent_variable", found[0].Path)
+	assert.Equal(t, map[string]any{"name": "A.x"}, found[0].Details)
+	_, err = Flatten(file)
+	var coded DiagnosticError
+	require.ErrorAs(t, err, &coded)
+	assert.Equal(t, ErrorDottedIndependentVariable, coded.DiagnosticCode())
+}
+
+// TestScopedRefLocalHeadHasNoFallback pins esm-spec §4.6 "References inside a
+// component" (Q-132): in model `A` with subsystem `B`, the reference `B.k` is
+// read below `A` only, so when `A.B` declares no `k` it is
+// `unresolved_scoped_ref` at the equation side even though the top-level model
+// `B` declares `k`; Flatten refuses it with the same code. With no local
+// subsystem `B` the same reference walks from the top level and resolves.
+func TestScopedRefLocalHeadHasNoFallback(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/invalid/scoped_ref_local_head_no_fallback.esm")
+	require.NoError(t, err)
+	file, err := LoadString(string(raw))
+	require.NoError(t, err)
+	var found []StructuralError
+	for _, e := range Validate(file).StructuralErrors {
+		if e.Code == ErrorUnresolvedScopedRef {
+			found = append(found, e)
+		}
+	}
+	require.Len(t, found, 1, "got %+v", found)
+	assert.Equal(t, "/models/A/equations/0/rhs", found[0].Path)
+	assert.Contains(t, found[0].Message, "'B' is a subsystem of 'A'")
+	// Flatten would otherwise emit the dangling `A.B.k`.
+	_, err = Flatten(file)
+	var etErr *ExpressionTemplateError
+	require.ErrorAs(t, err, &etErr)
+	assert.Equal(t, ErrorUnresolvedScopedRef, etErr.Code)
+	assert.Equal(t, "/models/A/equations/0/rhs", etErr.Path)
+
+	// The local walk still reaches what the subsystem declares.
+	_, ok := resolveScopedReference("B.m", file, "A")
+	assert.True(t, ok)
+	// From the top level, and from a model with no subsystem `B`, `B.k` is
+	// the top-level model's parameter.
+	_, ok = resolveScopedReference("B.k", file, "")
+	assert.True(t, ok)
+	a := file.Models["A"]
+	a.Subsystems = nil
+	file.Models["A"] = a
+	_, ok = resolveScopedReference("B.k", file, "A")
+	assert.True(t, ok)
+	for _, e := range Validate(file).StructuralErrors {
+		assert.NotEqual(t, ErrorUnresolvedScopedRef, e.Code, "%+v", e)
+	}
+}
+
+// TestEquationBalanceCountsTheSubtree pins esm-spec §4.9.4 "Where the balance
+// is checked" at validate: a top-level model is counted together with its
+// inline subsystems at every depth, a subsystem is never reported on its own,
+// a reaction-system subsystem contributes nothing, and an operator model (one
+// whose equations mention `_var`) is not checked.
+func TestEquationBalanceCountsTheSubtree(t *testing.T) {
+	sub := map[string]any{
+		"variables": map[string]any{"x": map[string]any{"type": "unknown"}},
+		"equations": []any{},
+		"subsystems": map[string]any{
+			"Inner": map[string]any{
+				"variables": map[string]any{"z": map[string]any{"type": "unknown"}},
+				"equations": []any{map[string]any{
+					"lhs": map[string]any{"op": "D", "args": []any{"z"}, "wrt": "t"}, "rhs": 0.0,
+				}},
+			},
+			"Chem": map[string]any{"species": map[string]any{"c": map[string]any{}}, "reactions": []any{}},
+		},
+	}
+	model := Model{
+		Variables:  map[string]ModelVariable{"y": {Type: "unknown"}},
+		Subsystems: map[string]any{"Sub": sub},
+		Equations: []Equation{
+			// The parent writes the subsystem unknown's equation.
+			{LHS: ExprNode{Op: "D", Args: []any{"Sub.x"}, Wrt: strPtr("t")}, RHS: "y"},
+			{LHS: ExprNode{Op: "D", Args: []any{"y"}, Wrt: strPtr("t")}, RHS: 0.0},
+		},
+	}
+	bal, balanced := computeEquationBalance(&model)
+	assert.True(t, balanced, "%+v", bal)
+	assert.Equal(t, []string{"Sub.Inner.z", "Sub.x", "y"}, bal.Unknowns)
+
+	// Drop the parent's equation for Sub.x: reported once, at the top-level
+	// model, with the subsystem unknown named by its relative path.
+	model.Equations = model.Equations[1:]
+	s := &structuralScan{indep: DefaultIndepVar}
+	s.validateEquationUnknownBalance("M", &model, "/models/M")
+	require.Len(t, s.errors, 1)
+	se := s.errors[0]
+	assert.Equal(t, "/models/M", se.Path)
+	assert.Equal(t, []string{"Sub.Inner.z", "Sub.x", "y"}, se.Details["unknowns"])
+	assert.Equal(t, 2, se.Details["equations"])
+	assert.Equal(t, []string{"Sub.x"}, se.Details["missing_equations_for"])
+
+	// An operator model balances only once composed.
+	op := Model{
+		Variables: map[string]ModelVariable{"u": {Type: "unknown"}, "w": {Type: "unknown"}},
+		Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"_var"}, Wrt: strPtr("t")}, RHS: "u"}},
+	}
+	_, balanced = computeEquationBalance(&op)
+	assert.True(t, balanced)
+}
+
+// TestFlattenRefusesAnUnbalancedSystem pins esm-spec §4.9.4 at flatten: the
+// composed system's non-`ic` equations are counted against its unknowns, a
+// reaction species no equation targets (an inert species or a catalyst) is not
+// counted, and a mismatch is `equation_count_mismatch`.
+func TestFlattenRefusesAnUnbalancedSystem(t *testing.T) {
+	file := &ESMFile{
+		Models: map[string]Model{
+			"M": {
+				Variables: map[string]ModelVariable{"x": {Type: "unknown"}},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"x"}, Wrt: strPtr("t")}, RHS: 0.0}},
+			},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"R": {
+				Species:    map[string]Species{"A": {}, "B": {}, "Cat": {}},
+				Parameters: map[string]Parameter{"k": {}},
+				Reactions: []Reaction{{ID: "r1",
+					Substrates: []SubstrateProduct{{Species: "A", Stoichiometry: 1}, {Species: "Cat", Stoichiometry: 1}},
+					Products:   []SubstrateProduct{{Species: "B", Stoichiometry: 1}, {Species: "Cat", Stoichiometry: 1}},
+					Rate:       "k",
+				}},
+			},
+		},
+	}
+	_, err := Flatten(file)
+	require.NoError(t, err, "the catalyst gets no equation and is not counted")
+
+	m := file.Models["M"]
+	m.Variables["y"] = ModelVariable{Type: "unknown"}
+	file.Models["M"] = m
+	_, err = Flatten(file)
+	var coded DiagnosticError
+	require.ErrorAs(t, err, &coded)
+	assert.Equal(t, ErrorEquationCountMismatch, coded.DiagnosticCode())
+	assert.Contains(t, err.Error(), "M.y")
+}
+
 // TestCoordinateInInitializationEquation pins esm-spec §4.9.1 clause (iii): a
 // coordinate is in scope in any equation that mentions `ic`, on either side,
 // not only in an explicit `ic(u) ~ …`. The operand of `ic` still has to name a

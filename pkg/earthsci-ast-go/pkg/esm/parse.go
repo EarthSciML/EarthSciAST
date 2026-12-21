@@ -409,18 +409,12 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		if err := rejectSolverTimeSpanInvalid(view); err != nil {
 			return nil, err
 		}
-		// esm-spec §4.9.1.3: the schema's `ComponentKey` pattern refuses a
-		// dotted key too, but only this names the code and the key's pointer.
-		if errs := dottedTopLevelKeyErrors(view); len(errs) > 0 {
-			msgs := make([]string, len(errs))
-			for i, e := range errs {
-				msgs[i] = e.Path + ": " + e.Message
-			}
-			return nil, &ExpressionTemplateError{
-				Code:    ErrorDottedDeclarationKey,
-				Message: strings.Join(msgs, "; ") + " (esm-spec §4.9.1.3)",
-				Path:    errs[0].Path,
-			}
+		// esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6: the schema's `ComponentKey`
+		// and `independent_variable` patterns refuse a dotted or empty key and
+		// a dotted independent variable too, but only this names the code and
+		// the name's pointer.
+		if err := nameRuleError(rawNameErrors(view)); err != nil {
+			return nil, err
 		}
 		// esm-spec §4.9.1.4: models and reaction systems share one namespace.
 		if err := firstDuplicateComponentKeyError(rawDuplicateComponentKeyErrors(view)); err != nil {

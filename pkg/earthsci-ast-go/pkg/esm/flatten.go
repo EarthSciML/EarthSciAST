@@ -1428,8 +1428,51 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 		component.merge(subComponent)
 	}
+	if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component); err != nil {
+		return nil, err
+	}
 
 	return component, nil
+}
+
+// checkLocalSubsystemRefs refuses a reference in one of model's equations
+// whose first segment is a key of its own `subsystems` map but whose path the
+// subsystem does not declare (esm-spec §4.6, "References inside a component"):
+// such a name is read below the model only, so namespacing qualifies it to
+// `<model>.<ref>`, and with nothing declared there it would dangle in the
+// flattened system. component holds the model's flattened declarations, its
+// subsystems' merged in. A reaction-system or unresolved `ref` subsystem is
+// not collected as a model here, so a reference into one is not judged.
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem) error {
+	for i, eq := range model.Equations {
+		for _, side := range []struct {
+			name string
+			expr Expression
+		}{{"lhs", eq.LHS}, {"rhs", eq.RHS}} {
+			names := map[string]bool{}
+			collectUnboundNames(side.expr, nil, names)
+			for _, name := range sortedKeys(names) {
+				head, _, dotted := strings.Cut(name, ".")
+				raw, local := model.Subsystems[head]
+				if !dotted || !local {
+					continue
+				}
+				if sub, ok := raw.(map[string]any); !ok || isReactionSystemMap(sub) || sub["ref"] != nil {
+					continue
+				}
+				flat := fullPrefix + "." + name
+				if component.stateVars.has(flat) || component.parameters.has(flat) || component.observed.has(flat) {
+					continue
+				}
+				return withETPath(newETErr(ErrorUnresolvedScopedRef, fmt.Sprintf(
+					"flatten: scoped reference '%s' in '%s' cannot be resolved: '%s' is a subsystem of '%s', "+
+						"so the reference is read below it only and names the undeclared '%s' (esm-spec §4.6)",
+					name, fullPrefix, head, fullPrefix, flat)),
+					fmt.Sprintf("%s/equations/%d/%s", docPath, i, side.name))
+			}
+		}
+	}
+	return nil
 }
 
 // collectReactionSystem collects a ReactionSystem (lowered through mass-action
@@ -3062,6 +3105,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	if err := collectFieldICs(flat); err != nil {
 		return nil, err
 	}
+	if err := checkFlattenedBalance(flat); err != nil {
+		return nil, err
+	}
 	// A carried body reads no component name once closed (esm-spec §10.7), so
 	// a name a coupling rule rewrote is never left in it.
 	flat.TemplateRegistry = mergedTemplateRegistry(file)
@@ -3211,6 +3257,11 @@ func normalizeAngleArguments(expr Expression, env map[string]Unit) (Expression, 
 // collectComponents collects every component system into a per-system bag,
 // walking models then reaction systems in DOCUMENT order.
 func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, error) {
+	// esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6: a dotted or empty key, or a
+	// dotted independent variable, makes two flat names one.
+	if err := nameRuleError(fileNameErrors(file)); err != nil {
+		return nil, nil, err
+	}
 	// esm-spec §4.9.1.4: a shared key would make two components one name.
 	if err := duplicateComponentKeyError(file.Models, file.ReactionSystems); err != nil {
 		return nil, nil, err
@@ -3631,6 +3682,73 @@ func classifyFlattened(flat *FlattenedSystem) {
 		flat.StateVariables, flat.ObservedVariables)
 	flat.BrownianParameters = selectOrdered(set(BrownianParameters(&view)), flat.Parameters)
 	flat.DiscreteParameters = selectOrdered(set(DiscreteParameters(&view)), flat.Parameters)
+}
+
+// checkFlattenedBalance is the flatten-time layer of the equation balance
+// (esm-spec §4.9.4, "Where the balance is checked"): the composed system's
+// equations against its unknowns, once every coupling entry has been applied.
+// flat.Equations holds no `ic` equation by now (collectFieldICs).
+//
+// A reaction-system species that no equation targets (by a `D(X)` or bare `X`
+// left-hand side) is not counted: it is an inert species or a catalyst, for
+// which esm-libraries-spec §4.6.1 derives no equation on purpose. The count is
+// defined for a system whose unknowns are all scalars; with any arrayed
+// unknown it is skipped (Q-142), since how one written by several region
+// equations counts is not settled. An unknown is arrayed when it declares a
+// shape or when an equation writes it element-wise (an `index` or `faq` on a
+// left-hand side): a shape may be inferred from use.
+func checkFlattenedBalance(flat *FlattenedSystem) error {
+	if len(flat.LiftedShapes) > 0 {
+		return nil
+	}
+	targeted := map[string]bool{}
+	for _, eq := range flat.Equations {
+		if writesElements(eq.LHS) {
+			return nil
+		}
+		for _, target := range equationCreditTargets(Equation{LHS: eq.LHS, RHS: eq.RHS}) {
+			targeted[target] = true
+		}
+	}
+	seen := map[string]bool{}
+	var unknowns, missing []string
+	for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.ObservedVariables} {
+		for _, v := range group {
+			if len(v.Shape) > 0 {
+				return nil
+			}
+			if seen[v.Name] || (v.Role == "species" && !targeted[v.Name]) {
+				continue
+			}
+			seen[v.Name] = true
+			unknowns = append(unknowns, v.Name)
+			if !targeted[v.Name] {
+				missing = append(missing, v.Name)
+			}
+		}
+	}
+	if len(flat.Equations) == len(unknowns) {
+		return nil
+	}
+	slices.Sort(missing)
+	msg := fmt.Sprintf("flatten: the flattened system has %d equations for %d unknowns (esm-spec §4.9.4)",
+		len(flat.Equations), len(unknowns))
+	if len(missing) > 0 {
+		msg += "; no equation targets " + strings.Join(missing, ", ")
+	}
+	return newETErr(ErrorEquationCountMismatch, msg)
+}
+
+// writesElements reports whether a left-hand side writes an array element
+// (an `index` or `faq` node anywhere in it).
+func writesElements(lhs Expression) bool {
+	found := false
+	walkExprNodes(lhs, func(node ExprNode) {
+		if node.Op == "index" || node.Op == "faq" {
+			found = true
+		}
+	})
+	return found
 }
 
 // collectFieldICs classifies the initialization equations (esm-spec §11.4.3:
