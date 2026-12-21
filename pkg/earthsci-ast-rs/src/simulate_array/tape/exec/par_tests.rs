@@ -216,13 +216,13 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
 
     // Populate the calling thread's cache in the old layout and exercise
     // a hit across fresh slab and output borrows.
-    ctx.exec.serial = true;
+    ctx.exec.max_threads = 1;
     for _ in 0..2 {
         dy.fill(f64::NAN);
         run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
         assert_bits_eq(&dy, &expected, "initial slab layout");
     }
-    ctx.exec.serial = false;
+    ctx.exec.max_threads = usize::MAX;
     with_test_pool(|| {
         for ways in [2, 3] {
             force_split(Some(ways));
@@ -239,7 +239,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     assert_eq!(ctx.exec.slot_off[slot], next.slot_off[slot]);
 
     // A serial call must also use the planner's new layout.
-    ctx.exec.serial = true;
+    ctx.exec.max_threads = 1;
     dy.fill(f64::NAN);
     run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
     assert_bits_eq(&dy, &expected, "serial after replanning");

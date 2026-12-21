@@ -631,6 +631,46 @@ fn a_warm_call_allocates_nothing() {
     }
 }
 
+/// A threaded workspace (API_SPEC §5.8, "No internal threads", the
+/// exception) is as allocation-free on the calling thread once warm.
+#[test]
+fn a_warm_threaded_call_allocates_nothing() {
+    let prog = program(&forced_2d(256, 128), Compiler::Native);
+    let sets = three_sets(&prog, "G");
+    let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let u = vec![1.25; prog.n_states()];
+    let mut du = vec![0.0; prog.n_states()];
+    let mut want = vec![0.0; prog.n_states()];
+    let mut serial = prog.new_workspace();
+    let mut ws = prog.new_workspace_threaded(std::num::NonZeroUsize::new(4).unwrap());
+    for fs in &sets {
+        prog.eval_into(&u, &[], &p, 0.0, fs, &mut du, &mut ws)
+            .expect("eval");
+    }
+    let before = allocs();
+    for k in 0..30u32 {
+        prog.eval_into(
+            &u,
+            &[],
+            &p,
+            f64::from(k),
+            &sets[k as usize % 3],
+            &mut du,
+            &mut ws,
+        )
+        .expect("eval");
+    }
+    assert_eq!(allocs() - before, 0, "a warm threaded call allocated");
+    for k in 0..3u32 {
+        let fs = &sets[k as usize];
+        prog.eval_into(&u, &[], &p, f64::from(k), fs, &mut want, &mut serial)
+            .expect("eval");
+        prog.eval_into(&u, &[], &p, f64::from(k), fs, &mut du, &mut ws)
+            .expect("eval");
+        assert_eq!(bits(&du), bits(&want), "threaded call {k}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The surface: parameters, layout, workspace and forcing-set checks.
 // ---------------------------------------------------------------------------

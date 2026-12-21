@@ -85,11 +85,25 @@ impl TileProgram {
         self.inner.default_set.slots()
     }
 
-    /// Buffers for [`Self::eval_into`].
+    /// Buffers for [`Self::eval_into`]. Its calls run serially on the
+    /// calling thread (API_SPEC §5.8, "No internal threads").
     pub fn new_workspace(&self) -> RhsWorkspace {
+        self.workspace(1)
+    }
+
+    /// Buffers for [`Self::eval_into`] whose calls may run on up to
+    /// `threads` threads, the calling thread included, with results bitwise
+    /// the serial workspace's: as
+    /// [`super::RhsProgram::new_workspace_threaded`].
+    pub fn new_workspace_threaded(&self, threads: std::num::NonZeroUsize) -> RhsWorkspace {
+        self.workspace(threads.get())
+    }
+
+    /// A workspace whose calls may run on `threads` threads.
+    fn workspace(&self, threads: usize) -> RhsWorkspace {
         let n = self.inner.blocks.u_len + self.inner.blocks.aux_len;
         let mut ctx = TapeCtx::new(Arc::clone(&self.inner.prog));
-        ctx.set_serial();
+        ctx.set_max_threads(threads);
         RhsWorkspace {
             owner: self.inner.id,
             state: vec![0.0; n],

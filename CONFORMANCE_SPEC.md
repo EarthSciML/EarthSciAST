@@ -7711,7 +7711,12 @@ does not recognize. It runs in that binding's ordinary test suite.
 
 **Out of scope.** Observed outputs read from a workspace (#543), `Float32`
 state and precision semantics (#542), XLA programs (#544), internal parallelism
-of one evaluation, and windowed forcing.
+of one evaluation, and windowed forcing. Rust's opt-in threaded workspace
+(API_SPEC.md §5.8, item 8) is a binding extension that no fixture pins. Its
+own tests check that a threaded workspace's results are bitwise the serial
+workspace's, alone, under concurrent threaded workspaces and on a tile; that
+a serial workspace starts no thread; and that a warm threaded call allocates
+nothing on the calling thread.
 
 ### 5.52 A Doubly-Defined Unknown Is Refused, Never Tie-Broken (normative)
 

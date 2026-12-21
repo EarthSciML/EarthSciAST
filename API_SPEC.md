@@ -1351,6 +1351,7 @@ here except where that section says otherwise.
 | `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | program under another compiler | — | `rhs_program_compiled(&prob, Compiler) -> Result<RhsProgram, SimulateError>` (Rust only; see "Compilers") | — |
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
+| threaded workspace | — | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | — |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | — |
@@ -1502,6 +1503,27 @@ precision on the calling thread for the duration of the evaluation.
 8. **No internal threads.** An evaluation never spawns, joins, or runs on a
    global pool. Julia's Polyester chunking is off inside `rhs!` (the Problem's
    own `f!`, used by `solve`, may keep it).
+
+   **The exception in Rust: the threaded workspace.** A caller MAY opt a
+   whole-domain or tile workspace in to internal threading with
+   `new_workspace_threaded(threads)`. Its calls may run on the tape
+   executor's process-wide worker pool, on at most `threads` threads counting
+   the calling one, and never on more than `RAYON_NUM_THREADS` (or, unset, the
+   machine's available parallelism). The budget does not change the result:
+   - `threads = 1` is the serial workspace of `new_workspace()`; a zero budget
+     is unrepresentable (`NonZeroUsize`).
+   - A call divides only independent output elements between threads (the
+     cells of an instruction, the frames or cells of a compiled function's
+     body, independent instructions side by side), each computed by the same
+     kernels in the same order as on the serial path, and never divides a
+     fold. A threaded call is bitwise the serial call; items 1, 2, 6 and 7
+     hold unchanged (item 6 after the first call at a width, which sizes the
+     per-thread scratch).
+   - Any number of threaded workspaces MAY evaluate at once. One call runs on
+     the pool at a time; a call that finds it busy runs its parts on the
+     calling thread, with the same result.
+   - A program the build evaluates in column tiles or through XLA, and every
+     lane program, evaluates serially on any workspace.
 9. **Precision is the program's.** An evaluation arms the program's precision
    itself; no result depends on a thread's ambient precision. The state is
    `f64` (Julia `Float64`) only; a generic state scalar is #542's (RFC U5).

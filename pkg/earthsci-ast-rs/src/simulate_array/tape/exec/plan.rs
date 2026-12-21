@@ -27,6 +27,11 @@
 //! cannot run share by share. Straight-line tasks carry their own working
 //! precision across the worker boundary. Explicitly typed function calls
 //! still run in the instruction loop.
+//!
+//! A call that is one task of a fork runs its function's body whole on its
+//! thread. A phase of one call alone runs on the calling thread, and when
+//! the body has the work to split, outside any worker team, so the body's
+//! own instructions can split across the pool (see `par`).
 
 use super::interp::{Cx, exec_calls, exec_share, exec_straight, shares};
 use super::resolve::Slab;
@@ -81,6 +86,10 @@ enum Step {
     Fork {
         tasks: std::ops::Range<usize>,
         threads: usize,
+        /// A one-thread phase holding a call whose body has the work to
+        /// split: it runs on the calling thread outside any worker team, so
+        /// the body can split across the pool (see `par`).
+        alone: bool,
     },
 }
 
@@ -251,6 +260,7 @@ impl CallPlan {
                     let start = tasks.len();
                     let mut work = 0usize;
                     let mut split = false;
+                    let mut call_work = 0usize;
                     let mut wholes: Vec<(usize, usize)> = Vec::new();
                     for &(t, p, cost) in seg.iter() {
                         if p != ph {
@@ -258,6 +268,9 @@ impl CallPlan {
                         }
                         work = work.saturating_add(cost);
                         split |= t.ways > 0;
+                        if matches!(prog.instrs[t.pc as usize], Instr::Call { .. }) {
+                            call_work = call_work.max(cost);
+                        }
                         if t.ways == 0 {
                             wholes.push((tasks.len(), cost));
                         }
@@ -289,6 +302,7 @@ impl CallPlan {
                     steps.push(Step::Fork {
                         tasks: start..tasks.len(),
                         threads,
+                        alone: threads == 1 && super::par::body_ways(call_work, 1, ways) > 1,
                     });
                 }
                 seg.clear();
@@ -536,6 +550,7 @@ fn run_team(job: &PhaseJob<'_>, steps: &[Step], tasks: &[Task], threads: usize) 
                 let Step::Fork {
                     tasks: range,
                     threads: active,
+                    ..
                 } = step
                 else {
                     unreachable!("team steps are selected from consecutive forks");
@@ -570,7 +585,8 @@ unsafe fn run_task(cx: &Cx, t: &Task, scratch: &mut Scratch, call_split: usize) 
     let pc = t.pc as usize;
     let ins = &cx.env.prog.instrs[pc];
     if matches!(ins, Instr::Call { .. }) {
-        unsafe { exec_calls(cx.env, cx.slab, pc, t.calls as usize, &mut scratch.funcs) };
+        let funcs = &mut scratch.funcs;
+        unsafe { exec_calls(cx.env, cx.slab, pc, t.calls as usize, funcs, call_split) };
     } else {
         unsafe { exec_straight(cx, ins, scratch, call_split) };
     }
@@ -598,7 +614,7 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
                 steps = rest;
                 continue;
             }
-            Step::Fork { tasks, threads } => (&plan.tasks[tasks.clone()], *threads),
+            Step::Fork { tasks, threads, .. } => (&plan.tasks[tasks.clone()], *threads),
         };
         let TapeExec {
             slab,
@@ -641,7 +657,14 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             let mut team_width = threads;
             let mut phase_count = 1;
             for (index, step) in rest.iter().enumerate() {
-                let Step::Fork { threads, .. } = step else {
+                // A phase whose call splits its own body runs outside the
+                // team, which would hold the pool's workers.
+                let Step::Fork {
+                    threads,
+                    alone: false,
+                    ..
+                } = step
+                else {
                     break;
                 };
                 // Terminal serial work stays with the caller. Serial phases

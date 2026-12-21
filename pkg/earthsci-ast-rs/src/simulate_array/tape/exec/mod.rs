@@ -63,10 +63,14 @@ mod fused;
 mod interp;
 mod kernels;
 pub(super) use kernels::COUNT_SCAN_MAX;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod body_split_tests;
 mod lane_fold;
 mod lanes;
 #[cfg(not(target_arch = "wasm32"))]
 mod par;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use par::program_work;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod par_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -262,10 +266,15 @@ pub(crate) struct TapeExec {
     exports_active: bool,
     /// Rule count, cached off the program for the per-call stats.
     pub(crate) n_taped: usize,
-    /// Whether every call runs on the calling thread alone: no split, no
-    /// fork-join on the process-wide pool. Set on a program's workspace
-    /// (API_SPEC §5.8: a program evaluation starts no thread).
-    serial: bool,
+    /// The most threads a call may run on, the calling thread included: 1
+    /// runs every call on the calling thread alone (no split, no fork-join
+    /// on the process-wide pool), as a program's serial workspace does
+    /// (API_SPEC §5.8, "No internal threads"); a threaded workspace sets its
+    /// budget; `usize::MAX` (the solve's executor) takes the whole thread
+    /// budget of `par::thread_budget`. The wasm build runs every call
+    /// serially and never reads it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    max_threads: usize,
     /// Step 4b: the SIMD clone this executor runs its fused loops through,
     /// selected ONCE at executor construction (never per element).
     simd: SimdLevel,
@@ -409,10 +418,9 @@ unsafe impl Send for FrameArgs {}
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
         let by_instr = frames_by_instr(prog);
-        let mut ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
-        // A function runs whole on the thread that calls it: independent
-        // calls are what a call plan runs side by side.
-        ctx.set_serial();
+        // How wide an execution of the body splits is its caller's choice,
+        // made for each execution ([`interp::exec_calls`]).
+        let ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         let frame_len = ctx.exec.slab.len();
         FuncFrames {
             ctx,
@@ -421,7 +429,7 @@ impl FuncFrames {
             primed: false,
             args: FrameArgs::default(),
             by_instr,
-            can_fault: by_instr && prog.can_fault(),
+            can_fault: by_instr && prog.prepared().can_fault,
             no_mirror: vec![NOT_MIRRORED; prog.state_vars.len()],
             fused_frames: prog.fused.iter().map(fused::frames_ok).collect(),
             fx: Default::default(),
@@ -527,10 +535,10 @@ impl TapeExec {
             lscratch: lanes::LaneScratch::for_program(prog),
             exports_active: false,
             n_taped: prog.rules.len(),
-            serial: false,
+            max_threads: usize::MAX,
             simd: simd_level(),
             #[cfg(not(target_arch = "wasm32"))]
-            call_work: par::program_work(prog),
+            call_work: prog.prepared().work,
             #[cfg(not(target_arch = "wasm32"))]
             chain_scratch: chain::ChainScratch::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -804,7 +812,14 @@ impl TapeCtx {
 
     /// Run every call of this context on the calling thread alone.
     pub(crate) fn set_serial(&mut self) {
-        self.exec.serial = true;
+        self.set_max_threads(1);
+    }
+
+    /// Let each call of this context split across at most `threads`
+    /// threads, the calling thread included (1: serial), and never more than
+    /// the caller's thread budget (`par::thread_budget`).
+    pub(crate) fn set_max_threads(&mut self, threads: usize) {
+        self.exec.max_threads = threads.max(1);
     }
 
     /// Forget the primed CONST and SEGMENT sections, so the next call runs
@@ -1288,10 +1303,11 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     let segments = segments.as_mut().filter(|_| !exec.exports_active);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let (ways, threads) = if exec.serial {
-            (1, 1)
+        let threads = par::thread_budget().min(exec.max_threads);
+        let ways = if threads <= 1 {
+            1
         } else {
-            (par::call_ways(exec.call_work), par::thread_budget())
+            par::call_ways(exec.call_work, threads)
         };
         exec.scratch.fscratch.workers.call_ways = ways;
         exec.scratch.fscratch.workers.threads = threads;
