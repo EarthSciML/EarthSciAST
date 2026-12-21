@@ -58,6 +58,7 @@ def check_imported_transforms(directory: Path) -> list[str]:
         return path
 
     failures = []
+    edge = library["coupling"][0]
     imported_path = write("imported.esm", assembly)
     for label in ("independent variable", "receiver operator"):
         def transform(source):
@@ -65,7 +66,6 @@ def check_imported_transforms(directory: Path) -> list[str]:
                 return {"op": "*", "args": [source, "t"]}
             return {"op": "apply_operator", "args": [], "name": "twice", "bindings": {"v": source}}
 
-        edge = library["coupling"][0]
         edge["transform"] = transform("Source.x")
         write("library.esm", library)
         inline_path = write("inline.esm", {
@@ -76,6 +76,26 @@ def check_imported_transforms(directory: Path) -> list[str]:
         imported, inline = flatten(imported_path), flatten(inline_path)
         if imported.returncode or inline.returncode or imported.stdout != inline.stdout:
             failures.append(f"{label}: import differs from inline: {imported.stderr}{inline.stderr}")
+
+    assembly["domain"] = {"independent_variable": "s"}
+    assembly["models"]["Input"] = {
+        "variables": {"x": {"type": "unknown", "default": 1}},
+        "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "s"}, "rhs": 3}],
+    }
+    edge["transform"] = {"op": "D", "args": ["Source.x"], "wrt": "t"}
+    write("library.esm", library)
+    write("imported.esm", assembly)
+    inline_path = write("inline.esm", {
+        **assembly,
+        "coupling": [{**edge, "from": "Input.x", "to": "Receiver.y",
+                      "transform": {**edge["transform"], "args": ["Input.x"]}}],
+    })
+    imported, inline = flatten(imported_path), flatten(inline_path)
+    if imported.returncode or inline.returncode or imported.stdout != inline.stdout:
+        failures.append(f"renamed time derivative: import differs from inline: {imported.stderr}{inline.stderr}")
+    elif not any(eq["lhs"] == "Receiver.y" and eq["rhs"] == 3
+                 for eq in json.loads(imported.stdout)["equations"]):
+        failures.append("renamed time derivative: Receiver.y did not resolve to the source tendency")
     return failures
 
 
@@ -108,6 +128,22 @@ def check_mounted_and_deferred_transforms(directory: Path) -> list[str]:
     imported, inline = run(scale_by)
     if imported.returncode or inline.returncode or imported.stdout != inline.stdout:
         failures.append(f"mounted receiver: import differs from inline: {imported.stderr}{inline.stderr}")
+
+    # A deferred transform can reach definitions imported by the mount even
+    # when the receiver itself doesn't use them.
+    operator_library_path = directory / "lib_scale.esm"
+    operator_library = json.loads(operator_library_path.read_text(encoding="utf-8"))
+    operator_library["expression_templates"].update({
+        f"cell_{i}": {"params": ["x"], "body": {"op": "+", "args": ["x", i]}}
+        for i in range(128)
+    })
+    operator_library_path.write_text(json.dumps(operator_library), encoding="utf-8")
+    imported, inline = run({
+        "op": "apply_expression_template", "args": [], "name": "cell_127",
+        "bindings": {"x": "Src.F"},
+    })
+    if imported.returncode or inline.returncode or imported.stdout != inline.stdout:
+        failures.append(f"retained mounted definitions: import differs from inline: {imported.stderr}{inline.stderr}")
 
     def rhs(result):
         if result.returncode:
@@ -176,7 +212,7 @@ def main() -> int:
                 or imported_result.stdout != inline_result.stdout):
             failures.append(f"{imported} does not flatten like {inline}")
     with tempfile.TemporaryDirectory() as directory:
-        scored += 6
+        scored += 8
         failures.extend(check_imported_transforms(Path(directory)))
         failures.extend(check_mounted_and_deferred_transforms(Path(directory)))
     for failure in failures:

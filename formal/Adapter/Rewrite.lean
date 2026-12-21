@@ -259,9 +259,9 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
     else
       if !scope.rewriteMatches then
         if let some (.str op) := entries.lookup "op" then
-          let wrt := (field tree "wrt").map (substitute arguments.expanded) >>= Imports.string?
+          let wrt := ((field tree "wrt").map (substitute arguments.expanded) >>= Imports.string?).getD "t"
           if !Notation.coreOpNames.contains op ||
-              (op == "D" && wrt.getD scope.independent != scope.independent) then
+              (op == "D" && wrt != "t" && wrt != scope.independent) then
             throw ⟨"coupling_library_illegal_payload", s!"unlowered operator {op} at {pathText path}"⟩
       let shadowed := loopNames entries ++ shadowed
       let children ← entries.mapM fun (key, value) => do
@@ -472,17 +472,20 @@ private def emitProjection (scope : Scope) (component : Json) (authored : List S
     if rule.pattern.isNone then some rule.name else none
     else []
   let exposed := retained.foldl Std.HashSet.insert exposed
-  let authored := authored ++ retained.filter (fun name => !authored.contains name)
+  let authoredSet := Std.HashSet.ofList authored
+  let retained := retained.filter (fun name => !authoredSet.contains name)
+  let authoredSet := retained.foldl Std.HashSet.insert authoredSet
   let entries := (fields ((field component "operators").getD .null)).foldl (init := {})
     fun entries (name, entry) => entries.insert name (.obj (definitionEntry name entry))
   let placement := order.foldl (placeDefinition state groups exposed) { entries }
   let roots := view.repoint placement.names
-  let authoredEntries := authored.filterMap fun name => do
+  let authoredEntries := (authored ++ retained).filterMap fun name => do
     let entry ← placement.entries[name]?
     if (field entry "match").isSome then none else some (name, entry)
   let materialized := reachableEntries placement.entries
     (referenceNames roots ++ authoredEntries.map Prod.fst) {}
-  let names := (materialized.toList.filter fun name => !authored.contains name).mergeSort (fun a b => decide (a ≤ b))
+  let names := (materialized.toList.filter fun name => !authoredSet.contains name)
+    |>.mergeSort (fun a b => decide (a ≤ b))
   let registry := authoredEntries ++ (names.filterMap fun name => (placement.entries[name]?).map (name, ·))
   return if registry.isEmpty then roots else .obj (putField (fields roots) "operators" (.obj registry))
 
