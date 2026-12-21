@@ -21,6 +21,7 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    _derivative_targets,
     cells_set,
     explicit_initial_condition,
     index_set_extent,
@@ -1274,6 +1275,7 @@ class _ComponentSystem:
     state_vars: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
     parameters: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
     observed: OrderedDict[str, FlattenedVariable] = field(default_factory=OrderedDict)
+    declaration_order: list[str] = field(default_factory=list)
     equations: list[FlattenedEquation] = field(default_factory=list)
     loader_fields: list[LoaderField] = field(default_factory=list)
     guesses: dict[str, Expr] = field(default_factory=dict)
@@ -1290,6 +1292,7 @@ class _ComponentSystem:
         self.state_vars.update(other.state_vars)
         self.parameters.update(other.parameters)
         self.observed.update(other.observed)
+        self.declaration_order.extend(other.declaration_order)
         self.equations.extend(other.equations)
         self.loader_fields.extend(other.loader_fields)
         self.guesses.update(other.guesses)
@@ -1594,6 +1597,7 @@ def _collect_model(
 
     for var_name, var in model.variables.items():
         namespaced = f"{full_prefix}.{var_name}"
+        component.declaration_order.append(namespaced)
         if var.type == "parameter":
             role = "parameter"
         elif var.type != "unknown":
@@ -1743,6 +1747,7 @@ def _collect_reaction_system(
 
     for species in rs.species:
         namespaced = f"{full_prefix}.{species.name}"
+        component.declaration_order.append(namespaced)
         if species.constant is True:
             # Reservoir species: held fixed, no ODE — lower to a parameter whose
             # value is the species' default (see docstring). It still resolves
@@ -2503,14 +2508,14 @@ def _apply_couple(
     definitions: dict[str, tuple[str, int]] = {}
     for sys_name, comp in components.items():
         for i, eq in enumerate(comp.equations):
-            dep = _lhs_dependent_var(eq.lhs)
-            if dep is None:
-                continue
-            if isinstance(eq.lhs, ExprNode) and eq.lhs.op == "D":
-                tendencies[dep] = (sys_name, i)
-            else:
-                definitions[dep] = (sys_name, i)
+            targets = _derivative_targets(eq.lhs)
+            if targets:
+                for target in targets:
+                    tendencies[target] = (sys_name, i)
+            elif isinstance(eq.lhs, str):
+                definitions[eq.lhs] = (sys_name, i)
 
+    promoted_components: set[str] = set()
     for j, ceq in enumerate(entry.connector.equations):
         if ceq.expression is not None:
             _require_scoped_names(
@@ -2543,16 +2548,11 @@ def _apply_couple(
                     f"value to replace (esm-spec §10.3)."
                 )
             if target not in definitions:
-                # The unknown is now defined by an equation, so it is an
-                # observed (§6.3.1); an arrayed one stays in the solved-for
-                # vector too, as an authored arrayed observed does.
-                var = owner.state_vars[target] if target in owner.state_vars else None
+                # The emitted bare LHS is inlined even if the variable is shaped.
+                var = owner.state_vars.pop(target, None)
                 if var is not None:
-                    var = replace(var, type="observed")
-                    owner.observed[target] = var
-                    owner.state_vars[target] = var
-                    if not var.shape:
-                        del owner.state_vars[target]
+                    owner.observed[target] = replace(var, type="observed")
+                    promoted_components.add(owner.name)
                 owner.equations.append(
                     FlattenedEquation(
                         lhs=target,
@@ -2592,6 +2592,15 @@ def _apply_couple(
         else:
             contributions = existing.contributions + [authored]
         comp.equations[i] = _equation_from(existing, contributions)
+
+    for name in promoted_components:
+        comp = components[name]
+        ordered = OrderedDict(
+            (var, comp.observed[var]) for var in comp.declaration_order if var in comp.observed
+        )
+        for var, value in comp.observed.items():
+            ordered.setdefault(var, value)
+        comp.observed = ordered
 
 
 def _contains_join(expr: Expr) -> bool:

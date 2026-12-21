@@ -12,6 +12,7 @@
  * strings — so these assertions read `Object.keys(...)` and compare ASTs in
  * canonical JSON.
  */
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import {
   flatten,
@@ -21,7 +22,7 @@ import {
   FlattenError,
 } from './flatten.js'
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
-import { loadPath } from './parse.js'
+import { loadPath, loadString } from './parse.js'
 import { printMath } from './document/index.js'
 import type { EsmFile } from './types.js'
 
@@ -583,6 +584,16 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
     const run = () => flatten(loadPath(fixturesDir('coupling', 'couple_additive_no_tendency.esm')))
     expect(run).toThrow(CoupleAdditiveNoTendencyError)
     expect(run).toThrow(/Atm\.ratio/)
+  })
+
+  it('adds to a wrapped tendency and refuses to replace it (shared fixture)', () => {
+    const source = readFileSync(fixturesDir('coupling', 'couple_wrapped_tendency.esm'), 'utf8')
+    const flat = flatten(loadString(source))
+    expect(flat.equations).toHaveLength(1)
+    expectExpr(flat.equations[0].rhs, { op: '+', args: [1, 'B.source'] })
+    expect(() => flatten(loadString(source.replace('"additive"', '"replacement"')))).toThrow(
+      CoupleReplacementNotAlgebraicError,
+    )
   })
 
   it.each([

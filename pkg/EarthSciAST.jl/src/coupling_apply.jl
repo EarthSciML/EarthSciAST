@@ -834,6 +834,35 @@ function _substitute_placeholder(
     )
 end
 
+# Each definition lives in the existing pool or among the equations waiting
+# for insertion into their component blocks.
+struct _ConnectorTargets
+    tendencies::Dict{String, Int}
+    definitions::Dict{String, Tuple{Vector{_FlatEq}, Int}}
+    staged::Vector{_FlatEq}
+    components::Set{String}
+end
+
+function _index_connector_equation!(targets::_ConnectorTargets, pool::Vector{_FlatEq}, i::Int)
+    lhs = _lhs_shape(pool[i].eq.lhs)
+    if lhs.role === :derivative
+        targets.tendencies[lhs.name] = i
+    elseif lhs.bare
+        targets.definitions[lhs.name] = (pool, i)
+    end
+    return
+end
+
+function _ConnectorTargets(pool::Vector{_FlatEq}, components::Vector{String})
+    targets = _ConnectorTargets(
+        Dict{String, Int}(), Dict{String, Tuple{Vector{_FlatEq}, Int}}(), _FlatEq[], Set(components)
+    )
+    for i in eachindex(pool)
+        _index_connector_equation!(targets, pool, i)
+    end
+    return targets
+end
+
 """
 Apply a `CouplingCouple` entry: attach the connector equations to the
 flattened equation list. Connector equations come in two shapes:
@@ -869,9 +898,11 @@ function _apply_couple!(
     # The expression a connector writes is authored by this ENTRY: its
     # contribution carries `{"coupling": index}` (esm-libraries-spec §4.7.5).
     origin = _coupling_origin(index)
+    targets = nothing
     for (j, item) in enumerate(raw)
         if item isa Equation
             push!(pool, _FlatEq(item, _authored(item.rhs, origin)))
+            targets === nothing || _index_connector_equation!(targets, pool, length(pool))
             continue
         end
         item isa AbstractDict || continue
@@ -879,10 +910,11 @@ function _apply_couple!(
         # (esm-spec §10.3) is discriminated by its `transform` key, which the
         # plain `{lhs, rhs}` form never carries.
         if _raw_haskey(item, "transform")
+            targets === nothing && (targets = _ConnectorTargets(pool, components))
             _apply_connector_transform!(
-                pool, item, entry, opaque_refs;
+                pool, targets, item, entry, opaque_refs;
                 origin = origin, states = states, observeds = observeds,
-                components = components, independent = independent,
+                independent = independent,
                 pointer = _pointer("", "coupling", index + 1, "connector", "equations", j, "expression")
             )
             continue
@@ -891,6 +923,7 @@ function _apply_couple!(
         rhs = get(item, "rhs", nothing)
         if lhs isa ASTExpr && rhs isa ASTExpr
             push!(pool, _FlatEq(Equation(lhs, rhs; _comment = "couple"), _authored(rhs, origin)))
+            targets === nothing || _index_connector_equation!(targets, pool, length(pool))
         else
             push!(
                 opaque_refs, string(
@@ -900,11 +933,12 @@ function _apply_couple!(
             )
         end
     end
+    targets === nothing || _insert_into_component_blocks!(pool, targets.staged, components)
     return
 end
 
 """
-    _apply_connector_transform!(pool, item, entry, opaque_refs; origin, states, observeds, components, independent, pointer)
+    _apply_connector_transform!(pool, targets, item, entry, opaque_refs; origin, states, observeds, independent, pointer)
 
 Apply one `{from, to, transform, expression}` connector-transform equation
 (esm-spec §10.3, esm-libraries-spec §4.7.2). The `transform` string selects how
@@ -923,31 +957,33 @@ Apply one `{from, to, transform, expression}` connector-transform equation
 
 An equation one connector equation creates is visible to the next.
 
+An omitted `expression` defaults to the scoped `from` reference. An explicit
 `expression` may already be an `ASTExpr` (in-memory construction) or raw JSON
 (the usual load path), in which case it is parsed. Its names follow the §10.4
 transform rule (§10.3): a bare name other than a loop symbol it binds or the
 `independent` variable is refused with `undefined_variable`, the message led by
-the expression's `pointer`. A malformed item (missing
-`to`/`expression`, or a non-string `transform`) is recorded on `opaque_refs`
-rather than misapplied — the same fallback the plain-equation arm uses.
+the expression's `pointer`. A missing `to`, a non-string `transform`, or an
+omitted expression without a string `from` is recorded on `opaque_refs`.
 """
 function _apply_connector_transform!(
         pool::Vector{_FlatEq},
+        targets::_ConnectorTargets,
         item::AbstractDict,
         entry::CouplingCouple,
         opaque_refs::Vector{String};
         origin::TermOrigin,
         states::AbstractDict,
         observeds::AbstractDict,
-        components::Vector{String},
         independent::AbstractString = "t",
         pointer::AbstractString = ""
     )
     transform_raw = _raw_get(item, "transform", nothing)
     to_raw = _raw_get(item, "to", nothing)
     expr_raw = _raw_get(item, "expression", nothing)
+    from_raw = _raw_get(item, "from", nothing)
 
-    if !(transform_raw isa AbstractString) || to_raw === nothing || expr_raw === nothing
+    if !(transform_raw isa AbstractString) || to_raw === nothing ||
+            (expr_raw === nothing && !(from_raw isa AbstractString))
         push!(
             opaque_refs, string(
                 "couple:unparsed_connector_equation:",
@@ -958,20 +994,27 @@ function _apply_connector_transform!(
     end
     transform = isempty(transform_raw) ? "additive" : String(transform_raw)
     to = String(to_raw)
-    expression = expr_raw isa ASTExpr ? expr_raw : expression_from_json(expr_raw)
-    _refuse_unscoped_names(
-        expression, independent, pointer,
-        "couple($(join(entry.systems, "<->"))): the connector expression", "§10.3"
-    )
+    expression = if expr_raw === nothing
+        VarExpr(String(from_raw))
+    else
+        expr = expr_raw isa ASTExpr ? expr_raw : expression_from_json(expr_raw)
+        _refuse_unscoped_names(
+            expr, independent, pointer,
+            "couple($(join(entry.systems, "<->"))): the connector expression", "§10.3"
+        )
+        expr
+    end
 
-    if transform == "additive"
-        _combine_tendency_term!(pool, to, expression, "+", origin)
-    elseif transform == "multiplicative"
-        _combine_tendency_term!(pool, to, expression, "*", origin)
+    if transform == "additive" || transform == "multiplicative"
+        multiply = transform == "multiplicative"
+        tendency = get(targets.tendencies, to, nothing)
+        if tendency === nothing
+            throw(multiply ? CoupleMultiplicativeNoTendencyError(to) : CoupleAdditiveNoTendencyError(to))
+        end
+        _combine_tendency_term!(pool, tendency, expression, multiply, origin)
     elseif transform == "replacement"
         _replace_definition!(
-            pool, to, expression, origin;
-            states = states, observeds = observeds, components = components
+            targets, to, expression, origin; states = states, observeds = observeds
         )
     else
         throw(
@@ -1029,28 +1072,15 @@ function _insert_into_component_blocks!(
     return
 end
 
-# Fold `expression` into `to`'s TENDENCY, the LAST `D(to)` equation of the pool,
-# never a bare `to ~ …` even when one comes later (esm-spec §10.3).
-# `combine == "+"` (additive) appends one contribution authored by the coupling
-# entry; `"*"` (multiplicative) collapses the list into ONE contribution,
-# `(<left fold>) * expression`, whose origins are the union then the entry — the
-# product is indivisible. With no tendency there is nothing to add to or scale,
-# and the term neither creates one nor is dropped: `couple_additive_no_tendency`
-# or `couple_multiplicative_no_tendency` (esm-libraries-spec §4.7.2).
+# Additive terms append a contribution. Multiplication collapses the terms
+# into one indivisible product whose origins are the union.
 function _combine_tendency_term!(
         pool::Vector{_FlatEq},
-        to::String, expression::ASTExpr, combine::String,
+        idx::Int, expression::ASTExpr, multiply::Bool,
         origin::TermOrigin
     )
-    idx = findlast(fe -> differential_lhs_variable(fe.eq.lhs) == to, pool)
-    if idx === nothing
-        throw(
-            combine == "*" ? CoupleMultiplicativeNoTendencyError(to) :
-                CoupleAdditiveNoTendencyError(to)
-        )
-    end
     existing = pool[idx]
-    merged = if combine == "*"
+    merged = if multiply
         Contribution[
             Contribution(
                 OpExpr("*", ASTExpr[_fold_contributions(existing.contribs), expression]),
@@ -1065,7 +1095,7 @@ function _combine_tendency_term!(
 end
 
 """
-    _replace_definition!(pool, to, expression, origin; states, observeds, components)
+    _replace_definition!(targets, to, expression, origin; states, observeds)
 
 The `replacement` connector transform (esm-spec §10.3, esm-libraries-spec
 §4.7.2): replace the ALGEBRAIC value of `to`. `to` must be an unknown (a state
@@ -1081,20 +1111,20 @@ arrayed, as an authored arrayed observed would (esm-libraries-spec §4.7.5
 step 4).
 """
 function _replace_definition!(
-        pool::Vector{_FlatEq},
+        targets::_ConnectorTargets,
         to::String, expression::ASTExpr, origin::TermOrigin;
         states::AbstractDict,
-        observeds::AbstractDict,
-        components::Vector{String}
+        observeds::AbstractDict
     )
     root = _component_root(to)
-    declared = (haskey(states, to) || haskey(observeds, to)) && root in components
-    if !declared || any(fe -> differential_lhs_variable(fe.eq.lhs) == to, pool)
+    declared = (haskey(states, to) || haskey(observeds, to)) && root in targets.components
+    if !declared || haskey(targets.tendencies, to)
         throw(CoupleReplacementNotAlgebraicError(to))
     end
     authored = _authored(expression, origin)
-    idx = findlast(fe -> fe.eq.lhs isa VarExpr && (fe.eq.lhs::VarExpr).name == to, pool)
-    if idx !== nothing
+    definition = get(targets.definitions, to, nothing)
+    if definition !== nothing
+        pool, idx = definition
         pool[idx] = _with_contribs(pool[idx], authored)
         return
     end
@@ -1104,7 +1134,8 @@ function _replace_definition!(
         (var.shape === nothing || isempty(var.shape)) && delete!(states, to)
     end
     eq = Equation(VarExpr(to), expression; _comment = "couple:replacement")
-    _insert_into_component_blocks!(pool, [_FlatEq(eq, authored, root)], components)
+    push!(targets.staged, _FlatEq(eq, authored, root))
+    _index_connector_equation!(targets, targets.staged, length(targets.staged))
     return
 end
 

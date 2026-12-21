@@ -89,6 +89,7 @@ import { lowerReactionsToEquations } from './reactions.js'
 import {
   algebraicUnknowns,
   brownianParameters as classifyBrownian,
+  derivativeTarget,
   discreteParameters as classifyDiscrete,
   observedDefinitions,
   observedUnknowns,
@@ -2135,10 +2136,9 @@ function applyCouple(
   const definitions = new Map<string, [string, number]>()
   for (const [sysName, comp] of Object.entries(components)) {
     comp.equations.forEach((eq, i) => {
-      const dep = lhsDependentVar(eq.lhs)
-      if (dep === undefined) return
-      if (isNode(eq.lhs) && eq.lhs.op === 'D') tendencies.set(dep, [sysName, i])
-      else definitions.set(dep, [sysName, i])
+      const target = derivativeTarget(eq.lhs)
+      if (target !== undefined) tendencies.set(target, [sysName, i])
+      else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
     })
   }
 
