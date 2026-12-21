@@ -1518,8 +1518,10 @@ precision on the calling thread for the duration of the evaluation.
      is static and every fold is within a cell, so a chunked call is bitwise
      the serial call. Items 1, 2 and 6 hold unchanged.
    - Any number of threaded workspaces MAY evaluate at once. The binding
-     serializes their requests for pool workers and the release of those
-     workers process-wide, so no concurrent call can leave a worker marked busy.
+     serializes worker reservations and releases across EarthSciAST evaluations,
+     including the Problem's `f!`. Concurrent use of the same pool outside
+     EarthSciAST (for example, with Polyester `@batch`) is subject to a
+     PolyesterWeave race that can leave workers unavailable.
      A call that finds no free worker runs its chunks on the calling thread.
    - Lane programs, and so cell programs, have no threaded workspace. Their
      callers parallelize across shards.

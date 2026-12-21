@@ -305,8 +305,8 @@ end
     return nothing
 end
 
-# THE POOL LOCK. PolyesterWeave keeps the free workers as one bit mask
-# (`PolyesterWeave.WORKERS`). A request swaps the whole mask to zero, keeps the
+# THE POOL LOCK. PolyesterWeave tracks free workers in 64-bit masks
+# (`PolyesterWeave.WORKERS`). A request swaps a mask to zero, keeps the
 # workers it wants, and then writes the rest back with a plain store; a release
 # ORs its workers back in atomically (PolyesterWeave 0.2.2, src/request.jl). A
 # release that lands between another request's swap and its store is
@@ -321,8 +321,8 @@ end
 # a chunk, never its bits. A spin lock because the critical section is a few
 # atomic operations with no yield point, and it allocates nothing, as a steady
 # call must not. The lock cannot reach a Polyester user outside this package
-# (a `@batch` loop in a linear solver on another task): that exposure is
-# PolyesterWeave's own, shared by every two Polyester users in a process.
+# (such as a concurrent `@batch` loop). Mixed callers remain subject to the
+# same PolyesterWeave race.
 const _POOL_LOCK = Threads.SpinLock()
 
 @inline function _pool_request(n::Int)
@@ -344,46 +344,43 @@ end
     return nothing
 end
 
+# Walk the reserved workers in dispatch order. Each mask covers 64 worker IDs
+# even when it contains few or no free workers.
+@inline function _foreach_pool_worker(f, threads, limit::Int)
+    count = 0
+    for (word, th) in enumerate(threads)
+        tid = (64 * (word - 1)) % UInt32
+        tm = _PW.mask(th)
+        k = length(th) % UInt32
+        i = 0x00000000
+        while i != k && count < limit
+            tz = (trailing_zeros(tm) % UInt32) + 0x00000001
+            tid += tz
+            tm >>>= tz
+            i += 0x00000001
+            count += 1
+            f(tid, count)
+        end
+    end
+    return count
+end
+
 # Run every chunk of `j`, workers first, and wait for all of them.
 function _dispatch_job!(j::J) where {J <: _ThreadJob}
     n = j.nchunks
     threads, torelease = _pool_request(n - 1)
     fptr = _chunk_cfunc(J)
     jp = pointer_from_objref(j)
-    launched = 0
     GC.@preserve j begin
-        tid = 0x00000000
-        for th in threads
-            tm = _PW.mask(th)
-            k = length(th) % UInt32
-            i = 0x00000000
-            while i != k && launched < n - 1
-                tz = (trailing_zeros(tm) % UInt32) + 0x00000001
-                tid += tz
-                tm >>>= tz
-                i += 0x00000001
-                launched += 1
-                _TU.launch(_setup_chunk!, tid, fptr, jp, launched + 1)
-            end
+        launched = _foreach_pool_worker(threads, n - 1) do tid, i
+            _TU.launch(_setup_chunk!, tid, fptr, jp, i + 1)
         end
         _job_chunk!(j, 1)
         for c in (launched + 2):n
             _job_chunk!(j, c)
         end
-        tid = 0x00000000
-        waited = 0
-        for th in threads
-            tm = _PW.mask(th)
-            k = length(th) % UInt32
-            i = 0x00000000
-            while i != k && waited < launched
-                tz = (trailing_zeros(tm) % UInt32) + 0x00000001
-                tid += tz
-                tm >>>= tz
-                i += 0x00000001
-                waited += 1
-                _TU.wait(tid)
-            end
+        _foreach_pool_worker(threads, launched) do tid, _
+            _TU.wait(tid)
         end
     end
     _pool_release(torelease)

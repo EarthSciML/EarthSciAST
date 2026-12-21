@@ -1500,10 +1500,12 @@ worker pool, the calling thread included. The budget is capped at
 serial workspace and `threads < 1` an `ArgumentError`. Only sections whose
 writes are disjoint and whose work clears the build's work floor
 (`ESS_THREADS_MIN_WORK`) are chunked, and a chunked call is bitwise the serial
-one. Any number of threaded workspaces may evaluate at once: their requests
-for workers are serialized process-wide and a call that finds no free worker
-runs its chunks itself. Lane programs have no threaded workspace: they are
-evaluated in parallel across shards by their caller.
+one. Any number of threaded workspaces may evaluate at once. EarthSciAST
+serializes its worker reservations and releases. Concurrent uses of the same
+pool outside EarthSciAST, such as Polyester `@batch`, are subject to a
+PolyesterWeave race that can leave workers unavailable. A call that finds no
+free worker runs its chunks itself. Lane programs have no threaded workspace:
+their caller evaluates them in parallel across shards.
 """
 rhs_workspace(x::Union{RhsProgram, TileProgram}) = _instantiate(x.shared)
 rhs_workspace(x::Union{RhsProgram, TileProgram}, threads::Integer) =

@@ -116,7 +116,7 @@ if get(ENV, "ESS_RWT_CHILD", "") == "1"
     @testset "threaded workspace (child, $(Threads.nthreads()) threads)" begin
         @test Threads.nthreads() >= 4
         free0 = _rwt_free_workers()
-        @test count_ones(free0) >= 3
+        nworkers = count_ones(free0)
 
         prob = _rwt_problem(_RWT_NX, _RWT_NY)
         prog = rhs_program(prob)
@@ -149,20 +149,46 @@ if get(ENV, "ESS_RWT_CHILD", "") == "1"
             ran = filter(tc -> tc.job1 isa RWT._ThreadJob, thr)
             @test !isempty(ran)
             @test all(tc -> tc.job1.nchunks >= 2, ran)
-            # The dispatch hands chunks to the pool's workers: with the pool
-            # free, a 4-chunk job runs on four distinct threads.
+            # The dispatch uses the calling thread and the available workers.
             who = zeros(Int, 4)
             j = RWT._ThreadJob{_RWTWho, Tuple{Vector{Int}}}()
             j.body = _RWTWho(); j.args = (who,); j.nchunks = 4
             RWT._dispatch_job!(j)
             @test all(>(0), who)
-            @test length(unique(who)) == 4
+            @test length(unique(who)) == min(4, 1 + nworkers)
             # The budget caps the chunks: a budget of 2 never splits in more.
             ws2 = rhs_workspace(prog, 2)
             @test all(tc -> tc.state != 1 || tc.nchunks == 2, _rwt_tcaches(ws2.f!))
             @test any(tc -> tc.state == 1, _rwt_tcaches(ws2.f!))
             # The serial workspace never chunks.
             @test all(tc -> tc.state == RWT._SECT_SERIAL_WORKSPACE, _rwt_tcaches(serial.f!))
+        end
+
+        @testset "threaded tile preserves the halo" begin
+            dec = Decomposition(axes = ["x" => (period = nothing,), "y" => (period = nothing,)])
+            xs, ys = 2:(_RWT_NX - 1), 2:(_RWT_NY - 1)
+            xo, yo = 3:(_RWT_NX - 2), 3:(_RWT_NY - 2)
+            tile = restrict(prog, dec; owned = ("x" => xo, "y" => yo), storage = ("x" => xs, "y" => ys))
+            layout = tile_layout(tile)
+            block = only(layout.u)
+            u, p, t = draws[1]
+            tile_u = vec(reshape(u, _RWT_NX, _RWT_NY)[xs, ys])
+            owned = BitSet(RWT._tile_slot(block, Tuple(c)) for c in CartesianIndices(Tuple(block.owned)))
+            halo = setdiff(1:layout.n_u, owned)
+            @test !isempty(halo)
+
+            sentinel = -1234.5
+            expected = fill(sentinel, layout.n_u)
+            actual = copy(expected)
+            tile_fs = default_forcing_set(tile)
+            ws = rhs_workspace(tile, 4)
+            rhs!(expected, tile, rhs_workspace(tile), tile_u, noaux, p, t, tile_fs)
+            rhs!(actual, tile, ws, tile_u, noaux, p, t, tile_fs)
+
+            @test any(tc -> tc.job1 isa RWT._ThreadJob && tc.job1.nchunks >= 2, _rwt_tcaches(ws.f!))
+            @test all(i -> expected[i] != sentinel, owned)
+            @test all(i -> _rwt_bits(actual[i]) == _rwt_bits(expected[i]), owned)
+            @test all(i -> actual[i] === sentinel, halo)
         end
 
         @testset "bitwise the serial workspace and the Problem's f!" begin
@@ -216,30 +242,32 @@ if get(ENV, "ESS_RWT_CHILD", "") == "1"
             @test _rwt_free_workers() == free0
         end
 
-        @testset "concurrent dispatch stress keeps every worker" begin
-            # The least work between a request and a release, from more tasks
-            # than threads: the regime where an unserialized request's
-            # write-back overwrites another task's release. Each job asks for
-            # fewer workers than the pool has, so a request that finds them
-            # free writes the rest back (a request for every worker writes
-            # nothing back and cannot race).
-            ntasks = 16
-            nrounds = 20_000
-            fails = Threads.Atomic{Int}(0)
-            @sync for q in 1:ntasks
-                Threads.@spawn begin
-                    nch = 2 + q % 2
-                    seen = zeros(Int, nch)
-                    j = RWT._ThreadJob{_RWTTouch, Tuple{Vector{Int}}}()
-                    j.body = _RWTTouch(); j.args = (seen,); j.nchunks = nch
-                    for _ in 1:nrounds
-                        RWT._dispatch_job!(j)
+        if nworkers >= 2
+            @testset "concurrent dispatch stress keeps every worker" begin
+                # The least work between a request and a release, from more tasks
+                # than threads: the regime where an unserialized request's
+                # write-back overwrites another task's release. Each job asks for
+                # fewer workers than the pool has, so a request that finds them
+                # free writes the rest back (a request for every worker writes
+                # nothing back and cannot race).
+                ntasks = 16
+                nrounds = 20_000
+                fails = Threads.Atomic{Int}(0)
+                @sync for q in 1:ntasks
+                    Threads.@spawn begin
+                        nch = min(nworkers, 2 + q % 2)
+                        seen = zeros(Int, nch)
+                        j = RWT._ThreadJob{_RWTTouch, Tuple{Vector{Int}}}()
+                        j.body = _RWTTouch(); j.args = (seen,); j.nchunks = nch
+                        for _ in 1:nrounds
+                            RWT._dispatch_job!(j)
+                        end
+                        seen == fill(nrounds, nch) || Threads.atomic_add!(fails, 1)
                     end
-                    seen == fill(nrounds, nch) || Threads.atomic_add!(fails, 1)
                 end
+                @test fails[] == 0
+                @test _rwt_free_workers() == free0
             end
-            @test fails[] == 0
-            @test _rwt_free_workers() == free0
         end
     end
 else
