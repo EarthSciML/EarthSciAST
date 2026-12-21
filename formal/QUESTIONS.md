@@ -714,6 +714,7 @@ with a pending question among its own clauses.
 - What the bindings do: the Lean flatten adapter tries the owner-relative path first and falls back to the top-level walk, so `B.k` resolves to the top-level `B.k`. Python (`flatten._namespace_expr`) prefixes on the head alone, so `B.k` becomes `A.B.k`, which is not declared (an unresolved reference). Julia, Rust, Go and TypeScript were not probed.
 - Readings: (a) relative first, then from the top level: a reference is read below its owner when that path is declared, otherwise from the top level (the Lean adapter); (b) the head decides: a dotted reference whose first segment is a local subsystem key is always owner-relative, and fails if the path is not declared there (Python, and the wording of CONFORMANCE §5.5.6); (c) a document where a dotted reference could be read both ways is refused (a shadowing diagnostic), so the two readings never differ on a valid document.
 - Recommendation: (b), with a sentence in §4.6 next to the bare-reference rule, because it is what the two existing normative texts say and it makes a reference's meaning independent of what other top-level components declare. The namespacing property is proved under (a); under (b) `Esm.Flatten.resolveAt` and `qualifyName` change in the same way and the property is restated.
+- Ruling: Ruled 2026-12-21, reading (b): the first segment of a dotted name decides which component it refers to, and resolution is relative to the owner only; there is no fallback to the top level. DONE in PR #1121: esm-spec §4.6 gained a paragraph on references inside a component; `Esm.Flatten.isLocal`, `qualifyName` and `resolveAt` and the flatten adapter's `qualify` no longer fall back; the three semantic flatten properties were retired and restated; `tests/invalid/scoped_ref_local_head_no_fallback.esm` (`unresolved_scoped_ref` at `/models/A/equations/0/rhs`) pins it. Every binding's flatten already prefixed on the head; Go, TypeScript and Rust validate fell back to the top level and Python and Julia validate did not check such a reference at all, so their validate changed.
 
 ## Q-133 esm-spec.md §4.9.1: may `domain.independent_variable` contain `.`?
 - Clauses: `spec.4.9.1.1.reserved-variable-name`, `spec.4.9.1.3.dotted-declaration-key`
@@ -722,6 +723,7 @@ with a pending question among its own clauses.
 - Problem: §4.9.1.1 reserves the independent variable's spelling against declarations, and §4.9.1.3 forbids `.` in declared keys, but nothing constrains `domain.independent_variable` itself (the schema has `"type": "string"`). With `independent_variable: "A.x"` and model `A` declaring `x`, the flat name of `A`'s variable `x` is `A.x`, the same string as the independent variable: in model `A`, `x` is the variable and `A.x` is time, but both flatten to `A.x`, so the flattened system cannot tell them apart. Probe: `{"domain": {"independent_variable": "A.x"}, "models": {"A": {"variables": {"x": unknown, "k": parameter}, "equations": [D(x) ~ k*x]}}}` flattens in the Lean adapter to `D(A.x) ~ A.k * A.x` with nothing marking which `A.x` is meant.
 - Readings: (a) the independent variable is an identifier and MUST NOT contain `.` (reported like `dotted_declaration_key`, or under a new code); (b) it may contain `.`, and a flat name equal to it is refused (`reserved_variable_name` extended to flat names); (c) leave it, and a consumer of the flattened system disambiguates by context.
 - Recommendation: (a). The namespacing theorems already assume it (`'.' ∉ time.toList`); under (a) that hypothesis becomes part of `Esm.Scoping.Document.Valid`.
+- Ruling: Ruled 2026-12-21, reading (a) under a new code: `.` is forbidden in the independent variable, `dotted_independent_variable` at `/domain/independent_variable`, refused at load. DONE in PR #1121: esm-spec §4.9.1.5, the CONFORMANCE error table, a pattern on `$defs/Domain/properties/independent_variable`, all five bindings and the Lean adapter, `tests/invalid/dotted_independent_variable.esm`. The no-dot assumption moved from the flatten theorems' hypotheses into `Esm.Scoping.Document.Valid` (field `timeNoDot`; `Esm.Scoping.Document` gained `independentVariable`), and the flatten properties were retired and restated without the separate hypothesis.
 
 ## Q-134 esm-spec.md §4.9.4: what system does the equation balance count?
 - Clauses: `spec.4.9.4.init-equations-separate-balance`
@@ -731,6 +733,38 @@ with a pending question among its own clauses.
 - What the bindings do: Python (`validation._validate_equation_balance_enhanced`) counts each top-level model's own unknowns and own non-`ic` equations, skips every model of a document that has a `coupling` section and every model whose equations mention `_var`, and never counts reaction systems; it says Go does the same. The Lean flattener has no balance check.
 - Readings: (a) per top-level model, its own declarations and equations only, with the coupled-document and operator exemptions written into §4.9.4 (Python); (b) per component at every depth, its own declarations and equations, no exemptions; (c) once, over the flattened system, counting the unknowns models declare (reaction-system species excluded, as §4.6.1 leaves them to the backend) against all non-`ic` equations; (d) (a) at validate and (c) at flatten.
 - Recommendation: (d). Validation cannot judge a coupled document before composition, and the flattened system is the one place every contributed equation is visible; §4.9.4 should name both layers and their exemptions.
+- Ruling: Ruled 2026-12-21, reading (d): the balance is checked per model at validate time and over the whole flattened system at flatten time. DONE in PR #1121: esm-spec §4.9.4 names both layers. At validate each top-level model is counted together with its inline subsystems, skipping a model a coupling entry names and an operator (`_var`) model; Python's whole-document skip for coupled documents became that per-model skip. At flatten the whole composed system is counted once, leaving out a reaction-system species no equation targets, which esm-libraries-spec §4.6.1 already leaves to the backend (so `conservation_laws.esm` and `performance_benchmarks.esm` still flatten). Counting arrayed unknowns at flatten is Q-142. The Lean property `P-flatten-balance-is-per-model-sum` shows the two layers agree on coupling-free documents.
+
+## Q-142 esm-spec.md §4.9.4: counting an arrayed unknown in the flatten-time balance
+- Clauses: `spec.4.9.4.init-equations-separate-balance`
+- Phase: 5
+- Found by: the Q-134 work, counting the validate-time rule over the corpus
+- Problem: §4.9.4 counts equations against unknowns. An arrayed unknown is often written by several region equations (an interior stencil and one equation per boundary), so one unknown has three equations: `tests/fixtures/faq/03_1d_stencil_mass_conservation.esm` (1 unknown, 3 equations), `04_weno_wide_stencil.esm`, `18_interface_bc_2domain.esm` and seven more have more equations than unknowns, and Python's `validate()` reports `03_1d_stencil_mass_conservation.esm` unbalanced today, yet these fixtures are simulated. Nothing says whether the count is per equation, per element or per region cover.
+- Readings: (a) per element: each equation counts the elements its left-hand side covers and each unknown its extent, which needs shapes at validate; (b) per unknown: an arrayed unknown balances when its equations' regions cover it exactly once; (c) leave arrays out of the count.
+- Recommendation: (b), checked at flatten where shapes are known. Until ruled, the flatten-time count applies only to systems whose unknowns are all scalars (esm-spec §4.9.4 says so), and the validate-time count is unchanged.
+
+## Q-143 esm-spec.md §4.6, §6.3.2: in which scope are update expressions and bounds read?
+- Clauses: `spec.4.6.scoped-ref-walk-every-segment`
+- Phase: 5
+- Found by: the hollow-proof review of PR #1121
+- Problem: the namespacing model (`Esm/Flatten/Namespacing.lean`) resolves a variable's `update` expressions and its `lb`/`ub` references in the scope of the component that declares the variable, by the same rule as that component's equations. §4.6 (as ruled in Q-132) speaks of references written in a component's equations only; §6.3.2 says a bound may be a reference to another variable, and §5.4 does not say where an update expression's names are looked up.
+- Readings: (a) in the declaring component's scope, like its equations (what the model does); (b) from the top level.
+- Recommendation: (a), and extend the §4.6 paragraph to every expression a component carries. Not decided here.
+
+## Q-144 esm-spec.md §6.3.2: is a reference-form bound an expression?
+- Clauses: `spec.4.6.scoped-ref-walk-every-segment`
+- Phase: 5
+- Found by: the hollow-proof review of PR #1121
+- Problem: the namespacing model carries `lb`/`ub` as terms of the same expression type as equation sides, so a bound may in the model be any expression. §6.3.2 allows a number or a reference to another variable, nothing else; §4.9.5's table lists the reference form as "a name, not an Expression".
+- Readings: (a) a bound is a number or a single name, and the model should restrict it; (b) a bound may be an expression.
+- Recommendation: (a). The flatten properties hold for the wider model, so restricting it changes no proof; the question is what the model claims to cover. Not decided here.
+
+## Q-145 esm-spec.md §4.9.1: may a walked key be empty?
+- Clauses: `spec.4.9.1.3.walked-maps`
+- Phase: 5
+- Found by: the hollow-proof review of PR #1121 (the flatten adapter's error code branched on an empty owner)
+- Problem: `$defs/ComponentKey` allowed the empty string and nothing in §4.9.1 forbade it, yet an empty segment cannot be written in a scoped reference that starts or ends with it.
+- Ruling: Editorial (2026-12-21, for the PR #1121 review): such a key MUST NOT be empty. DONE in PR #1121: esm-spec §4.9.1.6 and the code `empty_declaration_key`, `minLength: 1` on `$defs/ComponentKey`, all five bindings and the Lean adapter, `tests/invalid/empty_declaration_key.esm`.
 
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`

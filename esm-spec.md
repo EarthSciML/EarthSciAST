@@ -2271,7 +2271,15 @@ The **last** segment is always the variable (or species/parameter) name. All pre
 
 **Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
 
-**Bare references** (no dot) refer to a variable within the current system context. In coupling entries, all references must be fully qualified from the top-level system name.
+**References inside a component.** A reference written in one of a component's equations is read by its **first segment**, and the rest of the document is never consulted to choose the reading:
+
+- A **bare reference** (no dot) names a variable the component itself declares.
+- A dotted reference whose first segment is a key of the component's own `subsystems` map is **relative to the component**: the walk starts at that subsystem, and the reference names a variable of it or of its subsystems. When the rest of the path is not declared there, the reference does not resolve (`unresolved_scoped_ref`), even if the same dotted path read from the top level would.
+- Any other dotted reference walks from the top level, as above.
+
+So in a model `A` with a subsystem `B` declaring `m`, next to a top-level model `B` declaring `k`, the reference `B.k` written in `A` is `A.B.k`, which is undeclared: it does not fall back to the top-level `B.k`. To reach the top-level `B` from inside `A`, rename one of the two. `tests/invalid/scoped_ref_local_head_no_fallback.esm` pins the rule (`unresolved_scoped_ref` at the equation side, `/models/A/equations/0/rhs`).
+
+In coupling entries, all references must be fully qualified from the top-level system name.
 
 ### 4.7 Subsystem Inclusion by Reference
 
@@ -2847,6 +2855,33 @@ value per key; the same holds for each component's `subsystems` map, so with
 this rule the keys the walk looks up are distinct at every level.
 `tests/invalid/duplicate_component_key.esm` pins the rule.
 
+##### 4.9.1.5 The independent variable MUST NOT contain `.` (`dotted_independent_variable`)
+
+`domain.independent_variable` names the implicit time symbol every model reads
+by name (§4.9.1, §4.9.1.1). Flattening names each declaration by its dotted
+path (§10.7), so every flat name of a declared variable contains a `.`. An
+independent variable spelled with a `.` could equal one of those flat names:
+with `independent_variable: "A.x"` and model `A` declaring `x`, inside `A` the
+name `x` is the variable and `A.x` is time, yet both flatten to `A.x`, and the
+flattened system can no longer tell them apart. The independent variable is
+therefore an identifier and MUST NOT contain `.`. A loader refuses such a
+document, `validate()` reports it as `dotted_independent_variable` at
+`/domain/independent_variable`, and a build or flatten refuses the document
+with the same code. The schema enforces the rule as well, through a pattern on
+`independent_variable`. `tests/invalid/dotted_independent_variable.esm` pins
+the rule.
+
+##### 4.9.1.6 A walked key MUST NOT be empty (`empty_declaration_key`)
+
+A key of a map listed in §4.9.1.3 is a segment of a scoped path, and the empty
+string is not a usable segment: a reference to a variable of a model keyed `""`
+would have to begin with `.`, and a variable keyed `""` would make its owner's
+path end in `.`. Such a key MUST NOT be empty. `validate()` reports each empty
+key as `empty_declaration_key` at the key's pointer (`/models/`, whose last
+reference token is the empty key), and a loader and a build refuse the document
+with the same code. The schema enforces the rule as well, through
+`$defs/ComponentKey`. `tests/invalid/empty_declaration_key.esm` pins the rule.
+
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 
 §4.6 defines a scoped reference as a dot path of unbounded length: `A.B.C.variable` walks `A` → `B` → `C`. A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map.
@@ -2866,6 +2901,14 @@ The check is **unknowns vs equations**, not *ODE states vs time-derivative equat
 - An equation is **credited** whichever form its LHS takes: a derivative LHS (`D(x)/dt ~ …`), a bare-variable LHS (`x ~ …`, an observed/algebraic equation), or an **expression LHS** (`H*H*SO4 ~ Ksp`, an implicit algebraic constraint). A checker that credits only a *bare-variable derivative* LHS undercounts every algebraic equation in the system.
 - For `system_kind: "nonlinear"` (algebraic equilibrium — no time derivative at all) and for the algebraic block of a DAE, the balance is between the **unknowns** and the **equations**, of any form. `tests/valid/nonlinear_isorropia_shape.esm` declares two unknowns (`H`, `SO4`) and two algebraic equations (`H ~ …` and `H*H*SO4 ~ Ksp`) and is BALANCED; a checker that reports "1 ODE equation, 2 unknowns" has miscounted, not found a defect.
 - An equation that mentions `ic` (§4.2) is an **initialization equation** (§11.4.3) and MUST NOT be counted into the main balance, whatever form its left-hand side takes. Initialization equations have their own balance, the initialization balance of §11.4.3, which a build checks. *(Before 2.5.0 the separate block was the `initialization_equations` field, §6.2; a loader moves its equations into `equations` as `ic` equations, §11.4.4, so they are counted the same way.)*
+
+
+**Where the balance is checked (Q-134 ruling 2026-12-21).** The count is made at two layers, over two different systems.
+
+1. **At validate, per model.** For each top-level model, `validate()` counts the unknowns the model declares, together with those its inline subsystems declare at every depth, against the non-`ic` equations the model and those subsystems hold. A subsystem is counted with its top-level model, not on its own, because a parent may write an equation for a subsystem's unknown (`D(Sub.x) ~ …`) and the two only balance together. A reaction system, top-level or a subsystem, is not counted: the equations it lowers to are derived one per species it emits an equation for (esm-libraries-spec §4.6.1), so it contributes nothing to either side. Two kinds of model are not checked here, because their equations only balance after composition: a model that a `coupling` entry names (in `systems`, `from` or `to`, by its first segment), and an operator model (§6.4), one whose equations mention `_var`. A mismatch is reported as `equation_count_mismatch` at `/models/<M>`, with `details` `unknowns` (the unknowns as paths relative to the model, `x` or `Sub.x`, sorted), `equations` (the count) and, when some unknown is the target of no equation, `missing_equations_for` (sorted).
+2. **At flatten, over the whole flattened system.** Flattening (§10.7) checks the composed system once, after every coupling entry has been applied: the non-`ic` equations of the flattened system against its unknowns, where a reaction-system species that no flattened equation targets (by a `D(X)` or a bare `X` left-hand side) is not counted. Such a species is the inert or catalyst case of esm-libraries-spec §4.6.1: no equation is derived for it, the flattened system leaves it unconstrained on purpose, and the backend holds it (or refuses the system) as that section says, so it is not a balance defect. A mismatch refuses the flatten with `equation_count_mismatch`, naming both counts and the unknowns no equation targets. This count is defined for a flattened system whose unknowns are all scalars; how an arrayed unknown written by several region equations is counted is not settled yet (Q-142), and until it is, a flatten MUST NOT refuse a system with an arrayed unknown on this count.
+
+A document every one of whose models balances at validate, and that has no coupling entries, also balances at flatten: flattening renames every declaration and every equation one to one and in order, and adds or removes none (the namespacing property `P-flatten-balance-is-per-model-sum` in `formal/`). The flatten-time check is therefore what catches an imbalance that composition creates, and what checks a coupled model at all.
 
 #### 4.9.5 Reference integrity applies to EVERY expression-bearing field
 
@@ -7113,7 +7156,7 @@ The last dot-separated segment is always the variable name; all preceding segmen
 **Flattening is a core operation.** All libraries (not just simulation-tier) must be able to flatten a coupled system. The flattened representation is the input to:
 
 - **Graph construction** — the expression graph (Section 4.8.2 of the library spec) operates on the flattened system to produce cross-system dependency edges.
-- **Coupled system validation** — checking that all coupling references resolve, no variables are orphaned, and equation–unknown balance holds across the full system.
+- **Coupled system validation** — checking that all coupling references resolve, no variables are orphaned, and equation–unknown balance holds across the full system (§4.9.4, the flatten-time count).
 - **Simulation** — Julia libraries might convert the flattened system to a single MTK `ODESystem` (after any spatial derivatives have been discretized), using MTK's native namespace separator (`₊`) in place of dots.
 - **Export and display** — pretty-printing the full coupled system as a single set of equations.
 

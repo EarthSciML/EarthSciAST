@@ -222,7 +222,8 @@ export const schema: AnySchemaObject = {
         }
       ],
       "pattern": "^[^.]*$",
-      "description": "A key that scoped references walk: a top-level model, reaction system or coupling role, or a component's subsystem, variable, species or parameter. Besides the Identifier rule it MUST NOT contain `.` (esm-spec §4.9.1.3, `dotted_declaration_key`): a scoped reference is split on `.`, so such a key could not be reached and could collide with a path that is."
+      "minLength": 1,
+      "description": "A key that scoped references walk: a top-level model, reaction system or coupling role, or a component's subsystem, variable, species or parameter. Besides the Identifier rule it MUST NOT contain `.` (esm-spec §4.9.1.3, `dotted_declaration_key`): a scoped reference is split on `.`, so such a key could not be reached and could collide with a path that is. It MUST NOT be empty either (esm-spec §4.9.1.6, `empty_declaration_key`): the empty string is not a usable path segment."
     },
     "Metadata": {
       "type": "object",
@@ -4488,7 +4489,8 @@ export const schema: AnySchemaObject = {
       "properties": {
         "independent_variable": {
           "type": "string",
-          "description": "Name of the independent (time) variable.",
+          "pattern": "^[^.]*$",
+          "description": "Name of the independent (time) variable. It MUST NOT contain `.` (esm-spec §4.9.1.5, `dotted_independent_variable`): every flat name of a declared variable contains a `.`, so a dotted independent variable could spell one.",
           "default": "t"
         },
         "temporal": {

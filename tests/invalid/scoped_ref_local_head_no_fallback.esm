@@ -1,0 +1,58 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ScopedRefLocalHeadNoFallback",
+    "description": "Invalid: model `A` reads `B.k`. `B` is a key of `A`'s own subsystems, so the reference is relative to `A` (esm-spec §4.6, Q-132 ruling 2026-12-21) and names `A.B.k`, which `A.B` does not declare. The top-level model `B` does declare `k`, but a reference whose first segment is a local subsystem never falls back to the top level. Expected error: unresolved_scoped_ref @ /models/A/equations/0/rhs.",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "State."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "B.k"
+        }
+      ],
+      "subsystems": {
+        "B": {
+          "variables": {
+            "m": {
+              "type": "parameter",
+              "units": "1",
+              "default": 2.0,
+              "description": "Parameter of the subsystem."
+            }
+          },
+          "equations": []
+        }
+      }
+    },
+    "B": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "description": "Parameter of the top-level model B."
+        }
+      },
+      "equations": []
+    }
+  }
+}
