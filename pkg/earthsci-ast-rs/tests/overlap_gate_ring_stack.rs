@@ -242,7 +242,7 @@ fn native_compiles_a_ring_stack_gate_too_large_to_run_dense() {
 /// third build then changes the grid sizes under the same names.
 #[test]
 fn two_builds_with_the_same_ring_names_and_different_geometry_both_answer_correctly() {
-    let (sx, sy, tx, ty) = (12usize, 12usize, 3usize, 3usize);
+    let (sx, sy, tx, ty) = (6usize, 6usize, 2usize, 2usize);
     let base = doc(sx, sy, tx, ty);
     let shifted = || HashMap::from([("tgt_x0".to_string(), 0.5 * L / tx as f64)]);
 
@@ -254,6 +254,12 @@ fn two_builds_with_the_same_ring_names_and_different_geometry_both_answer_correc
     assert_eq!(bits(&first, "A_ij"), bits(&native_first, "A_ij"));
     assert_eq!(bits(&second, "A_ij"), bits(&native_second, "A_ij"));
     assert_eq!(bits(&second, "A_j"), bits(&native_second, "A_j"));
+    // Source column 5 begins at x = 8. Target column 1 originally ends at
+    // x = 6 and after the shift ends at x = 9, admitting a new pair.
+    let first_areas = observed_field(&first, "A_ij").expect("original areas");
+    let second_areas = observed_field(&second, "A_ij").expect("shifted areas");
+    assert_eq!(first_areas[[4, 0]], 0.0);
+    assert!(second_areas[[4, 0]] > 0.0);
     assert_ne!(
         bits(&first, "A_ij"),
         bits(&second, "A_ij"),
@@ -263,7 +269,7 @@ fn two_builds_with_the_same_ring_names_and_different_geometry_both_answer_correc
     // A third build on the same thread over grids of other sizes, under the
     // same ring names, is served its own pairs too: every target's covered
     // area is its own.
-    let (sx, sy, tx, ty) = (10usize, 10usize, 4usize, 4usize);
+    let (sx, sy, tx, ty) = (5usize, 5usize, 3usize, 3usize);
     let (third, _) = build(&doc(sx, sy, tx, ty), Compiler::Interpreter);
     check_areas(&third, sx, sy, tx, ty);
 }

@@ -331,12 +331,16 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
 #[test]
 fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../../tests/conformance/scaling/fixtures/ragged_contraction/ragged_contraction_N1000.esm",
+        "../../tests/conformance/scaling/fixtures/ragged_contraction/ragged_contraction_N100.esm",
     );
-    let text = std::fs::read_to_string(&path).expect("scaling fixture reads");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("scaling fixture parses");
-    let compiled = crate::simulate_array::tape::test_support::compile(doc);
-    let (prog, _) = taped(compiled.build_tape(&std::collections::HashSet::new()));
+    let opts = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        rhs: Rhs::Always,
+        ..Default::default()
+    };
+    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("the fixture builds");
+    let c = prob.debug_array_compiled().expect("a right-hand side");
+    let prog = c.strict_tape(&HashSet::new()).expect("the native tape");
     let chains = &prog.prepared().seg_chains;
     assert_eq!(chains.len(), 1, "one chain");
     let ch = &chains[0];
@@ -346,36 +350,35 @@ fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
         "the gathers and the arithmetic join the chain"
     );
 
-    let opts = ProblemOptions {
-        compiler: Some(Compiler::Native),
-        rhs: Rhs::Always,
-        ..Default::default()
-    };
-    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("the fixture builds");
-    let c = prob.debug_array_compiled().expect("a right-hand side");
     let n = c.state_variable_names().len();
     let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
     let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &HashMap::new());
     let params = c.debug_resolve_params(&HashMap::new());
-    for ways in [1, 2, 3, 4, 7] {
-        let mut scratch = c
-            .debug_new_scratch_taped()
-            .expect("the tape lowers every rule");
-        let mut stats = crate::simulate_array::RhsStats::default();
-        let mut dy = vec![0.0; n];
-        force_split(Some(ways));
-        for _ in 0..2 {
-            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-            for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
-                assert_eq!(
-                    x.to_bits(),
-                    y.to_bits(),
-                    "{ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
-                );
+    // N=100 still has more than 512 tuples, so the serial chain crosses a
+    // block boundary. The scaling-fixture split tests also cover N=1000.
+    with_test_pool(|| {
+        for ways in [1, 2, 3, 4, 7] {
+            let mut scratch = c
+                .debug_new_scratch_taped()
+                .expect("the tape lowers every rule");
+            let mut stats = crate::simulate_array::RhsStats::default();
+            let mut dy = vec![0.0; n];
+            force_split(Some(ways));
+            for _ in 0..2 {
+                let before = dispatches();
+                c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+                assert_eq!(dispatches() > before, ways > 1, "{ways} wide");
+                for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
+                    assert_eq!(
+                        x.to_bits(),
+                        y.to_bits(),
+                        "{ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
+                    );
+                }
             }
+            force_split(None);
         }
-        force_split(None);
-    }
+    });
 }
 
 /// Successful dispatches in one steady call, with its own worker pool.
