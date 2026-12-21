@@ -31,6 +31,7 @@ import Esm.Coupling.Couple
 import Esm.Coupling.Compose
 import Esm.Coupling.Import
 import Esm.Events.Affects
+import Esm.Initialization.Start
 import Esm.Simulation.PeriodicHeat
 import Esm.Simulation.PeriodicHeatEight
 import Esm.Lib.Interp
