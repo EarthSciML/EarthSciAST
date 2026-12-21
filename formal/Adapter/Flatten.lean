@@ -1,3 +1,4 @@
+import Adapter.CouplingImports
 import Adapter.FlattenReactions
 import Adapter.FlattenTendencies
 import Adapter.Rewrite
@@ -853,10 +854,24 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
 def flatten (document authored : Json) : Except Failure Json :=
   (flattenReporting document authored).map Prod.fst
 
+/-- Load a document for flattening: a coupling library on its own is checked
+(§10.9) and has nothing to flatten; a document's `coupling_import` entries are
+expanded after its mounts resolve (§10.10.3). -/
+private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) := do
+  if let .ok raw ← CouplingImports.loadLibrary file then
+    if (get raw "coupling_roles").isSome then
+      -- §4.9.1.3 walks a role key before the library's payload is judged.
+      return readEntries raw "coupling_roles" >>= (checkWalkedKeys "" "/coupling_roles" <| ·.map Prod.fst) >>=
+        fun () => CouplingImports.checkLibrary file.toString raw >>= fun () =>
+        .error (invalid "flatten requires a model or reaction system")
+  match ← Rewrite.loadExpanded file with
+  | .error error => return .error error
+  | .ok (document, authored) => CouplingImports.expand file document authored
+
 def main (args : List String) : IO UInt32 := do
   let [file] := args | IO.eprintln "usage: esm-lean flatten <document.esm>"; return 2
   let result : Except Failure (Json × List Json) ← try
-      pure ((← Rewrite.loadExpanded (System.FilePath.mk file)) >>= fun (document, authored) =>
+      pure ((← load (System.FilePath.mk file)) >>= fun (document, authored) =>
         flattenReporting document authored)
     catch error => pure (.error (invalid error.toString))
   match result with

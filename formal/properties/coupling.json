@@ -61,6 +61,82 @@
    "lean_statement": "∀ {F : Type} (a b : String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → Esm.Coupling.Compose.qualify b e.value ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.qualify b entry.value = dep → dep ∉ aDeps → Esm.Coupling.Compose.qualify a entry.key ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b id (before ++ entry :: after)) dep = some ⟨Esm.Coupling.Compose.qualify a entry.key, some entry.factor, false⟩",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.findMatch_translate"
+  },
+  {
+   "id": "P-coupling-library-accepted-iff-pure",
+   "clauses": [
+    "spec.10.9.coupling-library-payload",
+    "spec.10.9.coupling-library-no-callback",
+    "spec.10.9.coupling-library-no-nested-import"
+   ],
+   "statement": "For every coupling library, the library check accepts it exactly when it declares none of models, reaction_systems, data_sources, domain, index_sets, metaparameters and operators; has at least one role and one edge; every edge is a variable_map, couple, operator_compose or event entry, is not a callback and carries no operator_imports, and names only declared roles at each occurrence site; and every declared role occurs at some site.",
+   "lean_statement": "∀ (library : Esm.Coupling.Import.Library), Esm.Coupling.Import.checkLibrary library = .ok () ↔ (∀ key ∈ Esm.Coupling.Import.forbiddenKeys, key ∉ library.keys) ∧ library.roles ≠ [] ∧ library.edges ≠ [] ∧ (∀ edge ∈ library.edges, Esm.Coupling.Import.CleanEdge library.roles edge) ∧ ∀ role ∈ library.roles, ∃ edge ∈ library.edges, role ∈ edge.segments",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.checkLibrary_ok_iff"
+  },
+  {
+   "id": "P-coupling-library-forbidden-payload-code",
+   "clauses": [
+    "spec.10.9.coupling-library-payload"
+   ],
+   "statement": "For every coupling library that declares any of models, reaction_systems, data_sources, domain, index_sets, metaparameters or operators, the library check refuses it with coupling_library_illegal_payload, whatever else it holds.",
+   "lean_statement": "∀ (library : Esm.Coupling.Import.Library) (key : String), key ∈ Esm.Coupling.Import.forbiddenKeys → key ∈ library.keys → Esm.Coupling.Import.checkLibrary library = .error .illegalPayload",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.checkLibrary_forbidden"
+  },
+  {
+   "id": "P-coupling-library-edge-codes",
+   "clauses": [
+    "spec.10.9.coupling-library-no-callback",
+    "spec.10.9.coupling-library-no-nested-import"
+   ],
+   "statement": "For every coupling library with a pure payload, a role and an edge: if every edge is clean or a coupling_import and one is a coupling_import, it is refused with coupling_library_nested_import; if every edge is clean or (not an import and) a callback or carrying operator_imports, and one is, it is refused with coupling_library_illegal_payload.",
+   "lean_statement": "∀ (library : Esm.Coupling.Import.Library), (∀ key ∈ Esm.Coupling.Import.forbiddenKeys, key ∉ library.keys) → library.roles ≠ [] → library.edges ≠ [] → ((∀ edge ∈ library.edges, Esm.Coupling.Import.CleanEdge library.roles edge ∨ edge.type = \"coupling_import\") → (∃ edge ∈ library.edges, edge.type = \"coupling_import\") → Esm.Coupling.Import.checkLibrary library = .error .nestedImport) ∧ ((∀ edge ∈ library.edges, Esm.Coupling.Import.CleanEdge library.roles edge ∨ (edge.type ≠ \"coupling_import\" ∧ (edge.type = \"callback\" ∨ edge.operatorImports = true))) → (∃ edge ∈ library.edges, edge.type = \"callback\" ∨ edge.operatorImports = true) → Esm.Coupling.Import.checkLibrary library = .error .illegalPayload)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.checkLibrary_edge_kind"
+  },
+  {
+   "id": "P-coupling-bind-total-and-checked",
+   "clauses": [
+    "spec.10.10.1.every-role-bound",
+    "spec.10.10.1.bind-key-is-role",
+    "spec.10.10.1.bind-value-is-component"
+   ],
+   "statement": "For every role list, bind map and component test, the bind check accepts exactly when every bind key is a declared role and every declared role has a bind value that resolves to a component.",
+   "lean_statement": "∀ (roles : List String) (bind : List (String × String)) (isComponent : String → Bool), Esm.Coupling.Import.checkBind roles bind isComponent = .ok () ↔ (∀ entry ∈ bind, entry.1 ∈ roles) ∧ ∀ role ∈ roles, ∃ value, bind.lookup role = some value ∧ isComponent value = true",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.checkBind_ok_iff"
+  },
+  {
+   "id": "P-coupling-bind-codes",
+   "clauses": [
+    "spec.10.10.1.every-role-bound",
+    "spec.10.10.1.bind-key-is-role",
+    "spec.10.10.1.bind-value-is-component"
+   ],
+   "statement": "For every role list, bind map and component test: a bind key that is not a role gives coupling_import_unknown_role; with every key a role and every present value a component, a role with no value gives coupling_import_role_unbound; with every key a role and every role bound, a value that is not a component gives coupling_import_bind_not_a_component.",
+   "lean_statement": "∀ (roles : List String) (bind : List (String × String)) (isComponent : String → Bool), ((∃ entry ∈ bind, entry.1 ∉ roles) → Esm.Coupling.Import.checkBind roles bind isComponent = .error .unknownRole) ∧ ((∀ entry ∈ bind, entry.1 ∈ roles) → (∀ role ∈ roles, ∀ value, bind.lookup role = some value → isComponent value = true) → (∃ role ∈ roles, bind.lookup role = none) → Esm.Coupling.Import.checkBind roles bind isComponent = .error .roleUnbound) ∧ ((∀ entry ∈ bind, entry.1 ∈ roles) → (∀ role ∈ roles, (bind.lookup role).isSome) → (∃ role ∈ roles, ∃ value, bind.lookup role = some value ∧ isComponent value = false) → Esm.Coupling.Import.checkBind roles bind isComponent = .error .bindNotAComponent)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.checkBind_codes"
+  },
+  {
+   "id": "P-coupling-bind-path-walk",
+   "clauses": [
+    "spec.10.10.1.bind-path-walk"
+   ],
+   "statement": "For every system tree whose subsystem maps have distinct keys, walking a bind value's segments (first a top-level component key, then each next segment a key of the previous system's subsystems) succeeds exactly when the segments are the path of a system in the tree.",
+   "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → ∀ (path : List String), Esm.Coupling.Import.walk system path = true ↔ path ∈ Esm.Coupling.Import.systemPaths system",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.walk_iff_mem_systemPaths"
+  },
+  {
+   "id": "P-coupling-role-substitution",
+   "clauses": [],
+   "statement": "For every bind map: a reference role.rest, with role free of '.' and rest empty or starting with '.', where role is bound to actual, substitutes to actual.rest; a reference whose top-level segment is bound to nothing is unchanged (esm-spec §10.10.2).",
+   "lean_statement": "∀ (bind : List (String × String)), (∀ (role actual rest : String), '.' ∉ role.toList → (rest.toList.head? = none ∨ rest.toList.head? = some '.') → bind.lookup role = some actual → Esm.Coupling.Import.substitute bind (role ++ rest) = actual ++ rest) ∧ (∀ ref, bind.lookup (Esm.Coupling.Import.split ref).1 = none → Esm.Coupling.Import.substitute bind ref = ref)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.substitute_spec",
+   "defined_by": "formal/Esm/Coupling/Import.lean"
   }
  ]
 }
