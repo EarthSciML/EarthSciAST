@@ -544,10 +544,7 @@
       ],
       "outcome": "error",
       "error_code": "E_TREEWALK_CONSTARRAY_OOB",
-      "note": "y[i] = ifelse(i <= m, tbl[i + k], tbl[i - k]) over 5 nodes at m = 3, k = 2: only cell 3's taken arm is out of range (tbl[5]); the run fails whichever cell is asserted.",
-      "skip_bindings": {
-        "julia": "Julia fails the run with a bare BoundsError, not E_TREEWALK_CONSTARRAY_OOB (2026-12-21). The run does fail, as it must, but without the code."
-      }
+      "note": "y[i] = ifelse(i <= m, tbl[i + k], tbl[i - k]) over 5 nodes at m = 3, k = 2: only cell 3's taken arm is out of range (tbl[5]); the run fails whichever cell is asserted."
     }
   ]
 }

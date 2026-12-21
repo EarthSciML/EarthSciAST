@@ -165,7 +165,11 @@ function _geo_compile_uncached(expr, g::_GeoCompileCtx)::_Node
                 )
             )
             children = _Node[_geo_compile(expr.args[k], g) for k in 2:length(expr.args)]
-            return _mknode(kind = _NK_OP, op = :geo_gather, children = children, payload = src)
+            # The source's name rides in `sym` for the out-of-range fault.
+            return _mknode(
+                kind = _NK_OP, op = :geo_gather, children = children, payload = src,
+                sym = Symbol(_geo_source_name(expr.args[1]))
+            )
         elseif op == "true"
             return _mknode(kind = _NK_LITERAL, literal = 1.0)
         elseif op == "false"
@@ -264,6 +268,24 @@ function _geo_source(expr, g::_GeoCompileCtx)
                 "slice of one) in setup-time geometry"
         )
     )
+end
+
+# The name a gather's out-of-range fault gives its source: the array's own
+# name, through any partial `index` slices of it.
+_geo_source_name(expr::VarExpr) = expr.name
+_geo_source_name(expr::OpExpr) =
+    expr.op == "index" && !isempty(expr.args) ? _geo_source_name(expr.args[1]) : "geometry source"
+_geo_source_name(_) = "geometry source"
+
+# Subscript `i` of axis `d` of a gather's source, resolved as every const
+# gather resolves it (`_resolve_const_index`): in range it is returned as is;
+# out of range the source's boundary policy applies, and without one the read
+# fails with `E_TREEWALK_CONSTARRAY_OOB` (esm-spec §4.3.3), not with Julia's own
+# `BoundsError`. Each axis is checked against its own extent.
+@inline function _geo_sub(arr::AbstractArray, name::Symbol, d::Int, i::Int)
+    n = size(arr, d)
+    (1 <= i <= n) && return i
+    return _resolve_const_index_oob(_const_dim_boundary(arr, d), String(name), d, i, n)
 end
 
 _geo_source_rank(a::AbstractArray) = ndims(a)
@@ -479,7 +501,8 @@ function _geo_ring_slice(base, ix::Vector{_Node}, u, p, t, ::Type{T}) where {T}
 end
 
 # Full-rank scalar gather (`:geo_gather`): resolve the source, round each
-# subscript, read. Ranks 1–3 are unrolled (no splat); bounds stay CHECKED.
+# subscript, resolve it against its axis (`_geo_sub`), read. Ranks 1–3 are
+# unrolled (no splat).
 function _geo_gather_value(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
     # `_Node.payload` is `Any` (one struct serves every node kind), so reading the
     # source array THROUGH IT costs two dynamic dispatches per gather — one to
@@ -497,37 +520,29 @@ function _geo_gather_value(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
     # higher-rank array) takes the generic call.
     pl = n.payload
     if pl isa Array{Float64, 1}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
     elseif pl isa Array{Float64, 2}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
     elseif pl isa Array{Float64, 3}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
     end
-    return _geo_gather_from(pl, n.children, u, p, t, T)
+    return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
 end
 
-function _geo_gather_from(src, c::Vector{_Node}, u, p, t, ::Type{T})::Float64 where {T}
+function _geo_gather_from(
+        src, name::Symbol, c::Vector{_Node}, u, p, t, ::Type{T}
+    )::Float64 where {T}
     arr = _geo_ring_value(src, u, p, t, T)
+    sub(d) = _geo_sub(arr, name, d, _geo_ix_value(c[d], u, p, t, T))
     k = length(c)
     if k == 1
-        return Float64(arr[_geo_ix_value(c[1], u, p, t, T)])
+        return Float64(arr[sub(1)])
     elseif k == 2
-        return Float64(
-            arr[
-                _geo_ix_value(c[1], u, p, t, T),
-                _geo_ix_value(c[2], u, p, t, T),
-            ]
-        )
+        return Float64(arr[sub(1), sub(2)])
     elseif k == 3
-        return Float64(
-            arr[
-                _geo_ix_value(c[1], u, p, t, T),
-                _geo_ix_value(c[2], u, p, t, T),
-                _geo_ix_value(c[3], u, p, t, T),
-            ]
-        )
+        return Float64(arr[sub(1), sub(2), sub(3)])
     end
-    idxs = Int[_geo_ix_value(c[i], u, p, t, T) for i in eachindex(c)]
+    idxs = Int[sub(d) for d in eachindex(c)]
     return Float64(arr[idxs...])
 end
 
@@ -726,7 +741,8 @@ end
 # (`_eval_node_op`, `_geo_eval_agg`, `_geo_gather_from`): the same operations
 # in the same order, left-nested folds, lazy `ifelse`/`and`/`or`, a nested
 # reduction's tuples in `Iterators.product` order with its loop slots written
-# to the frame, subscripts rounded to `Int` with bounds checked. A node with
+# to the frame, subscripts rounded to `Int` and resolved against their axes
+# (`_geo_sub`). A node with
 # several parents is computed once per binding of the frame slots it reads: a
 # local memo, reset where the innermost of those slots is set, and filled at
 # its first use — so a value only an untaken branch reads is never computed.
@@ -958,7 +974,11 @@ function _geo_cg_raw(g::_GeoCG, n::_Node)
             push!(g.srcs, src)
             length(g.srcs)
         end
-        ixs = [:(_runtime_sub($(em(x))::Float64)) for x in c]
+        name = QuoteNode(n.sym)
+        ixs = [
+            :(_geo_sub(srcs[$k], $name, $d, _runtime_sub($(em(x))::Float64)))
+                for (d, x) in enumerate(c)
+        ]
         return :(Float64(srcs[$k][$(ixs...)]))
     elseif op === :geo_agg
         return _geo_cg_agg(g, n)
