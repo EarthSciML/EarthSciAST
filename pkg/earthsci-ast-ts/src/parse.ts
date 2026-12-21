@@ -63,8 +63,9 @@ import {
 } from './old-spellings.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import {
-  rejectDuplicateComponentKeys,
-  validateDottedDeclarationKeys,
+  diagnosticFor,
+  rejectDeclarationKeyFindings,
+  validateDeclarationKeys,
 } from './validate/model-checks.js'
 import { resolveDataSourceUrls } from './data-source-urls.js'
 import {
@@ -607,13 +608,8 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   if (options?.assumeValid !== true) {
     const schemaErrors = validateSchema(validationView)
     if (schemaErrors.length > 0) {
-      const [finding] = validateDottedDeclarationKeys(validationView)
-      if (finding !== undefined) {
-        throw new EsmDiagnosticError(finding.code, `${finding.path}: ${finding.message}`, {
-          ...finding.details,
-          pointer: finding.path,
-        })
-      }
+      const [finding] = validateDeclarationKeys(validationView)
+      if (finding !== undefined) throw diagnosticFor(finding)
       throw new SchemaValidationError(
         `Schema validation failed with ${schemaErrors.length} error(s)`,
         schemaErrors,
@@ -621,7 +617,9 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
     }
   }
 
-  rejectDuplicateComponentKeys(validationView)
+  // Also catches the declaration-name rules the schema gate covers, for a
+  // caller that skipped that gate (`assumeValid`).
+  rejectDeclarationKeyFindings(validationView)
 
   // Step 3a: Resolve esm-spec §9.7 machinery first — template-library
   // imports (depth-first post-order, per-edge metaparameter instantiation),

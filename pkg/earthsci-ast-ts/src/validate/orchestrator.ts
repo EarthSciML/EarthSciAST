@@ -59,7 +59,7 @@ import {
   validateRelationalNodesInContinuous,
   validateReservedDeclarationNames,
   validateReservedModelNames,
-  validateDottedDeclarationKeys,
+  validateDeclarationKeys,
   validateDuplicateComponentKeys,
   validateArrayDefaults,
   validateLhsRules,
@@ -185,15 +185,17 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
     })
   }
 
-  // Collect systems that participate in coupling — these may reference
-  // variables from other systems, so equation balance and reference
-  // integrity checks must be relaxed.
+  // Collect the top-level systems that participate in coupling, by the FIRST
+  // segment of each name a coupling entry gives (`systems`, `from`, `to`): a
+  // `systems` entry `"A.B"` couples the top-level model `A`. These may reference
+  // variables from other systems, so equation balance and reference integrity
+  // checks must be relaxed.
   const coupledSystems = new Set<string>()
   if (esmFile.coupling) {
     for (const entry of esmFile.coupling) {
       if ('systems' in entry && Array.isArray((entry as any).systems)) {
         for (const s of (entry as any).systems) {
-          coupledSystems.add(s)
+          if (typeof s === 'string') coupledSystems.add(s.split('.')[0]!)
         }
       }
       if ('from' in entry && typeof (entry as any).from === 'string') {
@@ -218,6 +220,8 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
 
       // Equation balance exempts a coupled model: its unknowns may be driven by
       // equations another system contributes, so counting locally is meaningless.
+      // The count covers the model's inline subsystems too (esm-spec §4.9.4,
+      // Q-134), so a subsystem is not counted on its own below.
       if (!isCoupled) {
         errors.push(...validateEquationBalance(model, modelPath))
       }
@@ -306,9 +310,6 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
         for (const [subsystemName, subsystem] of Object.entries(model.subsystems)) {
           if (!isInlineModel(subsystem)) continue
           const subsystemPath = `${modelPath}/subsystems/${subsystemName}`
-          if (!isCoupled) {
-            errors.push(...validateEquationBalance(subsystem, subsystemPath))
-          }
           errors.push(...validateInitializationOverdetermination(subsystem, subsystemPath, esmFile))
           errors.push(
             ...validateReferenceIntegrity(
@@ -622,10 +623,11 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
     const schemaErrors = validateSchema(parsedData)
     schema_errors.push(...schemaErrors.map(convertSchemaError))
 
-    // esm-spec §4.9.1.3. A dotted component or declaration key fails the
-    // schema's `ComponentKey` pattern too, which skips every structural check
-    // below, so this one runs on the authored document ahead of that gate.
-    structural_errors.push(...validateDottedDeclarationKeys(parsedData))
+    // esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6. A dotted or empty declaration
+    // key, or a dotted independent variable, fails the schema too, which skips
+    // every structural check below, so these run on the authored document ahead
+    // of that gate.
+    structural_errors.push(...validateDeclarationKeys(parsedData))
     // esm-spec §4.9.1.4: a model and a reaction system sharing a key. The
     // schema cannot see it, but it sits with its §4.9.1.3 sibling so the
     // finding does not depend on the rest of the document loading.

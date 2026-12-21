@@ -133,7 +133,7 @@ describe('flatten', () => {
           equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 1 }],
         },
         B: {
-          variables: { y: { type: 'parameter' } },
+          variables: { y: { type: 'parameter' }, z: { type: 'unknown' } },
           equations: [{ lhs: { op: 'D', args: ['z'], wrt: 't' }, rhs: 'y' }],
         },
       },
@@ -211,7 +211,10 @@ describe('flatten', () => {
       esm: '1.0.0',
       metadata: { name: 'test' },
       models: {
-        Src: { variables: { F: { type: 'unknown' } }, equations: [] },
+        Src: {
+          variables: { F: { type: 'unknown' } },
+          equations: [{ lhs: { op: 'D', args: ['F'], wrt: 't' }, rhs: 0 }],
+        },
         Sink: {
           variables: {
             offset: { type: 'parameter' },
@@ -242,9 +245,10 @@ describe('flatten', () => {
     // the transform VERBATIM (its references are already fully scoped).
     expect(Object.keys(flat.parameters)).toEqual(['Sink.offset'])
     expect(Object.keys(flat.observedVariables)).toEqual(['Sink.y'])
-    expect(flat.equations).toHaveLength(1)
-    expectExpr(flat.equations[0]!.lhs, 'Sink.y')
-    expectExpr(flat.equations[0]!.rhs, add(mul(2, 'Src.F'), 'Sink.offset'))
+    expect(flat.equations).toHaveLength(2)
+    const defining = flat.equations.find((e) => sameExpr(e.lhs, 'Sink.y'))
+    expect(defining).toBeDefined()
+    expectExpr(defining!.rhs, add(mul(2, 'Src.F'), 'Sink.offset'))
   })
 
   it('applies the factor scaling for additive/multiplicative/conversion_factor transforms', () => {
@@ -288,11 +292,11 @@ describe('flatten', () => {
       models: {
         Outer: {
           variables: { y: { type: 'unknown' } },
-          equations: [],
+          equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs: 0 }],
           subsystems: {
             Inner: {
               variables: { x: { type: 'unknown' } },
-              equations: [],
+              equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 }],
             },
           },
         },
@@ -519,9 +523,13 @@ describe('couple multiplicative requires an existing tendency (§10.3)', () => {
 
   it('scales the D(to) tendency, never a later bare `to ~ g` equation', () => {
     const file = coupled('A.x', 'multiplicative') as unknown as {
-      models: { A: { equations: unknown[] } }
+      models: { A: { variables: Record<string, unknown>; equations: unknown[] } }
     }
     file.models.A.equations.push({ lhs: 'x', rhs: 3 })
+    // Two equations for `x` are one too many for the flatten-time count
+    // (esm-spec §4.9.4), so `w` keeps the counts equal; the rule under test is
+    // only which of `x`'s equations the factor scales.
+    file.models.A.variables.w = { type: 'unknown' }
     const flat = flatten(file as unknown as EsmFile)
     const tendency = flat.equations.find((e) => sameExpr(e.lhs, D('A.x')))
     const algebraic = flat.equations.find((e) => sameExpr(e.lhs, 'A.x'))

@@ -339,6 +339,13 @@ export const ERROR_CODES = {
   //   `.` and walked, so such a key cannot be reached and can collide with a
   //   path that can.
   DOTTED_DECLARATION_KEY: 'dotted_declaration_key',
+  // An EMPTY key in one of the maps `dotted_declaration_key` walks (esm-spec
+  //   §4.9.1.6): the empty string is not a usable scoped path segment.
+  EMPTY_DECLARATION_KEY: 'empty_declaration_key',
+  // `domain.independent_variable` containing `.` (esm-spec §4.9.1.5). Every
+  //   flat name of a declared variable contains a `.`, so a dotted independent
+  //   variable can spell one.
+  DOTTED_INDEPENDENT_VARIABLE: 'dotted_independent_variable',
   // A key that names both a top-level model and a top-level reaction system
   //   (esm-spec §4.9.1.4). The first segment of a scoped reference is looked
   //   up in either map, so the two share one namespace and such a reference

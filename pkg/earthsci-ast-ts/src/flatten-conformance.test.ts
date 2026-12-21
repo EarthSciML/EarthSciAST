@@ -25,12 +25,13 @@
  * value with every number in its canonical kind (§5.5.3.1): see
  * {@link canonicalJson}.
  */
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   ConflictingDerivativeError,
   DimensionPromotionError,
   flatten,
   FlattenError,
+  type FlattenedSystem,
   type FlattenedVariable,
   type FlattenedVariableMap,
   VariableMapShapeConflictError,
@@ -262,7 +263,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   describe.each(corpus.cases.map((c) => [c.id, c] as const))('%s', (_id, expected) => {
     // No options: the corpus generator calls `flatten(load_path(path))` with the
     // default base path, and no corpus fixture carries a `coupling_import`.
-    const flat = flatten(load(expected.fixture))
+    // Flattened in `beforeAll`, so a case this binding refuses fails its own
+    // tests instead of aborting the collection of the whole file.
+    let flat!: FlattenedSystem
+    beforeAll(() => {
+      flat = flatten(load(expected.fixture))
+    })
 
     // --- the ordered maps, WITH their per-variable metadata -----------------
     //
@@ -498,6 +504,113 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect((caught as FlattenError).code).toBe('duplicate_component_key')
     expect((caught as FlattenError).details).toEqual({ name: 'X' })
     expect((caught as FlattenError).message).toContain('/reaction_systems/X')
+  })
+
+  it.each([
+    ['empty_declaration_key', '/models/', ''],
+    ['dotted_independent_variable', '/domain/independent_variable', 'A.x'],
+  ])('refuses tests/invalid/%s.esm (esm-spec §4.9.1.5, §4.9.1.6)', (code, path, name) => {
+    const doc: EsmFile = JSON.parse(readFixture(`invalid/${code}.esm`))
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({ code, details: { name }, message: expect.stringContaining(path) }),
+    )
+  })
+
+  it('refuses a local-head reference its subsystem does not declare (esm-spec §4.6)', () => {
+    const doc: EsmFile = JSON.parse(readFixture('invalid/scoped_ref_local_head_no_fallback.esm'))
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: { reference: 'B.k', component: 'A', equation_index: 0 },
+      }),
+    )
+  })
+
+  describe('equation balance of the flattened system (esm-spec §4.9.4, Q-134)', () => {
+    const state = { type: 'unknown', units: '1', default: 0 }
+    const D = (name: string, rhs: unknown = 0) => ({
+      lhs: { op: 'D', args: [name], wrt: 't' },
+      rhs,
+    })
+    const doc = (extra: Record<string, unknown>): EsmFile =>
+      ({ esm: '2.6.0', metadata: { name: 'balance' }, ...extra }) as unknown as EsmFile
+
+    it('refuses an unbalanced coupled model, which validate does not count', () => {
+      // validate() skips `B` because a coupling entry names it; the connector
+      // adds no equation for `B.y`, so only the flattened count sees it.
+      const file = doc({
+        models: {
+          A: { variables: { x: state }, equations: [D('x')] },
+          B: { variables: { y: state }, equations: [] },
+        },
+        coupling: [{ type: 'couple', systems: ['A', 'B'], connector: { equations: [] } }],
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknowns: ['A.x', 'B.y'], equations: 1, missing_equations_for: ['B.y'] },
+        }),
+      )
+    })
+
+    it('names the unknowns no equation targets', () => {
+      const file = doc({
+        models: { A: { variables: { x: state, z: state }, equations: [D('x')] } },
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining('no equation targets A.z'),
+          details: { unknowns: ['A.x', 'A.z'], equations: 1, missing_equations_for: ['A.z'] },
+        }),
+      )
+    })
+
+    it('does not count a reaction-system species no equation targets (a catalyst)', () => {
+      const species = { units: 'mol/mol', default: 1 }
+      const file = doc({
+        reaction_systems: {
+          R: {
+            species: { A: species, B: species, Cat: species },
+            parameters: { k: { units: '1/s', default: 1 } },
+            // `Cat` appears in the rate only, so no equation is derived for it.
+            reactions: [
+              {
+                id: 'r1',
+                substrates: [{ species: 'A', stoichiometry: 1 }],
+                products: [{ species: 'B', stoichiometry: 1 }],
+                rate: { op: '*', args: ['k', 'Cat'] },
+              },
+            ],
+          },
+        },
+      })
+      const flat = flatten(file)
+      expect(Object.keys(flat.stateVariables)).toContain('R.Cat')
+      expect(flat.equations).toHaveLength(2)
+    })
+
+    it('skips the count when an equation writes part of an array (open question Q-142)', () => {
+      const file = doc({
+        models: {
+          A: {
+            variables: { u: state },
+            equations: [
+              { lhs: { op: 'D', args: [{ op: 'index', args: ['u', 1] }], wrt: 't' }, rhs: 0 },
+              { lhs: { op: 'D', args: [{ op: 'index', args: ['u', 2] }], wrt: 't' }, rhs: 0 },
+            ],
+          },
+        },
+      })
+      expect(() => flatten(file)).not.toThrow()
+    })
+
+    it.each([
+      'mathematical_correctness/conservation_laws.esm',
+      'simulation/performance_benchmarks.esm',
+    ])('still flattens tests/%s', (fixture) => {
+      expect(() => flatten(load(fixture))).not.toThrow()
+    })
   })
 
   it('refuses a declared index set that clashes with a synthetic lift axis', () => {

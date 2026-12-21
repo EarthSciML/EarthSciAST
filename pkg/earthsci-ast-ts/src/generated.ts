@@ -2142,7 +2142,7 @@ export interface CouplingImport {
  */
 export interface Domain {
   /**
-   * Name of the independent (time) variable.
+   * Name of the independent (time) variable. It MUST NOT contain `.` (esm-spec §4.9.1.5, `dotted_independent_variable`): every flat name of a declared variable contains a `.`, so a dotted independent variable could spell one.
    */
   independent_variable?: string;
   temporal?: {

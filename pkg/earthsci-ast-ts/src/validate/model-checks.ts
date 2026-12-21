@@ -38,7 +38,15 @@ import { observedDefinitions } from '../classification.js'
 import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
 
 /**
- * Check equation-unknown balance for a model (esm-spec §4.9.4).
+ * Check equation-unknown balance for a TOP-LEVEL model (esm-spec §4.9.4).
+ *
+ * **Where it is counted (Q-134).** The count covers the model together with its
+ * INLINE subsystems at every depth: a parent may write the equation for a
+ * subsystem's unknown (`D(Sub.x) ~ …`), so the two only balance together, and a
+ * subsystem is never reported on its own. An unresolved `{ref}` mount
+ * contributes nothing. An OPERATOR model (§6.4, one whose equations mention
+ * `_var`) is not checked, because its equations only balance once composed;
+ * nor is a coupled model, which the caller skips for the same reason.
  *
  * The check is **unknowns vs equations**, not *ODE states vs time-derivative
  * equations*. Since 1.0.0 it is also the only thing it COULD be: `unknown` is
@@ -58,55 +66,65 @@ import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
  * Initialization equations (§11.4, an equation that mentions `ic` anywhere)
  * have the separate balance of §11.4.3 and are not counted here.
  *
- * `missing_equations_for` names the unknowns nothing DEFINES — the residue that
- * preserves the discriminating power of the retired `missing_observed_expr`
- * code, which named exactly these. It is omitted when empty.
+ * `unknowns` and `missing_equations_for` are paths relative to the model (`x`,
+ * `Sub.x`), sorted. `missing_equations_for` names the unknowns nothing DEFINES
+ * — the residue that preserves the discriminating power of the retired
+ * `missing_observed_expr` code, which named exactly these. It is omitted when
+ * empty.
  */
 export function validateEquationBalance(model: Model, modelPath: string): StructuralError[] {
-  const errors: StructuralError[] = []
-
-  // The UNKNOWNS, in declaration order (the shared fixtures pin that order).
-  const unknownNames = Object.entries(model.variables || {})
-    .filter(([, variable]) => variable.type === 'unknown')
-    .map(([name]) => name)
-
-  // INITIALIZATION equations (esm-spec §11.4: every equation that mentions
-  // `ic`, on either side) hold at the start of the run only; they have their
-  // own balance (§11.4.3) and are not counted here (§11.4.4 "Balance").
-  const equations = (model.equations || []).filter(
-    (equation) => !isInitializationEquation(equation),
-  )
-
-  if (unknownNames.length === equations.length) return errors
-
+  const unknownNames: string[] = []
+  const equations: Model['equations'] = []
   // An unknown is DEFINED when some equation LHS names it, through any of the
   // derivative / element-index / aggregate-output wrappers. An expression LHS
   // (`H*H*SO4 ~ Ksp`) names none, so its unknowns are constrained implicitly
   // and count as undefined here — which is correct: they are what an unbalanced
-  // algebraic system is missing an equation for.
+  // algebraic system is missing an equation for. A name is credited relative to
+  // the model, so `x` in subsystem `Sub` and `Sub.x` in the model meet.
   const defined = new Set<string>()
-  for (const equation of equations) {
-    for (const variable of Object.keys(countDerivatives(equation.lhs))) {
-      defined.add(variable)
+  const collect = (component: Model, prefix: string): void => {
+    for (const [name, variable] of Object.entries(component.variables || {})) {
+      if (variable.type === 'unknown') unknownNames.push(prefix + name)
     }
-    const target = lhsAssignmentTarget(equation.lhs)
-    if (target !== undefined) defined.add(target)
+    // INITIALIZATION equations (esm-spec §11.4: every equation that mentions
+    // `ic`, on either side) hold at the start of the run only; they have their
+    // own balance (§11.4.3) and are not counted here (§11.4.4 "Balance").
+    for (const equation of component.equations || []) {
+      if (isInitializationEquation(equation)) continue
+      equations.push(equation)
+      for (const variable of Object.keys(countDerivatives(equation.lhs))) {
+        defined.add(prefix + variable)
+      }
+      const target = lhsAssignmentTarget(equation.lhs)
+      if (target !== undefined) defined.add(prefix + target)
+    }
+    for (const [name, subsystem] of Object.entries(component.subsystems || {})) {
+      if (isInlineModel(subsystem)) collect(subsystem, `${prefix}${name}.`)
+    }
   }
+  collect(model, '')
 
+  const isOperator = equations.some(
+    (equation) =>
+      expressionReferencesName(equation.lhs, '_var') ||
+      expressionReferencesName(equation.rhs, '_var'),
+  )
+  if (isOperator || unknownNames.length === equations.length) return []
+
+  unknownNames.sort()
   const missingEquations = unknownNames.filter((name) => !defined.has(name))
-
-  errors.push({
-    path: modelPath,
-    code: ERROR_CODES.EQUATION_COUNT_MISMATCH,
-    message: `Number of equations (${equations.length}) does not match number of unknowns (${unknownNames.length})`,
-    details: {
-      unknowns: unknownNames,
-      equations: equations.length,
-      ...(missingEquations.length > 0 ? { missing_equations_for: missingEquations } : {}),
+  return [
+    {
+      path: modelPath,
+      code: ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      message: `Number of equations (${equations.length}) does not match number of unknowns (${unknownNames.length})`,
+      details: {
+        unknowns: unknownNames,
+        equations: equations.length,
+        ...(missingEquations.length > 0 ? { missing_equations_for: missingEquations } : {}),
+      },
     },
-  })
-
-  return errors
+  ]
 }
 
 /**
@@ -270,12 +288,12 @@ export function validateReservedModelNames(
 }
 
 /** The component maps whose keys a scoped reference walks, with a label each. */
-const DOTTED_KEY_TOP_LEVEL: ReadonlyArray<readonly [string, string]> = [
+const WALKED_KEY_TOP_LEVEL: ReadonlyArray<readonly [string, string]> = [
   ['models', 'Model'],
   ['reaction_systems', 'Reaction system'],
   ['coupling_roles', 'Coupling role'],
 ]
-const DOTTED_KEY_COMPONENT: ReadonlyArray<readonly [string, string]> = [
+const WALKED_KEY_COMPONENT: ReadonlyArray<readonly [string, string]> = [
   ['variables', 'Variable'],
   ['species', 'Species'],
   ['parameters', 'Parameter'],
@@ -287,38 +305,76 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * `dotted_declaration_key` for every key that scoped references walk and that
- * contains `.` (esm-spec §4.9.1.3): the top-level `models`, `reaction_systems`
- * and `coupling_roles`, and each inline component's `variables`, `species`,
- * `parameters` and `subsystems`, recursing into inline subsystems at any depth.
- * A scoped reference is split on `.` and walked, so such a key cannot be
- * reached and can collide with a path that can.
- *
- * Runs on the document AS AUTHORED, ahead of the schema gate: the schema's
- * `ComponentKey` pattern refuses the same key, and a schema failure skips every
- * structural check, but this finding must still be reported. Index sets,
- * templates, data sources, enums and metaparameters legitimately carry dotted
- * names (import prefixes) and are not checked.
+ * The finding for one walked key, or `undefined` when the key is usable: an
+ * empty key (esm-spec §4.9.1.6) is not a path segment at all, and a dotted one
+ * (§4.9.1.3) is split by the walk, so it cannot be reached and can collide
+ * with a path that can.
  */
-export function validateDottedDeclarationKeys(document: unknown): StructuralError[] {
+function walkedKeyFinding(name: string, path: string, label: string): StructuralError | undefined {
+  if (name === '') {
+    return {
+      path,
+      code: ERROR_CODES.EMPTY_DECLARATION_KEY,
+      message: `${label} key is empty, which is not a usable scoped path segment`,
+      details: { name },
+    }
+  }
+  if (name.includes('.')) {
+    return {
+      path,
+      code: ERROR_CODES.DOTTED_DECLARATION_KEY,
+      message: `${label} key '${name}' contains '.', which a scoped reference cannot reach`,
+      details: { name },
+    }
+  }
+  return undefined
+}
+
+/**
+ * The declaration-name rules a scoped reference depends on, checked on the
+ * document AS AUTHORED:
+ *
+ * - `dotted_independent_variable` (esm-spec §4.9.1.5): `domain.independent_variable`
+ *   containing `.`. Every flat name of a declared variable contains a `.`, so a
+ *   dotted independent variable can spell one.
+ * - `empty_declaration_key` (§4.9.1.6) and `dotted_declaration_key` (§4.9.1.3)
+ *   for every key that scoped references walk: the top-level `models`,
+ *   `reaction_systems` and `coupling_roles`, and each inline component's
+ *   `variables`, `species`, `parameters` and `subsystems`, recursing into inline
+ *   subsystems at any depth.
+ *
+ * Runs ahead of the schema gate: the schema refuses all three (the
+ * `independent_variable` pattern, `ComponentKey`'s pattern and minLength), and a
+ * schema failure skips every structural check, but these findings must still be
+ * reported. Index sets, templates, data sources, enums and metaparameters
+ * legitimately carry dotted names (import prefixes) and are not checked.
+ */
+export function validateDeclarationKeys(document: unknown): StructuralError[] {
   const errors: StructuralError[] = []
   if (!isPlainObject(document)) return errors
+  const domain = document.domain
+  if (isPlainObject(domain)) {
+    const iv = domain.independent_variable
+    if (typeof iv === 'string' && iv.includes('.')) {
+      errors.push({
+        path: '/domain/independent_variable',
+        code: ERROR_CODES.DOTTED_INDEPENDENT_VARIABLE,
+        message: `Independent variable '${iv}' contains '.', which a flat variable name can spell`,
+        details: { name: iv },
+      })
+    }
+  }
   const check = (map: unknown, mapPath: string, label: string): void => {
     if (!isPlainObject(map)) return
     for (const name of Object.keys(map).sort()) {
-      if (!name.includes('.')) continue
-      errors.push({
-        path: `${mapPath}/${pointerToken(name)}`,
-        code: ERROR_CODES.DOTTED_DECLARATION_KEY,
-        message: `${label} key '${name}' contains '.', which a scoped reference cannot reach`,
-        details: { name },
-      })
+      const finding = walkedKeyFinding(name, `${mapPath}/${pointerToken(name)}`, label)
+      if (finding !== undefined) errors.push(finding)
     }
   }
   const walkComponent = (component: unknown, path: string): void => {
     // A `{ref}` mount carries no declarations until it is resolved.
     if (!isPlainObject(component) || 'ref' in component) return
-    for (const [field, label] of DOTTED_KEY_COMPONENT) {
+    for (const [field, label] of WALKED_KEY_COMPONENT) {
       check(component[field], `${path}/${field}`, label)
     }
     const subsystems = component.subsystems
@@ -327,7 +383,7 @@ export function validateDottedDeclarationKeys(document: unknown): StructuralErro
       walkComponent(subsystems[name], `${path}/subsystems/${pointerToken(name)}`)
     }
   }
-  for (const [field, label] of DOTTED_KEY_TOP_LEVEL) {
+  for (const [field, label] of WALKED_KEY_TOP_LEVEL) {
     const map = document[field]
     check(map, `/${field}`, label)
     if (field === 'coupling_roles' || !isPlainObject(map)) continue
@@ -343,7 +399,7 @@ export function validateDottedDeclarationKeys(document: unknown): StructuralErro
  * sorted. The first segment of a scoped reference is looked up in either map
  * (esm-spec §4.6), so the two share one namespace (§4.9.1.4).
  */
-export function sharedComponentKeys(document: unknown): string[] {
+function sharedComponentKeys(document: unknown): string[] {
   if (!isPlainObject(document)) return []
   const { models, reaction_systems: reactionSystems } = document
   if (!isPlainObject(models) || !isPlainObject(reactionSystems)) return []
@@ -353,7 +409,7 @@ export function sharedComponentKeys(document: unknown): string[] {
 }
 
 /** The `duplicate_component_key` finding for a key both maps carry. */
-export function duplicateComponentKeyError(name: string): StructuralError {
+function duplicateComponentKeyError(name: string): StructuralError {
   return {
     path: `/reaction_systems/${pointerToken(name)}`,
     code: ERROR_CODES.DUPLICATE_COMPONENT_KEY,
@@ -373,15 +429,27 @@ export function validateDuplicateComponentKeys(document: unknown): StructuralErr
   return sharedComponentKeys(document).map(duplicateComponentKeyError)
 }
 
-/** Refuse a shared component key at the document load boundary. */
-export function rejectDuplicateComponentKeys(document: unknown): void {
-  const [collision] = validateDuplicateComponentKeys(document)
-  if (collision !== undefined) {
-    throw new EsmDiagnosticError(collision.code, `${collision.path}: ${collision.message}`, {
-      ...collision.details,
-      pointer: collision.path,
-    })
-  }
+/**
+ * Every declaration-name finding: the {@link validateDeclarationKeys} rules,
+ * then two top-level components sharing a key (§4.9.1.4). The load and flatten
+ * boundaries refuse a document on the first.
+ */
+export function declarationKeyFindings(document: unknown): StructuralError[] {
+  return [...validateDeclarationKeys(document), ...validateDuplicateComponentKeys(document)]
+}
+
+/** Refuse a {@link declarationKeyFindings} finding at the document load boundary. */
+export function rejectDeclarationKeyFindings(document: unknown): void {
+  const [finding] = declarationKeyFindings(document)
+  if (finding !== undefined) throw diagnosticFor(finding)
+}
+
+/** The load-boundary error for a structural finding, carrying its pointer. */
+export function diagnosticFor(finding: StructuralError): EsmDiagnosticError {
+  return new EsmDiagnosticError(finding.code, `${finding.path}: ${finding.message}`, {
+    ...finding.details,
+    pointer: finding.path,
+  })
 }
 
 /**
@@ -576,11 +644,18 @@ export function validateReferenceIntegrity(
         // Scoped reference
         // `model` is the ENCLOSING scope: a reference to this model's own mounted
         // subsystem (`Solar.solar_zenith_angle`) resolves against it.
+        // A head that is one of its own subsystem keys is read below it only
+        // (esm-spec §4.6, Q-132), so the message says where the walk looked.
         if (!resolveScopedReference(varRef, esmFile, model)) {
+          const head = varRef.slice(0, varRef.indexOf('.'))
+          const local = model.subsystems !== undefined && Object.hasOwn(model.subsystems, head)
           errors.push({
             path: sitePath,
             code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
-            message: `Scoped reference "${varRef}" cannot be resolved`,
+            message: local
+              ? `Scoped reference '${varRef}' cannot be resolved: '${head}' is a subsystem of ` +
+                `'${modelName}', which declares no '${varRef.slice(head.length + 1)}'`
+              : `Scoped reference "${varRef}" cannot be resolved`,
             details: { reference: varRef },
           })
         }

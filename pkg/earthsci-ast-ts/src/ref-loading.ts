@@ -69,7 +69,7 @@ import {
 import { omittedPrecision } from './precision.js'
 import { raiseConstUnitsVersionFloor } from './solver.js'
 import { raiseVariableBoundsVersionFloor } from './variable-bounds.js'
-import { rejectDuplicateComponentKeys } from './validate/model-checks.js'
+import { rejectDeclarationKeyFindings } from './validate/model-checks.js'
 
 /**
  * Error thrown when a circular reference is detected during subsystem resolution.
@@ -1333,7 +1333,7 @@ function resolveRefEdge(
     }
     // Same wire boundary as the root (docs/content/rfcs/faq-node-rename.md §5.2).
     prepareDocumentOps(refDoc)
-    rejectDuplicateComponentKeys(refDoc)
+    rejectDeclarationKeyFindings(refDoc)
     // esm-spec §4.7 "Working precision crosses a mount": read before resolution
     // can consume the leaf's `domain`. The leaf's own edges compare against ITS
     // effective precision; this edge compares against the mounting document's.

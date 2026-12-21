@@ -212,7 +212,7 @@ export function countDerivatives(expr: Expression): { [variable: string]: number
  * `parameters`. Reference stubs carry no `subsystems`, so navigation through
  * them simply fails.
  */
-function declaresName(
+export function declaresName(
   component: Model | ReactionSystem | SubsystemRef,
   pathParts: string[],
   variableName: string,
@@ -247,8 +247,10 @@ function declaresName(
  * `expression`s — both fixtures hide the reference in one. It is the same class
  * of latent defect that fixing the false-negative hole is meant to surface.)
  *
- * Resolution order: the enclosing component's own subsystems, then the file root
- * (`models` / `reaction_systems`).
+ * Resolution: when the head segment is a key of the enclosing component's own
+ * `subsystems`, the reference is read below the enclosing component ONLY, with
+ * no fallback to the file root (esm-spec §4.6, Q-132). Any other dotted
+ * reference is read from the file root (`models` / `reaction_systems`).
  */
 export function resolveScopedReference(
   reference: string,
@@ -281,12 +283,17 @@ export function resolveScopedTarget(
   const [systemName, ...pathParts] = parts
   const variableName = pathParts.pop()!
 
-  // The enclosing component's OWN subsystems take precedence: a name mounted
-  // into this component is in ITS scope, not the document's.
-  const ownSubsystem =
-    enclosing && 'subsystems' in enclosing ? enclosing.subsystems?.[systemName] : undefined
-  if (ownSubsystem && declaresName(ownSubsystem, pathParts, variableName)) {
-    return { base: 'enclosing' }
+  // A first segment that is a key of the enclosing component's OWN subsystems
+  // decides the reading (esm-spec §4.6 "References inside a component", Q-132):
+  // the walk starts there and nowhere else, so a path that subsystem does not
+  // declare is unresolved even when the same path read from the file root would
+  // resolve (tests/invalid/scoped_ref_local_head_no_fallback.esm).
+  const ownSubsystems = enclosing && 'subsystems' in enclosing ? enclosing.subsystems : undefined
+  if (ownSubsystems && Object.hasOwn(ownSubsystems, systemName)) {
+    const ownSubsystem = ownSubsystems[systemName]
+    return ownSubsystem && declaresName(ownSubsystem, pathParts, variableName)
+      ? { base: 'enclosing' }
+      : undefined
   }
 
   // Try to find in models

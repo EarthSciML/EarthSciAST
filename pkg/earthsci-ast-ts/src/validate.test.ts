@@ -1420,6 +1420,201 @@ describe('a model and a reaction system sharing a key (§4.9.1.4)', () => {
   })
 })
 
+describe('empty declaration keys and a dotted independent variable (§4.9.1.5, §4.9.1.6)', () => {
+  const findings = (result: ValidationResult, code: string) =>
+    result.structural_errors.filter((e) => e.code === code).map((e) => [e.path, e.details])
+  const state = { type: 'unknown', units: '1', default: 0 }
+  const tendency = (name: string) => ({ lhs: { op: 'D', args: [name], wrt: 't' }, rhs: 0 })
+
+  it.each([
+    ['empty_declaration_key', 'empty_declaration_key.esm', '/models/', ''],
+    [
+      'dotted_independent_variable',
+      'dotted_independent_variable.esm',
+      '/domain/independent_variable',
+      'A.x',
+    ],
+  ])('reports and refuses %s (tests/invalid/%s)', (code, file, path, name) => {
+    const text = readFixture(`invalid/${file}`)
+    const result = validateText(text)
+    expect(result.is_valid).toBe(false)
+    expect(findings(result, code)).toEqual([[path, { name }]])
+    // The schema refuses the same value; the structural code is what surfaces.
+    expect(() => loadString(text)).toThrow(
+      expect.objectContaining({ code, details: { name, pointer: path } }),
+    )
+  })
+
+  it('walks every declaration map at any depth for an empty key, alongside dotted ones', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'empty' },
+      models: {
+        M: {
+          variables: { '': state, 'a.b': state },
+          equations: [],
+          subsystems: {
+            S: {
+              variables: { u: state },
+              equations: [],
+              subsystems: { '': { variables: {}, equations: [] } },
+            },
+          },
+        },
+      },
+      reaction_systems: { R: { species: { '': { units: 'mol/mol', default: 0 } }, reactions: [] } },
+      coupling_roles: { '': {} },
+    })
+    expect(findings(result, 'empty_declaration_key')).toEqual([
+      ['/models/M/variables/', { name: '' }],
+      ['/models/M/subsystems/S/subsystems/', { name: '' }],
+      ['/reaction_systems/R/species/', { name: '' }],
+      ['/coupling_roles/', { name: '' }],
+    ])
+    expect(findings(result, 'dotted_declaration_key')).toEqual([
+      ['/models/M/variables/a.b', { name: 'a.b' }],
+    ])
+  })
+
+  it('accepts an undotted independent variable', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'tau' },
+      domain: { independent_variable: 'tau' },
+      models: {
+        M: {
+          variables: { u: state },
+          equations: [{ ...tendency('u'), lhs: { op: 'D', args: ['u'], wrt: 'tau' } }],
+        },
+      },
+    })
+    expect(findings(result, 'dotted_independent_variable')).toEqual([])
+  })
+})
+
+describe('references inside a component (§4.6, Q-132)', () => {
+  const unresolved = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'unresolved_scoped_ref')
+      .map((e) => [e.path, e.message])
+  const parameter = (value: number) => ({ type: 'parameter', units: '1', default: value })
+  const doc = (subVariables: Record<string, unknown>, rhs: string) => ({
+    esm: '2.6.0',
+    metadata: { name: 'local-head' },
+    models: {
+      A: {
+        variables: { y: { type: 'unknown', units: '1', default: 0 } },
+        equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs }],
+        subsystems: { B: { variables: subVariables, equations: [] } },
+      },
+      B: { variables: { k: parameter(3) }, equations: [] },
+    },
+  })
+
+  it('reports the pinned finding for tests/invalid/scoped_ref_local_head_no_fallback.esm', () => {
+    const result = validateText(readFixture('invalid/scoped_ref_local_head_no_fallback.esm'))
+    expect(result.is_valid).toBe(false)
+    expect(unresolved(result)).toEqual([
+      [
+        '/models/A/equations/0/rhs',
+        "Scoped reference 'B.k' cannot be resolved: 'B' is a subsystem of 'A', which declares no 'k'",
+      ],
+    ])
+  })
+
+  it('resolves a local head below the component, and any other head from the top level', () => {
+    // The local subsystem declares `k`: `B.k` is `A.B.k`.
+    expect(unresolved(validate(doc({ k: parameter(2) }, 'B.k')))).toEqual([])
+    // `C` is not a subsystem key of `A`, so `C.k` walks from the top level.
+    const topLevel = doc({ m: parameter(2) }, 'C.k') as { models: Record<string, unknown> }
+    topLevel.models.C = { variables: { k: parameter(1) }, equations: [] }
+    expect(unresolved(validate(topLevel))).toEqual([])
+  })
+})
+
+describe('equation balance per top-level model (§4.9.4, Q-134)', () => {
+  const balance = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'equation_count_mismatch')
+      .map((e) => [e.path, e.details])
+  const state = { type: 'unknown', units: '1', default: 0 }
+  const D = (name: string, rhs: unknown = 0) => ({ lhs: { op: 'D', args: [name], wrt: 't' }, rhs })
+
+  it('counts inline subsystems with their top-level model', () => {
+    // The parent writes the subsystem's equation: balanced only together.
+    const together = validate({
+      esm: '2.6.0',
+      metadata: { name: 'parent-writes-sub' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [D('y'), D('Sub.x')],
+          subsystems: { Sub: { variables: { x: state }, equations: [] } },
+        },
+      },
+    })
+    expect(balance(together)).toEqual([])
+
+    const short = validate({
+      esm: '2.6.0',
+      metadata: { name: 'sub-short' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [D('y')],
+          subsystems: {
+            Sub: {
+              variables: { x: state },
+              equations: [],
+              subsystems: { Deep: { variables: { z: state }, equations: [D('z')] } },
+            },
+          },
+        },
+      },
+    })
+    expect(balance(short)).toEqual([
+      [
+        '/models/M',
+        { unknowns: ['Sub.Deep.z', 'Sub.x', 'y'], equations: 2, missing_equations_for: ['Sub.x'] },
+      ],
+    ])
+  })
+
+  it('skips a model a coupling entry names by its first segment, and only that model', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'coupled-sub' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [],
+          subsystems: { Sub: { variables: { x: state }, equations: [D('x')] } },
+        },
+        N: { variables: { u: state }, equations: [D('u')] },
+        Lone: { variables: { v: state }, equations: [] },
+      },
+      coupling: [{ type: 'operator_compose', systems: ['M.Sub', 'N'] }],
+    })
+    expect(balance(result)).toEqual([
+      ['/models/Lone', { unknowns: ['v'], equations: 0, missing_equations_for: ['v'] }],
+    ])
+  })
+
+  it('skips an operator model, whose equations mention _var', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'operator' },
+      models: {
+        Op: {
+          variables: { k: { type: 'parameter', units: '1/s', default: 1 } },
+          equations: [D('_var', { op: '*', args: ['k', '_var'] })],
+        },
+      },
+    })
+    expect(balance(result)).toEqual([])
+  })
+})
+
 describe('coordinate symbols in initialization equations (§4.9.1 clause iii)', () => {
   const file = (equations: unknown[], patch: Record<string, unknown> = {}) => ({
     esm: '2.6.0',
@@ -2142,7 +2337,7 @@ describe('an unknown defined as the constant 0 is not "missing" its defining equ
     expect(errors[0].path).toBe('/models/M')
     expect(errors[0].message).toBe('Number of equations (1) does not match number of unknowns (2)')
     expect(errors[0].details).toEqual({
-      unknowns: ['u', 'obs'],
+      unknowns: ['obs', 'u'],
       equations: 1,
       missing_equations_for: ['obs'],
     })
