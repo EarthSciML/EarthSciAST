@@ -191,16 +191,23 @@ def check_indexed_connectors(adapter):
         for name in cells
     ]
     updates.append({**updates[-1], "transform": "multiplicative", "expression": 3})
-    document["coupling"] = [{
-        "type": "couple", "systems": ["Grid", "Forcing"], "connector": {"equations": updates},
-    }]
+    document["coupling"] = [
+        {
+            "type": "couple",
+            "systems": ["Grid", "Forcing"],
+            "connector": {"equations": updates},
+        }
+    ]
     with tempfile.TemporaryDirectory() as directory:
         flat = flatten(adapter, write_document(Path(directory) / "connector.esm", document))
     assert [eq["lhs"] for eq in flat["equations"]] == [
-        *(lhs(f"Grid.{name}") for name in cells), "Forcing.out"
+        *(lhs(f"Grid.{name}") for name in cells),
+        "Forcing.out",
     ]
     assert [eq["rhs"] for eq in flat["equations"]] == [
-        *({"op": "+", "args": [1, 2]} for _ in cells[:-1]), {"op": "*", "args": [2, 3]}, 1
+        *({"op": "+", "args": [1, 2]} for _ in cells[:-1]),
+        {"op": "*", "args": [2, 3]},
+        1,
     ]
 
 
@@ -240,7 +247,9 @@ def check_operator_compose(adapter):
         chem = document["models"]["Chem"]
         cells = [f"cell_{i}" for i in range(128)]
         chem["variables"].update({cell: {"type": "unknown", "default": 0} for cell in cells})
-        chem["equations"].extend({"lhs": derivative(cell), "rhs": decay("k", cell)} for cell in cells)
+        chem["equations"].extend(
+            {"lhs": derivative(cell), "rhs": decay("k", cell)} for cell in cells
+        )
         flat = flatten(adapter, write_document(path, document))
         state_names = ["Chem.O3", "Chem.NO", *(f"Chem.{cell}" for cell in cells)]
         assert [eq["lhs"] for eq in flat["equations"]] == [derivative(name) for name in state_names]
@@ -264,7 +273,8 @@ def check_operator_compose(adapter):
             merged.append(flat["equations"])
         assert merged[0] == merged[1] == merged[2], merged
         assert merged[0][0]["rhs"] == {
-            "op": "+", "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")]
+            "op": "+",
+            "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")],
         }, merged[0]
         # A placeholder no operator_compose expands is refused, but never as
         # an undeclared name.
@@ -272,10 +282,12 @@ def check_operator_compose(adapter):
         sink["equations"] = [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}]
         expect_failure(adapter, write_document(path, document), "unsupported_construct", "_var")
         # §4.9.1, §6.4: an event may write `_var`, which is never undeclared.
-        sink["continuous_events"] = [{
-            "conditions": [{"op": "-", "args": ["_var", 1]}],
-            "affects": [{"lhs": "_var", "rhs": 0}],
-        }]
+        sink["continuous_events"] = [
+            {
+                "conditions": [{"op": "-", "args": ["_var", 1]}],
+                "affects": [{"lhs": "_var", "rhs": 0}],
+            }
+        ]
         expect_failure(adapter, write_document(path, document), "unsupported_construct", "events")
 
 
@@ -620,15 +632,21 @@ def check_nested_transform_order(adapter):
             },
             "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
         },
-        "coupling": [{
-            "type": "variable_map", "from": "Source.x", "to": "Parent.Child.gain",
-            "transform": {"op": "+", "args": ["Source.x", 1]},
-        }],
+        "coupling": [
+            {
+                "type": "variable_map",
+                "from": "Source.x",
+                "to": "Parent.Child.gain",
+                "transform": {"op": "+", "args": ["Source.x", 1]},
+            }
+        ],
     }
     with tempfile.TemporaryDirectory() as directory:
         flat = flatten(adapter, write_document(Path(directory) / "nested.esm", document))
     assert [eq["lhs"] for eq in flat["equations"]] == [
-        "Parent.Child.q", "Parent.Child.gain", "Parent.LaterSibling.q"
+        "Parent.Child.q",
+        "Parent.Child.gain",
+        "Parent.LaterSibling.q",
     ]
 
 
@@ -649,15 +667,20 @@ def check_last_cell_transform_order(adapter):
             "Parent": {"subsystems": cells},
             "Source": {"variables": {"x": {"type": "parameter", "default": 1}}},
         },
-        "coupling": [{
-            "type": "variable_map", "from": "Source.x", "to": f"Parent.{last}.gain",
-            "transform": {"op": "+", "args": ["Source.x", 1]},
-        }],
+        "coupling": [
+            {
+                "type": "variable_map",
+                "from": "Source.x",
+                "to": f"Parent.{last}.gain",
+                "transform": {"op": "+", "args": ["Source.x", 1]},
+            }
+        ],
     }
     with tempfile.TemporaryDirectory() as directory:
         flat = flatten(adapter, write_document(Path(directory) / "cells.esm", document))
     assert [eq["lhs"] for eq in flat["equations"]] == [
-        *(f"Parent.{name}.q" for name in cells), f"Parent.{last}.gain",
+        *(f"Parent.{name}.q" for name in cells),
+        f"Parent.{last}.gain",
     ]
 
 
