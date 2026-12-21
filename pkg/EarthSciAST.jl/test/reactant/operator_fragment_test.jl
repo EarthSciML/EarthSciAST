@@ -881,12 +881,15 @@ end
         prob = esm_problem(fixture, (0.0, 1.0); metaparameters = Dict("N" => n))
         prog = rhs_program(prob)
         dec = Decomposition(axes = ["x" => n])
-        owned = [4:5, 12:13]
-        stored = [1:8, 9:16]
+        owned = [7:8, 12:13]
+        stored = [4:11, 9:16]
         target = only(tile_classes(prog, dec, [(owned = ["x" => b], storage = ["x" => s]) for (b, s) in zip(owned, stored)]))
         whole = emit_fragment(operator_ir(prog))
         tile = emit_fragment(operator_ir(prog; target))
         state = [sin(i / 4) + i / 10 for i in 1:n]
+        # The first tile exercises the PPM limiter at a local maximum.
+        peak = last(owned[1])
+        @test state[peak - 1] < state[peak] > state[peak + 1]
         u, aux = ConcreteRArray(state), ConcreteRArray(Float64[])
         p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
         reference = Reactant.@compile whole(u, aux, p, t, ())

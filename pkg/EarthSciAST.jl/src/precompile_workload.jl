@@ -12,7 +12,7 @@ using PrecompileTools: @setup_workload, @compile_workload
 using Preferences: @load_preference
 
 # The solver extension shares the parent package's workload preference.
-const _PRECOMPILE_WORKLOAD = @load_preference("precompile_workload", true)::Bool
+const _PRECOMPILE_WORKLOAD = @load_preference("precompile_workload", true) !== false
 
 # Two documents, loaded from JSON text here and in `EarthSciASTSolverWorkloadExt`:
 # an array model (`faq` with and without a `filter`, an observed read through
