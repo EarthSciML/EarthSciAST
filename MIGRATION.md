@@ -342,6 +342,35 @@ One that was failing on a bound the old rule had thrown away may now pass.
 Pinned by the `tolerance_resolution` conformance category (CONFORMANCE_SPEC
 §5.21).
 
+### A `couple` connector that would be dropped is now REFUSED
+
+esm-spec §10.3 and esm-libraries-spec §4.7.2 now say exactly which equation a
+connector acts on, and refuse at flatten (not at `validate()`) where a
+connector used to be skipped silently or to rewrite the wrong equation. The
+esm version does not change.
+
+| Transform | Acts on | Refused with | When |
+|---|---|---|---|
+| `additive` | the last `D(to) ~ …` equation | `couple_additive_no_tendency` | `to` has no tendency: a parameter, an observed, an algebraic unknown, an unknown with no equation, or a name nothing declares |
+| `multiplicative` | the last `D(to) ~ …` equation | `couple_multiplicative_no_tendency` | as above (unchanged) |
+| `replacement` | the last bare `to ~ …` equation, or a new `to ~ e` for an unknown with none (it becomes an observed) | `couple_replacement_not_algebraic` (new) | `to` has a tendency, is a parameter, or is a name nothing declares |
+
+**What breaks.** Before this change, an `additive` connector onto a parameter
+or an undeclared name was skipped without a word, and one onto an observed
+added its expression to the observed's definition. A `replacement` connector
+replaced whichever equation for `to` came last, a tendency included, and was
+skipped when `to` had none. Each of those documents now fails to flatten.
+
+**What to write instead.** Point an `additive` or `multiplicative` connector
+at a state (a variable with a `D(to)` equation). To set an algebraic value,
+use `replacement` on an unknown or an observed. To feed a parameter, use a
+`variable_map` entry instead of a connector.
+
+Pinned by `tests/coupling/couple_additive_unknown_no_tendency.esm`,
+`couple_additive_no_tendency.esm` and `couple_replacement_not_algebraic.esm`,
+and by the shared flatten cases `term_provenance_couple_additive_tendency` and
+`term_provenance_couple_replacement`.
+
 ---
 
 # Part III — Per-binding upgrade tables

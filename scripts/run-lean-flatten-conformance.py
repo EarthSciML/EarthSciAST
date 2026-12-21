@@ -220,6 +220,38 @@ def check_couple_refusals(adapter):
         flatten(adapter, write_document(path, document))
 
 
+def check_dotted_key_before_import(adapter):
+    """§4.9.1.3: a dotted subsystem key is `dotted_declaration_key` even when a
+    `coupling_import` would otherwise walk it as a bind path first."""
+    library = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Wiring"},
+        "coupling_roles": {"Src": {}, "Dst": {}},
+        "coupling": [{"type": "variable_map", "from": "Src.x", "to": "Dst.y"}],
+    }
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "DottedSubsystemKey"},
+        "models": {
+            "Outer": {
+                "variables": {"x": {"type": "parameter", "default": 1}},
+                "subsystems": {"In.ner": {"variables": {"y": {"type": "parameter", "default": 0}}}},
+            }
+        },
+        "coupling": [
+            {
+                "type": "coupling_import",
+                "ref": "./library.esm",
+                "bind": {"Src": "Outer", "Dst": "Outer.In.ner"},
+            }
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        write_document(Path(directory) / "library.esm", library)
+        path = write_document(Path(directory) / "assembly.esm", document)
+        expect_failure(adapter, path, "dotted_declaration_key", "In.ner")
+
+
 def without_coupling_rules(flat):
     """The flattened system: everything but the authored coupling spelling.
 
@@ -779,6 +811,7 @@ def main():
     check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
     check_couple_refusals(args.adapter)
+    check_dotted_key_before_import(args.adapter)
     check_indexed_connectors(args.adapter)
     check_nested_transform_order(args.adapter)
     check_last_cell_transform_order(args.adapter)

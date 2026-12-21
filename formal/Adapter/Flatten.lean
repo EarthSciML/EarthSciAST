@@ -526,10 +526,10 @@ private theorem scalarTarget_str (name head : String) : scalarTarget (.str name)
   simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields]
 
 /-- The adapter's instance of the generic connector application over JSON
-terms. `applyCouple` hands it only the target's last tendency and last
-definition, in pool order, so a new definition goes last and is placed in its
-owner's slot afterwards (`appendInSlots`). The laws are proven here, so every
-theorem of `Esm.Coupling.Couple` holds of this instance. -/
+terms. `applyCouple` runs it on the whole equation pool; a new definition goes
+last and is filed in its owner's slot afterwards (`appendInSlots`). The laws
+are proven here, so every theorem of `Esm.Coupling.Couple` holds of this
+instance, about the pool the connector acts on. -/
 private def coupleOps (decls : Std.HashMap String Variable) :
     Esm.Coupling.Couple.Ops Head Contribution where
   tendencyOf head := scalarTarget head.2.2 "D"
@@ -552,7 +552,7 @@ private def coupleOps (decls : Std.HashMap String Variable) :
 
 open Esm.Coupling.Couple in
 /-- The connector rules for the adapter's own instance: `additive` and
-`multiplicative` are refused exactly when no equation handed over is
+`multiplicative` are refused exactly when no equation of the pool is
 `D(to)`, and `replacement` exactly when one is or `to` is no declared unknown.
 The value statements (`additive_adds`, `multiplicative_scales_last`,
 `replacement_sets_value`) hold of this instance too: they take a valuation of
@@ -575,16 +575,11 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
     | _ => throw (invalid s!"coupling[{index}].systems must name systems")
   let some connector := get entry "connector" | throw (invalid s!"coupling[{index}] has no connector")
   let updates ← readList connector "equations"
-  let mut equations := flat.equations.toArray
+  -- The rules run on the whole equation pool. A new definition goes last
+  -- and is filed in its owner's slot afterwards (`appendInSlots`).
+  let mut pool := flat.equations.map Equation.toCouple
   let decls := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var))
   let merged := Std.HashMap.ofList flat.merged.reverse
-  -- The last tendency `D(x) ~ …` and the last definition `x ~ …` of each name.
-  let mut tendencies : Std.HashMap String Nat := {}
-  let mut definitions : Std.HashMap String Nat := {}
-  for (equation, i) in flat.equations.zipIdx do
-    match equation.lhs with
-    | .str name => definitions := definitions.insert name i
-    | lhs => if let some target := scalarTarget lhs "D" then tendencies := tendencies.insert target i
   for (connectorEquation, j) in updates.zipIdx do
     let site := s!"coupling[{index}].connector.equations[{j}]"
     let some source := get connectorEquation "from" >>= string? | throw (invalid s!"{site} has no from")
@@ -601,21 +596,15 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
       | "multiplicative" => pure .multiplicative
       | "replacement" => pure .replacement
       | other => throw (invalid s!"{site} has an unknown connector transform {other}")
-    -- The rules read only the target's last tendency and last definition.
-    let positions := [tendencies[target]?, definitions[target]?].filterMap id |>.mergeSort
-    let handed := positions.filterMap fun i => equations[i]?.map Equation.toCouple
-    match Esm.Coupling.Couple.apply (coupleOps decls) handed target transform
+    match Esm.Coupling.Couple.apply (coupleOps decls) pool target transform
         (expression, [.obj [("coupling", int index)]]) with
-    | .ok updated =>
-      for (i, equation) in positions.zip updated do
-        equations := equations.set! i (Equation.ofCouple equation)
-      for equation in updated.drop positions.length do
-        definitions := definitions.insert target equations.size
-        equations := equations.push (Equation.ofCouple equation)
+    | .ok updated => pool := updated
     | .error .additiveNoTendency => throw ⟨"couple_additive_no_tendency", target⟩
     | .error .multiplicativeNoTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
     | .error .replacementNotAlgebraic => throw ⟨"couple_replacement_not_algebraic", target⟩
-  let (original, added) := equations.toList.splitAt flat.equations.length
+  -- Every pool equation folds its right-hand side from its contributions, so
+  -- reading one back changes only the equations a connector rewrote.
+  let (original, added) := (pool.map Equation.ofCouple).splitAt flat.equations.length
   let ordered := appendInSlots roots original added
   let rule := s!"couple({" <-> ".intercalate systems})"
   return { flat with equations := ordered, couplingRules := flat.couplingRules ++ [(index, rule)] }
@@ -643,11 +632,6 @@ private def retarget (renames : List (String × String)) (decls : List Variable)
   let equations ← equations.mapM (Equation.mapNames f)
   let decls ← (decls.filter fun var => !names.contains var.name).mapM (Variable.mapNames f)
   return (decls, equations)
-
--- The suffix fallback accepts a match after any dot, including in a nested path.
-private def dependentSuffixes : List String → List String
-  | [] | [_] => []
-  | _ :: rest => ".".intercalate rest :: dependentSuffixes rest
 
 /-- The factor rendered as the coupling-rule metadata spells it (a float). -/
 private def renderFactor (factor : Json) : String :=
@@ -682,23 +666,12 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
   let equations := expanded.toList
   -- Steps 2-4: the match decisions, on A's and B's equations as they now
   -- stand, then each matched equation of B merges into A's last equation for
-  -- its target. `Compose.mergeLoop` reads `translate` only through the
-  -- decisions; `Compose.compose_of_plan` is that statement for the list-based
-  -- plan, which these hash lookups compute.
+  -- its target. `Compose.composeTables` computes both through hash tables and
+  -- is `Compose.compose` (`composeTables_eq_compose`), which reads `translate`
+  -- only through the plan (`compose_of_plan`).
   let aEquations := equations.filter (·.slot == a)
   let bEquations := equations.filter (·.slot == b)
-  let mut positions : Std.HashMap String Nat := {}
-  let mut suffixes : Std.HashMap String String := {}
-  for (equation, i) in aEquations.zipIdx do
-    if let some dep := definitionTarget equation then
-      positions := positions.insert dep i
-      for suffix in dependentSuffixes (dep.splitOn ".") do
-        unless suffixes.contains suffix do suffixes := suffixes.insert suffix dep
   let previous := Std.HashMap.ofList flat.merged.reverse
-  let translations := Std.HashMap.ofList (inverse a b (fun name => previous[name]?.getD name) translate).reverse
-  let matchTarget := findMatchWith positions.contains (fun name => translations[name]?)
-    (fun suffix => suffixes[suffix]?)
-  let decisions := (bEquations.filterMap definitionTarget).map fun dep => (dep, matchTarget dep)
   let absorb (old equation : Equation) (dep : String) (target : Target Json) :
       Except Failure Equation := do
     let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
@@ -709,8 +682,8 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
       | none => onto.contributions
     let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
     return { old with lhs }.withTerms (old.contributions ++ terms)
-  let result ← mergeLoop definitionTarget (positions[·]?) absorb bEquations decisions
-    { a := (aEquations.map (·, false)).toArray }
+  let result ← composeTables definitionTarget absorb a b (fun name => previous[name]?.getD name)
+    translate aEquations bEquations
   let aMerged := result.a
   let bKept := result.bKept
   let mut moved := result.moved
@@ -969,6 +942,22 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
 def flatten (document authored : Json) : Except Failure Json :=
   (flattenReporting document authored).map Prod.fst
 
+/-- §4.9.1.3: no top-level component key, and no declaration or subsystem key
+at any depth, contains `.`. Run before `coupling_import` expansion, whose
+`bind` walk assumes it (`Import.walk_component_iff`). -/
+private partial def checkDottedKeysIn (path : String) (node : Json) : Except Failure Unit := do
+  for field in ["variables", "species", "parameters", "subsystems"] do
+    checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
+  for (name, child) in ← readEntries node "subsystems" do
+    checkDottedKeysIn (scopedName path name) child
+
+private def checkDottedKeys (document : Json) : Except Failure Unit := do
+  let models ← readEntries document "models"
+  let reactions ← readEntries document "reaction_systems"
+  checkWalkedKeys "" "/models" (models.map Prod.fst)
+  checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
+  for (name, node) in models ++ reactions do checkDottedKeysIn name node
+
 /-- Load a document for flattening: a coupling library on its own is checked
 (§10.9) and has nothing to flatten; a document's `coupling_import` entries are
 expanded after its mounts resolve (§10.10.3). -/
@@ -987,6 +976,7 @@ private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) :
   let resolved ← match ← Rewrite.resolveSource file authored (keepMountedDefinitions := hasImports) with
     | .error error => return .error error
     | .ok resolved => pure resolved
+  if let .error error := checkDottedKeys resolved then return .error error
   pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored, deferred) => do
     return (← Rewrite.expandedProjection document authored deferred, authored))
 

@@ -25,7 +25,7 @@
    "clauses": [
     "spec.11.4.2.ic-reads-state-refused"
    ],
-   "statement": "For every observed-definition map and state test, if a list holds every name that has a definition and the depth exceeds its length, then whenever a name an initialization right-hand side reads reaches a state by any chain of observeds, of any length, the ic_reads_state check refuses. A shortest chain repeats no name, so it holds at most one name per observed plus the state.",
+   "statement": "For every observed-definition map and state test, if a list holds every name that has a definition and the depth exceeds its length, then whenever a name an initialization right-hand side reads reaches a state by any chain of observeds, of any length, the ic_reads_state check refuses. A shortest chain repeats no name, so it holds at most one name per observed plus the state. No binding or adapter runs this check, and nothing chooses the search depth: the statement says what depth would suffice.",
    "lean_statement": "∀ (observed : String → Option (List String)) (isState : String → Bool) (observeds : List String), (∀ name, (observed name).isSome → name ∈ observeds) → ∀ (fuel : Nat), observeds.length < fuel → ∀ (reads : List String), (∃ name ∈ reads, ∃ path, Esm.Initialization.Reaches observed isState name path) → (Esm.Initialization.readsState observed isState fuel reads).isSome",
    "status": "proven",
    "theorem": "Esm.Initialization.readsState_complete"

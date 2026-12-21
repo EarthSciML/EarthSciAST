@@ -1,4 +1,5 @@
 import Mathlib.Data.List.Basic
+import Std.Data.HashMap.Lemmas
 
 /-! How an `operator_compose` entry matches equations (esm-spec §10.2,
 esm-libraries-spec §4.7.1 steps 2, 3 and 5), generic in the conversion
@@ -290,9 +291,10 @@ structure Merged (E : Type) where
   /-- The dependent variables that matched nothing. -/
   unmatched : List String := []
 
-/-- The position of the last element satisfying `p`. -/
-def lastIndex {E : Type} (p : E → Bool) (list : List E) : Option Nat :=
-  (list.zipIdx.filter fun (e, _) => p e).getLast?.map Prod.snd
+/-- Each equation's dependent variable with its position, in order. The last
+entry for a name is its last equation. -/
+def positionList {E : Type} (dep : E → Option String) (eqs : List E) : List (String × Nat) :=
+  eqs.zipIdx.filterMap fun (e, i) => (dep e).map (·, i)
 
 /-- Step 4, over `B`'s equations and the match decisions for their dependent
 variables, in order. `locate` gives the position of `A`'s last equation for a
@@ -331,13 +333,13 @@ def mergeLoop {m : Type → Type} [Monad m] {E : Type} (dep : E → Option Strin
 
 /-- `operator_compose` step 4 for systems `a` and `b`: plan the matches of
 `B`'s equations from the `translate` entries, then merge. The flatten adapter
-runs `mergeLoop` with JSON equations, computing the same decisions and
-positions through hash tables, and reads `translate` nowhere else except to
-print `metadata.coupling_rules`. -/
+runs `composeTables`, which computes the same decisions and positions through
+hash tables (`composeTables_eq_compose`), and reads `translate` nowhere else
+except to print `metadata.coupling_rules`. -/
 def compose {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
     (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
     (entries : List (Entry F)) (aEqs bEqs : List E) : m (Merged E) :=
-  mergeLoop dep (fun d => lastIndex (fun old => dep old == some d) aEqs) absorb bEqs
+  mergeLoop dep (fun d => (positionList dep aEqs).reverse.lookup d) absorb bEqs
     (plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep)) { a := (aEqs.map (·, false)).toArray }
 
 /-- **The merge reads `translate` only through the plan.** Two `translate`
@@ -381,5 +383,131 @@ theorem compose_bare_scoped_equivalent {m : Type → Type} [Monad m] {E : Type}
       ((plan_bare_scoped_equivalent a b rename _ before after entry _).1 bare notPlaceholder),
     fun bare notPlaceholder => compose_of_plan dep absorb a b rename aEqs bEqs _ _
       ((plan_bare_scoped_equivalent a b rename _ before after entry _).2 bare notPlaceholder)⟩
+
+/-! ## The same merge through hash tables
+
+The flatten adapter looks names up in hash tables rather than lists. Each
+table below is built by inserting a list's entries in turn, so a later entry
+for a key overrides an earlier one; built from the reversed list, the first
+entry wins, as `List.lookup` does. `composeTables_eq_compose` shows the
+adapter's merge is `compose`. -/
+
+/-- A hash table of a list's entries, inserted in order (the last one for a
+key wins). -/
+def tableOf {β : Type} (entries : List (String × β)) : Std.HashMap String β :=
+  entries.foldl (fun table entry => table.insert entry.1 entry.2) {}
+
+theorem foldl_insert_getElem? {β : Type} : ∀ (entries : List (String × β)) (table : Std.HashMap String β)
+    (key : String),
+    (entries.foldl (fun table entry => table.insert entry.1 entry.2) table)[key]? =
+      (entries.reverse.lookup key).or table[key]?
+  | [], table, key => by simp
+  | (k, v) :: rest, table, key => by
+    rw [List.foldl_cons, foldl_insert_getElem? rest, Std.HashMap.getElem?_insert]
+    simp only [List.reverse_cons, List.lookup_append, List.lookup_cons, List.lookup_nil]
+    by_cases same : k = key
+    · subst same
+      cases rest.reverse.lookup k <;> simp
+    · have : (key == k) = false := by simp [Ne.symm same]
+      simp [same, this]
+
+theorem tableOf_getElem? {β : Type} (entries : List (String × β)) (key : String) :
+    (tableOf entries)[key]? = entries.reverse.lookup key := by
+  simp [tableOf, foldl_insert_getElem?]
+
+/-- The proper suffixes of a name that follow a `.`, longest first. -/
+def dotSuffixes : List Char → List String
+  | [] => []
+  | c :: rest => (if c = '.' then [String.ofList rest] else []) ++ dotSuffixes rest
+
+theorem mem_dotSuffixes (suffix : String) : ∀ name : List Char,
+    suffix ∈ dotSuffixes name ↔ '.' :: suffix.toList <:+ name
+  | [] => by simp [dotSuffixes]
+  | c :: rest => by
+    rw [List.suffix_cons_iff, ← mem_dotSuffixes suffix rest]
+    simp only [dotSuffixes, List.mem_append, List.cons.injEq]
+    by_cases dot : c = '.'
+    · subst dot
+      simp only [ite_true, List.mem_singleton, true_and]
+      constructor
+      · rintro (rfl | inRest)
+        · exact Or.inl (by simp)
+        · exact Or.inr inRest
+      · rintro (same | inRest)
+        · exact Or.inl (by rw [← same, String.ofList_toList])
+        · exact Or.inr inRest
+    · simp [dot, Ne.symm dot]
+
+/-- Every name of `deps` under each of its dot suffixes, in order. -/
+def suffixList (deps : List String) : List (String × String) :=
+  deps.flatMap fun dep => (dotSuffixes dep.toList).map (·, dep)
+
+theorem lookup_map_const {β : Type} (key : String) (value : β) : ∀ keys : List String,
+    (keys.map (·, value)).lookup key = if key ∈ keys then some value else none
+  | [] => by simp
+  | k :: rest => by
+    simp only [List.map_cons, List.lookup_cons, List.mem_cons, lookup_map_const key value rest]
+    by_cases same : key = k
+    · simp [same]
+    · have differ : (key == k) = false := by simp [same]
+      simp [same, differ]
+
+/-- The suffix lookup is the bare-name fallback of `findMatch`: the first name
+of `deps` that ends with `.` and the suffix. -/
+theorem suffixList_lookup (suffix : String) : ∀ deps : List String,
+    (suffixList deps).lookup suffix = deps.find? (·.endsWith ("." ++ suffix))
+  | [] => by simp [suffixList]
+  | dep :: rest => by
+    have ends : dep.endsWith ("." ++ suffix) = decide (suffix ∈ dotSuffixes dep.toList) := by
+      rw [Bool.eq_iff_iff, decide_eq_true_iff, mem_dotSuffixes]
+      change dep.toSlice.endsWith ("." ++ suffix) = true ↔ _
+      rw [String.Slice.endsWith_string_iff]
+      simp
+    have tail := suffixList_lookup suffix rest
+    simp only [suffixList] at tail ⊢
+    rw [List.flatMap_cons, List.lookup_append, lookup_map_const, tail, List.find?_cons, ends]
+    by_cases has : suffix ∈ dotSuffixes dep.toList <;> simp [has]
+
+/-- The match decisions through hash tables: a direct match by name, the
+inverted `translate` map with its first entry for a name winning, and the
+first equation of `A` under a dot suffix. -/
+def decisionsTables (a b : String) (rename : String → String) (aDeps : List String)
+    (entries : List (Entry F)) (bDeps : List String) : List (String × Option (Target F)) :=
+  let deps := tableOf (aDeps.map (·, ()))
+  let translations := tableOf (inverse a b rename entries).reverse
+  let suffixes := tableOf (suffixList aDeps).reverse
+  bDeps.map fun dep => (dep, findMatchWith deps.contains (translations[·]?) (suffixes[·]?) dep)
+
+/-- **The adapter's match decisions are the plan's.** -/
+theorem decisionsTables_eq_plan (a b : String) (rename : String → String) (aDeps : List String)
+    (entries : List (Entry F)) (bDeps : List String) :
+    decisionsTables a b rename aDeps entries bDeps = plan a b rename aDeps entries bDeps := by
+  have contains : ∀ name, (tableOf (aDeps.map (·, ()))).contains name = aDeps.contains name := by
+    intro name
+    rw [Std.HashMap.contains_eq_isSome_getElem?, tableOf_getElem?, ← List.map_reverse,
+      lookup_map_const]
+    by_cases has : name ∈ aDeps <;> simp [has]
+  simp only [decisionsTables, plan, findMatch, tableOf_getElem?, List.reverse_reverse, suffixList_lookup]
+  congr 1
+  funext dep
+  congr 2
+  funext name
+  exact contains name
+
+/-- `compose` through hash tables, as the adapter runs it. -/
+def composeTables {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
+    (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
+    (entries : List (Entry F)) (aEqs bEqs : List E) : m (Merged E) :=
+  let positions := tableOf (positionList dep aEqs)
+  mergeLoop dep (positions[·]?) absorb bEqs
+    (decisionsTables a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep))
+    { a := (aEqs.map (·, false)).toArray }
+
+/-- **The adapter's hash-table merge is `compose`.** -/
+theorem composeTables_eq_compose {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
+    (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
+    (entries : List (Entry F)) (aEqs bEqs : List E) :
+    composeTables dep absorb a b rename entries aEqs bEqs = compose dep absorb a b rename entries aEqs bEqs := by
+  simp only [composeTables, compose, decisionsTables_eq_plan, tableOf_getElem?]
 
 end Esm.Coupling.Compose

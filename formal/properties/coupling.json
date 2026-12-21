@@ -157,7 +157,7 @@
     "spec.10.2.translate-var-redundant",
     "spec.10.2.translate-bare-scoped-equivalent"
    ],
-   "statement": "For any equations of A and B, renames and merge operation, two translate maps with the same match plan merge to the same equations of A, the same kept equations of B, the same renames and the same counts. The flatten adapter runs the merge step of this function (mergeLoop, which takes no translate argument) with decisions it computes by hash lookups, and reads translate elsewhere only to print metadata.coupling_rules.",
+   "statement": "For any equations of A and B, renames and merge operation, two translate maps with the same match plan merge to the same equations of A, the same kept equations of B, the same renames and the same counts.",
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (entries entries' : List (Esm.Coupling.Compose.Entry F)), Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep) = Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries' (bEqs.filterMap dep) → Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries' aEqs bEqs",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.compose_of_plan"
@@ -167,7 +167,7 @@
    "clauses": [
     "spec.10.2.translate-var-redundant"
    ],
-   "statement": "For any equations, renames and merge operation, inserting a translate entry whose value is _var or B._var anywhere in the map yields the same merge: the same equations and declarations, so the same flattened system up to metadata.coupling_rules.",
+   "statement": "For any equations, renames and merge operation, inserting a translate entry whose value is _var or B._var anywhere in the map yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (entry.value = \"_var\" ∨ entry.value = b ++ \"._var\") → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ after) aEqs bEqs",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.compose_placeholder_redundant"
@@ -177,7 +177,7 @@
    "clauses": [
     "spec.10.2.translate-bare-scoped-equivalent"
    ],
-   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k as A.k, or its bare value v as B.v, yields the same merge, so the same flattened system up to metadata.coupling_rules.",
+   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k as A.k, or its bare value v as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent"
@@ -191,6 +191,28 @@
    "lean_statement": "∀ (document : Esm.Scoping.Document), document.Valid → ∀ (value : String), value ≠ \"\" → (Esm.Coupling.Import.walk document.system (Esm.Scoping.segments value) = true ↔ value ∈ (Esm.Coupling.Import.systemPathsIn (document.models ++ document.reactionSystems)).map Esm.Scoping.dotted)",
    "status": "proven",
    "theorem": "Esm.Coupling.Import.walk_component_iff"
+  },
+  {
+   "id": "P-compose-table-decisions-equal-plan",
+   "clauses": [
+    "spec.10.2.translate-var-redundant",
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems, renames, equations of A, translate entries and dependent variables of B, the match decisions computed through hash tables (a direct match by name, the inverted translate map with its first entry for a name winning, and the first equation of A whose name ends in a dot and the suffix) equal the plan's decisions.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (entries : List (Esm.Coupling.Compose.Entry F)) (bDeps : List String), Esm.Coupling.Compose.decisionsTables a b rename aDeps entries bDeps = Esm.Coupling.Compose.plan a b rename aDeps entries bDeps",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.decisionsTables_eq_plan"
+  },
+  {
+   "id": "P-compose-table-merge-is-compose",
+   "clauses": [
+    "spec.10.2.translate-var-redundant",
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations, renames, translate entries and merge operation, the merge the flatten adapter runs through hash tables (composeTables) is compose: so it reads translate only through the plan.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (entries : List (Esm.Coupling.Compose.Entry F)) (aEqs bEqs : List E), Esm.Coupling.Compose.composeTables dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.composeTables_eq_compose"
   }
  ],
  "superseded_properties": [
