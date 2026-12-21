@@ -243,6 +243,21 @@ jobs:
         python3 formal/scripts/test_reaction_stoichiometry.py
         python3 formal/scripts/test_conservation_certificates.py
 
+    # Every reaction system of EarthSciML/EarthSciModels, its conservation laws
+    # certified by the kernel. Nightly and on demand only: the corpus is another
+    # repository's, and GEOS-Chem alone takes about two minutes. A refusal
+    # missing from formal/scripts/conservation_ledger.json fails the job.
+    - name: Check out EarthSciModels
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      uses: actions/checkout@v7
+      with:
+        repository: EarthSciML/EarthSciModels
+        path: EarthSciModels
+
+    - name: Certify conservation in the EarthSciModels reaction systems
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      run: python3 formal/scripts/certify_conservation_corpus.py EarthSciModels
+
     - name: Score the model on the determinism tier
       env:
         EARTHSCI_DETERMINISM_ADAPTER_LEAN: formal/.lake/build/bin/esm-lean determinism

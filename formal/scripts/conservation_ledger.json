@@ -1,0 +1,4 @@
+{
+  "description": "Reaction systems of the EarthSciModels corpus that `esm-lean certify conservation` refuses, keyed by '<path>#<component>'. Each value is the exact refusal reason from the corpus report. The check fails on new or changed refusals and on entries that certify or no longer exist.",
+  "refused": {}
+}
