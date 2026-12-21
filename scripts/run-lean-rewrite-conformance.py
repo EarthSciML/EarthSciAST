@@ -290,11 +290,15 @@ def check_forwarded_axis_conflict(adapter):
         large = root / "mount_forwarded_axis_nested.esm"
         small = root / "mount_forwarded_axis_nested_4.esm"
         host = root / "host.esm"
-        host.write_text(json.dumps({
-            "esm": "1.1.0",
-            "metadata": {"name": "forwarded_axis_conflict"},
-            "models": {"A": {"ref": large.name}, "B": {"ref": small.name}},
-        }))
+        host.write_text(
+            json.dumps(
+                {
+                    "esm": "1.1.0",
+                    "metadata": {"name": "forwarded_axis_conflict"},
+                    "models": {"A": {"ref": large.name}, "B": {"ref": small.name}},
+                }
+            )
+        )
         conflict = run(adapter, *command, host)
         check_error(conflict, "subsystem_index_set_conflict")
         detail = json.loads(conflict.stderr)["detail"]
