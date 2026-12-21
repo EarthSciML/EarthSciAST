@@ -8,9 +8,9 @@ of independent conserved linear combinations the kernel certified.
 
 A system the command refuses must be listed in the ledger
 (`conservation_ledger.json` beside this script) with the reason it is refused;
-an unlisted refusal fails, and so does a listed system that now certifies or
-no longer exists, so the ledger stays exact. Nothing is written into the
-corpus.
+an unlisted or changed refusal fails, and so does a listed system that now
+certifies or no longer exists. Discovery errors also fail the check.
+Nothing is written into the corpus.
 """
 
 import argparse
@@ -26,14 +26,18 @@ ADAPTER = FORMAL / ".lake" / "build" / "bin" / "esm-lean"
 LEDGER = Path(__file__).resolve().with_name("conservation_ledger.json")
 
 
-def reaction_systems(root):
+def reaction_systems(root, failures):
     """(relative path, component, species count, reaction count) in path order."""
     for path in sorted(root.rglob("*.esm")):
-        if any(part.startswith(".") for part in path.relative_to(root).parts):
+        relative = path.relative_to(root)
+        if any(part.startswith(".") for part in relative.parts):
             continue
         try:
+            if path.is_dir():
+                continue
             document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
+            failures.append(f"{relative}: cannot discover reaction systems: {error}")
             continue
         systems = document.get("reaction_systems") if isinstance(document, dict) else None
         if not isinstance(systems, dict):
@@ -43,7 +47,7 @@ def reaction_systems(root):
             species = system.get("species")
             reactions = system.get("reactions")
             yield (
-                path.relative_to(root).as_posix(),
+                relative.as_posix(),
                 name,
                 len(species) if isinstance(species, dict) else None,
                 len(reactions) if isinstance(reactions, list) else None,
@@ -62,7 +66,9 @@ def certify(adapter, root, relative, component):
     )
     seconds = time.monotonic() - started
     if proc.returncode != 0:
-        return None, proc.stderr.strip(), seconds
+        reason = proc.stderr.strip().removeprefix(f"{relative}: ")
+        reason = reason.replace(f"{root}{os.sep}", "")
+        return None, reason or f"adapter exited with status {proc.returncode}", seconds
     return json.loads(proc.stdout), None, seconds
 
 
@@ -79,7 +85,7 @@ def main():
     results = []
     failures = []
     seen = set()
-    for relative, component, species, reactions in reaction_systems(root):
+    for relative, component, species, reactions in reaction_systems(root, failures):
         key = f"{relative}#{component}"
         seen.add(key)
         result, error, seconds = certify(args.adapter, root, relative, component)
@@ -93,9 +99,13 @@ def main():
             entry["refused"] = error
             if key not in ledger:
                 failures.append(f"{key}: refused and not in the ledger: {error}")
+            elif ledger[key] != error:
+                failures.append(f"{key}: refusal changed: expected {ledger[key]!r}, got {error!r}")
         else:
+            entry["species"] = len(result["species"])
+            entry["reactions"] = result["reaction_count"]
             entry["conserved"] = len(result["basis"])
-            if len(result["species"]) != species:
+            if species is not None and len(result["species"]) != species:
                 failures.append(
                     f"{key}: certificate lists {len(result['species'])} species, document {species}"
                 )
@@ -107,7 +117,10 @@ def main():
             if "refused" in entry
             else (f"{entry['conserved']} conserved combinations")
         )
-        print(f"{key}: {species} species, {reactions} reactions: {status} [{seconds:.1f} s]")
+        print(
+            f"{key}: {entry['species']} species, {entry['reactions']} reactions: "
+            f"{status} [{seconds:.1f} s]"
+        )
     for key in sorted(set(ledger) - seen):
         failures.append(f"{key}: in the ledger but not in the corpus; remove its entry")
     if args.report:

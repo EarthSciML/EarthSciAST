@@ -163,6 +163,7 @@ private def certify (file : System.FilePath) (component : Option String) : IO Un
   IO.println (Lean.Json.mkObj [
     ("component", .str name),
     ("species", .arr (system.species.map Lean.Json.str)),
+    ("reaction_count", Lean.toJson system.reactions.size),
     ("basis", .arr (candidate.basis.map fun row => .arr (row.map fun weight => .str (toString weight))))
   ]).compress
 

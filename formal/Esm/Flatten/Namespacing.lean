@@ -429,9 +429,10 @@ def qualifyName (names : List String) (time owner name : String) : Option String
 /-- Flatten: name every declaration by its dotted path and rewrite every
 reference of each component in that component's scope. -/
 def flatten (time : String) (tops : List (String × Model L)) : Option (Assembled String String L) :=
+  let cs := components tops
+  let names := qualifiedNames cs
   (traverseL (fun c => renameComponent (fun key => dotted (c.path ++ [key]))
-    (qualifyName (qualifiedNames (components tops)) time (dotted c.path)) c)
-    (components tops)).map Assembled.join
+    (qualifyName names time (dotted c.path)) c) cs).map Assembled.join
 
 /-! ## The hierarchical system -/
 
@@ -601,7 +602,7 @@ theorem flatten_read (time : String) (models reactionSystems : List (String × M
     (valid : (document models reactionSystems).Valid) (timeAvoids : '.' ∉ time.toList) :
     (flatten time (models ++ reactionSystems)).map (Assembled.read time) =
       hierarchical (document models reactionSystems).system time (models ++ reactionSystems) := by
-  unfold flatten hierarchical
+  simp only [flatten, hierarchical]
   have parts := traverseL_map _ (Assembled.read time) _ (components (models ++ reactionSystems))
     (fun c belongs => renameComponent_read valid time timeAvoids c belongs)
   rw [← parts]

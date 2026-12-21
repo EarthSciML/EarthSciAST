@@ -50,18 +50,27 @@ private structure Target where
   inheritedAxes : Entries
   transforms : List CouplingRewrite.Transform
 
+private structure AxisOwner where
+  file : String
+  -- The first edge out of this file can rename its own axes.
+  edge : Option String := none
+
 private structure FileScope where
   document : Json
   ownAxes : List String
+  axisOwners : List (String × AxisOwner)
   transforms : List (Nat × Json)
 
 private structure ComponentScope where
   path : Option ScopePath
+  -- Use the authored path within the physical file for mount diagnostics.
+  localPath : ScopePath
   ownInjection : List Json := []
   inheritedRules : Entries := []
 
 private def childScope (scope : ComponentScope) (name : String) : ComponentScope :=
-  { path := scope.path.map (· ++ [name]), inheritedRules := scope.inheritedRules }
+  { path := scope.path.map (· ++ [name]), localPath := scope.localPath ++ [name],
+    inheritedRules := scope.inheritedRules }
 
 private def liftResult {α : Type} (result : Except Failure α) : Loader α :=
   match result with
@@ -177,7 +186,8 @@ private def scopeFor (additions : Additions) (mount : Option Target) (kind : Kin
       else (none, [], [])
   -- The edge has already picked up its target's coupling injections. Do not
   -- pick them up a second time when entering the physical file at its alias.
-  { path, ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
+  { path, localPath := [name],
+    ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
 
 private def childWithAdditions (additions : Additions) (scope : ComponentScope) (name : String) :
     ComponentScope :=
@@ -274,21 +284,29 @@ private def comparableAxis (axis : Json) : Json :=
 declaring document, or the mount edge that brought it in. -/
 private structure Axes where
   entries : Entries
-  owners : List (String × String)
+  owners : List (String × AxisOwner)
 
-/-- Merge the axes `contributor` brings in. A non-deep-equal collision names
+private def AxisOwner.describe (owner : AxisOwner) : String :=
+  match owner.edge with
+  | none => owner.file
+  | some edge => s!"{owner.file} (mounted at {edge})"
+
+/-- Merge the axes a mount brings in. A non-deep-equal collision names
 both contributors, both definitions and the `index_set_rename` remedy
 (§9.6.6). -/
-private def mergeAxes (earlier : Axes) (contributor : String) (later : Entries) : Except Failure Axes :=
+private def mergeAxes (earlier : Axes) (later : Entries)
+    (ownerOf : String → AxisOwner) : Except Failure Axes :=
   later.foldlM (init := earlier) fun merged (name, axis) => do
     match merged.entries.lookup name with
-    | none => return ⟨merged.entries ++ [(name, axis)], merged.owners ++ [(name, contributor)]⟩
+    | none => return ⟨merged.entries ++ [(name, axis)], merged.owners ++ [(name, ownerOf name)]⟩
     | some previous =>
       unless sameValue (comparableAxis previous) (comparableAxis axis) do
-        let first := (merged.owners.lookup name).getD "the importing document"
+        let owner := ownerOf name
+        let first := (merged.owners.lookup name).getD ⟨"the importing document", none⟩
+        let edges := (first.edge.toList ++ owner.edge.toList).eraseDups
         throw ⟨"subsystem_index_set_conflict",
-          s!"{name}: {first} declares {Doc.render previous}, {contributor} declares " ++
-            s!"{Doc.render axis}; give one an index_set_rename on its mount edge"⟩
+          s!"{name}: {first.describe} contributes {Doc.render previous}, {owner.describe} contributes " ++
+            s!"{Doc.render axis}. Set index_set_rename at {" or ".intercalate edges}"⟩
       return merged
 
 private def locationHasScheme (location : String) : Bool :=
@@ -436,7 +454,8 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
     return (name, anchored)
   let declaredAxes := entries closed "index_sets"
   let mut registries : Registries :=
-    ⟨⟨declaredAxes, declaredAxes.map fun (name, _) => (name, source.path.toString)⟩, ⟨ownSources, []⟩⟩
+    ⟨⟨declaredAxes, declaredAxes.map fun (name, _) => (name, ⟨source.path.toString, none⟩)⟩,
+      ⟨ownSources, []⟩⟩
   let mut resolved := closed
   let mut updates := []
   for kind in [Kind.model, .reaction] do
@@ -465,7 +484,7 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
   let result := if hasAxes then set lowered "index_sets" (.obj folded) else remove lowered "index_sets"
   let forwarded := projected.filterMap fun (index, body) =>
     if localCount ≤ index then some (index - localCount, body) else none
-  return ⟨result, ownAxes, forwarded⟩
+  return ⟨result, ownAxes, registries.axes.owners, forwarded⟩
 
 private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
     (name : String) (node : Json) (expected : Option Kind) (registries : Registries)
@@ -509,7 +528,11 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let incoming := renameAxes renames incoming
     let incoming ← liftMeta (Metaparameters.foldIndexSets incoming env.values)
     let edge := s!"{env.source.path}:{".".intercalate (scope.path.getD [name])}"
-    let axes ← liftResult (mergeAxes registries.axes s!"{source.path} (mounted at {edge})" incoming)
+    let axisEdge := s!"{env.source.path}:{".".intercalate scope.localPath}"
+    let axes ← liftResult <| mergeAxes registries.axes incoming fun key =>
+      let original := renameKey incomingNames key
+      let owner := (mounted.axisOwners.lookup original).getD ⟨source.path.toString, none⟩
+      {owner with edge := owner.edge.orElse fun _ => some axisEdge}
     let sources ← liftResult (registries.sources.merge edge (entries mounted.document "data_sources"))
     let component := if renames.isEmpty then component else renameComponent renames component
     let component ← match declaredPrecision authored with

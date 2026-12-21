@@ -537,9 +537,10 @@ def flatten (document authored : Json) : Except Failure Json := do
   let modelTrees ← models.mapM fun (name, node) => return (name, ← readComponent document name false node)
   let reactionTrees ← reactions.mapM fun (name, node) => return (name, ← readComponent document name true node)
   let components : List Component := Esm.Flatten.components (modelTrees ++ reactionTrees)
-  let decls : List Variable := (Esm.Flatten.qualifiedDecls components).map fun (name, owner, declaration) =>
+  let qualified := Esm.Flatten.qualifiedDecls components
+  let decls : List Variable := qualified.map fun (name, owner, declaration) =>
     ⟨name, owner, declaration⟩
-  let names := Esm.Flatten.qualifiedNames components
+  let names := qualified.map Prod.fst
   if names.eraseDups.length != names.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
   -- §4.9.1.1: no declaration at any depth spells the independent variable or `_var`.

@@ -370,7 +370,8 @@ with Lean's kernel.
 Run `esm-lean certify conservation <document.esm> [component]` to compute
 conservation laws from the exact reaction stoichiometry. Local component mounts
 are resolved before the reaction system is selected. The result names the
-reaction system and lists its species in declaration order. Each row of
+reaction system, lists its species in declaration order, and includes its
+`reaction_count`. Each row of
 `basis` gives the weights of one conserved linear combination in that order,
 encoded as exact rational strings. The calculator interprets the canonical
 decimal stoichiometric coefficients as exact rationals. The kernel checks
@@ -383,7 +384,9 @@ name when the resolved document contains a single reaction system.
 
 `python3 formal/scripts/certify_conservation_corpus.py <EarthSciModels>` runs
 the command on every top-level reaction system of a model corpus. A refusal
-must be listed with its reason in `formal/scripts/conservation_ledger.json`.
+must match the reason in `formal/scripts/conservation_ledger.json` exactly
+after stripping the file prefix and relativizing paths inside the corpus.
+The check also fails if an ESM file cannot be read or parsed.
 The nightly and manual runs of `.github/workflows/formal.yml` run it on
 EarthSciModels' default branch. On 2026-12-21, at EarthSciModels `5a12ae1`,
 all five reaction systems were certified, and the ledger is empty:

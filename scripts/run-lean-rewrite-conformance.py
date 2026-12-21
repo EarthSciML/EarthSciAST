@@ -279,6 +279,38 @@ def check_reaction_mounts(adapter):
             raise AssertionError(f"{fixture}: {error}") from error
 
 
+def check_forwarded_axis_conflict(adapter):
+    fixtures = ROOT / "tests/valid"
+    command = ("rewrite-templates", "--emitted", "--document")
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        for name in ("column", "grid_lib", "nested", "nested_4"):
+            filename = f"mount_forwarded_axis_{name}.esm"
+            (root / filename).write_bytes((fixtures / filename).read_bytes())
+        large = root / "mount_forwarded_axis_nested.esm"
+        small = root / "mount_forwarded_axis_nested_4.esm"
+        host = root / "host.esm"
+        host.write_text(json.dumps({
+            "esm": "1.1.0",
+            "metadata": {"name": "forwarded_axis_conflict"},
+            "models": {"A": {"ref": large.name}, "B": {"ref": small.name}},
+        }))
+        conflict = run(adapter, *command, host)
+        check_error(conflict, "subsystem_index_set_conflict")
+        detail = json.loads(conflict.stderr)["detail"]
+        remedy = f"Set index_set_rename at {large.resolve()}:Wrap.col or {small.resolve()}:Wrap.col"
+        assert remedy in detail, detail
+        assert (root.resolve() / "mount_forwarded_axis_column.esm").as_posix() in detail, detail
+
+        wrapper = json.loads(small.read_text())
+        wrapper["models"]["Wrap"]["subsystems"]["col"]["index_set_rename"] = {"lev": "soil_lev"}
+        small.write_text(json.dumps(wrapper))
+        resolved = run(adapter, *command, host)
+        assert resolved.returncode == 0, resolved.stderr.decode()
+        axes = json.loads(resolved.stdout)["index_sets"]
+        assert (axes["lev"]["size"], axes["soil_lev"]["size"]) == (59, 4), axes
+
+
 def compare_error(adapter, fixture, diagnostic):
     actual = rewrite(adapter, fixture, "expanded")
     check_error(actual, diagnostic)
@@ -469,6 +501,7 @@ def main():
     checks = {
         "coupling transform using mounted receiver operators": check_mounted_transform,
         "top-level reaction mounts": check_reaction_mounts,
+        "conflict between forwarded mount axes": check_forwarded_axis_conflict,
         "shared body DAG": check_shared_bodies,
         "unused definition's imported dependency": check_imported_dependency_of_unused_definition,
         "unused symbolic import binding": check_unused_symbolic_import_binding,
