@@ -162,6 +162,67 @@ def check_couple_refusals(adapter):
         flatten(adapter, write_document(path, document))
 
 
+def check_operator_compose(adapter):
+    def derivative(name):
+        return {"op": "D", "args": [name], "wrt": "t"}
+
+    def decay(rate, name):
+        return {"op": "*", "args": [{"op": "-", "args": [rate]}, name]}
+
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "PlaceholderCompose"},
+        "models": {
+            "Chem": {
+                "variables": {
+                    "O3": {"type": "unknown", "default": 1},
+                    "NO": {"type": "unknown", "default": 2},
+                    "k": {"type": "parameter", "default": 0.1},
+                },
+                "equations": [
+                    {"lhs": derivative("O3"), "rhs": decay("k", "O3")},
+                    {"lhs": derivative("NO"), "rhs": decay("k", "NO")},
+                ],
+            },
+            "Sink": {
+                "variables": {"kd": {"type": "parameter", "default": 0.5}},
+                "equations": [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}],
+            },
+        },
+        "coupling": [{"type": "operator_compose", "systems": ["Chem", "Sink"]}],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "placeholder.esm"
+        # §4.9.1, §6.4: `_var` is never undeclared; it is cloned once per
+        # ODE state of systems[0] and each clone merges into that state.
+        flat = flatten(adapter, write_document(path, document))
+        assert [eq["rhs"] for eq in flat["equations"]] == [
+            {"op": "+", "args": [decay("Chem.k", name), decay("Sink.kd", name)]}
+            for name in ("Chem.O3", "Chem.NO")
+        ], flat["equations"]
+        # §10.2: a translate value of `B._var` is redundant.
+        document["coupling"][0]["translate"] = {"O3": "Sink._var"}
+        assert flatten(adapter, write_document(path, document))["equations"] == flat["equations"]
+        # §10.2: a bare translate endpoint means its scoped spelling.
+        sink = document["models"]["Sink"]
+        sink["variables"]["ozone"] = {"type": "unknown", "default": 3}
+        sink["equations"] = [{"lhs": derivative("ozone"), "rhs": decay("kd", "ozone")}]
+        merged = []
+        for key, value in (("O3", "ozone"), ("Chem.O3", "Sink.ozone"), ("O3", "Sink.ozone")):
+            document["coupling"][0]["translate"] = {key: value}
+            document["coupling"][0]["require_match"] = True
+            merged.append(flatten(adapter, write_document(path, document))["equations"])
+        assert merged[0] == merged[1] == merged[2], merged
+        assert merged[0][0]["rhs"] == {
+            "op": "+", "args": [decay("Chem.k", "Chem.O3"), decay("Sink.kd", "Chem.O3")]
+        }, merged[0]
+        # A placeholder no operator_compose expands is refused, but never as
+        # an undeclared name.
+        document.pop("coupling")
+        sink["equations"] = [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}]
+        expect_failure(adapter, write_document(path, document), "unsupported_construct", "_var")
+
+
 def check_initialization_coordinates(adapter):
     # §4.9.1 clause (iii): an undeclared name in any equation that mentions
     # `ic` is a coordinate, in an explicit initial condition, in one with `ic`
@@ -511,6 +572,7 @@ def main():
     check_duplicate_component_load_refusal(args.adapter)
     check_scoped_refusals(args.adapter)
     check_couple_refusals(args.adapter)
+    check_operator_compose(args.adapter)
     check_initialization_coordinates(args.adapter)
     check_scoped_legacy_initialization(args.adapter)
     for case in (
@@ -529,6 +591,11 @@ def main():
         "variable_bounds_coupled",
         "variable_map_named_targets",
         "variable_map_subsystem_endpoints",
+        "operator_declared_before_owner_compose",
+        "operator_declared_after_owner_compose",
+        "operator_compose_merges_several_species",
+        "term_provenance_translate_factor",
+        "term_provenance_couple_multiplicative",
     ):
         check_shared_case(args.adapter, case)
     print("Lean scalar flattening conformance passed")

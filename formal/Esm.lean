@@ -28,6 +28,7 @@ import Esm.Reactions.LoweringProofs
 import Esm.Reactions.LoweringBinary64
 import Esm.Scoping.Paths
 import Esm.Coupling.Couple
+import Esm.Coupling.Compose
 import Esm.Simulation.PeriodicHeat
 import Esm.Simulation.PeriodicHeatEight
 import Esm.Lib.Interp
