@@ -55,6 +55,11 @@ impl<'a> Slab<'a> {
         }
     }
 
+    /// The current layout's slot offsets, for operand decoding.
+    pub(super) fn offsets(&self) -> &'a [usize] {
+        self.slot_off
+    }
+
     /// Where slot `s` starts.
     #[inline(always)]
     pub(super) fn slot(&self, s: SlotId) -> *mut f64 {

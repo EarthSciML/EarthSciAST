@@ -557,7 +557,8 @@ def test_connector_creates_tendency_with_renamed_clock():
     eq = flatten(file).equations[1]
     assert _serialize_expression(eq.lhs) == {"op": "D", "args": ["B.v"], "wrt": "clock"}
     assert _serialize_expression(eq.rhs) == {
-        "op": "*", "args": ["A.u", {"op": "sin", "args": ["clock"]}],
+        "op": "*",
+        "args": ["A.u", {"op": "sin", "args": ["clock"]}],
     }
 
 

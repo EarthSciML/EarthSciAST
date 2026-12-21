@@ -14,7 +14,7 @@
 //! cargo run --release --example kernel_width -- --calibrate [out.json]
 //! cargo run --release --example kernel_width -- <document.esm> <state.json> \
 //!     [--widths 1,8,59,512] [--entries whole,cells,lanes] [--sets lev] \
-//!     [--lane-kind columns|cells] [--min-time 1.0] [--json out.json] \
+//!     [--lane-kind columns|cells] [--min-time 1.0] [--same-cells] [--json out.json] \
 //!     [--no-runtime-array-parameters] [--passes taken_branch=on]
 //! cargo run --release --example kernel_width -- <document.esm> <state.json> \
 //!     --selects [--widths 1,8,59] [--sets lev] [--json out.json]
@@ -52,6 +52,13 @@
 //! lists the cells again from the first (the column repeated): a lane's
 //! value depends only on its own cell, and a cell listed twice is evaluated
 //! twice.
+//!
+//! The evaluations at cells move through the cells from call to call: call
+//! `k` evaluates the `k`-th run of `width` cells in storage order (wrapping
+//! around), as a runtime evaluates a document cell after cell. Inputs that
+//! differ from cell to cell then reach the program as they do in a run, and
+//! the cells' state is not the same few cache lines at every call.
+//! `--same-cells` evaluates the first `width` cells at every call instead.
 
 use earthsci_ast::simulate_array::ArrayCompiled;
 use earthsci_ast::simulate_array::tape::{BranchUse, TapeCensus};
@@ -76,6 +83,7 @@ struct Args {
     sets: Option<Vec<String>>,
     lane_kind: String,
     min_time: f64,
+    same_cells: bool,
     json: Option<PathBuf>,
     runtime_array_parameters: RuntimeArrayParameters,
     selects: bool,
@@ -89,7 +97,7 @@ fn parse_args() -> Result<Args, String> {
     let usage = "usage: kernel_width <document.esm> <state.json> [--widths 1,8,59,512] \
                  [--entries whole,cells,lanes] [--sets lev] [--lane-kind columns|cells] \
                  [--min-time 1.0] [--json out.json] [--no-runtime-array-parameters] \
-                 [--selects] [--passes taken_branch=on] [--capacity 16]";
+                 [--selects] [--passes taken_branch=on] [--capacity 16] [--same-cells]";
     let mut pos = Vec::new();
     let mut a = Args {
         doc: PathBuf::new(),
@@ -99,6 +107,7 @@ fn parse_args() -> Result<Args, String> {
         sets: None,
         lane_kind: "columns".into(),
         min_time: 1.0,
+        same_cells: false,
         json: None,
         runtime_array_parameters: RuntimeArrayParameters::All,
         selects: false,
@@ -123,6 +132,7 @@ fn parse_args() -> Result<Args, String> {
             "--sets" => a.sets = Some(list(value()?)),
             "--lane-kind" => a.lane_kind = value()?,
             "--min-time" => a.min_time = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--same-cells" => a.same_cells = true,
             "--json" => a.json = Some(value()?.into()),
             "--no-runtime-array-parameters" => {
                 a.runtime_array_parameters = RuntimeArrayParameters::None
@@ -400,6 +410,15 @@ fn cell_sets(
         return Err("no index set is on every state; name the cell sets with --sets".into());
     }
     Ok(sets)
+}
+
+/// The runs of `width` consecutive cells of the sets in storage order that
+/// successive calls evaluate: the `k`-th starts at cell `k * width`, wrapping
+/// around, until a run starts at the first cell again.
+fn cell_runs(cells: &[i32], d: usize, n: usize, width: usize) -> impl Iterator<Item = &[i32]> {
+    let step = width % n;
+    std::iter::successors(Some(0), move |&start| Some((start + step) % n))
+        .map(move |start| &cells[start * d..(start + width) * d])
 }
 
 /// `width` cells of the sets (`[D, width]`, 1-based, column-major), every
@@ -745,14 +764,26 @@ fn benchmark(a: Args) -> Result<(), String> {
             match prog.cell_program(&sets, capacity) {
                 Ok(cp) => {
                     let mut ws = cp.new_workspace();
+                    let n = if a.same_cells { 1 } else { domain.max(1) };
+                    let wrapped;
+                    let coords = if a.same_cells {
+                        &cells
+                    } else {
+                        // One copy of the grid, followed by enough cells for
+                        // the last possible batch to wrap back to the start.
+                        wrapped = cells_of(&prog, &sets, n + width.saturating_sub(1))?.0;
+                        &wrapped
+                    };
+                    let mut runs = cell_runs(coords, sets.len(), n, width);
                     let t = time(a.min_time, || {
+                        let cells = runs.next().unwrap();
                         cp.eval_cells_into(
                             &inp.u,
                             &inp.aux,
                             &inp.p,
                             inp.t,
                             &inp.forcing,
-                            &cells,
+                            cells,
                             &mut du,
                             &mut ws,
                         )
@@ -1258,6 +1289,20 @@ mod tests {
     }
 
     #[test]
+    fn rotating_cells_take_wrapped_slices() {
+        // Three cells with two coordinates each, and a batch wider than
+        // the grid. The starts visit all three cells before repeating.
+        let cells = [1, 10, 2, 10, 3, 10, 1, 10, 2, 10, 3, 10];
+        let mut runs = cell_runs(&cells, 2, 3, 4);
+        for start in [0, 1, 2, 0] {
+            assert!(std::ptr::eq(
+                runs.next().unwrap(),
+                &cells[start * 2..(start + 4) * 2]
+            ));
+        }
+    }
+
+    #[test]
     fn scalar_whole_and_lanes() {
         let dir = tempfile::tempdir().unwrap();
         let doc = write(&dir, "decay.esm", &decay());
@@ -1276,6 +1321,8 @@ mod tests {
                 sets: None,
                 lane_kind: "cells".into(),
                 min_time: 0.0,
+                same_cells: false,
+                capacity: None,
                 json: Some(out.clone()),
                 runtime_array_parameters: RuntimeArrayParameters::All,
                 selects: false,
@@ -1326,6 +1373,8 @@ mod tests {
             sets: Some(vec!["cell".into()]),
             lane_kind: "cells".into(),
             min_time: 0.0,
+            same_cells: false,
+            capacity: None,
             json: Some(out.clone()),
             runtime_array_parameters: RuntimeArrayParameters::All,
             selects: true,

@@ -298,9 +298,13 @@ func TestCorpusRoundTripIsLossless(t *testing.T) {
 				t.Skipf("load-time transform by design: %s", why)
 			}
 			wantPath := path
-			if name == "mount_binds_open_metaparameter.esm" {
+			switch name {
+			case "mount_binds_open_metaparameter.esm":
 				// The loader consumes the mount reference and bindings and inlines the subsystem.
 				wantPath = filepath.Join("testdata", "round_trip", "mount_binds_open_metaparameter.json")
+			case "coupling_connector_renamed_clock.esm":
+				// esm-spec §4.2 requires D to emit wrt: "t" even when the input names the clock.
+				wantPath = filepath.Join("testdata", "round_trip", "coupling_connector_renamed_clock.json")
 			}
 			expected, err := os.ReadFile(wantPath)
 			if err != nil {

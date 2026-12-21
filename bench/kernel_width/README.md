@@ -33,7 +33,13 @@ Both take the same options:
 | `--lane-kind columns\|cells` | the lane program's kind | `columns` |
 | `--min-time 1.0` | seconds of timed calls per row (at least five batches) | `1.0` |
 | `--no-runtime-array-parameters` | array parameters as constants, not forcing slots | runtime, as the integrator builds them |
+| `--same-cells` (Rust only) | evaluate the first `width` cells at every call of the cell entry | successive calls take successive runs of `width` cells, wrapping around |
 | `--chunk N` (Julia only) | the chunk of the cell and lane programs | the width |
+
+The cell entry moves through the cells from call to call, as a runtime
+evaluates a document cell after cell: inputs that differ between cells then
+reach the program as in a run (a kept section that reads one runs again),
+and a call does not find the previous call's cells in the cache.
 
 A document that relies on the runtime to give some unknowns their initial
 values (a planner's derived document) is built again with those unknowns set

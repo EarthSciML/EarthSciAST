@@ -605,6 +605,7 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             slot_off,
             idx_tables,
             simd,
+            layout,
             scratch,
             peers,
             ..
@@ -617,6 +618,7 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             dy_home: &env.prep.dy.home_quiet,
             dy: dy.as_mut_ptr(),
             dy_len: dy.len(),
+            layout: *layout,
         };
         if threads <= 1 {
             // Below the fork floor: in program order on this thread, as the

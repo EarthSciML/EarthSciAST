@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1088,
+    "symbols": 1090,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 385,
       "typescript": 242,
       "python": 279,
       "rust": 460,
-      "go": 479
+      "go": 481
     },
     "by_tier": {
-      "extension": 769,
+      "extension": 771,
       "stable": 319
     }
   },
@@ -3585,6 +3585,22 @@
       "tier": "extension",
       "bindings": {
         "go": "ErrorDataSourceUndefined"
+      }
+    },
+    {
+      "name": "error_dotted_declaration_key",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorDottedDeclarationKey"
+      }
+    },
+    {
+      "name": "error_duplicate_component_key",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorDuplicateComponentKey"
       }
     },
     {

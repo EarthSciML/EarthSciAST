@@ -249,6 +249,7 @@ pub(super) fn run_range(
                     dy_home,
                     dy: dy.as_mut_ptr(),
                     dy_len: dy.len(),
+                    layout: *layout,
                 };
                 let split = unsafe {
                     super::chain::run_chain(ch, &cx, chain_scratch, &mut scratch.fscratch)
@@ -450,6 +451,7 @@ pub(super) fn run_range(
                     dy_home,
                     dy: dy.as_mut_ptr(),
                     dy_len: dy.len(),
+                    layout: *layout,
                 };
                 match ins {
                     Instr::Lanes { spec } => unsafe {
@@ -1279,6 +1281,7 @@ pub(super) struct Cx<'a> {
     pub(super) dy_home: &'a [usize],
     pub(super) dy: *mut f64,
     pub(super) dy_len: usize,
+    pub(super) layout: u64,
 }
 
 /// The number of calls that run as one execution from `pc`: the batch's
@@ -1594,6 +1597,7 @@ pub(super) unsafe fn run_frames(
                     slot_off,
                     idx_tables,
                     simd,
+                    layout,
                     scratch,
                     ..
                 } = &mut *exec;
@@ -1607,6 +1611,7 @@ pub(super) unsafe fn run_frames(
                         dy_home,
                         dy: no_dy.as_mut_ptr(),
                         dy_len: 0,
+                        layout: *layout,
                     };
                     // SAFETY: every instruction before it has run in this
                     // frame, and this thread alone runs the frames.

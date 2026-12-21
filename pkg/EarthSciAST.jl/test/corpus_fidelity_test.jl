@@ -45,7 +45,7 @@
 # on purpose: a newly added fixture is held to exact fidelity by default and has
 # to be named here, with a reason, before it is allowed to differ. A fixture
 # listed here that starts round-tripping exactly is also a failure — the list
-# would then be stale.
+# would then be stale. The renamed-clock fixture has an exact expected diff.
 
 using Test
 using JSON3
@@ -278,7 +278,10 @@ include("testutils.jl")
             )
         )
         diff = json_diff(original, emitted)
-        if haskey(TRANSFORMED_AT_LOAD, rel)
+        if rel == "tests/valid/coupling_connector_renamed_clock.esm"
+            # esm-spec §4.2 requires the canonical derivative axis on emit.
+            @test diff == ["/models/A/equations[0]/lhs/wrt  \"clock\" -> \"t\""]
+        elseif haskey(TRANSFORMED_AT_LOAD, rel)
             push!(exercised, rel)
             # A listed fixture that now round-trips exactly means the list is
             # stale — say so rather than letting the exemption rot in place.

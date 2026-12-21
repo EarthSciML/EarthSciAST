@@ -181,7 +181,7 @@ class ExprNode:
     )
 
     def __getstate__(self) -> dict[str, Any]:
-        """Serialize AST fields without the interpreter's runtime caches."""
+        """Serialize declared AST fields, excluding process-local evaluator caches."""
         state = self.__dict__
         if state.keys() <= _EXPR_FIELD_NAMES:
             return state

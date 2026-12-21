@@ -938,7 +938,7 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
     let terms = g.fs.reduce.as_ref().map_or(1, |r| r.trail);
     let (start, end) = (lo * terms, hi * terms);
     unsafe {
-        fill_whole(g.fs, g.bases, g.whole_src, start, end, period);
+        fill_whole(g.fs, g.whole_src, start, end, period);
         // A group with a reverse scan visits its rows from the last: the
         // share's columns of each row, one row at a time.
         if let Some((rows, len)) = g.fs.rows_reversed() {
