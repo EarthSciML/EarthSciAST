@@ -1,6 +1,100 @@
 {
   "properties": [
     {
+      "id": "P-flatten-flat-names-are-document-paths",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "For every component tree (the top-level models, then the top-level reaction systems, each with its subsystems at any depth, with any declaration and component payloads) and any independent variable, the flat name list the flattener builds (`Esm.Flatten.qualifiedNames`: the components listed each before its subsystems, subsystems in key order, and each declaration named by its owner's path and its own key joined with '.') is exactly the dotted form of the tree's variable paths (`Esm.Scoping.paths`, the paths the §4.6 walk finds), in the same order. The flatten adapter builds its name list with this function from the tree it reads (`Adapter/Flatten.lean`).",
+      "lean_statement": "∀ {D C : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Tree D C)), Esm.Flatten.qualifiedNames (Esm.Flatten.components (models ++ reactionSystems)) = (Esm.Scoping.paths (Esm.Flatten.document time models reactionSystems).system).map Esm.Scoping.dotted",
+      "status": "proven",
+      "theorem": "Esm.Flatten.qualifiedNames_eq_dotted_paths"
+    },
+    {
+      "id": "P-flatten-flat-name-iff-walk-in-valid-document",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "spec.4.9.1.3.walked-maps",
+        "spec.4.9.1.4.duplicate-component-key",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "For every component tree, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), a name is in the flattener's name list iff splitting it on '.' and walking the segments by §4.6 finds a declared variable.",
+      "lean_statement": "∀ {D C : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Tree D C)), (Esm.Flatten.document time models reactionSystems).Valid → ∀ (name : String), name ∈ Esm.Flatten.qualifiedNames (Esm.Flatten.components (models ++ reactionSystems)) ↔ Esm.Scoping.resolve (Esm.Flatten.document time models reactionSystems).system (Esm.Scoping.segments name) = true",
+      "status": "proven",
+      "theorem": "Esm.Flatten.mem_qualifiedNames_iff_resolve"
+    },
+    {
+      "id": "P-flatten-components-are-document-components",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "For every component tree, the flattener's component list (`Esm.Flatten.components`, which the flatten adapter uses to read every component's declarations and equations) lists, by path, exactly the document's components (`Esm.Scoping.componentPaths`: every top-level model and reaction system and every subsystem at any depth, each before its own subsystems, subsystems in key order), each once. It is also the list the head-decided resolution (Q-132) tests a first segment against.",
+      "lean_statement": "∀ {D C : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Tree D C)), (Esm.Flatten.components (models ++ reactionSystems)).map (·.path) = Esm.Scoping.componentPaths (Esm.Flatten.document time models reactionSystems).system",
+      "status": "proven",
+      "theorem": "Esm.Flatten.components_eq_componentPaths"
+    },
+    {
+      "id": "P-flatten-reads-back-as-head-decided-resolution",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "Subset: scalar components (models, and reaction systems as the model of their §4.6.2 lowering) in a subsystem tree of any depth; each component carries equations whose left-hand side is D(variable) or a bare variable and whose sides are expressions built from literals, references and operator applications, and declarations carrying the expressions of their update rules; no coupling entries, no right-hand-side time derivative resolution, no initial-condition equations, no `_var`. For every document of this subset, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), the flat system that `Esm.Flatten.flatten` builds (every declaration named by its dotted path, every reference rewritten by `Esm.Flatten.qualifyName` in its owner's scope), read back (each flat declaration name split on '.', each flat reference read as time when it is the independent variable and otherwise as the path its segments spell), is exactly the hierarchical system `Esm.Flatten.hierarchical`, defined by recursion on the component tree without the flattener's component list: every component's declarations under their paths and its equations and update expressions with each reference resolved in the owning component's scope by §4.6 as ruled in Q-132 (2026-12-21): the independent variable is time; a bare name, or a dotted name whose first segment is a key of the owner's `subsystems`, is walked below the owner and nowhere else; any other dotted name is walked from the top level; components in tree order, each before its subsystems. In particular flattening succeeds exactly when the hierarchical system is defined. The correspondence of components, declarations and equations is structural (renaming changes no list's length or order); the content proved is the per-reference resolution. Model functions: the flatten adapter (`Adapter/Flatten.lean`) shares only the component list (`Esm.Flatten.components`), the flat names (`Esm.Flatten.qualifiedNames`) and the per-reference resolution (`Esm.Flatten.qualifyName`); `Esm.Flatten.flatten`, `Esm.Flatten.hierarchical`, and the `Term`, `Rules`, `Equation` and `Kind` types are not run by the adapter. The reaction lowering (`Esm/Reactions/Lowering.lean`, the adapter's `Reactions.lower`), the reading of JSON into terms, rules and equation kinds, and the adapter's expression walk (`mapExpr`) are not proved.",
+      "lean_statement": "∀ {L : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document time models reactionSystems).Valid → (Esm.Flatten.flatten time (models ++ reactionSystems)).map (Esm.Flatten.Assembled.read time) = Esm.Flatten.hierarchical (Esm.Flatten.document time models reactionSystems).system time (models ++ reactionSystems)",
+      "status": "proven",
+      "theorem": "Esm.Flatten.flatten_read"
+    },
+    {
+      "id": "P-flatten-refuses-exactly-when-head-decided-resolution-fails",
+      "clauses": [
+        "spec.4.9.5.forcing-must-be-declared",
+        "conf.7.1.3.forcing-must-be-declared"
+      ],
+      "statement": "For the subset of P-flatten-reads-back-as-head-decided-resolution, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), flattening refuses (`Esm.Flatten.flatten` gives none) iff the hierarchical system is undefined, that is iff some reference in some component's equations or update expressions is neither the independent variable nor found by its head-decided reading (Q-132): a bare name or a name whose first segment is a local subsystem key not declared below its owner, or any other dotted name not found from the top level. An undeclared name is never given a value, and a local reading never falls back to the top level. Model functions: the flatten adapter (`Adapter/Flatten.lean`) shares only the component list (`Esm.Flatten.components`), the flat names (`Esm.Flatten.qualifiedNames`) and the per-reference resolution (`Esm.Flatten.qualifyName`); `Esm.Flatten.flatten`, `Esm.Flatten.hierarchical`, and the `Term`, `Rules`, `Equation` and `Kind` types are not run by the adapter. The reaction lowering (`Esm/Reactions/Lowering.lean`, the adapter's `Reactions.lower`), the reading of JSON into terms, rules and equation kinds, and the adapter's expression walk (`mapExpr`) are not proved.",
+      "lean_statement": "∀ {L : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document time models reactionSystems).Valid → (Esm.Flatten.flatten time (models ++ reactionSystems) = none ↔ Esm.Flatten.hierarchical (Esm.Flatten.document time models reactionSystems).system time (models ++ reactionSystems) = none)",
+      "status": "proven",
+      "theorem": "Esm.Flatten.flatten_eq_none_iff"
+    },
+    {
+      "id": "P-flatten-preserves-values-under-head-decided-resolution",
+      "clauses": [
+        "spec.4.6.scoped-ref-walk-every-segment",
+        "spec.4.9.2.scoped-ref-arbitrary-depth",
+        "conf.7.1.3.scoped-ref-arbitrary-depth"
+      ],
+      "statement": "For the subset of P-flatten-reads-back-as-head-decided-resolution, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), whenever flattening succeeds the hierarchical system (defined by recursion on the tree, with each reference resolved in the owning component's scope by §4.6 as ruled in Q-132 (2026-12-21): the independent variable is time; a bare name, or a dotted name whose first segment is a key of the owner's `subsystems`, is walked below the owner and nowhere else; any other dotted name is walked from the top level) is defined and, for every interpretation of literals and operators, every flat state (a value for each flat name) and every time: the flat equations correspond one to one and in order to the hierarchical ones, each with the same kind (derivative or observed), a left-hand side that reads back to the same variable, and a right-hand side whose value at the flat state (the independent variable reading time) equals the hierarchical right-hand side's value at the hierarchical state that gives each variable path the flat state's value at its dotted name; and every update binding is kept: the flat declarations correspond one to one and in order to the hierarchical ones, each named by the dotted form of its path, with the same number of update rules, each with the same number of expressions, and each expression's flat value equal to its hierarchical value at the same pair of states. The one-to-one correspondence is structural; the content proved is that each reference's flat name reads the same value as its hierarchical resolution. Model functions: the flatten adapter (`Adapter/Flatten.lean`) shares only the component list (`Esm.Flatten.components`), the flat names (`Esm.Flatten.qualifiedNames`) and the per-reference resolution (`Esm.Flatten.qualifyName`); `Esm.Flatten.flatten`, `Esm.Flatten.hierarchical`, and the `Term`, `Rules`, `Equation` and `Kind` types are not run by the adapter. The reaction lowering (`Esm/Reactions/Lowering.lean`, the adapter's `Reactions.lower`), the reading of JSON into terms, rules and equation kinds, and the adapter's expression walk (`mapExpr`) are not proved.",
+      "lean_statement": "∀ {L α : Type} (lit : L → α) (app : String → List α → α) (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document time models reactionSystems).Valid → ∀ (flat : Esm.Flatten.Assembled String String L), Esm.Flatten.flatten time (models ++ reactionSystems) = some flat → ∃ hier, Esm.Flatten.hierarchical (Esm.Flatten.document time models reactionSystems).system time (models ++ reactionSystems) = some hier ∧ List.Forall₂ (fun (fe : Esm.Flatten.Equation String L) (he : Esm.Flatten.Equation Esm.Flatten.HRef L) => fe.kind = he.kind ∧ Esm.Flatten.readName time fe.lhs = he.lhs ∧ ∀ (state : String → α) (now : α), fe.rhs.eval lit app (Esm.Flatten.flatEnv time state now) = he.rhs.eval lit app (Esm.Flatten.hierEnv (fun path => state (Esm.Scoping.dotted path)) now)) flat.equations hier.equations ∧ List.Forall₂ (fun (fd : String × Esm.Flatten.Rules String L) (hd : List String × Esm.Flatten.Rules Esm.Flatten.HRef L) => Esm.Scoping.segments fd.1 = hd.1 ∧ List.Forall₂ (List.Forall₂ (fun (ft : Esm.Flatten.Term String L) (ht : Esm.Flatten.Term Esm.Flatten.HRef L) => ∀ (state : String → α) (now : α), ft.eval lit app (Esm.Flatten.flatEnv time state now) = ht.eval lit app (Esm.Flatten.hierEnv (fun path => state (Esm.Scoping.dotted path)) now))) fd.2 hd.2) flat.decls hier.decls",
+      "status": "proven",
+      "theorem": "Esm.Flatten.flatten_preserves"
+    },
+    {
+      "id": "P-flatten-counts-are-component-sums",
+      "clauses": [
+        "spec.4.9.4.init-equations-separate-balance"
+      ],
+      "statement": "For the subset of P-flatten-reads-back-as-head-decided-resolution, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), and for any classification of declared variables as unknown or not (a predicate on the variable's path), whenever flattening succeeds: the flat declarations classified unknown (by the path their flat name reads back to) number the sum, over the top-level components, of the unknowns each declares together with its subsystems at every depth; and the flat equations number the sum of the equations each top-level component holds together with its subsystems. Both sums are defined by recursion on the tree, not through the flattener's component list. The subset has no initial-condition equations and no coupling entries, so every equation counts. The rule of esm-spec §4.9.4 that leaves out a reaction-system species no equation targets is not modelled. Model functions: the flatten adapter (`Adapter/Flatten.lean`) shares only the component list (`Esm.Flatten.components`), the flat names (`Esm.Flatten.qualifiedNames`) and the per-reference resolution (`Esm.Flatten.qualifyName`); `Esm.Flatten.flatten`, `Esm.Flatten.hierarchical`, and the `Term`, `Rules`, `Equation` and `Kind` types are not run by the adapter. The reaction lowering (`Esm/Reactions/Lowering.lean`, the adapter's `Reactions.lower`), the reading of JSON into terms, rules and equation kinds, and the adapter's expression walk (`mapExpr`) are not proved.",
+      "lean_statement": "∀ {L : Type} (unknown : List String → Bool) (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document time models reactionSystems).Valid → ∀ (flat : Esm.Flatten.Assembled String String L), Esm.Flatten.flatten time (models ++ reactionSystems) = some flat → (flat.decls.filter fun decl => unknown (Esm.Scoping.segments decl.1)).length = Esm.Flatten.Tree.unknownCountIn unknown [] (models ++ reactionSystems) ∧ flat.equations.length = Esm.Flatten.Tree.equationCountIn (models ++ reactionSystems)",
+      "status": "proven",
+      "theorem": "Esm.Flatten.flatten_counts"
+    },
+    {
+      "id": "P-flatten-balance-is-per-model-sum",
+      "clauses": [
+        "spec.4.9.4.init-equations-separate-balance"
+      ],
+      "statement": "The two balance layers of esm-spec §4.9.4 (Q-134 ruling 2026-12-21) agree on coupling-free documents: for the subset of P-flatten-reads-back-as-head-decided-resolution, in every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4, the no-'.' key rule of §4.9.1.3 and the no-'.' independent variable of §4.9.1.5), and any classification of declared variables as unknown, if every top-level component balances as validate counts it (the unknowns it declares with its subsystems at every depth number the equations it holds with its subsystems), then whenever flattening succeeds the flat system balances (its unknowns number its equations). The validate-time exemptions (coupled and operator models) and the flatten-time exclusion of untargeted reaction species are not modelled. Model functions: the flatten adapter (`Adapter/Flatten.lean`) shares only the component list (`Esm.Flatten.components`), the flat names (`Esm.Flatten.qualifiedNames`) and the per-reference resolution (`Esm.Flatten.qualifyName`); `Esm.Flatten.flatten`, `Esm.Flatten.hierarchical`, and the `Term`, `Rules`, `Equation` and `Kind` types are not run by the adapter. The reaction lowering (`Esm/Reactions/Lowering.lean`, the adapter's `Reactions.lower`), the reading of JSON into terms, rules and equation kinds, and the adapter's expression walk (`mapExpr`) are not proved.",
+      "lean_statement": "∀ {L : Type} (unknown : List String → Bool) (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document time models reactionSystems).Valid → (∀ top ∈ models ++ reactionSystems, top.2.unknownCount unknown [top.1] = top.2.equationCount) → ∀ (flat : Esm.Flatten.Assembled String String L), Esm.Flatten.flatten time (models ++ reactionSystems) = some flat → (flat.decls.filter fun decl => unknown (Esm.Scoping.segments decl.1)).length = flat.equations.length",
+      "status": "proven",
+      "theorem": "Esm.Flatten.flatten_balanced_of_each"
+    }
+  ],
+  "superseded_properties": [
+    {
       "id": "P-flatten-names-are-dotted-paths",
       "clauses": [
         "spec.4.6.scoped-ref-walk-every-segment",
@@ -9,8 +103,12 @@
       ],
       "statement": "For every component tree (the top-level models, then the top-level reaction systems, each with its subsystems at any depth, with any declaration and component payloads), the flat name list the flattener builds (`Esm.Flatten.qualifiedNames`: the components listed each before its subsystems, subsystems in key order, and each declaration named by its owner's path and its own key joined with '.') is exactly the dotted form of the tree's variable paths (`Esm.Scoping.paths`, the paths the §4.6 walk finds), in the same order. The flatten adapter builds its name list with this function from the tree it reads (`Adapter/Flatten.lean`).",
       "lean_statement": "∀ {D C : Type} (models reactionSystems : List (String × Esm.Flatten.Tree D C)), Esm.Flatten.qualifiedNames (Esm.Flatten.components (models ++ reactionSystems)) = (Esm.Scoping.paths (Esm.Flatten.document models reactionSystems).system).map Esm.Scoping.dotted",
-      "status": "proven",
-      "theorem": "Esm.Flatten.qualifiedNames_eq_dotted_paths"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Flatten.qualifiedNames_eq_dotted_paths",
+      "superseded_by": [
+        "P-flatten-flat-names-are-document-paths"
+      ],
+      "reason": "Q-133 ruling 2026-12-21 moved the independent variable into `Esm.Scoping.Document` (field `independentVariable`, with the no-'.' rule in `Document.Valid`), so `Esm.Flatten.document` now takes the independent variable and this statement no longer elaborates. Restated unchanged in content, with the extra argument."
     },
     {
       "id": "P-flatten-valid-names-iff-walk",
@@ -23,8 +121,12 @@
       ],
       "statement": "In every valid document (`Esm.Scoping.Document.Valid`: JSON-object keys, the shared models/reaction_systems namespace of §4.9.1.4 and the no-'.' rule of §4.9.1.3), a name is in the flattener's name list iff splitting it on '.' and walking the segments by §4.6 finds a declared variable.",
       "lean_statement": "∀ {D C : Type} (models reactionSystems : List (String × Esm.Flatten.Tree D C)), (Esm.Flatten.document models reactionSystems).Valid → ∀ (name : String), name ∈ Esm.Flatten.qualifiedNames (Esm.Flatten.components (models ++ reactionSystems)) ↔ Esm.Scoping.resolve (Esm.Flatten.document models reactionSystems).system (Esm.Scoping.segments name) = true",
-      "status": "proven",
-      "theorem": "Esm.Flatten.mem_qualifiedNames_iff_resolve"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Flatten.mem_qualifiedNames_iff_resolve",
+      "superseded_by": [
+        "P-flatten-flat-name-iff-walk-in-valid-document"
+      ],
+      "reason": "Q-133 ruling 2026-12-21: `Esm.Flatten.document` now takes the independent variable, which `Document.Valid` requires to be free of '.'. Restated with the extra argument."
     },
     {
       "id": "P-flatten-namespacing-is-hierarchical-resolution",
@@ -35,8 +137,13 @@
       ],
       "statement": "Subset: scalar components (models, and reaction systems as the model of their §4.6.2 lowering) in a subsystem tree of any depth; each component carries equations whose left-hand side is D(variable) or a bare variable and whose sides are expressions built from literals, references and operator applications, and declarations carrying the expressions of their update rules; no coupling entries, no right-hand-side time derivative resolution, no initial-condition equations, no `_var`. For every valid document of this subset whose independent variable contains no '.' (Q-133), the flat system that `Esm.Flatten.flatten` builds (every declaration named by its dotted path, every reference rewritten by `Esm.Flatten.qualifyName` in its owner's scope), read back (each flat declaration name split on '.', each flat reference read as time when it is the independent variable and otherwise as the path its segments spell), is exactly the hierarchical system: every component's declarations under their paths and its equations and update expressions with each reference resolved in the owning component's scope (time when it is the independent variable, else the reference's segments walked by §4.6 below the owner, else walked from the top level: reading (a) of Q-132), components in the same order. In particular flattening succeeds exactly when the hierarchical system is defined.",
       "lean_statement": "∀ {L : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document models reactionSystems).Valid → '.' ∉ time.toList → (Esm.Flatten.flatten time (models ++ reactionSystems)).map (Esm.Flatten.Assembled.read time) = Esm.Flatten.hierarchical (Esm.Flatten.document models reactionSystems).system time (models ++ reactionSystems)",
-      "status": "proven",
-      "theorem": "Esm.Flatten.flatten_read"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Flatten.flatten_read",
+      "superseded_by": [
+        "P-flatten-reads-back-as-head-decided-resolution",
+        "P-flatten-components-are-document-components"
+      ],
+      "reason": "Stated under reading (a) of Q-132 (owner-relative, then top-level fallback), which the user rejected on 2026-12-21: the first segment decides and resolution is owner-relative only. The no-'.' independent variable was a separate hypothesis; Q-133 moved it into `Document.Valid`. The hollow-proof review (2026-12-21) also found `hierarchical` defined through the flattener's own `components`, `renameComponent`, `traverseL` and `Assembled.join`, so the correspondence of components was true by construction; the restatement defines `hierarchical` by recursion on the tree."
     },
     {
       "id": "P-flatten-refuses-exactly-unresolved",
@@ -46,8 +153,12 @@
       ],
       "statement": "For the subset of P-flatten-namespacing-is-hierarchical-resolution, in every valid document whose independent variable contains no '.' (Q-133), flattening refuses (`Esm.Flatten.flatten` gives none) iff the hierarchical system is undefined, that is iff some reference in some component's equations or update expressions is neither the independent variable nor found by the §4.6 walk below its owner or from the top level: an undeclared name is never given a value.",
       "lean_statement": "∀ {L : Type} (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document models reactionSystems).Valid → '.' ∉ time.toList → (Esm.Flatten.flatten time (models ++ reactionSystems) = none ↔ Esm.Flatten.hierarchical (Esm.Flatten.document models reactionSystems).system time (models ++ reactionSystems) = none)",
-      "status": "proven",
-      "theorem": "Esm.Flatten.flatten_eq_none_iff"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Flatten.flatten_eq_none_iff",
+      "superseded_by": [
+        "P-flatten-refuses-exactly-when-head-decided-resolution-fails"
+      ],
+      "reason": "Stated under reading (a) of Q-132, rejected 2026-12-21, with the independent variable's no-'.' rule as a separate hypothesis (moved into `Document.Valid` by Q-133), and against a `hierarchical` built from the flattener's own component list (hollow-proof review 2026-12-21)."
     },
     {
       "id": "P-flatten-preserves-rhs-and-updates",
@@ -58,8 +169,12 @@
       ],
       "statement": "For the subset of P-flatten-namespacing-is-hierarchical-resolution, in every valid document whose independent variable contains no '.' (Q-133), whenever flattening succeeds the hierarchical system is defined and, for every interpretation of literals and operators, every flat state (a value for each flat name) and every time: the flat equations correspond one to one and in order to the hierarchical ones, each with the same kind (derivative or observed), a left-hand side that reads back to the same variable, and a right-hand side whose value at the flat state (the independent variable reading time) equals the hierarchical right-hand side's value at the hierarchical state that gives each variable path the flat state's value at its dotted name; and every update binding is kept: the flat declarations correspond one to one and in order to the hierarchical ones, each named by the dotted form of its path, with the same number of update rules, each with the same number of expressions, and each expression's flat value equal to its hierarchical value at the same pair of states.",
       "lean_statement": "∀ {L α : Type} (lit : L → α) (app : String → List α → α) (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), (Esm.Flatten.document models reactionSystems).Valid → '.' ∉ time.toList → ∀ (flat : Esm.Flatten.Assembled String String L), Esm.Flatten.flatten time (models ++ reactionSystems) = some flat → ∃ hier, Esm.Flatten.hierarchical (Esm.Flatten.document models reactionSystems).system time (models ++ reactionSystems) = some hier ∧ List.Forall₂ (fun (fe : Esm.Flatten.Equation String L) (he : Esm.Flatten.Equation Esm.Flatten.HRef L) => fe.kind = he.kind ∧ Esm.Flatten.readName time fe.lhs = he.lhs ∧ ∀ (state : String → α) (now : α), fe.rhs.eval lit app (Esm.Flatten.flatEnv time state now) = he.rhs.eval lit app (Esm.Flatten.hierEnv (fun path => state (Esm.Scoping.dotted path)) now)) flat.equations hier.equations ∧ List.Forall₂ (fun (fd : String × Esm.Flatten.Rules String L) (hd : List String × Esm.Flatten.Rules Esm.Flatten.HRef L) => Esm.Scoping.segments fd.1 = hd.1 ∧ List.Forall₂ (List.Forall₂ (fun (ft : Esm.Flatten.Term String L) (ht : Esm.Flatten.Term Esm.Flatten.HRef L) => ∀ (state : String → α) (now : α), ft.eval lit app (Esm.Flatten.flatEnv time state now) = ht.eval lit app (Esm.Flatten.hierEnv (fun path => state (Esm.Scoping.dotted path)) now))) fd.2 hd.2) flat.decls hier.decls",
-      "status": "proven",
-      "theorem": "Esm.Flatten.flatten_preserves"
+      "previous_status": "proven",
+      "previous_theorem": "Esm.Flatten.flatten_preserves",
+      "superseded_by": [
+        "P-flatten-preserves-values-under-head-decided-resolution"
+      ],
+      "reason": "Stated under reading (a) of Q-132, rejected 2026-12-21, with the independent variable's no-'.' rule as a separate hypothesis (moved into `Document.Valid` by Q-133), and against a `hierarchical` built from the flattener's own component list (hollow-proof review 2026-12-21). Its prose also claimed more than is proved (the reaction lowering and the JSON reading)."
     }
   ]
 }

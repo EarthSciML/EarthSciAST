@@ -1191,6 +1191,42 @@
       "note": "validate() reports the shared key at /reaction_systems/<key> and a build refuses the document with the same code."
     },
     {
+      "id": "spec.4.9.1.5.dotted-independent-variable",
+      "section": "4.9.1.5",
+      "quote": "The independent variable MUST NOT contain `.` (`dotted_independent_variable`)",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-133 ruling 2026-12-21. Esm.Scoping.Document.Valid.timeNoDot; the Lean loader (SubsystemMounts.checkComponentKeys) refuses it at /domain/independent_variable, scored with rewrite-templates --document on tests/invalid/dotted_independent_variable.esm."
+    },
+    {
+      "id": "spec.4.9.1.5.independent-variable-identifier",
+      "section": "4.9.1.5",
+      "quote": "therefore an identifier and MUST NOT contain `.`",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "The same rule as spec.4.9.1.5.dotted-independent-variable, stated as the reason: a dotted independent variable could equal a flat name."
+    },
+    {
+      "id": "spec.4.9.1.6.empty-declaration-key",
+      "section": "4.9.1.6",
+      "quote": "A walked key MUST NOT be empty (`empty_declaration_key`)",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Editorial rule decided for the PR #1121 review (Q-145). The flatten adapter's walked-key check refuses an empty key at every depth with empty_declaration_key; tests/invalid/empty_declaration_key.esm."
+    },
+    {
+      "id": "spec.4.9.1.6.walked-key-nonempty",
+      "section": "4.9.1.6",
+      "quote": "Such a key MUST NOT be empty",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "The same rule as spec.4.9.1.6.empty-declaration-key, in the body."
+    },
+    {
       "id": "spec.4.9.2.scoped-ref-arbitrary-depth",
       "section": "4.9.2",
       "quote": "A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map. A resolver MUST NOT split on `\".\"` and treat segment `[0]` as the system and segment `[1]` as the variable.",
@@ -1280,6 +1316,33 @@
       "area": "flatten",
       "note": "details.cycle is the cycle found by depth-first search from sorted roots over sorted successors, closed by repeating its entry node.",
       "concern": "'Sorted' names no order (code point, UTF-8 bytes, locale), and which cycle and rotation a DFS reports depends on unstated details (whether it stops at the first back edge, which node it enters on), so two compliant bindings can report different `details.cycle` paths. Fixed editorially 2026-12-16 (Q-66)."
+    },
+    {
+      "id": "spec.4.9.4.flatten-refuses-imbalance",
+      "section": "4.9.4",
+      "quote": "A flatten MUST refuse a mismatch with `equation_count_mismatch`",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-134 ruling 2026-12-21: per top-level model (with its inline subsystems) at validate, and once over the whole flattened system at flatten, leaving out a reaction-system species no equation targets. The flatten adapter checks the flat count; P-flatten-balance-is-per-model-sum proves per-model balance gives flat balance on coupling-free documents."
+    },
+    {
+      "id": "spec.4.9.4.flatten-balance-skips-arrays",
+      "section": "4.9.4",
+      "quote": "a flatten MUST NOT refuse a system with an arrayed unknown on this count",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-142 is open. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before counting, so the rule is vacuous there."
+    },
+    {
+      "id": "spec.4.6.local-head-no-top-level-fallback",
+      "section": "4.6",
+      "quote": "A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A bare name is local; a dotted name whose first segment is a key of the owner's subsystems is read below the owner only, with no top-level fallback; any other dotted name is read from the top level (Q-132 ruling 2026-12-21). Modelled by Esm.Flatten.isLocal/qualifyName/resolveAt; the flatten adapter's qualify uses qualifyName; tests/invalid/scoped_ref_local_head_no_fallback.esm."
     },
     {
       "id": "spec.5.3.event-affects-unknown-only",

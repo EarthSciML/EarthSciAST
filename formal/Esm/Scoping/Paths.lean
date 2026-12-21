@@ -72,6 +72,19 @@ def AvoidsIn (c : Char) : List (String × System) → Prop
 
 end
 
+mutual
+
+/-- Every component below this one, as its path of `subsystems` keys, each
+before its own subsystems. -/
+def componentPaths : System → List (List String)
+  | .mk _ subsystems => componentPathsIn subsystems
+
+def componentPathsIn : List (String × System) → List (List String)
+  | [] => []
+  | (k, child) :: more => [k] :: (componentPaths child).map (k :: ·) ++ componentPathsIn more
+
+end
+
 /-- The written form of a path. -/
 def dotted (segments : List String) : String := String.intercalate (String.singleton '.') segments
 
@@ -267,6 +280,8 @@ declared names (`variables`, or a reaction system's `species` and
 structure Document where
   models : List (String × System)
   reactionSystems : List (String × System)
+  /-- `domain.independent_variable` (default `"t"`). -/
+  independentVariable : String
 
 /-- The component tree the walk descends: the first segment is looked up among
 the models and reaction systems together (§4.6). -/
@@ -295,6 +310,10 @@ structure Document.Valid (document : Document) : Prop where
   /-- §4.9.1.3 (Q-124 ruling 2026-12-19, `dotted_declaration_key`): no walked
   key or declared name contains `.`. -/
   noDots : AvoidsIn '.' (document.models ++ document.reactionSystems)
+  /-- §4.9.1.5 (Q-133 ruling 2026-12-21, `dotted_independent_variable`): the
+  independent variable contains no `.`, so no flat name (which always
+  contains one) spells it. -/
+  timeNoDot : '.' ∉ document.independentVariable.toList
 
 /-- The rules of a valid document give the key conditions the walk needs: the
 top-level keys are distinct because each map's are and Q-131 keeps the two
