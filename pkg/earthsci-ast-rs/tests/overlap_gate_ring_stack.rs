@@ -251,20 +251,26 @@ fn two_builds_with_the_same_ring_names_and_different_geometry_both_answer_correc
     let (native_first, _) = build(&base, Compiler::Native);
     let (native_second, _) = build_with(&base, Compiler::Native, shifted());
 
-    assert_eq!(bits(&first, "A_ij"), bits(&native_first, "A_ij"));
-    assert_eq!(bits(&second, "A_ij"), bits(&native_second, "A_ij"));
-    assert_eq!(bits(&second, "A_j"), bits(&native_second, "A_j"));
     // Source column 5 begins at x = 8. Target column 1 originally ends at
     // x = 6 and after the shift ends at x = 9, admitting a new pair.
     let first_areas = observed_field(&first, "A_ij").expect("original areas");
     let second_areas = observed_field(&second, "A_ij").expect("shifted areas");
     assert_eq!(first_areas[[4, 0]], 0.0);
     assert!(second_areas[[4, 0]] > 0.0);
-    assert_ne!(
-        bits(&first, "A_ij"),
-        bits(&second, "A_ij"),
-        "the shift changes the overlaps"
-    );
+    for (areas, native) in [
+        (&first_areas, &native_first),
+        (&second_areas, &native_second),
+    ] {
+        let native_areas = observed_field(native, "A_ij").expect("native areas");
+        assert!(
+            areas
+                .iter()
+                .map(|x| x.to_bits())
+                .eq(native_areas.iter().map(|x| x.to_bits())),
+            "interpreted and native overlap areas differ"
+        );
+    }
+    assert_eq!(bits(&second, "A_j"), bits(&native_second, "A_j"));
 
     // A third build on the same thread over grids of other sizes, under the
     // same ring names, is served its own pairs too: every target's covered

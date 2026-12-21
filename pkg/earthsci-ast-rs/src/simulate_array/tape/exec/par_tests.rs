@@ -3,10 +3,11 @@
 //! size), must reproduce the serial call's `dy` to the bit.
 
 use super::super::taped;
-use super::chain::take_fold_tuples;
+use super::chain::{CHAIN_BLOCK, take_fold_tuples};
 use super::par::force_split;
 use super::pool::{dispatches, with_test_pool};
 use crate::simulate_array::ArrayCompiled;
+use crate::simulate_array::tape::ir::Instr;
 use crate::{Compiler, ProblemOptions, Rhs, esm_problem};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -330,15 +331,14 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
 /// matches the per-cell oracle to the bit.
 #[test]
 fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../../tests/conformance/scaling/fixtures/ragged_contraction/ragged_contraction_N100.esm",
-    );
+    let text = include_str!("../../../../tests/portable/ragged_contraction_N225.esm");
+    let doc: serde_json::Value = serde_json::from_str(text).expect("ragged fixture parses");
     let opts = ProblemOptions {
         compiler: Some(Compiler::Native),
         rhs: Rhs::Always,
         ..Default::default()
     };
-    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("the fixture builds");
+    let prob = esm_problem(&doc, (0.0, 1.0), opts).expect("the fixture builds");
     let c = prob.debug_array_compiled().expect("a right-hand side");
     let prog = c.strict_tape(&HashSet::new()).expect("the native tape");
     let chains = &prog.prepared().seg_chains;
@@ -349,13 +349,23 @@ fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
         ch.seg - ch.start >= 3,
         "the gathers and the arithmetic join the chain"
     );
+    let Instr::SegReduce { table, .. } = &prog.instrs[ch.seg] else {
+        panic!("the chain ends its tuple instructions with a segmented reduction");
+    };
+    let rows = &prog.tables.seg_tables[*table as usize].rows;
+    // At width two the caller's lead is at most n_out / (4 * 2 + 1).
+    // Cache-line alignment can only move the split earlier.
+    let max_lead = ch.n_out / 9;
+    let latest_cut = max_lead + (ch.n_out - max_lead) / 2;
+    assert!(
+        (rows[ch.n_out] - rows[latest_cut]) as usize > CHAIN_BLOCK.max(ch.max_row),
+        "the second worker must process multiple tuple blocks"
+    );
 
     let n = c.state_variable_names().len();
     let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
     let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &HashMap::new());
     let params = c.debug_resolve_params(&HashMap::new());
-    // N=100 still has more than 512 tuples, so the serial chain crosses a
-    // block boundary. The scaling-fixture split tests also cover N=1000.
     with_test_pool(|| {
         for ways in [1, 2, 3, 4, 7] {
             let mut scratch = c
