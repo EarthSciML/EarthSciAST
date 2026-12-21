@@ -386,13 +386,20 @@ left inverse of the selected pivot minor. These checks certify that the
 reported rows form a basis for the left kernel of the component's rational
 stoichiometric tendency matrix. The calculation concerns the reaction
 tendencies before any couplings, constraints, or events. Omit the component
-name when the resolved document contains a single reaction system.
+name when the resolved document contains a single reaction system; a dotted
+component name (`Host.Chem`) selects a reaction system mounted below a model.
 
 `python3 formal/scripts/certify_conservation_corpus.py <EarthSciModels>` runs
-the command on every top-level reaction system of a model corpus. A refusal
-must be listed with its reason in `formal/scripts/conservation_ledger.json`.
-The nightly and manual runs of `.github/workflows/formal.yml` run it on
-EarthSciModels' default branch. On 2026-12-21, at EarthSciModels `5a12ae1`,
+the command on every reaction system of a model corpus: top-level ones, and
+ones mounted below a component at any depth, inline or by a local `ref`, by
+their dotted component path. A refused system, an unreadable file, a
+`reaction_systems` that is not an object, and a mount the script cannot
+inspect all fail the run unless `formal/scripts/conservation_ledger.json`
+lists them with a reason the failure's message contains.
+`formal/scripts/test_certify_conservation_corpus.py` checks those rules on a
+small corpus. The nightly and manual runs of `.github/workflows/formal.yml`,
+and pull requests that change the certifier, the script or the ledger, run it
+on EarthSciModels' default branch. On 2026-12-21, at EarthSciModels `5a12ae1`,
 all five reaction systems were certified, and the ledger is empty:
 
 | Reaction system | Species | Reactions | Conserved combinations |
@@ -407,5 +414,4 @@ The certificate is exact for the coefficients as written. CBMZ writes its
 fractional coefficients as binary32 values printed in full (`0.30000001192092896`).
 Some of its certified weights are therefore rationals such as
 `-27000000700354575/9750000201165676` rather than the intended small integers.
-Only top-level reaction systems are selected. A reaction system mounted as a
-subsystem is not reached, and the corpus has none.
+The corpus mounts no reaction system below a model, so all five are top-level.
