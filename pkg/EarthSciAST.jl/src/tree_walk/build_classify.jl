@@ -129,10 +129,18 @@ function _discover_geometry_vars(
         # Derived = reads a geometry setup var, transitively. The
         # regrid's own outputs still qualify (they read `A_ij`), so the motivating
         # met→fire coupling edge is unchanged.
-        geom_derived = _readers_of(g, setup_vars)
-        obs_here = Set{String}(observed_unknowns(model))
+        #
         # Constant reduction tables alone (`_is_setup_const_reduction`) are
-        # not geometry: they inline no live reader.
+        # not geometry: they inline no live reader. A document's `join`
+        # reduction (`has_geometry_seed`, `_is_setup_join_reduction`) need not
+        # be a setup var at all — a state-dependent one is not — so the seeds
+        # are the setup vars of the geometry itself (`_setup_geometry`), not
+        # the tables. Otherwise a table turned every live observed reading it
+        # into a live-field geometry observed: a derivative document's
+        # chain-rule terms under a guard were then spliced into one another,
+        # dozens deep, until the build was killed.
+        geom_derived = _readers_of(g, _setup_geometry(setup_vars, defs, g, model, index_sets))
+        obs_here = Set{String}(observed_unknowns(model))
         for (name, v) in model.variables
             (
                 has_geometry_seed && name in obs_here && _is_array_shape(v.shape) &&
@@ -146,6 +154,38 @@ function _discover_geometry_vars(
     return (;
         has_setup_geometry, setup_vars, defs, inline_vars,
     )
+end
+
+# The setup vars of `setup` that are geometry: the setup `join` reductions
+# (`_is_setup_join_reduction`: a gated aggregate, or an ungated one with
+# reductions nested two deep), the setup vars computed from them, and the
+# ones they read that are not constant reduction tables (the bin buffers a
+# `join` gates on). A constant reduction table (`_is_setup_const_reduction`)
+# and what is computed from tables alone are not geometry.
+function _setup_geometry(setup::Set{String}, defs::AbstractDict, g::_DefGraph, model::Model, index_sets)
+    scalar_params = Set{String}(
+        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
+    )
+    geometry = Set{String}(n for n in setup if haskey(defs, n) && _is_setup_join_reduction(defs[n]))
+    isempty(geometry) && return geometry
+    _saturate!() do
+        changed = false
+        for n in collect(geometry), r in intersect(g.reads[n], setup)
+            (
+                r in geometry || !haskey(defs, r) ||
+                    _is_setup_const_reduction(defs[r], index_sets, scalar_params)
+            ) && continue
+            push!(geometry, r)
+            changed = true
+        end
+        for n in setup
+            (n in geometry || isempty(intersect(g.reads[n], geometry))) && continue
+            push!(geometry, n)
+            changed = true
+        end
+        changed
+    end
+    return geometry
 end
 
 # ---- Stage: live-field geometry observeds → the materialized path ----

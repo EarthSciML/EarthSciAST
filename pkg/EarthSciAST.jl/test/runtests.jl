@@ -160,6 +160,7 @@ const GROUPS = [
         "stencil_affine_cross_shape_test.jl",
         "grid_invariance_test.jl",
         "array_obs_materialize_test.jl",
+        "const_table_not_geometry_test.jl",
         "cadence_refresh_test.jl",
         "codegen_kernel_test.jl",
         "cg_foreign_scratch_test.jl",
