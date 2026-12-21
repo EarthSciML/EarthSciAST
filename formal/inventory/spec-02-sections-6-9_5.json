@@ -5,10 +5,9 @@
       "id": "spec.6.3.no-declared-subtype",
       "section": "6.3",
       "quote": "Brownian follows from their updates. A checker or binding MUST NOT reintroduce the distinction as a declaration.",
-      "class": "semantic",
-      "phase": 5,
-      "area": "schema",
-      "note": "A variable's declared type is exactly one of unknown or parameter; ODE-state, observed and Brownian status are never read from a declaration.",
+      "class": "out_of_scope",
+      "area": "api",
+      "note": "Ruled a misreading (Q-68): the sentence constrains binding APIs; the accept/reject half is the schema type enum. Moved out of phase 5 by the phase-5 audit (2026-12-19).",
       "concern": "No diagnostic or observable test is given: it is unclear whether this means a loader must reject a legacy type such as \"state\", or only that binding APIs must not expose such a field, so it cannot be stated as an accept/reject property as written. Misreading by the inventory pass (Q-68, 2026-12-16)."
     },
     {
@@ -539,10 +538,9 @@
       "id": "spec.8.5.1.unmounted-ref-undecidable",
       "section": "8.5.1",
       "quote": "A binding that validates before mounting refs MUST treat what a",
-      "class": "semantic",
-      "phase": 5,
+      "class": "out_of_scope",
       "area": "data_sources",
-      "note": "Before refs are mounted, a param_to_var target behind an unmounted ref, and a record shape whose first entry is an index set the document does not declare while a ref remains unmounted, are skipped rather than judged; the reachable record shapes are still judged, and flatten checks the rest."
+      "note": "Validation timing before ref mounting; the model always resolves mounts first, so nothing is left undecidable. Moved out of phase 5 by the phase-5 audit (2026-12-19)."
     },
     {
       "id": "spec.8.5.1.provider-refuses-unseen-record-shape",

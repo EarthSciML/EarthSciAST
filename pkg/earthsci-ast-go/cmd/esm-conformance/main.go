@@ -171,6 +171,23 @@ func runValidation(root string, m *manifest) map[string]any {
 		if file != nil {
 			structural = esm.Validate(file).StructuralErrors
 			record["structural_errors"] = structuralErrors(structural)
+		} else if len(schemaResult.StructuralErrors) > 0 {
+			// A document the schema refuses never loads, but ValidateText still
+			// reports the structural findings that accompany a schema refusal
+			// (every dotted declaration key, esm-spec §4.9.1.3, with its
+			// details), where the load error above carries only the first.
+			merged := structuralErrors(schemaResult.StructuralErrors)
+			seen := map[[2]string]bool{}
+			for _, e := range merged {
+				seen[[2]string{e.Code, e.Path}] = true
+			}
+			prior, _ := record["structural_errors"].([]errRecord)
+			for _, e := range prior {
+				if !seen[[2]string{e.Code, e.Path}] {
+					merged = append(merged, e)
+				}
+			}
+			record["structural_errors"] = merged
 		}
 
 		// The verdict is "did this binding accept the document", regardless of

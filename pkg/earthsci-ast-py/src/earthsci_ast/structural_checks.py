@@ -2662,11 +2662,10 @@ def _check_coupling_expressions(
     """§4.9.5: the two Expression-bearing fields of a coupling edge — a
     connector equation's ``expression`` and a ``variable_map``'s Expression-form
     ``transform``. Coupling refs are FULLY QUALIFIED (§4.6), so an unresolvable
-    scoped name here is an ``unresolved_scoped_ref``. In a connector equation
-    bare names are left alone: it may legitimately name the edge's own
-    operands, which are not document symbols. In a transform a bare name that
-    is neither a loop symbol the transform binds nor the independent variable
-    is ``undefined_variable`` at the transform (esm-spec §10.4); flatten
+    scoped name here is an ``unresolved_scoped_ref``. Both fields follow one
+    rule (esm-spec §10.3 "Names in a connector expression", §10.4): a bare name
+    that is neither a loop symbol the expression binds nor the independent
+    variable is ``undefined_variable`` at the expression's pointer; flatten
     applies the same rule to an edge a ``coupling_import`` expands.
     """
     # A coupling LIBRARY names roles, not systems, at every §10.10.2 occurrence
@@ -2677,27 +2676,20 @@ def _check_coupling_expressions(
 
     independent = _independent_variable(data)
 
-    def check(expr, pointer: str, what: str, bare_is_undefined: bool = False) -> None:
-        if bare_is_undefined:
-            from .expr_walk import iter_free_names
+    def check(expr, pointer: str, what: str) -> None:
+        from .expr_walk import iter_free_names
 
-            refs = iter_free_names(expr)
-            bound = set()
-        else:
-            refs = _walk_expression_strings(expr)
-            bound = _expression_bound_symbols(expr)
-        for ref in refs:
-            if ref == "_var" or ref in bound:
-                continue
+        for ref in iter_free_names(expr):
             if "." not in ref:
-                if bare_is_undefined and ref != independent:
+                if ref != independent:
                     errors.append(
                         (
                             "undefined_variable",
                             pointer,
                             f'Variable "{ref}" referenced in {what} is not fully scoped '
-                            f"(`System.var`), not a loop symbol the transform binds, and "
-                            f"not the independent variable '{independent}' (esm-spec §10.4)",
+                            f"(`System.var`), not a loop symbol the expression binds, and "
+                            f"not the independent variable '{independent}' "
+                            f"(esm-spec §10.3, §10.4)",
                             {"variable": ref},
                         )
                     )
@@ -2733,7 +2725,6 @@ def _check_coupling_expressions(
                 transform,
                 f"/coupling/{i}/transform",
                 "variable_map Expression transform",
-                bare_is_undefined=True,
             )
 
 
@@ -3560,6 +3551,118 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
             scan(rs["parameters"], f"/reaction_systems/{rname}/parameters", owner, "parameter")
 
 
+def _check_dotted_declaration_keys(data: dict[str, Any], errors: list) -> None:
+    """``dotted_declaration_key``: a key containing ``.`` in a map whose keys a
+    scoped reference walks (esm-spec §4.9.1.3).
+
+    A scoped reference is split on ``.`` and walked one segment at a time, so a
+    key ``A.B`` can never be reached by it, and can collide with a path the walk
+    does reach (model ``A``'s subsystem ``B``). The walked maps are the
+    top-level ``models``, ``reaction_systems`` and ``coupling_roles``, and every
+    component's ``subsystems``, ``variables``, ``species`` and ``parameters`` at
+    any depth. Index sets, operators, data sources, enums and metaparameters are
+    not walked by scoped references, and an import prefix legitimately writes
+    ``coarse.x`` into them, so they are not checked.
+
+    The schema refuses the same keys (``$defs/ComponentKey``); the loader runs
+    this check when the schema fails too (:func:`reject_dotted_declaration_keys`),
+    so the coded finding is reported either way.
+    """
+
+    def esc(key: str) -> str:
+        return key.replace("~", "~0").replace("/", "~1")
+
+    def scan(container: Any, pointer: str, kind: str) -> None:
+        if not isinstance(container, dict):
+            return
+        # Sorted, as in the reserved-name check, for one cross-binding order.
+        for name in sorted(container, key=str):
+            if "." in str(name):
+                errors.append(
+                    (
+                        f"{pointer}/{esc(str(name))}",
+                        f"{kind} key '{name}' contains '.', which a scoped reference cannot reach",
+                        {"name": str(name)},
+                    )
+                )
+
+    def scan_component(component: Any, pointer: str) -> None:
+        if not isinstance(component, dict):
+            return
+        for field, kind in (
+            ("variables", "Variable"),
+            ("species", "Species"),
+            ("parameters", "Parameter"),
+            ("subsystems", "Subsystem"),
+        ):
+            scan(component.get(field), f"{pointer}/{field}", kind)
+        subsystems = component.get("subsystems")
+        if isinstance(subsystems, dict):
+            for sname, sub in subsystems.items():
+                scan_component(sub, f"{pointer}/subsystems/{esc(str(sname))}")
+
+    for section, kind in (
+        ("models", "Model"),
+        ("reaction_systems", "Reaction system"),
+        ("coupling_roles", "Coupling role"),
+    ):
+        block = data.get(section)
+        scan(block, f"/{section}", kind)
+        if section != "coupling_roles" and isinstance(block, dict):
+            for name, component in block.items():
+                scan_component(component, f"/{section}/{esc(str(name))}")
+
+
+def duplicate_component_key_findings(
+    model_keys: Any, reaction_system_keys: Any
+) -> list[tuple[str, str, dict]]:
+    """``duplicate_component_key``: a key present in both the top-level
+    ``models`` and ``reaction_systems`` maps (esm-spec §4.9.1.4).
+
+    The first segment of a scoped reference is looked up in either map, so the
+    two share one namespace and ``X.c`` would be ambiguous. Each finding is
+    ``(pointer, message, details)``, pointed at the reaction system. Shared by
+    validation and :func:`earthsci_ast.flatten.flatten`, which refuses an
+    in-memory document carrying the same collision.
+    """
+    models = {str(k) for k in (model_keys or ())}
+    shared = sorted(str(k) for k in (reaction_system_keys or ()) if str(k) in models)
+    return [
+        (
+            f"/reaction_systems/{name.replace('~', '~0').replace('/', '~1')}",
+            f"Reaction system key '{name}' is also a model key; top-level "
+            "models and reaction systems share one namespace",
+            {"name": name},
+        )
+        for name in shared
+    ]
+
+
+def _check_duplicate_component_keys(data: dict[str, Any], errors: list) -> None:
+    """Append :func:`duplicate_component_key_findings` for a raw document."""
+    models = data.get("models")
+    systems = data.get("reaction_systems")
+    if isinstance(models, dict) and isinstance(systems, dict):
+        errors.extend(duplicate_component_key_findings(models, systems))
+
+
+def reject_dotted_declaration_keys(data: Any) -> None:
+    """Raise ``dotted_declaration_key`` findings on a document the schema has
+    already refused, so the coded finding survives the schema failure."""
+    if not isinstance(data, dict):
+        return
+    found: list = []
+    _check_dotted_declaration_keys(data, found)
+    code = ErrorCode.DOTTED_DECLARATION_KEY.value
+    _raise_structural_findings(
+        [(code, message) for _path, message, _details in found],
+        [
+            {"code": code, "path": path, "message": message, "details": details}
+            for path, message, details in found
+        ],
+    )
+
+
 def _check_inline_array_defaults(
     data: dict[str, Any], errors: list, extents: dict[str, int]
 ) -> None:
@@ -4242,6 +4345,16 @@ def _validate_structural(
     collect(
         "reserved_variable_name",
         lambda sub: _check_reserved_declaration_names(data, sub),
+    )
+    # §4.9.1.3: a dotted key in a map scoped references walk is unreachable.
+    collect(
+        "dotted_declaration_key",
+        lambda sub: _check_dotted_declaration_keys(data, sub),
+    )
+    # §4.9.1.4: `models` and `reaction_systems` share one namespace.
+    collect(
+        "duplicate_component_key",
+        lambda sub: _check_duplicate_component_keys(data, sub),
     )
     # Inline array data is a shaped variable's value (esm-spec §6.3): on a
     # variable with no `shape` it has nothing to fill, and on a shaped one it

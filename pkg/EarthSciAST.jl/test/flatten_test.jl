@@ -223,12 +223,13 @@ end
     end
 
     @testset "5. ConflictingDerivativeError for explicit D + reaction on same species" begin
-        # Model with explicit D(O3)/dt = ...
+        # The model defines a tendency for the reaction system's O3.
         mvars = Dict{String, ModelVariable}(
-            "O3" => ModelVariable(UnknownVariable, default = 1.0e-6),
             "k" => ModelVariable(ParameterVariable, default = 0.1),
         )
-        meqs = [Equation(_deriv("O3"), _op("-", _op("*", _V("k"), _V("O3"))))]
+        meqs = [
+            Equation(_deriv("SimpleOzone.O3"), _op("-", _op("*", _V("k"), _V("SimpleOzone.O3")))),
+        ]
         model = Model(mvars, meqs)
 
         # Reaction system also touches O3
@@ -243,11 +244,10 @@ end
         params = [EarthSciAST.Parameter("kr", 0.01)]
         rsys = EarthSciAST.ReactionSystem(species, rxns, parameters = params)
 
-        # Model prefix is "SimpleOzone" and reaction system is also "SimpleOzone"
         file = EarthSciAST.EsmFile(
             "0.1.0",
             EarthSciAST.Metadata("t5"),
-            models = Dict("SimpleOzone" => model),
+            models = Dict("OzoneTendency" => model),
             reaction_systems = Dict("SimpleOzone" => rsys)
         )
 
@@ -808,6 +808,47 @@ end
         end
         @test err isa EarthSciAST.FlattenRefusal
         @test error_code(err) == ERROR_CODES.UNSUPPORTED_CONSTRUCT
+    end
+
+    # esm-spec §10.3: a connector expression follows the §10.4 transform rule.
+    # A bare name other than the independent variable is refused with the code
+    # `validate` reports, rather than emitted into the flattened equation where
+    # it names nothing.
+    @testset "8f. connector expression reading a bare name is refused" begin
+        a = Model(
+            Dict{String, ModelVariable}(
+                "u" => ModelVariable(UnknownVariable, default = 1.0),
+                "k" => ModelVariable(ParameterVariable, default = 2.0)
+            ),
+            Equation[Equation(_deriv("u"), _op("*", _N(-1.0), _V("u")))]
+        )
+        b = Model(
+            Dict{String, ModelVariable}("v" => ModelVariable(UnknownVariable, default = 0.0)),
+            Equation[Equation(_deriv("v"), _N(0.0))]
+        )
+        connector(expr) = Dict{String, Any}(
+            "equations" => Any[
+                Dict{String, Any}(
+                    "from" => "A.u", "to" => "B.v", "transform" => "additive", "expression" => expr
+                ),
+            ]
+        )
+        file(expr) = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("t8f"),
+            models = Dict("A" => a, "B" => b),
+            coupling = CouplingEntry[CouplingCouple(["A", "B"], connector(expr))]
+        )
+        err = try
+            flatten(file(_op("*", _V("A.u"), _V("k")))); nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal
+        @test error_code(err) == ERROR_CODES.UNDEFINED_VARIABLE
+        @test occursin("/coupling/0/connector/equations/0/expression", sprint(showerror, err))
+        # The independent variable may be bare.
+        flat = flatten(file(_op("*", _V("A.u"), _op("sin", _V("t")))))
+        @test _uses_var(_find_eq(flat, "B.v").rhs, "A.u")
     end
 
     @testset "9. Nested subsystems produce full dot paths" begin

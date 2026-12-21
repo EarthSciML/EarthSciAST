@@ -53,10 +53,8 @@ function errorToRecord(err) {
 /**
  * load → resolve → validate every manifest entry.
  *
- * When the load/resolve phase REJECTS a document, `validate()` is still called
- * on the raw document, so a binding that throws early still gets to enumerate
- * its structured `(code, path)` findings for the pin check instead of reporting
- * an opaque exception string.
+ * When load or resolve rejects a document with a structured diagnostic, record
+ * its code and JSON pointer for the pin check.
  */
 async function runValidation(manifest) {
     console.log('Running validation sweep...')
@@ -95,13 +93,11 @@ async function runValidation(manifest) {
                 record.error = error.message
                 record.error_type = error?.constructor?.name ?? 'Error'
             }
-            // A resolve-phase rejection that carries a structured (code, path) —
-            // e.g. a RefLoadError for an unresolved or ambiguous §4.7 subsystem
-            // `ref` — is a pinned structural finding, not merely an opaque
-            // failure. Surface it so the (code, path) pin can match (F-9);
-            // otherwise the rejection is recorded only as an exception string.
-            if (error?.code && error?.path !== undefined) {
-                record.structural_errors.push(errorToRecord(error))
+            // RefLoadError exposes its path directly. EsmDiagnosticError
+            // can carry the JSON pointer in its structured details.
+            const diagnosticPath = error?.path ?? error?.details?.pointer
+            if (error?.code && typeof diagnosticPath === 'string') {
+                record.structural_errors.push({ ...errorToRecord(error), path: diagnosticPath })
             }
             esmData = null
         }

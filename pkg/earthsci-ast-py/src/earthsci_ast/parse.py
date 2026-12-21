@@ -3352,6 +3352,7 @@ from .structural_checks import (  # noqa: E402
     _refuse_variable_bounds,
     _validate_structural,  # used by load(); re-exported for compatibility
     _validate_template_joins,
+    reject_dotted_declaration_keys,
 )
 
 _LOAD_ARGS_DOC = """
@@ -3654,6 +3655,9 @@ def _load_data(
     _schema_errors = list(jsonschema.Draft202012Validator(schema).iter_errors(data))
     if _schema_errors:
         _check_lift_edge_schema(data)
+        # The schema's `$defs/ComponentKey` pattern refuses a dotted key too;
+        # report it under its own code (esm-spec §4.9.1.3).
+        reject_dotted_declaration_keys(data)
         # The human-readable message keeps the original `jsonschema.validate`
         # behaviour: `best_match` descends combinator (`anyOf`/`oneOf`) context to
         # surface the most relevant LEAF error (so the message still names the

@@ -1,6 +1,7 @@
 import Adapter.FlattenReactions
 import Adapter.FlattenTendencies
 import Adapter.Rewrite
+import Esm.Document.Source.InitMigration
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
 The adapter operates on the ordered, resolved document and expands operator
@@ -45,12 +46,49 @@ private structure Component where
   equations : List Json
   reactionParticipants : Option (List String)
 
-private partial def readComponent (path : String) (reaction : Bool) (node : Json) :
+private partial def mentionsOp (name : String) : Json → Bool
+  | .arr values => values.any (mentionsOp name)
+  | node@(.obj fields) =>
+    (get node "op" >>= string?) == some name || fields.any fun (_, value) => mentionsOp name value
+  | _ => false
+
+/-- §4.9.1.3 (Q-124): a key that scoped references walk never contains `.`. -/
+private def checkWalkedKeys (path field : String) (keys : List String) : Except Failure Unit := do
+  if let some key := keys.find? (·.contains '.') then
+    throw ⟨"dotted_declaration_key", s!"{path}{field}/{key}"⟩
+
+/-- A model's `equations`, with its deprecated `initialization_equations` moved in
+(§11.4.4). The parameter-default and no-time-derivative rewrites are not modelled. -/
+private def modelEquations (root : Json) (path : String) (node : Json) :
+    Except Failure (List Json) := do
+  let equations ← readList node "equations"
+  let initialization ← readList node "initialization_equations"
+  if initialization.isEmpty then return equations
+  let isDerivative (equation : Json) :=
+    ((get equation "lhs").bind (get · "op") >>= string?) == some "D"
+  unless equations.any isDerivative do
+    throw (unsupported s!"{path}: initialization_equations of a model with no time derivative")
+  let isUnknown := Esm.Document.Source.InitMigration.namesUnknown root node
+  let wrap := Esm.Document.Source.InitMigration.wrap isUnknown
+  let migrated ← initialization.mapM fun equation => do
+    if let some name := Esm.Document.Source.InitMigration.paramTarget node true equation then
+      throw (unsupported s!"{path}: initial value of parameter {name}")
+    return set (set equation "lhs" (wrap ((get equation "lhs").getD .null)))
+      "rhs" (wrap ((get equation "rhs").getD .null))
+  return equations ++ migrated
+
+private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
     Except Failure (List Component) := do
-  if ["continuous_events", "discrete_events", "initialization_equations", "guesses"].any
-      (hasContent node) then
+  for field in ["variables", "species", "parameters", "subsystems"] do
+    checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
+  if ["continuous_events", "discrete_events", "guesses"].any (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
   if (get node "ref").isSome then throw ⟨"unresolved_subsystem_ref", path⟩
+  -- §11.4.1: a reaction system hosts no initial conditions of its own.
+  if reaction then
+    for (equation, index) in (← readList node "constraint_equations").zipIdx do
+      if mentionsOp "ic" equation then
+        throw ⟨"ic_in_reaction_system", s!"{path}: constraint_equations[{index}]"⟩
   let (model, participants) ← if reaction then do
       let (model, participants) ← (Reactions.lower node).mapError invalid
       pure (model, some (participants.map (scopedName path)))
@@ -66,9 +104,9 @@ private partial def readComponent (path : String) (reaction : Bool) (node : Json
     | _ => throw (invalid s!"{scopedName path name} has an invalid shape")
     if let some (.arr _) := get declaration "default" then
       throw (unsupported s!"{scopedName path name} has an array default")
-  let equations ← readList model "equations"
+  let equations ← if reaction then readList model "equations" else modelEquations root path model
   let children ← (← readEntries node "subsystems").mapM fun (name, child) =>
-    readComponent (scopedName path name) ((get child "species").isSome) child
+    readComponent root (scopedName path name) ((get child "species").isSome) child
   return ⟨path, decls, equations, participants⟩ :: children.flatten
 
 private structure Variable where
@@ -88,6 +126,9 @@ private abbrev NameMap := String → Except Failure Json
 
 private def qualify (names : List String) (time owner name : String) : Except Failure Json := do
   if !time.isEmpty && name == time then return .str name
+  -- §6.4: the placeholder is declared wherever a state is legal; the
+  -- operator_compose and couple forms that give it a meaning are not modelled.
+  if name == "_var" then throw (unsupported s!"{owner}: the _var placeholder")
   if !owner.isEmpty then
     let localName := scopedName owner name
     if names.contains localName then return .str localName
@@ -106,7 +147,7 @@ private def op (name : String) (args : List Json) : Json :=
   .obj [("op", .str name), ("args", .arr args)]
 
 private inductive ExprContext where
-  | value | equation | update
+  | value | equation | update | initialization
   deriving BEq
 
 /-- A named coupling can replace a read with a scaled variable. Its constant
@@ -131,6 +172,11 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) : Json → Exc
         throw (unsupported "non-scalar const expression")
       return value
     if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
+    -- §11.4.3: an initialization equation may read a starting value anywhere.
+    if name == "ic" && context == .initialization then
+      let [.str target] := args | throw (unsupported "ic requires a scalar variable")
+      let .str renamed ← f target | throw (invalid s!"ic target {target} is not a variable")
+      return set value "args" (.arr [.str renamed])
     if ["ic", "enum", "faq", "makearray", "index", "broadcast", "reshape",
         "transpose", "concat", "apply_operator"].contains name ||
         ["dim", "shape", "expr", "filter", "key", "lower", "upper", "values", "bindings"].any
@@ -141,7 +187,8 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) : Json → Exc
       let [.str operand] := args | throw (invalid "Pre requires a scalar variable")
       return preValue value (← f operand)
     if name == "D" then
-      unless context == .equation && Tendencies.isTimeDerivative value do
+      unless (context == .equation || context == .initialization) &&
+          Tendencies.isTimeDerivative value do
         throw ⟨"unlowered_operator", "D outside a scalar equation right hand side"⟩
       unless args.length == 1 do throw ⟨"operator_arity", "D requires one operand"⟩
     return set value "args" (.arr (← args.mapM (mapExpr f context)))
@@ -168,7 +215,41 @@ private structure Equation where
   rhs : Json
   origin : Json
 
-private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failure Equation := do
+/-- The conventional coordinate names of §4.9.1 clause (iii). -/
+private def conventionalCoordinates : List String := ["x", "y", "z", "lon", "lat", "lev"]
+
+/-- Every name the document makes a coordinate (§4.9.1 clauses (i) and (ii)):
+an `index_sets` key, or the value of a `dim` or `wrt` field anywhere. -/
+private partial def axisNames : Json → List String
+  | .obj fields => fields.flatMap fun (key, value) =>
+      match key, value with
+      | "dim", .str name | "wrt", .str name => [name]
+      | _, value => axisNames value
+  | .arr values => values.flatMap axisNames
+  | _ => []
+
+private def documentCoordinates (document : Json) (time : String) : List String :=
+  (conventionalCoordinates ++ ((readEntries document "index_sets").toOption.getD []).map Prod.fst ++
+    axisNames document).filter (· != time)
+
+/-- §4.9.1 clause (iii) (Q-128, Q-130): in an equation that mentions `ic`, on
+either side, an undeclared bare name is a coordinate when it is one of
+`coordinates`; any other stays `undefined_variable`. -/
+private def coordinateFallback (coordinates : List String) (f : NameMap) : NameMap := fun name =>
+  match f name with
+  | .error failure =>
+    if failure.code == "undefined_variable" && coordinates.contains name then .ok (.str name)
+    else .error failure
+  | ok => ok
+
+private def Equation.mapNames (f : NameMap) (equation : Equation) (coordinates : List String := []) :
+    Except Failure Equation := do
+  if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
+    let f := coordinateFallback coordinates f
+    let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
+      if opName expr == some "ic" then mapEquationSide f isLhs expr
+      else mapExpr f .initialization expr
+    return { equation with lhs := ← side true equation.lhs, rhs := ← side false equation.rhs }
   let lhs ← mapEquationSide f true equation.lhs
   let rhs ← mapEquationSide f false equation.rhs
   return { equation with lhs, rhs }
@@ -235,13 +316,13 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int 1)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
-private def readEquations (names : List String) (time : String) (component : Component) :
+private def readEquations (names coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
   component.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{component.path}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{component.path}: missing equation rhs")
     Equation.mapNames (qualify names time component.path)
-      ⟨component.path, lhs, rhs, .obj [("component", .str component.path)]⟩
+      ⟨component.path, lhs, rhs, .obj [("component", .str component.path)]⟩ coordinates
 
 private def replaceName (replacements : Entries) (name : String) : Except Failure Json :=
   pure ((replacements.lookup name).getD (.str name))
@@ -257,7 +338,15 @@ private def insertEquation (owners : List String) (equation : Equation) (equatio
   let (before, after) := equations.span (fun old => owners.idxOf old.owner ≤ owners.idxOf equation.owner)
   before ++ (equation :: after)
 
-private def applyVariableMap (names owners : List String) (index : Nat) (flat : Flat)
+/-- §10.4 (Q-63): a transform may name the independent variable unscoped; any
+other bare name is `undefined_variable`. -/
+private def qualifyTransform (names : List String) (time : String) (index : Nat) (name : String) :
+    Except Failure Json := do
+  if name == time || names.contains name then return .str name
+  let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
+  throw ⟨code, s!"coupling[{index}].transform: {name}"⟩
+
+private def applyVariableMap (names owners : List String) (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
   if (get entry "type" >>= string?) != some "variable_map" || hasContent entry "lifting" then
     throw (unsupported s!"coupling[{index}] is outside scalar variable_map")
@@ -273,8 +362,9 @@ private def applyVariableMap (names owners : List String) (index : Nat) (flat : 
   -- still denotes an expression transform and authors an observed equation.
   if let some (.obj _) := get authored "transform" then
     if factor.isSome then throw (invalid "an expression transform cannot carry a factor")
-    let body ← mapExpr (qualify names "" "") .equation transform
-    unless references source body do throw (invalid s!"variable_map transform does not reference {source}")
+    let body ← mapExpr (qualifyTransform names time index) .equation transform
+    unless references source body do
+      throw ⟨"variable_map_transform_missing_from", s!"coupling[{index}]: {source}"⟩
     let body ← mapExpr (replaceName flat.replacements) .equation body
     let declaration := ["update", "distribution", "default"].foldl remove targetVariable.declaration
     let declaration := set declaration "type" (.str "unknown")
@@ -351,12 +441,21 @@ private def checkObservedCycles (observed : List Variable) (equations : List Equ
 private def encode (document : Json) (roots : List String) (flat : Flat) : Except Failure Json := do
   let mut equations := []
   let mut initial := []
+  let mut initialization := []
+  -- §11.4.3: an explicit initial condition sets a starting value; every other
+  -- equation that mentions `ic` belongs to the initialization system.
   for equation in flat.equations do
     match scalarTarget equation.lhs "ic", scalarTarget equation.rhs "ic" with
-    | some _, some _ => throw (unsupported "coupled initialization equation")
-    | some state, none => initial := initial ++ [(state, equation.rhs)]
-    | none, some state => initial := initial ++ [(state, equation.lhs)]
-    | none, none => equations := equations ++ [equation]
+    | some state, none =>
+      if mentionsOp "ic" equation.rhs then initialization := initialization ++ [equation]
+      else initial := initial ++ [(state, equation.rhs)]
+    | none, some state =>
+      if mentionsOp "ic" equation.lhs then initialization := initialization ++ [equation]
+      else initial := initial ++ [(state, equation.lhs)]
+    | _, _ =>
+      if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
+        initialization := initialization ++ [equation]
+      else equations := equations ++ [equation]
   let parameters := flat.decls.filter Variable.isParameter
   let unknowns := flat.decls.filter (fun var => !var.isParameter)
   for equation in equations do
@@ -371,8 +470,12 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
       if seen.contains name then (seen, name :: duplicates) else (seen.insert name, duplicates)
   unless duplicateTendencies.isEmpty do
     throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames duplicateTendencies)⟩
-  if observedNames.any dynamicNames.contains then
-    throw (invalid "a variable is both observed and differentiated")
+  -- §6.3.1 makes such an unknown an ODE state; CONFORMANCE §5.52 refuses the
+  -- second definition, naming the unknown and both equations.
+  if let some name := (sortedNames (observedNames.filter dynamicNames.contains)).head? then
+    let spell (equation : Equation) := s!"{Doc.render equation.lhs} ~ {Doc.render equation.rhs}"
+    let defining := equations.filter fun equation => definitionTarget equation == some name
+    throw ⟨"equation_count_mismatch", s!"{name}: " ++ "; ".intercalate (defining.map spell)⟩
   if (initial.map Prod.fst).eraseDups.length != initial.length then
     throw ⟨"conflicting_derivative", "multiple initial conditions for the same state"⟩
   for (name, _) in initial do
@@ -408,26 +511,36 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     ("index_sets", (get document "index_sets").getD (.obj [])), ("template_registry", .obj []),
     ("field_ics", .arr (initial.map fun (name, rhs) => .obj [("target", .str name), ("rhs", rhs)])),
     ("loader_fields", .arr loaders.flatten), ("lifted_shapes", .obj []),
-    ("initialization_equations", .arr []), ("system_kind", .str kind)]
+    ("initialization_equations", .arr (initialization.map Equation.encode)),
+    ("system_kind", .str kind)]
 
 /-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
 scoped parameter updates and provenance. The scalar subset has no spatial promotion. -/
 def flatten (document authored : Json) : Except Failure Json := do
   let models ← readEntries document "models"
   let reactions ← readEntries document "reaction_systems"
+  checkWalkedKeys "" "/models" (models.map Prod.fst)
+  checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
+  checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
+  SubsystemMounts.checkComponentKeys document
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
-  if roots.eraseDups.length != roots.length then throw (invalid "duplicate top-level component name")
-  let modelComponents ← models.mapM fun (name, node) => readComponent name false node
-  let reactionComponents ← reactions.mapM fun (name, node) => readComponent name true node
+  let modelComponents ← models.mapM fun (name, node) => readComponent document name false node
+  let reactionComponents ← reactions.mapM fun (name, node) => readComponent document name true node
   let components := modelComponents.flatten ++ reactionComponents.flatten
   let decls : List Variable := components.flatMap fun component =>
     component.decls.map fun (name, declaration) => ⟨scopedName component.path name, component.path, declaration⟩
   let names := Variable.keys decls
   if names.eraseDups.length != names.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
+  -- §4.9.1.1: no declaration at any depth spells the independent variable or `_var`.
+  for component in components do
+    for (name, _) in component.decls do
+      if name == time || name == "_var" then
+        throw ⟨"reserved_variable_name", scopedName component.path name⟩
   let decls ← decls.mapM fun var => Variable.mapNames (qualify names time var.owner) var
-  let componentEquations ← components.mapM (readEquations names time)
+  let coordinates := documentCoordinates document time
+  let componentEquations ← components.mapM (readEquations names coordinates time)
   checkReactionConflicts components componentEquations
   let equations := componentEquations.flatten
   let parameterNames := Variable.keys (decls.filter Variable.isParameter)
@@ -439,7 +552,8 @@ def flatten (document authored : Json) : Except Failure Json := do
   let authoredCoupling ← readList authored "coupling"
   if coupling.length != authoredCoupling.length then throw (unsupported "expanded coupling library")
   let flat ← (coupling.zip authoredCoupling).zipIdx.foldlM (init := ⟨decls, equations, [], []⟩)
-    fun flat ((entry, authoredEntry), index) => applyVariableMap names owners index flat entry authoredEntry
+    fun flat ((entry, authoredEntry), index) =>
+      applyVariableMap names owners time index flat entry authoredEntry
   encode document roots flat
 
 def main (args : List String) : IO UInt32 := do
