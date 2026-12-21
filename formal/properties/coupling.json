@@ -157,7 +157,7 @@
     "spec.10.2.translate-var-redundant",
     "spec.10.2.translate-bare-scoped-equivalent"
    ],
-   "statement": "For any equations of A and B, renames and merge operation, two translate maps with the same match plan merge to the same equations of A, the same kept equations of B, the same renames and the same counts. The flatten adapter merges through this function and reads translate elsewhere only to print metadata.coupling_rules.",
+   "statement": "For any equations of A and B, renames and merge operation, two translate maps with the same match plan merge to the same equations of A, the same kept equations of B, the same renames and the same counts. The flatten adapter runs the merge step of this function (mergeLoop, which takes no translate argument) with decisions it computes by hash lookups, and reads translate elsewhere only to print metadata.coupling_rules.",
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (entries entries' : List (Esm.Coupling.Compose.Entry F)), Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep) = Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries' (bEqs.filterMap dep) → Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries' aEqs bEqs",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.compose_of_plan"

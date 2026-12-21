@@ -26,6 +26,7 @@ It serves two purposes:
 | `Esm/Reactions/Lowering.lean` | The §4.6.2 reaction lowering (rate law, net coefficient, per-species sum), generic in the coefficient and output types; the flatten adapter instantiates it |
 | `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
 | `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
+| `Esm/Flatten/Namespacing.lean` | Flattening's namespacing step: the flat name list is the document's dotted variable paths, and the flat system read back is the hierarchical one, each reference resolved in its owner's scope; the flatten adapter uses its component list, name list and name resolution |
 | `Esm/Coupling/Couple.lean` | `couple` connectors (§10.3): an additive or multiplicative connector adds to or scales the last `D(to)` and is refused exactly when there is none; a replacement sets the algebraic definition and is refused when `to` has a tendency or is no declared unknown |
 | `Esm/Coupling/Compose.lean` | `operator_compose` matching and merging (§4.7.1, §10.2): the inverted translate map, the direct / translated / bare-name match, the merge (which reads `translate` only through the match plan) and the `require_match` report; `_var` values and bare endpoints change no merge |
 | `Esm/Coupling/Import.lean` | Coupling libraries and `coupling_import` (§10.9, §10.10): what the purity and bind checks accept, stated over what they read of a document; the bind path walk in a valid document; role substitution of one reference |
@@ -331,7 +332,9 @@ into `outer(p)` can capture that name when `outer` is later instantiated.
 ## Scalar flattening conformance
 
 `esm-lean flatten <document.esm>` expands operator references and flattens
-scalar models, reaction systems, and `variable_map` couplings. The JSON output
+scalar models and reaction systems with `variable_map`, `operator_compose`,
+and additive or multiplicative `couple` edges. It also expands
+`coupling_import` entries. The JSON output
 carries declaration-ordered maps, qualified references, per-equation provenance,
 and parameter updates with their loader fields. Local mounts use the same loader
 as the whole-document rewrite. Data updates resolve against the merged source
@@ -341,12 +344,19 @@ esm-libraries-spec §4.6.2. Scalar right-hand-side time derivatives resolve
 against the assembled equations after coupling. Scheduled update expressions
 retain `Pre` reads of qualified variables.
 
+The adapter reads the components into the tree of `Esm/Flatten/Namespacing.lean`
+and takes its component list, flat names and per-reference resolution from
+there. For the scalar subset defined in `properties/flatten.json`, the model
+proves that namespacing preserves right-hand-side and update-expression values
+and refuses exactly the references that resolve nowhere. The adapter uses a
+hash index whose lookup is proved equivalent to the model's list lookup.
+
 Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
 the scalar pilot against the shared fixtures. The pilot covers a mounted
 reaction system and its inline twin, the reaction lowering form corpus, and
-the data-fed parameter declarations in `reaction_system_only.esm`. Pointwise
-lifting, operator composition, events, and general initialization constraints
-remain open.
+the data-fed parameter declarations in `reaction_system_only.esm`. It also
+checks coupling behavior and event affect-target diagnostics. Pointwise
+lifting, event execution, and general initialization constraints remain open.
 
 ## Flux and reaction conservation
 
@@ -366,7 +376,8 @@ with Lean's kernel.
 Run `esm-lean certify conservation <document.esm> [component]` to compute
 conservation laws from the exact reaction stoichiometry. Local component mounts
 are resolved before the reaction system is selected. The result names the
-reaction system and lists its species in declaration order. Each row of
+reaction system, lists its species in declaration order, and includes its
+`reaction_count`. Each row of
 `basis` gives the weights of one conserved linear combination in that order,
 encoded as exact rational strings. The calculator interprets the canonical
 decimal stoichiometric coefficients as exact rationals. The kernel checks
@@ -376,3 +387,27 @@ reported rows form a basis for the left kernel of the component's rational
 stoichiometric tendency matrix. The calculation concerns the reaction
 tendencies before any couplings, constraints, or events. Omit the component
 name when the resolved document contains a single reaction system.
+
+`python3 formal/scripts/certify_conservation_corpus.py <EarthSciModels>` runs
+the command on every top-level reaction system of a model corpus. A refusal
+must match the reason in `formal/scripts/conservation_ledger.json` exactly
+after stripping the file prefix and relativizing paths inside the corpus.
+The check also fails if an ESM file cannot be read or parsed.
+The nightly and manual runs of `.github/workflows/formal.yml` run it on
+EarthSciModels' default branch. On 2026-12-21, at EarthSciModels `5a12ae1`,
+all five reaction systems were certified, and the ledger is empty:
+
+| Reaction system | Species | Reactions | Conserved combinations |
+|---|---|---|---|
+| `components/gaschem/superfast.esm` `SuperFast` | 15 | 27 | 3 (the reservoirs `O2`, `CH4`, `H2O`) |
+| `components/gaschem/pollu.esm` `Pollu` | 20 | 25 | 3 |
+| `components/gaschem/radm2/radm2.esm` `RADM2` | 59 | 157 | 2 (sulfur, and odd nitrogen) |
+| `components/gaschem/cbmz/cbmz.esm` `CBMZ` | 68 | 139 | 8 |
+| `components/gaschem/geoschem_fullchem.esm` `GEOSChemGasPhase` | 275 | 819 | 12 |
+
+The certificate is exact for the coefficients as written. CBMZ writes its
+fractional coefficients as binary32 values printed in full (`0.30000001192092896`).
+Some of its certified weights are therefore rationals such as
+`-27000000700354575/9750000201165676` rather than the intended small integers.
+Only top-level reaction systems are selected. A reaction system mounted as a
+subsystem is not reached, and the corpus has none.

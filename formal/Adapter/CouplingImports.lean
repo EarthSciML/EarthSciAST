@@ -1,6 +1,5 @@
-import Adapter.Doc
 import Adapter.LibraryPath
-import Adapter.OrderedJson
+import Adapter.Rewrite
 import Esm.Coupling.Import
 import Esm.Rewrite.Imports
 
@@ -97,10 +96,13 @@ private def mapEdge (structural endpoint expression : String → String) (edge :
       else trigger
   | _ => edge
 
+private def markedString (s : String) : List String :=
+  if s.startsWith "\u0000" then [(s.drop 1).toString] else []
+
 private partial def marked : Json → List String
-  | .str s => if s.startsWith "\u0000" then [(s.drop 1).toString] else []
+  | .str s => markedString s
   | .arr items => items.flatMap marked
-  | .obj fields => fields.flatMap fun (_, value) => marked value
+  | .obj fields => fields.flatMap (marked ∘ Prod.snd)
   | _ => []
 
 /-- A reference that can carry a role: not the placeholder `_var` (§4.9.1,
@@ -116,7 +118,12 @@ read back from a rewrite that marks each one. -/
 private def segments (edge : Json) : List String :=
   let mark (scopedOnly : Bool) (ref : String) : String :=
     if roleSite scopedOnly ref then "\u0000" ++ (Import.split ref).1 else ""
-  marked (mapEdge (mark false) (mark true) (mark true) edge)
+  let mapped := mapEdge (mark false) (mark true) (mark true) edge
+  -- `marked` reads values only; a `translate` key is a site too.
+  let keys := match get mapped "type" >>= string?, get mapped "translate" with
+    | some "operator_compose", some (.obj pairs) => pairs.flatMap (markedString ∘ Prod.fst)
+    | _, _ => []
+  marked mapped ++ keys
 
 /-- §10.10.2: substitute the roles of `bind` at every occurrence site, and
 nowhere else. -/
@@ -174,26 +181,28 @@ private def readFailure (detail : String) : Failure := ⟨"coupling_import_unres
 /-- Load a coupling-library file the way a document is loaded. -/
 def loadLibrary (path : System.FilePath) : IO (Except Failure Json) := do
   try
-    let input ← IO.FS.readFile path
-    return (OrderedJson.parse input).mapError readFailure |>.map fun raw =>
-      Doc.spellRules false raw (omitFaqDefaults := false)
+    return (← Rewrite.loadSource path).mapError (fun error => readFailure error.detail)
   catch error => return .error (readFailure s!"{path}: {error}")
 
 /-- §10.10.3: replace every `coupling_import` entry of `resolved` (the
 document the flattener reads) and `authored` with the edges of its library,
-bound to its `bind` map, in the position of the entry. -/
+bound to its `bind` map, in the position of the entry. Return the expanded
+indices whose transforms resolve after the rewrite fixpoint. -/
 def expand (file : System.FilePath) (resolved authored : Json) :
-    IO (Except Failure (Json × Json)) := do
-  let .some (.arr coupling) := get resolved "coupling" | return .ok (resolved, authored)
-  let .some (.arr authoredCoupling) := get authored "coupling" | return .ok (resolved, authored)
-  if coupling.length != authoredCoupling.length then return .ok (resolved, authored)
+    IO (Except Failure (Json × Json × Std.HashSet Nat)) := do
+  let .some (.arr coupling) := get resolved "coupling" | return .ok (resolved, authored, {})
+  let .some (.arr authoredCoupling) := get authored "coupling" | return .ok (resolved, authored, {})
+  if coupling.length != authoredCoupling.length then return .ok (resolved, authored, {})
   let dir := file.parent.getD "."
   let mut expanded : List Json := []
   let mut expandedAuthored : List Json := []
+  let mut deferred : Std.HashSet Nat := {}
+  let mut index := 0
   for (entry, authoredEntry) in coupling.zip authoredCoupling do
     unless (get entry "type" >>= string?) == some "coupling_import" do
-      expanded := expanded ++ [entry]
-      expandedAuthored := expandedAuthored ++ [authoredEntry]
+      expanded := entry :: expanded
+      expandedAuthored := authoredEntry :: expandedAuthored
+      index := index + 1
       continue
     let some ref := get entry "ref" >>= string? | return .error (readFailure "coupling_import has no ref")
     -- A value that is not a string names no component; `""` is never one,
@@ -214,8 +223,12 @@ def expand (file : System.FilePath) (resolved authored : Json) :
       return .error ⟨codeName code, ref⟩
     let .some (.arr edges) := get library "coupling" | return .error ⟨codeName .illegalPayload, ref⟩
     let edges := edges.map (substituteEdge bind)
-    expanded := expanded ++ edges
-    expandedAuthored := expandedAuthored ++ edges
-  return .ok (set resolved "coupling" (.arr expanded), set authored "coupling" (.arr expandedAuthored))
+    for edge in edges do
+      if let some (.obj _) := get edge "transform" then
+        deferred := deferred.insert index
+      index := index + 1
+    expanded := edges.reverse ++ expanded
+    expandedAuthored := edges.reverse ++ expandedAuthored
+  return .ok (set resolved "coupling" (.arr expanded.reverse), set authored "coupling" (.arr expandedAuthored.reverse), deferred)
 
 end Adapter.CouplingImports

@@ -62,16 +62,21 @@ def localName (dep : String) : String :=
   | [] | [_] => dep
   | _ :: rest => ".".intercalate rest
 
+/-- Match using the caller's dependent-variable, translation and suffix lookups. -/
+def findMatchWith (hasDep : String → Bool) (translation : String → Option (String × F))
+    (bySuffix : String → Option String) (dep : String) : Option (Target F) :=
+  if hasDep dep then some ⟨dep, none, false⟩
+  else match translation dep with
+    | some (target, factor) => if hasDep target then some ⟨target, some factor, false⟩ else none
+    | none => (bySuffix (localName dep)).map fun target => ⟨target, none, true⟩
+
 /-- §4.7.1 step 3: a direct match, else the translation (which, when it names
 no equation of `A`, leaves the variable unmatched), else the first equation
 of `A` whose dependent variable has the same local name. -/
 def findMatch (aDeps : List String) (map : List (String × String × F)) (dep : String) :
     Option (Target F) :=
-  if aDeps.contains dep then some ⟨dep, none, false⟩
-  else match map.lookup dep with
-    | some (target, factor) => if aDeps.contains target then some ⟨target, some factor, false⟩ else none
-    | none => (aDeps.find? fun candidate => candidate.endsWith ("." ++ localName dep)).map
-        fun target => ⟨target, none, true⟩
+  findMatchWith aDeps.contains (fun name => map.lookup name)
+    (fun suffix => aDeps.find? (·.endsWith ("." ++ suffix))) dep
 
 /-- The decision for each dependent variable of `B`'s equations, in order. -/
 def plan (a b : String) (rename : String → String) (aDeps : List String) (entries : List (Entry F))
@@ -238,7 +243,7 @@ theorem findMatch_translate (a b : String) (aDeps : List String) (before after :
   have split : inverse a b id (before ++ entry :: after) =
       inverse a b id before ++ (dep, qualify a entry.key, entry.factor) :: inverse a b id after := by
     simp [inverse, List.filter_append, notPlaceholder, named]
-  simp only [findMatch, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
+  simp only [findMatch, findMatchWith, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
     List.lookup_cons, beq_self_eq_true, target, ite_true]
 
 /-- **`translate` is consulted by `B`'s name, under any renames.** The adapter
@@ -263,18 +268,18 @@ theorem findMatch_translate_renamed (a b : String) (rename : String → String) 
       inverse a b rename before ++ (dep, rename (qualify a entry.key), entry.factor) ::
         inverse a b rename after := by
     simp [inverse, List.filter_append, notPlaceholder, named]
-  simp only [findMatch, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
-    List.lookup_cons, beq_self_eq_true, target, ite_true]
+  simp only [findMatch, findMatchWith, List.contains_iff_mem, notDirect, ite_false, split,
+    lookup_skip dep _ _ skip, List.lookup_cons, beq_self_eq_true, target, ite_true]
 
 /-! ## The merge (§4.7.1 step 4) is a function of the plan -/
 
-/-- What merging `B`'s equations into `A`'s produces. -/
+/-- What merging `B`'s equations into `A`'s produces. The lists are newest
+first, as built. -/
 structure Merged (E : Type) where
-  /-- `A`'s equations, each matched equation of `B` merged into its target. -/
-  a : List E
-  /-- The positions in `a` that took a merge, in merge order. -/
-  mergedAt : List Nat := []
-  /-- `B`'s equations that merged nowhere, in order. -/
+  /-- `A`'s equations, each matched equation of `B` merged into its target,
+  each flagged when it took a merge. -/
+  a : Array (E × Bool)
+  /-- `B`'s equations that merged nowhere. -/
   bKept : List E := []
   /-- Each merged-away dependent variable of `B` and the one it became. -/
   moved : List (String × String) := []
@@ -282,54 +287,58 @@ structure Merged (E : Type) where
   bare : List (String × String) := []
   /-- How many of `B`'s equations name a dependent variable. -/
   authored : Nat := 0
-  /-- The dependent variables that matched nothing, in order. -/
+  /-- The dependent variables that matched nothing. -/
   unmatched : List String := []
 
 /-- The position of the last element satisfying `p`. -/
 def lastIndex {E : Type} (p : E → Bool) (list : List E) : Option Nat :=
   (list.zipIdx.filter fun (e, _) => p e).getLast?.map Prod.snd
 
-/-- Step 4, over `B`'s equations and the plan's decisions for their dependent
-variables, in order. `absorb old e dep target` is the caller's merge of `B`'s
-equation `e` (dependent variable `dep`) into `A`'s equation `old`. -/
+/-- Step 4, over `B`'s equations and the match decisions for their dependent
+variables, in order. `locate` gives the position of `A`'s last equation for a
+dependent variable (a merge never changes which variable an equation of `A`
+defines, so positions stay put), and `absorb old e dep target` is the caller's
+merge of `B`'s equation `e` (dependent variable `dep`) into `A`'s equation
+`old`. Nothing here reads `translate`: it reaches the merge only through the
+decisions. -/
 def mergeLoop {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
-    (absorb : E → E → String → Target F → m E) :
+    (locate : String → Option Nat) (absorb : E → E → String → Target F → m E) :
     List E → List (String × Option (Target F)) → Merged E → m (Merged E)
   | [], _, state => pure state
   | e :: rest, decisions, state =>
     match dep e, decisions with
-    | none, _ => mergeLoop dep absorb rest decisions { state with bKept := state.bKept ++ [e] }
-    | some _, [] => mergeLoop dep absorb rest [] { state with bKept := state.bKept ++ [e] }
+    | none, _ => mergeLoop dep locate absorb rest decisions { state with bKept := e :: state.bKept }
+    | some _, [] => mergeLoop dep locate absorb rest [] { state with bKept := e :: state.bKept }
     | some d, (_, decision) :: more =>
       let state := { state with authored := state.authored + 1 }
-      let unmatched := { state with unmatched := state.unmatched ++ [d], bKept := state.bKept ++ [e] }
+      let unmatched := { state with unmatched := d :: state.unmatched, bKept := e :: state.bKept }
       match decision with
-      | none => mergeLoop dep absorb rest more unmatched
+      | none => mergeLoop dep locate absorb rest more unmatched
       | some target =>
-        match lastIndex (fun old => dep old == some target.dep) state.a with
-        | none => mergeLoop dep absorb rest more unmatched
+        match locate target.dep with
+        | none => mergeLoop dep locate absorb rest more unmatched
         | some position =>
           match state.a[position]? with
-          | none => mergeLoop dep absorb rest more unmatched
-          | some old => do
+          | none => mergeLoop dep locate absorb rest more unmatched
+          | some (old, _) => do
             let updated ← absorb old e d target
             let renamed := target.dep != d
-            mergeLoop dep absorb rest more
+            mergeLoop dep locate absorb rest more
               { state with
-                a := state.a.set position updated
-                mergedAt := state.mergedAt ++ [position]
-                moved := if renamed then state.moved ++ [(d, target.dep)] else state.moved
-                bare := if renamed && target.bare then state.bare ++ [(d, target.dep)] else state.bare }
+                a := state.a.set! position (updated, true)
+                moved := if renamed then (d, target.dep) :: state.moved else state.moved
+                bare := if renamed && target.bare then (d, target.dep) :: state.bare else state.bare }
 
 /-- `operator_compose` step 4 for systems `a` and `b`: plan the matches of
 `B`'s equations from the `translate` entries, then merge. The flatten adapter
-runs this, with JSON equations, and reads `translate` nowhere else except to
+runs `mergeLoop` with JSON equations, computing the same decisions and
+positions through hash tables, and reads `translate` nowhere else except to
 print `metadata.coupling_rules`. -/
 def compose {m : Type → Type} [Monad m] {E : Type} (dep : E → Option String)
     (absorb : E → E → String → Target F → m E) (a b : String) (rename : String → String)
     (entries : List (Entry F)) (aEqs bEqs : List E) : m (Merged E) :=
-  mergeLoop dep absorb bEqs (plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep))
-    { a := aEqs }
+  mergeLoop dep (fun d => lastIndex (fun old => dep old == some d) aEqs) absorb bEqs
+    (plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep)) { a := (aEqs.map (·, false)).toArray }
 
 /-- **The merge reads `translate` only through the plan.** Two `translate`
 maps with the same plan merge to the same equations, kept equations, renames
