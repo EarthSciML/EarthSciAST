@@ -789,7 +789,8 @@ function _check_cross_system_expression!(
     return errors
 end
 
-# Every `couple` connector equation's `expression`. The connector is raw JSON
+# Every `couple` connector equation's `expression`, defaulting to `from`.
+# The connector is raw JSON
 # (`Dict{String,Any}` straight off the parser), so this reads it defensively
 # rather than through the typed AST.
 function _check_connector_expressions(
@@ -803,7 +804,15 @@ function _check_connector_expressions(
     for (i, eq) in enumerate(eqs)
         eq isa AbstractDict || continue
         raw = get(eq, "expression", nothing)
-        raw === nothing && continue
+        if raw === nothing
+            from = get(eq, "from", nothing)
+            from isa AbstractString || continue
+            _check_resolvable!(
+                errors, file, String(from), _pointer(path, "connector", "equations", i, "from"),
+                "Cannot resolve connector source", ERROR_CODES.UNRESOLVED_SCOPED_REF
+            )
+            continue
+        end
         expr = try
             raw isa ASTExpr ? raw : expression_from_json(raw)
         catch e

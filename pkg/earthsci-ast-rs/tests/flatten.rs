@@ -1726,6 +1726,21 @@ fn couple_additive_appends_to_the_tendency() {
     );
 }
 
+#[test]
+fn couple_targets_a_wrapped_tendency() {
+    let source = include_str!("../../../tests/coupling/couple_wrapped_tendency.esm");
+    let flat = flatten_doc(source).expect("additive connector applies");
+    assert_eq!(flat.equations.len(), 1);
+    assert_eq!(
+        crate::common::canon(&flat.equations[0].rhs),
+        json!({"op": "+", "args": [1, "B.source"]})
+    );
+    assert!(matches!(
+        flatten_doc(&source.replace("\"additive\"", "\"replacement\"")),
+        Err(FlattenError::CoupleReplacementNotAlgebraic { target }) if target == "A.u"
+    ));
+}
+
 /// esm-spec §10.3: `replacement` replaces an ALGEBRAIC value, so a target with
 /// a tendency, a parameter and an undeclared name are refused.
 #[test]
@@ -1782,6 +1797,51 @@ fn couple_replacement_defines_an_undefined_unknown() {
     assert_eq!(crate::common::canon(&eq.rhs), json!("Surface.resistance"));
     assert!(flat.observed_variables.contains_key("Chem.mix"));
     assert!(!flat.state_variables.contains_key("Chem.mix"));
+}
+
+#[test]
+fn couple_replacement_matches_an_authored_shaped_bare_definition() {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&couple_onto("Chem.mix", "replacement")).unwrap();
+    doc["index_sets"] = json!({"cells": {"kind": "interval", "size": 3}});
+    doc["models"]["Chem"]["variables"]["mix"]["shape"] = json!(["cells"]);
+    let equations = doc["coupling"][0]["connector"]["equations"]
+        .as_array_mut()
+        .unwrap();
+    // The second replacement should update the definition created by the first.
+    let mut last = equations[0].clone();
+    last["expression"] = json!(2);
+    equations.push(last);
+    let coupled = flatten_doc(&doc.to_string()).unwrap();
+
+    doc.as_object_mut().unwrap().remove("coupling");
+    doc["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "mix", "rhs": 2}));
+    let authored = flatten_doc(&doc.to_string()).unwrap();
+    assert!(authored.observed_variables.contains_key("Chem.mix"));
+    assert!(!authored.state_variables.contains_key("Chem.mix"));
+    assert_eq!(
+        coupled.state_variables.keys().collect::<Vec<_>>(),
+        authored.state_variables.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        coupled.observed_variables.keys().collect::<Vec<_>>(),
+        authored.observed_variables.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        coupled
+            .equations
+            .iter()
+            .filter(|eq| eq.lhs == Expr::Variable("Chem.mix".into()))
+            .count(),
+        1
+    );
+    assert_eq!(
+        crate::common::canon(&definition(&coupled, "Chem.mix").unwrap().rhs),
+        json!(2)
+    );
 }
 
 /// esm-spec §6.2: a nested subsystem is lowered with the compound prefix

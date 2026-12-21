@@ -2509,14 +2509,12 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	for _, sysName := range order {
 		comp := components[sysName]
 		for i, eq := range comp.equations {
-			dep := lhsDependentVar(eq.LHS)
-			if dep == "" {
-				continue
-			}
-			if node, ok := asExprNode(eq.LHS); ok && node.Op == OpDerivative {
-				tendencies[dep] = eqRef{system: sysName, index: i}
+			if name, ok := eq.LHS.(string); ok {
+				definitions[name] = eqRef{system: sysName, index: i}
 			} else {
-				definitions[dep] = eqRef{system: sysName, index: i}
+				for name := range derivativeTargets(eq.LHS) {
+					tendencies[name] = eqRef{system: sysName, index: i}
+				}
 			}
 		}
 	}

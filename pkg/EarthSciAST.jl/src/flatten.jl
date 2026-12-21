@@ -1295,7 +1295,7 @@ function _apply_coupling!(st::FlattenState)
         entry isa CouplingCouple || continue
         _apply_couple!(
             st.equations, _retarget_pending_entry(entry, st.merged_renames),
-            st.opaque_refs; index = k - 1, states = st.states,
+            st.opaque_refs; index = k - 1, states = st.states, params = st.params,
             observeds = st.observeds, components = st.components,
             independent = independent
         )

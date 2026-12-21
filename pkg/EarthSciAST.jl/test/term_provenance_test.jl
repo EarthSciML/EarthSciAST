@@ -230,6 +230,42 @@ end
         @test canonical_expr_json(co2[2].expr) == canonical_expr_json("Ocean.Fref")
     end
 
+    @testset "a connector targets a wrapped tendency" begin
+        source = read(joinpath(_TP_TESTS, "coupling", "couple_wrapped_tendency.esm"), String)
+        flat = flatten(load_string(source))
+        @test length(flat.equations) == 1
+        @test canonical_expr_json(flat.equations[1].rhs) ==
+            canonical_expr_json(OpExpr("+", ASTExpr[IntExpr(1), VarExpr("B.source")]))
+        @test_throws CoupleReplacementNotAlgebraicError flatten(
+            load_string(replace(source, "\"additive\"" => "\"replacement\""))
+        )
+    end
+
+    @testset "a connector without an expression uses its scoped source" begin
+        flat = _tp_flatten(joinpath(_TP_TESTS, "valid", "scoped_refs_coupling.esm"))
+        _, cs = _tp_equation(flat, _D("AtmosphericChemistry.Aerosols.PM25"))
+        @test canonical_expr_json(last(cs).expr) ==
+            canonical_expr_json("EmissionSources.Biogenic.Forest.isoprene_flux")
+        @test _tp_origins(last(cs)) == [(:coupling, 2)]
+    end
+
+    @testset "an unresolved default connector source is reported at from" begin
+        source = read(joinpath(_TP_TESTS, "coupling", "couple_wrapped_tendency.esm"), String)
+        file = load_string(replace(source, "B.source" => "B.missing"))
+        path = "/coupling/0/connector/equations/0/from"
+        result = EarthSciAST.validate(file)
+        @test any(e -> e.error_type == "unresolved_scoped_ref" && e.path == path, result.structural_errors)
+
+        err = try
+            flatten(file); nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && error_code(err) == "unresolved_scoped_ref"
+        @test err isa EarthSciAST.FlattenRefusal &&
+            occursin(path, sprint(showerror, err)) && occursin("B.missing", sprint(showerror, err))
+    end
+
     # esm-spec §10.3: an additive term needs an existing `D(to)`; it never
     # creates one (`Atm.O2`, an unknown with no equation) and never lands on an
     # observed's definition (`Atm.ratio`).
@@ -276,32 +312,47 @@ end
             occursin("Atm.CO2", sprint(showerror, err))
     end
 
-    @testset "a replacement onto an arrayed unknown keeps it in the state vector" begin
+    @testset "replacement definitions enter their component blocks once per batch" begin
         x = VarExpr("A.x")
         FE = EarthSciAST._FlatEq
-        pool = FE[FE(Equation(OpExpr("D", ASTExpr[VarExpr("A.u")], wrt = "t"), x), Contribution[], "A")]
+        pool = FE[
+            FE(Equation(_D("A.u"), x), Contribution[], "A"),
+            FE(Equation(_D("B.v"), NumExpr(0)), Contribution[], "B"),
+        ]
         arrayed = ModelVariable(UnknownVariable; shape = ["i"])
-        states = Dict{String, ModelVariable}("A.x" => arrayed, "A.u" => arrayed)
-        observeds = Dict{String, ModelVariable}()
-        e = VarExpr("B.p")
-        EarthSciAST._replace_definition!(
-            pool, "A.x", e, TermOrigin(coupling = 0);
-            states = states, observeds = observeds, components = ["A", "B"]
+        states = Dict{String, ModelVariable}(
+            "A.x" => arrayed, "A.u" => arrayed, "B.y" => ModelVariable(UnknownVariable)
         )
-        @test haskey(states, "A.x") && haskey(observeds, "A.x")
-        @test canonical_expr_json(pool[end].eq.lhs) == canonical_expr_json(VarExpr("A.x")) && pool[end].owner == "A"
-        # A parameter or an undeclared name has no algebraic value either.
-        for target in ("B.p", "A.nope")
-            @test_throws CoupleReplacementNotAlgebraicError EarthSciAST._replace_definition!(
-                pool, target, e, TermOrigin(coupling = 0);
-                states = states, observeds = observeds, components = ["A", "B"]
+        observeds = Dict{String, ModelVariable}("B.z" => ModelVariable(UnknownVariable))
+        replacement(to, expr) =
+            Dict("from" => "B.p", "to" => to, "transform" => "replacement", "expression" => expr)
+        function apply(items)
+            entry = CouplingCouple(["A", "B"], Dict{String, Any}("equations" => items))
+            return EarthSciAST._apply_couple!(
+                pool, entry, String[]; index = 0, states = states, params = Dict(),
+                observeds = observeds, components = ["A", "B"]
             )
         end
-        # Nor does a state with a tendency.
-        @test_throws CoupleReplacementNotAlgebraicError EarthSciAST._replace_definition!(
-            pool, "A.u", e, TermOrigin(coupling = 0);
-            states = states, observeds = observeds, components = ["A", "B"]
+        apply(
+            Any[
+                replacement("B.y", NumExpr(1)),
+                Equation(VarExpr("B.z"), NumExpr(0)),
+                replacement("A.x", NumExpr(2)),
+                replacement("A.x", NumExpr(3)),
+                replacement("B.z", NumExpr(4)),
+            ]
         )
+        @test haskey(states, "A.x") && haskey(observeds, "A.x")
+        @test [fe.owner for fe in pool] == ["A", "A", "B", "B", ""]
+        @test canonical_expr_json(pool[2].eq.lhs) == canonical_expr_json(x)
+        @test canonical_expr_json(pool[2].eq.rhs) == canonical_expr_json(NumExpr(3))
+        @test canonical_expr_json(pool[4].eq.lhs) == canonical_expr_json(VarExpr("B.y"))
+        @test canonical_expr_json(pool[5].eq.lhs) == canonical_expr_json(VarExpr("B.z"))
+        @test canonical_expr_json(pool[5].eq.rhs) == canonical_expr_json(NumExpr(4))
+        # A parameter, an undeclared name and a state with a tendency are refused.
+        for target in ("B.p", "A.nope", "A.u")
+            @test_throws CoupleReplacementNotAlgebraicError apply([replacement(target, VarExpr("B.p"))])
+        end
     end
 
     @testset "a multiplicative couple collapses to the union" begin
@@ -365,27 +416,33 @@ end
     @testset "a couple scales or adds to the tendency, not a later bare definition" begin
         # `D(x) ~ f` then `x ~ g`: the factor goes to the LAST `D(x)` equation,
         # never to the bare one even though it comes later.
-        f, g, m = VarExpr("f"), VarExpr("g"), VarExpr("m")
-        A, C = TermOrigin(component = "A"), TermOrigin(coupling = 0)
+        f, g, m = VarExpr("A.f"), VarExpr("A.g"), VarExpr("B.m")
+        A = TermOrigin(component = "A")
         FE = EarthSciAST._FlatEq
         pool = [
-            FE(Equation(OpExpr("D", ASTExpr[VarExpr("x")], wrt = "t"), f), Contribution[Contribution(f, [A])], "A"),
-            FE(Equation(VarExpr("x"), g), Contribution[Contribution(g, [A])], "A"),
+            FE(Equation(_D("A.x"), f), Contribution[Contribution(f, [A])], "A"),
+            FE(Equation(VarExpr("A.x"), g), Contribution[Contribution(g, [A])], "A"),
         ]
-        EarthSciAST._combine_tendency_term!(pool, "x", m, "*", C)
+        function apply_transform(pool, transform)
+            connector = Dict{String, Any}(
+                "equations" => [Dict("to" => "A.x", "from" => "B.m", "transform" => transform)]
+            )
+            return EarthSciAST._apply_couple!(
+                pool, CouplingCouple(["A", "B"], connector), String[];
+                index = 0, states = Dict(), params = Dict("B.m" => ModelVariable(ParameterVariable)),
+                observeds = Dict(), components = ["A", "B"]
+            )
+        end
+        apply_transform(pool, "multiplicative")
         @test canonical_expr_json(pool[1].eq.rhs) == canonical_expr_json(OpExpr("*", ASTExpr[f, m]))
         @test [_tp_origins(c) for c in pool[1].contribs] == [[(:component, "A"), (:coupling, 0)]]
         @test pool[2].eq.rhs === g
         @test [_tp_origins(c) for c in pool[2].contribs] == [[(:component, "A")]]
         # With only the bare definition there is no tendency to scale.
-        bare = [FE(Equation(VarExpr("x"), g), Contribution[Contribution(g, [A])], "A")]
-        @test_throws CoupleMultiplicativeNoTendencyError EarthSciAST._combine_tendency_term!(
-            bare, "x", m, "*", C
-        )
+        bare = [pool[2]]
+        @test_throws CoupleMultiplicativeNoTendencyError apply_transform(bare, "multiplicative")
         # Nor one to add to: an additive term never becomes the tendency.
-        @test_throws CoupleAdditiveNoTendencyError EarthSciAST._combine_tendency_term!(
-            bare, "x", m, "+", C
-        )
+        @test_throws CoupleAdditiveNoTendencyError apply_transform(bare, "additive")
     end
 
     # ── a caller's edits between flatten and a public pass ───────────────────

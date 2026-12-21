@@ -5566,6 +5566,7 @@ fn apply_couple(
     };
     let block_name = format!("couple({})", systems.join(","));
     let mut new_equations = Vec::new();
+    let mut targets = None;
     for (eq_idx, eq_val) in eqs_json.iter().enumerate() {
         // esm-spec §10.3: a connector `expression` names what it reads the way
         // a variable_map transform does (§10.4); a bare name would reach the
@@ -5606,12 +5607,23 @@ fn apply_couple(
                 TermOrigin::Coupling { coupling: index },
             ));
         } else if eq_val.get("to").is_some() {
-            inject_connector_term(eq_val, expression, systems, index, per_system)?;
+            let targets =
+                targets.get_or_insert_with(|| ConnectorTargets::new(per_system, eqs_json));
+            inject_connector_term(eq_val, expression, systems, index, per_system, targets)?;
         } else {
             return Err(FlattenError::MalformedConnectorEquation {
                 systems: systems.join(","),
                 side: "lhs".to_string(),
             });
+        }
+    }
+    if let Some(targets) = targets {
+        // A new bare definition removes its unknown from the solved-for vector.
+        // Retain the other states in declaration order in one pass per block.
+        for (block, names) in targets.promoted {
+            per_system[block]
+                .state_vars
+                .retain(|name, _| !names.contains(name.as_str()));
         }
     }
     if !new_equations.is_empty() {
@@ -5629,31 +5641,46 @@ fn apply_couple(
     Ok(())
 }
 
-/// The `(block, equation)` position of the LAST equation in document order
-/// whose left side is `D(target, t)` (`tendency`) or a bare `target`
-/// (`!tendency`), read through the crate's canonical
-/// [`crate::classification::lhs_form`] so the indexed and `faq`-wrapped
-/// spellings resolve too.
-fn last_equation_of(
-    per_system: &[SystemBlock],
-    target: &str,
-    tendency: bool,
-) -> Option<(usize, usize)> {
-    use crate::classification::{LhsForm, lhs_form};
-    let mut found = None;
-    for (b, block) in per_system.iter().enumerate() {
-        for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
-            let dep = match lhs_form(&eq.lhs) {
-                LhsForm::Derivative(name) if tendency => name,
-                LhsForm::Bare(name) if !tendency => name,
-                _ => continue,
-            };
-            if dep == target {
-                found = Some((b, i));
+/// Connector lookups use the last equation of each form and the first block
+/// declaring each unknown, in document order.
+#[derive(Default)]
+struct ConnectorTargets<'a> {
+    tendencies: HashMap<&'a str, (usize, usize)>,
+    definitions: HashMap<&'a str, (usize, usize)>,
+    owners: HashMap<&'a str, usize>,
+    promoted: HashMap<usize, HashSet<&'a str>>,
+}
+
+impl<'a> ConnectorTargets<'a> {
+    fn new(per_system: &[SystemBlock], connectors: &'a [serde_json::Value]) -> Self {
+        use crate::classification::{LhsFormRef, lhs_form_ref};
+
+        // Borrow names from the connectors so the index can outlive mutations
+        // to the equation pool and need only keep entries for requested targets.
+        let wanted: HashSet<&str> = connectors
+            .iter()
+            .filter_map(|eq| eq.get("to")?.as_str())
+            .collect();
+        let mut targets = Self::default();
+        for (b, block) in per_system.iter().enumerate() {
+            for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
+                let (name, index) = match lhs_form_ref(&eq.lhs) {
+                    LhsFormRef::Derivative(name) => (name, &mut targets.tendencies),
+                    LhsFormRef::Bare(name) => (name, &mut targets.definitions),
+                    LhsFormRef::Expression => continue,
+                };
+                if let Some(&target) = wanted.get(name) {
+                    index.insert(target, (b, i));
+                }
+            }
+            for name in block.state_vars.keys().chain(block.observed_vars.keys()) {
+                if let Some(&target) = wanted.get(name.as_str()) {
+                    targets.owners.entry(target).or_insert(b);
+                }
             }
         }
+        targets
     }
-    found
 }
 
 /// Fold one INJECTED connector equation — `{from, to, transform, expression}`
@@ -5682,24 +5709,21 @@ fn last_equation_of(
 ///
 /// Every check is keyed on the equations as they stand, so an equation an
 /// earlier connector equation created is visible to the next one.
-fn inject_connector_term(
-    eq_val: &serde_json::Value,
+fn inject_connector_term<'a>(
+    eq_val: &'a serde_json::Value,
     expression: Option<Result<Expr, serde_json::Error>>,
     systems: &[String],
     index: usize,
     per_system: &mut [SystemBlock],
+    targets: &mut ConnectorTargets<'a>,
 ) -> Result<(), FlattenError> {
     let Some(target) = eq_val.get("to").and_then(|v| v.as_str()) else {
         return Ok(());
     };
 
     let transform = eq_val.get("transform").and_then(|v| v.as_str());
-    let tendency = last_equation_of(per_system, target, true);
-    // The block that declares `to` as an unknown; a parameter or an
-    // undeclared name has none. Only `replacement` reads it.
-    let owner = per_system.iter().position(|blk| {
-        blk.state_vars.contains_key(target) || blk.observed_vars.contains_key(target)
-    });
+    let tendency = targets.tendencies.get(target).copied();
+    let owner = targets.owners.get(target).copied();
     let refusal = match transform {
         Some("replacement") if tendency.is_some() || owner.is_none() => {
             Some(FlattenError::CoupleReplacementNotAlgebraic {
@@ -5745,20 +5769,20 @@ fn inject_connector_term(
     };
 
     if transform == Some("replacement") {
-        if let Some((b, i)) = last_equation_of(per_system, target, false) {
+        if let Some((b, i)) = targets.definitions.get(target).copied() {
             per_system[b].equations[i].set_contributions(vec![authored]);
             return Ok(());
         }
-        // No definition: `to ~ term` defines the unknown, so it is now an
-        // observed (§6.3.1). An arrayed one stays in the solved-for vector
-        // too, as an authored arrayed observed does.
-        let owner = &mut per_system[owner.expect("checked above")];
+        // The new definition has a bare LHS, so it is inlined even if shaped.
+        let b = owner.expect("checked above");
+        let owner = &mut per_system[b];
         if let Some(var) = owner.state_vars.get(target).cloned() {
-            if var.shape.as_ref().is_none_or(|s| s.is_empty()) {
-                owner.state_vars.shift_remove(target);
-            }
             owner.observed_vars.insert(target.to_string(), var);
+            targets.promoted.entry(b).or_default().insert(target);
         }
+        targets
+            .definitions
+            .insert(target, (b, owner.equations.len()));
         owner.equations.push(FlatEq {
             eq: Equation {
                 comment: None,

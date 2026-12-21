@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -641,6 +642,36 @@ func TestFlattenCouple_AdditiveAddsToTheTendencyNotALaterAlgebraic(t *testing.T)
 		case sameExpression(eq.LHS, "A.x") && reads:
 			t.Errorf("the bare A.x definition took the additive term: %s", showJSON(eq.RHS))
 		}
+	}
+}
+
+func TestFlattenCouple_WrappedTendency(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoTestsDir(t), "coupling", "couple_wrapped_tendency.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := LoadString(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 1 {
+		t.Fatalf("got %d equations, want one", len(flat.Equations))
+	}
+	contributions := flat.Equations[0].Contributions
+	if len(contributions) != 2 || contributions[1].Expr != "B.source" {
+		t.Fatalf("unexpected contributions: %v", contributions)
+	}
+	file, err = LoadString(strings.Replace(string(raw), `"additive"`, `"replacement"`, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusal *CoupleReplacementNotAlgebraicError
+	if _, err := Flatten(file); !errors.As(err, &refusal) || refusal.Target != "A.u" {
+		t.Fatalf("got %v, want CoupleReplacementNotAlgebraicError for A.u", err)
 	}
 }
 
