@@ -77,6 +77,9 @@ non-variable_map coupling.
 | 4 | Misclassified: belongs to another phase or out of scope | 20 |
 
 Before the fixes here the split was 1: 21, 2: 31, 3: 91, 4: 20.
+The second phase-5 pass (flattening and conservation) moved one clause,
+`spec.9.6.6.subsystem-index-set-conflict-message`, from group 3 to group 1;
+before it the split was 1: 41, 2: 25, 3: 80, 4: 20.
 10 rows say "Fixed here": the divergence was clear from the spec and the
 adapter now follows it. Q-124 to Q-128 were ruled on 2026-12-19 and the
 rows they touch are updated (one new row, for the dotted-key rule; Q-131 added two more); Q-130,
