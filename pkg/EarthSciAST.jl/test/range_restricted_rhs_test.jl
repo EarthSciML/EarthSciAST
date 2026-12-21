@@ -1567,19 +1567,18 @@ end
     @test err !== nothing && occursin("operand arrays", sprint(showerror, err))
 end
 
-# Every lane of `lanes(prob's program, kind, sets)` against the whole-domain
+# Every lane of the supplied lane program against the whole-domain
 # program at the lane's cell, bit for bit, over every cell in batches of
 # `batch` lanes plus one padding lane. `shapes` names each state's index sets,
 # `ext` each set's extent. Returns the number of values compared and the
 # number that differ. With `tsf`, lane `l` of a batch runs at time `tsf(l)`
 # (a call with a time per lane) and is compared at that time. With
-# `gathered`, the call reads its inputs from `gather_lane_inputs!`.
-function _rrt_lanes_vs_whole(
-        prob, kind, sets, shapes, ext; chunk = 4, batch = 3, t = 0.75, tsf = nothing,
-        gathered = false
+# `gathered`, the call reads its inputs from `gather_lane_inputs!`. The
+# comparison harness is shared across the generated lane kernel types.
+Base.@nospecializeinfer function _rrt_lanes_vs_whole(
+        prob, @nospecialize(lp), sets, shapes, ext; batch = 3, t = 0.75, tsf = nothing, gathered = false
     )
     prog = rhs_program(prob)
-    lp = lanes(prog, kind, sets; chunk = chunk)
     LL = lane_layout(lp)
     blocks = Dict(b.name => b for b in state_layout(prog))
     N = n_states(prog)
@@ -1699,9 +1698,12 @@ _rrt_eq_ab(body) = Dict(
         _rrt_eq_ab(op("*", -1.0, ix("wy", "j"), ix("wx", "i"), ix("u", "i", "j"))),
     ]
     prob = _rrt_doc_of("laneotherset", sets, vars, eqs)
-    for lsets in (["x", "y"], ["y", "x"]), batch in (3, 5)
-        compared, differ = _rrt_lanes_vs_whole(prob, :cells, lsets, shapes, sets; batch = batch, chunk = 8)
-        @test compared == 12 && differ == 0
+    for lsets in (["x", "y"], ["y", "x"])
+        lp = lanes(rhs_program(prob), :cells, lsets; chunk = 8)
+        for batch in (3, 5)
+            compared, differ = _rrt_lanes_vs_whole(prob, lp, lsets, shapes, sets; batch)
+            @test compared == 12 && differ == 0
+        end
     end
 end
 
@@ -1879,7 +1881,8 @@ end
         op("*", "j", faq(String[], Dict("i" => Dict("from" => "x")), op("*", ix("c", "i"), "i")))
     )
     prob = _rrt_doc_of("lanecapture", sets, Dict("u" => st(["x", "y"]), "c" => cpar), Any[eq_ab(shadow)])
-    compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x", "y"], shapes, sets)
+    lp = lanes(rhs_program(prob), :cells, ["x", "y"]; chunk = 4)
+    compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x", "y"], shapes, sets)
     @test compared == 12 && differ == 0
 
     # A nested faq binding the subscript `b` (on the non-lane axis of a
@@ -1990,8 +1993,9 @@ end
     zsets = Dict("x" => 3, "z" => 5)
     zvars = Dict("u" => st(["x", "z"]), "v" => st(["x", "z"]))
     prob = _rrt_doc_of("laneband", zsets, zvars, Any[deq_u, band(2, 5)])
+    lp = lanes(rhs_program(prob), :columns, ["x"]; chunk = 4)
     compared, differ = _rrt_lanes_vs_whole(
-        prob, :columns, ["x"], Dict("M.u" => ["x", "z"], "M.v" => ["x", "z"]), zsets; batch = 2
+        prob, lp, ["x"], Dict("M.u" => ["x", "z"], "M.v" => ["x", "z"]), zsets; batch = 2
     )
     @test compared == 30 && differ == 0
     # The same value placed one off its region is refused.
@@ -2029,14 +2033,14 @@ end
         "lanetA", Dict("x" => 5), merge(k_vars, Dict("u" => st(["x"]), "c" => cpar)),
         vcat(k_eqs, Any[faqd("u", ["i"], xr, op("*", -1.0, "k", ix("c", "i"), ix("u", "i")))])
     )
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     for f in (nothing, tsf), g in (false, true)
         compared, differ = _rrt_lanes_vs_whole(
-            prob, :cells, ["x"], Dict("M.u" => ["x"]), Dict("x" => 5); tsf = f, gathered = g
+            prob, lp, ["x"], Dict("M.u" => ["x"]), Dict("x" => 5); tsf = f, gathered = g
         )
         @test compared == 5 && differ == 0
     end
     # Padding lanes take the first lane's time, in both calls.
-    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     ws = rhs_workspace(lp)
     du = fill(NaN, 4)
     rhs!(du, lp, ws, [0.7, 1.3, 2.1, 0.0], Float64[], prob.p, [0.3, 2.0, 7.25], default_forcing_set(lp), Int32[4 1 3 2], 3)
@@ -2087,8 +2091,9 @@ end
         )
     )
     shapes = Dict("M.a" => ["x", "z"], "M.b" => ["x", "y"])
+    lp = lanes(rhs_program(prob), :columns, ["x"]; chunk = 4)
     for f in (nothing, tsf), g in (false, true)
-        compared, differ = _rrt_lanes_vs_whole(prob, :columns, ["x"], shapes, sets; tsf = f, gathered = g)
+        compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], shapes, sets; tsf = f, gathered = g)
         @test compared == 18 && differ == 0
     end
 end
@@ -2138,8 +2143,8 @@ end
     cells = Int32[4 1 3 2]
     u = [0.7, 1.3, 2.1, 0.0]
     for prob in docs
-        @test _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
         lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+        @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
         ws = rhs_workspace(lp)
         fs = default_forcing_set(lp)
         one = fill(NaN, 4)
@@ -2205,13 +2210,13 @@ end
             dudt(op("*", op("+", ix("q", "i"), ix("r", "i")), ix("u", "i"))),
         ]
     )
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     for g in (false, true)
-        @test _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.u" => ["x"]), sets; gathered = g)[2] == 0
+        @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered = g)[2] == 0
         @test _rrt_lanes_vs_whole(
-            prob, :cells, ["x"], Dict("M.u" => ["x"]), sets; tsf = _ -> 0.75, gathered = g
+            prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = _ -> 0.75, gathered = g
         )[2] == 0
     end
-    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     ws = rhs_workspace(lp)
     fs = default_forcing_set(lp)
     cells = Int32[4 1 3 2]
@@ -2270,15 +2275,18 @@ end
             ),
         ]
     )
-    @test isempty(lanes(rhs_program(prob), :cells, ["x"]; chunk = 4).tshared)
     tsf(l) = (0.25, 3.0, 0.75)[l]
     # A chunk of more lanes than `x` has cells holds the per-lane buffer of
     # `g` too.
-    for f in (nothing, tsf), gth in (false, true), chunk in (4, 8)
-        compared, differ = _rrt_lanes_vs_whole(
-            prob, :cells, ["x"], Dict("M.u" => ["x"]), sets; tsf = f, gathered = gth, chunk
-        )
-        @test compared == n && differ == 0
+    for chunk in (4, 8)
+        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk)
+        @test isempty(lp.tshared)
+        for f in (nothing, tsf), gth in (false, true)
+            compared, differ = _rrt_lanes_vs_whole(
+                prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = f, gathered = gth
+            )
+            @test compared == n && differ == 0
+        end
     end
 end
 
@@ -2370,8 +2378,9 @@ end
         )
     end
     prob = doc("wholeobs", "s")
-    @test lanes(rhs_program(prob), :cells, ["x"]; chunk = 4).tshared == ["M.q", "M.s"]
-    compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.u" => ["x"]), sets)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test lp.tshared == ["M.q", "M.s"]
+    compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)
     @test compared == n && differ == 0
     @test _rrt_lane_refusal(
         () -> lanes(rhs_program(doc("wholestate", "u")), :cells, ["x"]; chunk = 4)
@@ -2647,7 +2656,8 @@ end
             @test [b.name for b in vcat(LL.u, LL.aux)] == ["M.a"]
             @test LL.n_u == 1 && LL.n_aux == 0
         end
-        compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.a" => ["x"]), sets)
+        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+        compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.a" => ["x"]), sets)
         @test compared == 4 && differ == 0
     end
     # An unused array observed defined by a bare-index left-hand side that
@@ -2660,7 +2670,7 @@ end
     prob = _rrt_doc_of("carryobs", sets, dvars, Any[deq("a", ["i"], xr, decay), b_whole(0.0), d_eq])
     lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
     @test [b.name for b in vcat(lane_layout(lp).u, lane_layout(lp).aux)] == ["M.a"]
-    compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.a" => ["x"]), sets)
+    compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.a" => ["x"]), sets)
     @test compared == 4 && differ == 0
     reads_b = op("+", decay, ix("b", "i", 2))
     # A left-hand side's filter that reads `b`.
@@ -2724,8 +2734,9 @@ end
         # The whole-domain problem still starts from the inline data.
         @test prob.u0 == Float64.(vec(permutedims(reduce(hcat, default))))
         for chunk in (8, 4)
+            lp = lanes(rhs_program(prob), :cells, lsets; chunk)
             compared, differ = _rrt_lanes_vs_whole(
-                prob, :cells, lsets, Dict("M.$var" => shape), sets; chunk = chunk, batch = chunk - 1
+                prob, lp, lsets, Dict("M.$var" => shape), sets; batch = chunk - 1
             )
             @test compared == prod(sets[s] for s in shape) && differ == 0
         end
@@ -2749,7 +2760,8 @@ end
     prob = _rrt_doc_of("lane_init_system", sets, vars, eqs)
     @test all(prob.u0[prob.var_map["M.u[$i]"]] == sqrt(3.0) for i in 1:8)
     shapes = Dict("M.u" => ["x"], "M.v" => ["x"])
-    @test _rrt_lanes_vs_whole(prob, :cells, ["x"], shapes, sets; chunk = 8) == (16, 0)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 8)
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], shapes, sets) == (16, 0)
 end
 
 @testset "lanes skip start-of-run observed fields" begin

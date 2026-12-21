@@ -234,6 +234,12 @@ pub(crate) enum ValidationScope {
 pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> ValidationResult {
     let schema_errors = Vec::new();
     let mut structural_errors = crate::coupling_imports::coupling_library_role_errors(esm_file);
+    if scope == ValidationScope::Full {
+        // esm-spec §4.9.1.3: a declaration key no scoped reference can reach.
+        structural_errors.extend(crate::structural::dotted_declaration_key_errors(esm_file));
+        // esm-spec §4.9.1.4: a model and a reaction system sharing a key.
+        structural_errors.extend(crate::structural::duplicate_component_key_errors(esm_file));
+    }
     let mut unit_warnings = Vec::new();
 
     // First validate schema if we have access to JSON
@@ -434,7 +440,9 @@ pub fn validate_text(json_str: &str, base_path: Option<&std::path::Path>) -> Val
             // later load stage: one record carries the refusal, keyed by its
             // diagnostic code when it has one.
             let mut schema_errors = crate::parse::collect_schema_errors(&json_value);
-            if schema_errors.is_empty() {
+            if schema_errors.is_empty()
+                && e.code() != Some(crate::diagnostic::codes::DUPLICATE_COMPONENT_KEY)
+            {
                 schema_errors.push(SchemaError {
                     path: "".to_string(),
                     message: format!("Failed to load ESM file: {e}"),

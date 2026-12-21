@@ -24,6 +24,7 @@ REFUSAL_CODES = {
     "indexed_definition_unsupported_form",
     "inline_array_shape_mismatch",
     "invalid_broadcast_fn",
+    "unbound_index_symbol",
     "unsupported_construct",
 }
 

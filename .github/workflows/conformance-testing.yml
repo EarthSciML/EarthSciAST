@@ -531,6 +531,7 @@ jobs:
       # standard conformance job builds and runs the adapter binaries.
       FEATURES: >-
         earthsci-ast/wasm,earthsci-ast/benchmarks
+      # Plus `earthsci-ast-cli/integrator` unless the step below drops it.
       FEATURES_ESIO: earthsci-ast/esio,earthsci-ast-cli/esio
     defaults:
       run:
@@ -584,14 +585,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
-      - name: Check browser WASM dependency resolution
+      - name: Check browser WASM lockfile
         if: matrix.rust == 'stable'
-        working-directory: .
-        run: scripts/check-browser-wasm-deps.sh
+        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
 
-      - name: Enable EarthSciIO on newer Rust toolchains
+      # EarthSciIntegrator depends on the published `earthsci-ast`. After a
+      # minor bump it cannot accept this checkout until this version is itself
+      # on crates.io, and the release that publishes it is gated on this job:
+      # the script drops the `esm` tool's integrator feature, with a warning,
+      # in that window only (see its header). The MSRV leg never builds it.
+      - name: Check EarthSciIntegrator compatibility
         if: matrix.rust != '1.89.0'
-        run: echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO" >> "$GITHUB_ENV"
+        working-directory: .
+        run: |
+          # Assigned first so a failing check fails the step (`eval "$(...)"`
+          # would not).
+          compat=$(scripts/integrator-compat-rust.sh)
+          eval "$compat"
+          extra=""
+          [ "$integrator" = true ] && extra=",earthsci-ast-cli/integrator"
+          echo "FEATURES_ALL=$FEATURES,$FEATURES_ESIO$extra" >> "$GITHUB_ENV"
 
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
@@ -628,8 +641,9 @@ jobs:
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
         run: |
-          # Run all browser integration targets enabled by the shipped features.
-          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --tests \
+          # The binding and integrator suites run against one build of the
+          # binding with its default solver and WASM features.
+          cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test wasm_suite --test integrator \
             --config 'profile.test.package."*".opt-level=2' \
             --config 'profile.test.package.earthsci-ast.opt-level=1'
 
@@ -662,7 +676,9 @@ jobs:
         # for both: a second `cargo test -p earthsci-ast-cli` resolved the
         # library differently and recompiled it, which pushed this job past
         # its time limit. Each feature is qualified by its package. Off the
-        # MSRV leg also exercises the EarthSciIO bridge.
+        # MSRV leg the tool has both backends (the integrator one unless the
+        # compatibility step dropped it); the integrator pulls earthsciio
+        # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           # Use cheaper code generation for the native correctness suites.
           cargo test --verbose --timings --workspace \
@@ -932,9 +948,12 @@ jobs:
           DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml') }}
         run: |
           prefix="$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
+          week=$(date -u +%G-W%V)
           echo "prefix=ast-standard-julia-v2-$prefix" >> "$GITHUB_OUTPUT"
           echo "previous=ast-standard-julia-v1-$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "key=ast-standard-julia-v2-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
+          echo "manifest-prefix=ast-standard-julia-manifest-v1-$prefix-$DEPS-" >> "$GITHUB_OUTPUT"
+          echo "manifest-key=ast-standard-julia-manifest-v1-$prefix-$DEPS-$week" >> "$GITHUB_OUTPUT"
       - name: Restore Julia depot
         id: julia-cache
         uses: actions/cache/restore@v6
@@ -950,14 +969,34 @@ jobs:
             ${{ steps.julia-cache-key.outputs.prefix }}-
             ${{ steps.julia-cache-key.outputs.previous }}-
 
+      # Keep the depot's cache paths and version intact. A resolved manifest
+      # can fall back only to an entry for the same two projects.
+      - name: Restore Julia conformance manifest
+        id: julia-manifest
+        uses: actions/cache/restore@v6
+        with:
+          path: &standard-julia-manifest pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Manifest.toml
+          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
+          restore-keys: ${{ steps.julia-cache-key.outputs.manifest-prefix }}
+
       - *julia-precompile-mtimes
 
       # Install dependencies for all languages
       - name: Install Julia dependencies
         id: julia-install
         working-directory: pkg/EarthSciAST.jl
+        env:
+          REFRESH_MANIFEST: ${{ github.ref == 'refs/heads/main' && steps.julia-manifest.outputs.cache-hit != 'true' }}
         run: |
-          julia -e 'include("scripts/adapter_support.jl"); activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
+          # PRs reuse the resolution only when both projects match. Refresh
+          # it on the first main run of the week so dependencies keep moving.
+          if [ "$REFRESH_MANIFEST" = true ]; then
+            rm -f "$ESM_JULIA_CONFORMANCE_ENV/Manifest.toml"
+          fi
+          julia -e '
+            include("scripts/adapter_support.jl")
+            ENV["REFRESH_MANIFEST"] == "true" && Pkg.Registry.update()
+            activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
 
       # Bank the completed setup even when a newer push cancels the long
       # conformance run. The depot key belongs to the project set up above.
@@ -968,6 +1007,14 @@ jobs:
         with:
           path: *standard-julia-cache
           key: ${{ steps.julia-cache-key.outputs.key }}
+
+      - name: Save Julia conformance manifest
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.julia-install.outcome == 'success' && steps.julia-manifest.outcome == 'success' && steps.julia-manifest.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *standard-julia-manifest
+          key: ${{ steps.julia-cache-key.outputs.manifest-key }}
 
       - name: Install TypeScript dependencies and build
         working-directory: pkg/earthsci-ast-ts

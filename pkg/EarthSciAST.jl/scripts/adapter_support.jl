@@ -13,16 +13,21 @@ gitignored repo-wide, so on a fresh checkout the package is developed from this
 checkout and the project instantiated; on a warm run this is a fast resolve
 check. A Manifest that cannot instantiate is a machine-local cache that has
 fallen behind its Project.toml, so it is deleted and rebuilt rather than failing
-the gate. On a fresh checkout `Pkg.develop` also rewrites the tracked
-Project.toml: it adds a machine-specific `[sources]` path for the package and
-drops the file's comments. Those edits are local and must not be committed.
+the gate. The Manifest records the package path relative to the project so
+it can be cached across checkout locations.
 """
 function activate_adapter_env(env::AbstractString)
+    env = abspath(env)
     manifest = joinpath(env, "Manifest.toml")
+    package = normpath(joinpath(@__DIR__, ".."))
     bootstrap() = begin
         Pkg.activate(env; io = devnull)
-        isfile(manifest) ||
-            Pkg.develop(path = normpath(joinpath(@__DIR__, "..")); io = devnull)
+        if !isfile(manifest)
+            mkpath(env)
+            cd(env) do
+                Pkg.develop(path = relpath(package, env); io = devnull)
+            end
+        end
         Pkg.instantiate(; io = devnull)
     end
     try

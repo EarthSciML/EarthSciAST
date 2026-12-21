@@ -486,6 +486,23 @@ const (
 	// clock in place of a fuel time-lag constant.
 	// (tests/invalid/reserved_variable_name_*.esm).
 	ErrorReservedVariableName = "reserved_variable_name"
+	// ErrorDottedDeclarationKey is a component or declaration key — a
+	// top-level model, reaction system or coupling role, or a `subsystems`,
+	// `variables`, `species` or `parameters` key at any depth — that contains
+	// `.` (esm-spec §4.9.1.3). A scoped reference is split on `.` and walked
+	// segment by segment, so no reference can reach such a key, and a model
+	// keyed `A.B` collides with model `A`'s subsystem `B`. The schema's
+	// `ComponentKey` pattern refuses the same keys; this code is the
+	// structural finding pinned at the key's pointer
+	// (tests/invalid/dotted_declaration_key_*.esm).
+	ErrorDottedDeclarationKey = "dotted_declaration_key"
+	// ErrorDuplicateComponentKey is a key present in both the top-level
+	// `models` and `reaction_systems` maps (esm-spec §4.9.1.4). The first
+	// segment of a scoped reference is looked up in either map, so the two
+	// share one namespace and a shared key makes `X.c` ambiguous. Reported at
+	// the reaction system's pointer `/reaction_systems/<key>`
+	// (tests/invalid/duplicate_component_key.esm).
+	ErrorDuplicateComponentKey = "duplicate_component_key"
 	// ErrorUnknownOverrideKey is an inline test's `initial_conditions` or
 	// `parameter_overrides` key that matches no declared name under the esm-spec
 	// §6.6.2 override-key rules (tests/invalid/unknown_override_key_*.esm).

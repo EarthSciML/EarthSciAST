@@ -307,9 +307,11 @@ function _join_key_positions(
             )
             return collect(1:Int(is.size))
         elseif is.kind == "derived"
-            return collect(_expand_int_range(
-                _resolve_one_index_set_ref(spec, index_sets, derived_extents)
-            ))
+            return collect(
+                _expand_int_range(
+                    _resolve_one_index_set_ref(spec, index_sets, derived_extents)
+                )
+            )
         elseif is.kind == "ragged"
             # Key codes are shared by slot position. Expansion still uses
             # each parent's own length to decide which slots it visits.

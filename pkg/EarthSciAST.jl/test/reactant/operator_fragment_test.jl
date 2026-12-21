@@ -621,6 +621,15 @@ end
         first = run_steps(p, start, forcing, cells)
         @test first ≈ expected rtol = 1.0e-12
         @test first == run_steps(p, start, forcing, cells)
+        if get(ENV, "ESM_TEST_REACTANT_REPRO", "0") == "1"
+            @testset "fresh-process reproducibility" begin
+                cmd = `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) $(@__FILE__)`
+                probe = addenv(cmd, "ESM_REACTANT_FRAGMENT_CHILD" => "1")
+                # This process already compiled and ran the same fragment.
+                # Compare its bits to an independent compile in a fresh Julia.
+                @test read(probe, String) == string(join(reinterpret(UInt64, first), ","), '\n')
+            end
+        end
         for (changed, q, time, fs, cs) in (
                 ("parameters", ConcreteRArray([3.0]), start, forcing, cells),
                 ("time", p, 0.0, forcing, cells),
@@ -686,17 +695,6 @@ end
         # Both calls are warm. A recursive trace-key traversal would allocate
         # proportional to the payload and introduce one path entry per node.
         @test (@allocated key(large)) <= (@allocated key(small)) + 4096
-    end
-
-    if get(ENV, "ESM_TEST_REACTANT_REPRO", "0") == "1"
-        @testset "fresh-process reproducibility" begin
-            cmd = `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) $(@__FILE__)`
-            probe = addenv(cmd, "ESM_REACTANT_FRAGMENT_CHILD" => "1")
-            a = read(probe, String)
-            b = read(probe, String)
-            @test occursin(r"^\d+,\d+,\d+\s*$", a)
-            @test a == b
-        end
     end
 
     @testset "concurrent independent traces" begin

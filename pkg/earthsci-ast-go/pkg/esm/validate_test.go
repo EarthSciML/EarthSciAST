@@ -1,6 +1,8 @@
 package esm
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -1039,6 +1041,134 @@ func TestReservedDeclarationNameCoversSubsystems(t *testing.T) {
 		result.StructuralErrors)
 }
 
+// TestDottedDeclarationKeyIsRejected pins esm-spec §4.9.1.3: a component or
+// declaration key containing `.` is unreachable by a scoped reference, so it is
+// `dotted_declaration_key` at the key's pointer. The schema refuses the same
+// keys, so a document read from text never loads; ValidateText reports the
+// structural finding alongside the schema refusal, and Validate reports it for
+// a document built in code.
+func TestDottedDeclarationKeyIsRejected(t *testing.T) {
+	for fixture, path := range map[string]string{
+		"dotted_declaration_key_model.esm":    "/models/A.B",
+		"dotted_declaration_key_variable.esm": "/models/M/variables/x.y",
+	} {
+		raw, err := os.ReadFile("../../../../tests/invalid/" + fixture)
+		require.NoError(t, err)
+		result := ValidateText(string(raw))
+		assert.False(t, result.IsValid, fixture)
+		assert.NotEmpty(t, result.SchemaErrors, fixture)
+		assert.True(t, hasReservedError(result.StructuralErrors, ErrorDottedDeclarationKey, path),
+			"%s: want dotted_declaration_key @ %s, got %+v", fixture, path, result.StructuralErrors)
+	}
+
+	file := &ESMFile{
+		Models: map[string]Model{
+			"A.B": {Variables: map[string]ModelVariable{"c": {Type: "unknown"}}},
+			"M": {
+				Variables: map[string]ModelVariable{"x.y": {Type: "unknown"}},
+				Subsystems: map[string]any{
+					"S": map[string]any{"variables": map[string]any{"a.b": map[string]any{"type": "unknown"}}},
+				},
+			},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"R": {Species: map[string]Species{"x.y": {}}, Parameters: map[string]Parameter{"k.1": {}}},
+		},
+	}
+	errs := Validate(file).StructuralErrors
+	for _, path := range []string{
+		"/models/A.B", "/models/M/variables/x.y", "/models/M/subsystems/S/variables/a.b",
+		"/reaction_systems/R/species/x.y", "/reaction_systems/R/parameters/k.1",
+	} {
+		assert.True(t, hasReservedError(errs, ErrorDottedDeclarationKey, path),
+			"want dotted_declaration_key @ %s, got %+v", path, errs)
+	}
+}
+
+// TestDuplicateComponentKeyIsRejected pins esm-spec §4.9.1.4: the top-level
+// `models` and `reaction_systems` maps share one namespace, so a key in both is
+// `duplicate_component_key` at `/reaction_systems/<key>` — refused at load,
+// reported by Validate for a document built in code, and refused by Flatten.
+func TestDuplicateComponentKeyIsRejected(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/invalid/duplicate_component_key.esm")
+	require.NoError(t, err)
+	_, err = LoadString(string(raw))
+	var etErr *ExpressionTemplateError
+	require.ErrorAs(t, err, &etErr)
+	assert.Equal(t, ErrorDuplicateComponentKey, etErr.Code)
+	assert.Equal(t, "/reaction_systems/X", etErr.Path)
+
+	textResult := ValidateText(string(raw))
+	assert.False(t, textResult.IsValid)
+	assert.Empty(t, textResult.SchemaErrors)
+	require.Len(t, textResult.StructuralErrors, 1)
+	finding := textResult.StructuralErrors[0]
+	assert.Equal(t, ErrorDuplicateComponentKey, finding.Code)
+	assert.Equal(t, "/reaction_systems/X", finding.Path)
+	assert.Equal(t, map[string]any{"name": "X"}, finding.Details)
+
+	file := &ESMFile{
+		Models: map[string]Model{
+			"X": {Variables: map[string]ModelVariable{"u": {Type: "unknown"}}},
+			"Y": {Variables: map[string]ModelVariable{"v": {Type: "unknown"}}},
+		},
+		ReactionSystems: map[string]ReactionSystem{
+			"X": {Species: map[string]Species{"c": {}}},
+			"Z": {Species: map[string]Species{"d": {}}},
+		},
+	}
+	result := Validate(file)
+	assert.False(t, result.IsValid)
+	var found []StructuralError
+	for _, e := range result.StructuralErrors {
+		if e.Code == ErrorDuplicateComponentKey {
+			found = append(found, e)
+		}
+	}
+	require.Len(t, found, 1, "got %+v", result.StructuralErrors)
+	assert.Equal(t, "/reaction_systems/X", found[0].Path)
+	assert.Equal(t, map[string]any{"name": "X"}, found[0].Details)
+
+	_, err = Flatten(file)
+	var coded DiagnosticError
+	require.ErrorAs(t, err, &coded)
+	assert.Equal(t, ErrorDuplicateComponentKey, coded.DiagnosticCode())
+}
+
+func TestDuplicateComponentKeyScanDoesNotAllocateForDistinctKeys(t *testing.T) {
+	models := map[string]Model{"A": {}}
+	systems := map[string]ReactionSystem{"B": {}, "C": {}}
+	allocations := testing.AllocsPerRun(10, func() {
+		if findings := duplicateComponentKeyErrors(models, systems); len(findings) != 0 {
+			t.Fatalf("distinct keys produced findings: %v", findings)
+		}
+	})
+	assert.Zero(t, allocations)
+}
+
+// TestCoordinateInInitializationEquation pins esm-spec §4.9.1 clause (iii): a
+// coordinate is in scope in any equation that mentions `ic`, on either side,
+// not only in an explicit `ic(u) ~ …`. The operand of `ic` still has to name a
+// declared variable.
+func TestCoordinateInInitializationEquation(t *testing.T) {
+	doc := func(eq string) string {
+		return `{"esm": "2.6.0", "metadata": {"name": "M", "authors": ["a"]},
+			"models": {"M": {"variables": {"u": {"type": "unknown", "units": "1"}},
+			"equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0}, ` + eq + `]}}}`
+	}
+	for _, eq := range []string{
+		`{"lhs": {"op": "ic", "args": ["u"]}, "rhs": {"op": "*", "args": [2, "lon"]}}`,
+		`{"lhs": {"op": "*", "args": [{"op": "ic", "args": ["u"]}, 2]}, "rhs": {"op": "*", "args": [2, "lon"]}}`,
+		`{"lhs": {"op": "+", "args": [{"op": "ic", "args": ["u"]}, "lon"]}, "rhs": 0.0}`,
+	} {
+		result := ValidateText(doc(eq))
+		assert.True(t, result.IsValid, "%s: %+v", eq, result.StructuralErrors)
+	}
+	undeclared := ValidateText(doc(`{"lhs": {"op": "ic", "args": ["nope"]}, "rhs": "lon"}`))
+	assert.True(t, hasReservedError(undeclared.StructuralErrors, ErrorUndefinedVariable,
+		"/models/M/equations/1/lhs"), "%+v", undeclared.StructuralErrors)
+}
+
 // TestArrayDefaultWithoutShapeIsRejected pins esm-spec §6.3: inline array data
 // is only a SHAPED variable's value, so on a variable with no `shape` it has
 // nothing to fill and the declaration is a hard `array_default_without_shape`
@@ -1092,4 +1222,26 @@ func TestInlineArrayShapeMismatchNeedsLoadTimeExtents(t *testing.T) {
 	}
 	assert.Empty(t, mismatches(strings.Replace(document, "%s", source, 1)))
 	assert.Equal(t, []string{"/models/M/variables/w/default"}, mismatches(strings.Replace(document, "%s", "", 1)))
+}
+
+// TestCouplingExpressionBareCoordinateRefused pins esm-spec §10.3/§10.4 in
+// validate as flatten already applies it: a coupling expression may read the
+// independent variable bare, but a bare coordinate or index-set name is
+// `undefined_variable` at the expression's pointer.
+func TestCouplingExpressionBareCoordinateRefused(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/valid/coupling_transform_time_dependent.esm")
+	require.NoError(t, err)
+	assert.True(t, ValidateText(string(raw)).IsValid)
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(raw, &document))
+	sine := document["coupling"].([]any)[0].(map[string]any)["transform"].(map[string]any)["args"].([]any)[1].(map[string]any)
+	sine["args"] = []any{"lon"}
+	edited, err := json.Marshal(document)
+	require.NoError(t, err)
+	bare := string(edited)
+	require.NotEqual(t, string(raw), bare)
+	result := ValidateText(bare)
+	assert.False(t, result.IsValid)
+	assert.True(t, hasReservedError(result.StructuralErrors, ErrorUndefinedVariable, "/coupling/0/transform"),
+		"want undefined_variable @ /coupling/0/transform, got %+v", result.StructuralErrors)
 }

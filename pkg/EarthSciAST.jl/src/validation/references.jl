@@ -752,9 +752,46 @@ function _check_resolvable!(
     return errors
 end
 
-# Resolve every qualified name inside a `couple` connector's equation
-# `expression`s. The connector is raw JSON (`Dict{String,Any}` straight off the
-# parser), so this reads it defensively rather than through the typed AST.
+# The names of a cross-system expression — a `variable_map` expression transform
+# (esm-spec §10.4) or a `couple` connector expression (§10.3), at `path`: a
+# dotted name must resolve (`unresolved_scoped_ref`), and a bare name other than
+# a loop symbol the expression binds or the independent variable is
+# `undefined_variable` (`_unscoped_names`, the rule flatten refuses with). `what`
+# names the expression in the messages.
+function _check_cross_system_expression!(
+        errors::Vector{StructuralError}, file::EsmFile, expr::ASTExpr,
+        path::String, what::AbstractString
+    )
+    append!(errors, validate_expression_references(file, expr, path))
+    independent = _indep_var(file)
+    for name in sort!(collect(free_variables(expr)))
+        occursin('.', name) || continue
+        try
+            resolve_qualified_reference(file, name)
+        catch e
+            e isa QualifiedReferenceError || rethrow()
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, path,
+                "Variable \"$name\" referenced in $what does not resolve",
+                Dict{String, Any}("variable" => name)
+            )
+        end
+    end
+    for name in _unscoped_names(expr, independent)
+        _report!(
+            errors, ERROR_CODES.UNDEFINED_VARIABLE, path,
+            "Variable '$name' in $what is not fully scoped (`System.var`), not a " *
+                "loop symbol the expression binds, and not the independent variable " *
+                "'$independent' (esm-spec §10.3, §10.4)",
+            Dict{String, Any}("variable" => name)
+        )
+    end
+    return errors
+end
+
+# Every `couple` connector equation's `expression`. The connector is raw JSON
+# (`Dict{String,Any}` straight off the parser), so this reads it defensively
+# rather than through the typed AST.
 function _check_connector_expressions(
         file::EsmFile, entry::CouplingCouple,
         path::String
@@ -768,26 +805,16 @@ function _check_connector_expressions(
         raw = get(eq, "expression", nothing)
         raw === nothing && continue
         expr = try
-            expression_from_json(raw)
+            raw isa ASTExpr ? raw : expression_from_json(raw)
         catch e
             e isa InterruptException && rethrow()
             continue    # a malformed expression is the schema's business
         end
-        epath = _pointer(path, "connector", "equations", i, "expression")
-        for name in sort!(collect(_referenced_var_names(expr)))
-            occursin('.', name) || continue    # bare names are not cross-system refs
-            try
-                resolve_qualified_reference(file, name)
-            catch e
-                e isa QualifiedReferenceError || rethrow()
-                _report!(
-                    errors, ERROR_CODES.UNRESOLVED_SCOPED_REF,
-                    epath,
-                    "Variable \"$name\" referenced in connector equation expression does not resolve",
-                    Dict{String, Any}("variable" => name)
-                )
-            end
-        end
+        _check_cross_system_expression!(
+            errors, file, expr,
+            _pointer(path, "connector", "equations", i, "expression"),
+            "connector equation expression"
+        )
     end
     return errors
 end
@@ -926,35 +953,13 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
         end
 
         # `transform` may be an EXPRESSION rather than one of the named string
-        # transforms. Its names are cross-system references, so they are fully
-        # qualified (§4.6) and are resolved by the qualified-reference resolver,
-        # not against a model scope. esm-spec §10.4 exempts the loop symbols the
-        # transform binds and the independent variable; any other bare name is
-        # `undefined_variable` at the transform, the code flatten refuses it with.
+        # transforms. Its names are cross-system references (esm-spec §10.4),
+        # checked by the rule a connector expression follows too.
         if isa(coupling_entry.transform, ASTExpr)
-            append!(
-                errors, validate_expression_references(
-                    file, coupling_entry.transform, "$path/transform"
-                )
+            _check_cross_system_expression!(
+                errors, file, coupling_entry.transform, "$path/transform",
+                "a variable_map transform"
             )
-            independent = file.domain === nothing ? "t" : file.domain.independent_variable
-            for name in sort!(collect(free_variables(coupling_entry.transform)))
-                if occursin('.', name)
-                    _check_resolvable!(
-                        errors, file, name, "$path/transform",
-                        "Cannot resolve reference", ERROR_CODES.UNRESOLVED_SCOPED_REF
-                    )
-                elseif name != independent
-                    _report!(
-                        errors, ERROR_CODES.UNDEFINED_VARIABLE, "$path/transform",
-                        "Variable '$name' in a variable_map transform is not fully " *
-                            "scoped (`System.var`), not a loop symbol the transform " *
-                            "binds, and not the independent variable '$independent' " *
-                            "(esm-spec §10.4)",
-                        Dict{String, Any}("variable" => name)
-                    )
-                end
-            end
         end
 
     elseif isa(coupling_entry, CouplingOperatorApply)

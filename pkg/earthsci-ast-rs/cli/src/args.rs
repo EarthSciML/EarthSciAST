@@ -152,8 +152,9 @@ pub(crate) enum Commands {
         passes: Option<String>,
         /// WHICH time integrator runs a document that integrates: `diffsol`
         /// (the solver `earthsci-ast` links; cargo feature `diffsol`, on by
-        /// default) or `integrator` (EarthSciIntegrator, unavailable in 0.22.0).
-        /// Omitted, the first of those this build has.
+        /// default) or `integrator` (EarthSciIntegrator; cargo feature
+        /// `integrator`). Omitted, the first of those this build has. A name
+        /// this build lacks is refused, naming the feature to build with.
         /// The integrator refuses `--observed`. (Not `--solver`:
         /// `esm test --solver` names diffsol's method.)
         #[arg(long, value_name = "NAME")]
