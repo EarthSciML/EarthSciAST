@@ -104,10 +104,12 @@ V(n) = E.VarExpr(n); N(x) = E.NumExpr(x)
             "models" => Dict(
                 "A" => Dict(
                     "variables" => Dict("B__x" => Dict("type" => "unknown")),
-                    "equations" => [Dict(
-                        "lhs" => Dict("op" => "D", "args" => ["B__x"], "wrt" => "t"),
-                        "rhs" => "A__B.x"
-                    )]
+                    "equations" => [
+                        Dict(
+                            "lhs" => Dict("op" => "D", "args" => ["B__x"], "wrt" => "t"),
+                            "rhs" => "A__B.x"
+                        ),
+                    ]
                 ),
                 "A__B" => Dict(
                     "variables" => Dict("x" => Dict("type" => "parameter", "default" => 1)),
