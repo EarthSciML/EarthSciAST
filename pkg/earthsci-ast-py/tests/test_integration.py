@@ -260,14 +260,13 @@ class TestFullWorkflowIntegration:
             },
         }
 
-        # This should parse and then we validate
-        esm_json = json.dumps(invalid_esm)
-        loaded_model = load_string(esm_json)
-        validation_result = validate(loaded_model)
+        # The undefined name is a structural defect (esm-spec §4.9.5), which
+        # the loader refuses; validating the text reports it instead of raising.
+        from earthsci_ast.validation import validate_text
 
-        # Validation might pass (undefined_var treated as external reference) or fail
-        # Either outcome is acceptable for this test
-        assert validation_result is not None
+        validation_result = validate_text(json.dumps(invalid_esm))
+        assert not validation_result.is_valid
+        assert [e.code for e in validation_result.structural_errors] == ["undefined_variable"]
 
 
 class TestWorkflowRobustness:
@@ -430,7 +429,7 @@ class TestWorkflowErrorHandling:
             "metadata": {"name": "Substitution Error Test"},
             "models": {
                 "test": {
-                    "variables": {"x": {"type": "unknown"}},
+                    "variables": {"x": {"type": "unknown"}, "param": {"type": "parameter"}},
                     "equations": [{"lhs": "x", "rhs": "param"}],
                 }
             },

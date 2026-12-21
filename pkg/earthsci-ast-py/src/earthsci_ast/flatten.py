@@ -27,6 +27,7 @@ from .classification import (
     indexed_observed_extent_mismatch,
     inlined_unknowns,
     is_initial_condition,
+    lhs_targets,
     observed_unknowns,
     ode_states,
 )
@@ -73,7 +74,9 @@ from .reactions import derive_odes
 from .structural_checks import (
     duplicate_component_key_findings,
     judge_record_shapes,
+    local_scoped_ref_problem,
     record_shape_findings,
+    unwalkable_name_findings,
     written_records_per_sample,
 )
 from .substitute import has_var_placeholder, substitute
@@ -265,19 +268,150 @@ class RecordAxisError(FlattenError):
         self.pointer = pointer
 
 
-class DuplicateComponentKeyError(FlattenError):
+class DeclarationNameError(FlattenError):
+    """A name a scoped path cannot use (esm-spec §4.9.1.3 - §4.9.1.6).
+
+    ``code`` is ``dotted_declaration_key``, ``empty_declaration_key``,
+    ``dotted_independent_variable`` or (as the
+    :class:`DuplicateComponentKeyError` subclass) ``duplicate_component_key``.
+    ``load`` refuses such a document; this covers an :class:`EsmFile` assembled
+    in memory, under the same code and pointer.
+    """
+
+    def __init__(self, pointer: str, message: str, code: str) -> None:
+        super().__init__(f"[{code}] {pointer}: {message}")
+        self.code = code
+        self.pointer = pointer
+
+
+class DuplicateComponentKeyError(DeclarationNameError):
     """A key names both a model and a reaction system (esm-spec §4.9.1.4).
 
     The two top-level maps share one namespace, so a scoped reference ``X.c``
-    would be ambiguous. ``load`` refuses such a document; this covers an
-    :class:`EsmFile` assembled in memory, under the same code and pointer.
+    would be ambiguous.
     """
 
-    code = "duplicate_component_key"
+    def __init__(self, pointer: str, message: str) -> None:
+        super().__init__(pointer, message, "duplicate_component_key")
+
+
+class UnresolvedScopedRefError(FlattenError):
+    """A reference inside a component whose first segment is one of the
+    component's own subsystem keys names nothing below it (esm-spec §4.6,
+    "References inside a component"). Such a reference never falls back to the
+    top level, so flattening it would leave a dangling name. ``load`` refuses
+    such a document; this covers an :class:`EsmFile` assembled in memory, under
+    the same code and the equation side's pointer.
+    """
+
+    code = "unresolved_scoped_ref"
 
     def __init__(self, pointer: str, message: str) -> None:
         super().__init__(f"[{self.code}] {pointer}: {message}")
         self.pointer = pointer
+
+
+def _check_local_scoped_refs(esm_file: EsmFile) -> None:
+    """Raise :class:`UnresolvedScopedRefError` for the first equation side of a
+    top-level component that reads ``Sub.….x`` for one of its own subsystems
+    ``Sub`` that does not declare it (see :func:`local_scoped_ref_problem`)."""
+    from .expression import free_variables
+
+    for section, table, field_name in (
+        ("models", esm_file.models, "equations"),
+        ("reaction_systems", esm_file.reaction_systems, "constraint_equations"),
+    ):
+        for owner, component in (table or {}).items():
+            subsystems = getattr(component, "subsystems", None) or {}
+            if not subsystems:
+                continue
+            for i, eq in enumerate(getattr(component, field_name, None) or []):
+                for side in ("lhs", "rhs"):
+                    for ref in sorted(free_variables(getattr(eq, side))):
+                        if "." not in ref or ref.split(".", 1)[0] not in subsystems:
+                            continue
+                        problem = local_scoped_ref_problem(component, owner, ref)
+                        if problem is not None:
+                            raise UnresolvedScopedRefError(
+                                f"/{section}/{owner}/{field_name}/{i}/{side}",
+                                f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                            )
+
+
+class EquationCountMismatchError(FlattenError):
+    """The flattened system's governing equations do not match its unknowns
+    (esm-spec §4.9.4, "Where the balance is checked", layer 2).
+
+    ``equations`` and ``unknowns`` are the two counts, ``untargeted`` the
+    unknowns no flattened equation targets and ``overtargeted`` maps each
+    unknown more than one targets to those equations, rendered. ``detail`` is
+    the message without the code prefix, which ``esm_problem`` re-raises as
+    its own ``equation_count_mismatch`` refusal.
+    """
+
+    code = "equation_count_mismatch"
+
+    def __init__(
+        self,
+        equations: int,
+        unknowns: int,
+        untargeted: list[str],
+        overtargeted: dict[str, list[str]],
+    ) -> None:
+        detail = (
+            f"Number of equations ({equations}) does not match number of unknowns "
+            f"({unknowns}) in the flattened system (esm-spec §4.9.4)"
+        )
+        if untargeted:
+            detail += f"; no equation targets {', '.join(untargeted)}"
+        for name, shown in overtargeted.items():
+            detail += f"; {name} is targeted by {' and by '.join(f'`{e}`' for e in shown)}"
+        super().__init__(f"[{self.code}] {detail}")
+        self.detail = detail
+        self.equations = equations
+        self.unknowns = unknowns
+        self.untargeted = untargeted
+        self.overtargeted = overtargeted
+
+
+def _check_flat_balance(flat: FlattenedSystem) -> None:
+    """esm-spec §4.9.4 layer 2: count the composed system once.
+
+    The non-``ic`` equations of ``flat`` against its unknowns (the solved-for
+    states and the observed unknowns), where a reaction-system species that no
+    equation targets is not counted: it is the inert or catalyst case of
+    esm-libraries-spec §4.6.1, left unconstrained on purpose. The count is
+    defined for scalar unknowns only; with any arrayed unknown it is skipped
+    (an arrayed unknown written by several region equations has no settled
+    count yet). An unknown is arrayed when it declares a ``shape``, when the
+    pointwise lift gave it one, or when an equation writes it through an array
+    op on the left-hand side (``D(u[1])``, a ``faq`` over ``u[i]``): a shape
+    inferred from its index use. Raises :class:`EquationCountMismatchError`.
+    """
+    unknowns = {**flat.state_variables, **flat.observed_variables}
+    if flat.lifted_shapes or any(var.shape for var in unknowns.values()):
+        return
+    governing = [eq for eq in flat.equations if not is_initial_condition(eq)]
+    if any(_has_array_op(eq.lhs) for eq in governing):
+        return
+    targeting: dict[str, list[FlattenedEquation]] = {}
+    for eq in governing:
+        for name in lhs_targets(eq.lhs):
+            targeting.setdefault(name, []).append(eq)
+    counted = [name for name, var in unknowns.items() if var.type != "species" or name in targeting]
+    if len(governing) != len(counted):
+        from ._show import show_equation
+
+        raise EquationCountMismatchError(
+            len(governing),
+            len(counted),
+            sorted(n for n in counted if n not in targeting),
+            {
+                n: [show_equation(eq.lhs, eq.rhs) for eq in targeting[n]]
+                for n in sorted(counted)
+                if len(targeting.get(n, ())) > 1
+            },
+        )
 
 
 class RecordsPerSampleInvalidError(RecordAxisError):
@@ -3581,14 +3715,31 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
         declared, non-empty units differ (spec §4.7.6).
     ExpressionTemplateError
         For any esm-spec §10.11 coupling-import / coupling-library diagnostic.
+    EquationCountMismatchError
+        If the composed system's equations do not balance its unknowns
+        (esm-spec §4.9.4 layer 2, :func:`_check_flat_balance`).
     """
+    flat = _flatten_composed(esm_file, base_path, load_ref)
+    _check_flat_balance(flat)
+    return flat
+
+
+def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedSystem:
+    """:func:`flatten` without the closing balance count, for ``esm_problem``,
+    which runs its more specific refusals first and counts afterwards."""
+
     if not esm_file.models and not esm_file.reaction_systems:
         raise ValueError("Cannot flatten an EsmFile with no models or reaction systems")
 
+    unwalkable = unwalkable_name_findings(esm_file)
+    if unwalkable:
+        code, pointer, message, _details = unwalkable[0]
+        raise DeclarationNameError(pointer, message, code)
     shared = duplicate_component_key_findings(esm_file.models, esm_file.reaction_systems)
     if shared:
         pointer, message, _details = shared[0]
         raise DuplicateComponentKeyError(pointer, message)
+    _check_local_scoped_refs(esm_file)
 
     # Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
     # BEFORE any coupling processing. A file with no coupling_import entries

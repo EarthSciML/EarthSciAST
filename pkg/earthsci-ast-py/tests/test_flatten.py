@@ -8,6 +8,7 @@ from conftest import FIXTURES_ROOT, canonical_expr
 from earthsci_ast import load_path, print_math
 from earthsci_ast.flatten import (
     ConflictingDerivativeError,
+    EquationCountMismatchError,
     VariableMapTransformError,
     VariableMapUnresolvedEndpointError,
     _namespace_expr,
@@ -106,10 +107,16 @@ def test_flatten_describes_coupling_event():
     assert "event(soil_moisture_saturation_runoff, continuous)" in rules
 
 
+def _steady(name: str) -> Equation:
+    """``D(name) ~ 0``: one equation for one unknown, so a test document whose
+    point is not the balance still balances (esm-spec §4.9.4)."""
+    return Equation(lhs=ExprNode(op="D", args=[name], wrt="t"), rhs=0)
+
+
 def test_flatten_records_coupling_rules():
     var_x = ModelVariable(type="unknown")
     var_y = ModelVariable(type="parameter")
-    model_a = Model(name="A", variables={"x": var_x})
+    model_a = Model(name="A", variables={"x": var_x}, equations=[_steady("x")])
     model_b = Model(name="B", variables={"y": var_y})
 
     coupling = VariableMapCoupling(
@@ -126,9 +133,14 @@ def test_flatten_records_coupling_rules():
 
 def test_flatten_recurses_into_subsystems():
     inner_var = ModelVariable(type="unknown")
-    inner = Model(name="Inner", variables={"x": inner_var})
+    inner = Model(name="Inner", variables={"x": inner_var}, equations=[_steady("x")])
     outer_var = ModelVariable(type="unknown")
-    outer = Model(name="Outer", variables={"y": outer_var}, subsystems={"Inner": inner})
+    outer = Model(
+        name="Outer",
+        variables={"y": outer_var},
+        equations=[_steady("y")],
+        subsystems={"Inner": inner},
+    )
 
     file = _empty_file(models={"Outer": outer})
 
@@ -163,7 +175,9 @@ def test_flatten_qualifies_subsystem_local_expression_refs():
     Under esm 1.0.0 the definition is an ordinary equation with a bare-variable
     LHS, not a ``variables[out].expression`` field, so it is the equation the
     namespacing pass has to qualify."""
-    inner = Model(name="Inner", variables={"v": ModelVariable(type="unknown")})
+    inner = Model(
+        name="Inner", variables={"v": ModelVariable(type="unknown")}, equations=[_steady("v")]
+    )
     outer = Model(
         name="Outer",
         variables={"out": ModelVariable(type="unknown")},
@@ -462,7 +476,7 @@ def test_flatten_variable_map_param_to_var():
     )
 
     geos_T = ModelVariable(type="unknown")
-    geos = Model(name="GEOSFP", variables={"T": geos_T})
+    geos = Model(name="GEOSFP", variables={"T": geos_T}, equations=[_steady("T")])
 
     coupling = VariableMapCoupling(
         from_var="GEOSFP.T",
@@ -652,10 +666,14 @@ def _rate(**node):
     ],
 )
 def test_flatten_same_rhs_in_two_systems_is_one_equation(rhs_a, rhs_b):
-    """The same tendency written in two systems is a duplicate, not a conflict."""
-    flat = flatten(_two_systems_one_tendency(rhs_a, rhs_b))
-    tendencies = [eq for eq in flat.equations if isinstance(eq.lhs, ExprNode) and eq.lhs.op == "D"]
-    assert len(tendencies) == 1
+    """The same tendency written in two systems is a duplicate, not a conflict.
+
+    The ``param_to_var`` edge onto the unknown ``B.x`` leaves ``B.x`` with no
+    equation, so the composed system's count (esm-spec §4.9.4) refuses it; the
+    count it reports is the coalesced one: one tendency, not two."""
+    with pytest.raises(EquationCountMismatchError) as exc:
+        flatten(_two_systems_one_tendency(rhs_a, rhs_b))
+    assert (exc.value.equations, exc.value.untargeted) == (1, ["B.x"])
 
 
 @pytest.mark.parametrize(
@@ -684,8 +702,13 @@ def test_flatten_preserves_identical_definitions_authored_by_one_system():
             Equation(lhs="y", rhs=ExprNode(op="*", args=[2, "u"])),
         ],
     )
-    flat = flatten(_empty_file(models={"M": model}))
-    assert [eq.lhs for eq in flat.equations].count("M.y") == 2
+    # Both are kept, so the composed system has one equation too many
+    # (esm-spec §4.9.4), and the count names the two that target `M.y`.
+    with pytest.raises(EquationCountMismatchError) as exc:
+        flatten(_empty_file(models={"M": model}))
+    assert (exc.value.equations, exc.value.unknowns) == (3, 2)
+    assert list(exc.value.overtargeted) == ["M.y"]
+    assert len(exc.value.overtargeted["M.y"]) == 2
 
 
 def test_flatten_same_system_multi_lhs_passes_through():
