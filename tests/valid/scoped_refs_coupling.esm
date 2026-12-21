@@ -28,7 +28,7 @@
           "description": "Hydroxyl radical concentration"
         },
         "temperature": {
-          "type": "unknown",
+          "type": "parameter",
           "units": "K",
           "default": 298.0,
           "description": "Atmospheric temperature"
@@ -47,7 +47,7 @@
               "description": "Nitrogen dioxide concentration"
             },
             "O3": {
-              "type": "unknown",
+              "type": "parameter",
               "units": "ppbv",
               "default": 50.0,
               "description": "Ozone concentration"
@@ -260,7 +260,7 @@
       },
       "variables": {
         "total_emissions": {
-          "type": "unknown",
+          "type": "parameter",
           "units": "kg/s",
           "default": 0.0,
           "description": "Total emission rate"
@@ -339,7 +339,7 @@
               "description": "Particulate matter emissions"
             },
             "production_rate": {
-              "type": "unknown",
+              "type": "parameter",
               "units": "units/s",
               "default": 1.0,
               "description": "Industrial production rate"
@@ -427,7 +427,7 @@
       },
       "variables": {
         "wind_speed": {
-          "type": "unknown",
+          "type": "parameter",
           "units": "m/s",
           "default": 5.0,
           "description": "Wind speed"

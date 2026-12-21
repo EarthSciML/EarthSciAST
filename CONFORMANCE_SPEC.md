@@ -7423,9 +7423,6 @@ malformed origin or a repeated one.
 the §4.7.5 provenance table (README there): the `systems`-order pair,
 `_var` placeholder expansion, `couple` additive onto an existing and onto an
 absent tendency, `couple` multiplicative (collapse to the union of origins),
-`couple` multiplicative onto a target whose `D(to, t)` tendency is followed by a
-bare `to ~ …` equation (`couple_multiplicative_tendency_first`: the tendency is
-scaled, the bare equation is untouched),
 `variable_map` substitution and Expression transform, the pointwise lift, a
 definition reference inside a contribution, a deposition-sink-shaped term that
 reads two components, the `translate` factor over a one- and a two-contribution

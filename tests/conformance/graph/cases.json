@@ -4200,7 +4200,7 @@
           },
           {
             "name": "AtmosphericChemistry.temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "AtmosphericChemistry"
           },
@@ -4236,7 +4236,7 @@
           },
           {
             "name": "AtmosphericChemistry.GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "AtmosphericChemistry.GasPhase"
           },
@@ -4320,7 +4320,7 @@
           },
           {
             "name": "EmissionSources.total_emissions",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "kg/s",
             "system": "EmissionSources"
           },
@@ -4350,7 +4350,7 @@
           },
           {
             "name": "EmissionSources.Industrial.production_rate",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "units/s",
             "system": "EmissionSources.Industrial"
           },
@@ -4380,7 +4380,7 @@
           },
           {
             "name": "Meteorology.wind_speed",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "m/s",
             "system": "Meteorology"
           },
@@ -5108,7 +5108,7 @@
           },
           {
             "name": "AtmosphericChemistry.temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "AtmosphericChemistry"
           },
@@ -5144,7 +5144,7 @@
           },
           {
             "name": "AtmosphericChemistry.GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "AtmosphericChemistry.GasPhase"
           },
@@ -5228,7 +5228,7 @@
           },
           {
             "name": "EmissionSources.total_emissions",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "kg/s",
             "system": "EmissionSources"
           },
@@ -5258,7 +5258,7 @@
           },
           {
             "name": "EmissionSources.Industrial.production_rate",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "units/s",
             "system": "EmissionSources.Industrial"
           },
@@ -5288,7 +5288,7 @@
           },
           {
             "name": "Meteorology.wind_speed",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "m/s",
             "system": "Meteorology"
           },
@@ -13660,7 +13660,7 @@
             "description": "Hydroxyl radical concentration"
           },
           "temperature": {
-            "type": "unknown",
+            "type": "parameter",
             "units": "K",
             "default": 298,
             "description": "Atmospheric temperature"
@@ -13679,7 +13679,7 @@
                 "description": "Nitrogen dioxide concentration"
               },
               "O3": {
-                "type": "unknown",
+                "type": "parameter",
                 "units": "ppbv",
                 "default": 50,
                 "description": "Ozone concentration"
@@ -13946,7 +13946,7 @@
           },
           {
             "name": "temperature",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "K",
             "system": "default"
           },
@@ -13982,7 +13982,7 @@
           },
           {
             "name": "GasPhase.O3",
-            "kind": "algebraic",
+            "kind": "parameter",
             "units": "ppbv",
             "system": "GasPhase"
           },
