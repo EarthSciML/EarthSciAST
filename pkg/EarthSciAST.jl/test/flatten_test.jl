@@ -347,7 +347,8 @@ end
         source_vars = Dict{String, ModelVariable}(
             "value" => ModelVariable(UnknownVariable, default = 0.5),
         )
-        source_model = Model(source_vars, Equation[])
+        # Every unknown has its equation: flatten checks the balance.
+        source_model = Model(source_vars, [Equation(_deriv("value"), _N(0.0))])
 
         coupling = CouplingEntry[
             CouplingVariableMap("Source.value", "Target.external", "param_to_var"),
@@ -397,7 +398,7 @@ end
         )
         source = Model(
             Dict{String, ModelVariable}("value" => ModelVariable(UnknownVariable, default = 0.5)),
-            Equation[]
+            [Equation(_deriv("value"), _N(0.0))]
         )
         rs = ReactionSystem(
             [Species("A")], [Reaction("r", [E.StoichiometryEntry("A", 1)], nothing, _V("k"))];
@@ -592,8 +593,10 @@ end
     end
 
     @testset "8. couple with connector equations" begin
+        # `A.x` is defined by the connector equation alone: a `D(x)` of its
+        # own as well would define it twice, which flatten refuses.
         v1 = Dict{String, ModelVariable}("x" => ModelVariable(UnknownVariable))
-        m1 = Model(v1, Equation[Equation(_deriv("x"), _V("x"))])
+        m1 = Model(v1, Equation[])
         v2 = Dict{String, ModelVariable}("y" => ModelVariable(UnknownVariable))
         m2 = Model(v2, Equation[Equation(_deriv("y"), _V("y"))])
 
@@ -853,10 +856,10 @@ end
 
     @testset "9. Nested subsystems produce full dot paths" begin
         inner_v = Dict{String, ModelVariable}("v" => ModelVariable(UnknownVariable))
-        inner = Model(inner_v, Equation[])
+        inner = Model(inner_v, [Equation(_deriv("v"), _N(0.0))])
         outer_v = Dict{String, ModelVariable}("u" => ModelVariable(UnknownVariable))
         outer = Model(
-            outer_v, Equation[],
+            outer_v, [Equation(_deriv("u"), _N(0.0))],
             subsystems = Dict{String, Model}("Child" => inner)
         )
 
@@ -879,7 +882,7 @@ end
         sub_vars = Dict{String, ModelVariable}(
             "x" => ModelVariable(UnknownVariable; default = 1.0)
         )
-        sub = Model(sub_vars, Equation[])
+        sub = Model(sub_vars, [Equation(_deriv("x"), _N(0.0))])
 
         # esm 1.0.0 §6.3: `y` is an `unknown` DEFINED by `y ~ Sub.x`.
         parent_vars = Dict{String, ModelVariable}(
@@ -1085,9 +1088,9 @@ end
 
     @testset "FlattenedSystem metadata provenance" begin
         v1 = Dict{String, ModelVariable}("x" => ModelVariable(UnknownVariable))
-        m1 = Model(v1, Equation[])
+        m1 = Model(v1, [Equation(_deriv("x"), _N(0.0))])
         v2 = Dict{String, ModelVariable}("y" => ModelVariable(UnknownVariable))
-        m2 = Model(v2, Equation[])
+        m2 = Model(v2, [Equation(_deriv("y"), _N(0.0))])
         coupling = CouplingEntry[
             CouplingOperatorApply("my_op"),
             CouplingCallback("cb1"),
@@ -1240,6 +1243,50 @@ end
         # No equation of the owner or of anything before it: the very front.
         names, _ = place(["c1"], ["C"], [("a", "A")], ["A", "B", "C"])
         @test names == ["a", "c1"]
+    end
+
+    # esm-spec §4.9.4 layer 2 (Q-134): the composed system's equations against
+    # its unknowns, after every coupling entry; a species no equation targets
+    # is not counted.
+    @testset "flatten checks the equation balance of the composed system" begin
+        refusal(file) = try
+            flatten(file); nothing
+        catch e
+            e
+        end
+        u() = EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; default = 0.0)
+        # A model that only balances with its coupling partner: validate skips
+        # it, flatten counts the composed system and refuses it.
+        lonely = EarthSciAST.Model(Dict("x" => u(), "y" => u()), [EarthSciAST.Equation(_deriv("x"), _N(1.0))])
+        k_model = EarthSciAST.Model(
+            Dict("k" => EarthSciAST.ModelVariable(EarthSciAST.ParameterVariable; default = 1.0), "z" => u()),
+            [EarthSciAST.Equation(_deriv("z"), _V("k"))]
+        )
+        file = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("unbalanced");
+            models = Dict("L" => lonely, "K" => k_model),
+            coupling = EarthSciAST.CouplingEntry[EarthSciAST.CouplingVariableMap("L.x", "K.k", "param_to_var")]
+        )
+        @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(file).structural_errors)
+        err = refusal(file)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+        @test occursin("2 equations for 3 unknowns", err.message) && occursin("L.y", err.message)
+
+        # A catalyst (net stoichiometry zero) gets no equation and is not a
+        # balance defect (esm-libraries-spec §4.6.1).
+        species = [EarthSciAST.Species(n, default = 1.0) for n in ("A", "B", "C")]
+        rxn = EarthSciAST.Reaction(
+            "r1",
+            [EarthSciAST.StoichiometryEntry("A", 1), EarthSciAST.StoichiometryEntry("C", 1)],
+            [EarthSciAST.StoichiometryEntry("B", 1), EarthSciAST.StoichiometryEntry("C", 1)],
+            _op("*", _V("k"), _V("A"), _V("C"))
+        )
+        rsys = EarthSciAST.ReactionSystem(species, [rxn]; parameters = [EarthSciAST.Parameter("k", 0.1)])
+        flat = flatten(
+            EarthSciAST.EsmFile("2.6.0", EarthSciAST.Metadata("catalyst"); reaction_systems = Dict("Chem" => rsys))
+        )
+        @test _find_eq(flat, "Chem.C") === nothing
+        @test length(flat.equations) == 2
     end
 
     @testset "Flatten valid fixtures smoke test" begin

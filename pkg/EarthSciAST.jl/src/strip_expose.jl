@@ -431,7 +431,7 @@ document: no build lowers one, and keeping them keeps the coupling indices of
 the stripped document's provenance the original's.
 """
 function _strip_document(file::EsmFile, classes::Vector{String})
-    flat = flatten(file)
+    flat = _flatten_for_build(file)
     s = _empty_stripped(classes)
     found = Any[]
     names = String[]

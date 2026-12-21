@@ -35,16 +35,27 @@
 # The order of the authored checks decides which error a document with two
 # faults reports; the corpus pins some of those.
 
-# esm-spec §4.9.1.3 and §4.9.1.4: the first `dotted_declaration_key` or
-# `duplicate_component_key` finding of the document as loaded
+# esm-spec §4.9.1.3 to §4.9.1.6: the first `empty_declaration_key`,
+# `dotted_declaration_key`, `duplicate_component_key` or
+# `dotted_independent_variable` finding of the document as loaded
 # (`_component_key_errors`), raised with its code, path and details.
 function _reject_component_key_errors(raw_data)
     errors = _component_key_errors(raw_data)
     isempty(errors) && return nothing
     e = first(errors)
-    section = e.error_type == ERROR_CODES.DOTTED_DECLARATION_KEY ? "§4.9.1.3" : "§4.9.1.4"
-    throw(ParseError("$(e.message) (esm-spec $section)"; code = e.error_type, path = e.path, details = e.details))
+    throw(ParseError("$(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"; code = e.error_type, path = e.path, details = e.details))
 end
+
+# The esm-spec section a refusal cites for each naming rule: those
+# `_component_key_errors` checks, and the owner-relative reference rule
+# (`_local_scoped_ref_errors`) flatten refuses with.
+const _NAME_RULE_SECTIONS = Dict(
+    ERROR_CODES.UNRESOLVED_SCOPED_REF => "§4.6",
+    ERROR_CODES.DOTTED_DECLARATION_KEY => "§4.9.1.3",
+    ERROR_CODES.DUPLICATE_COMPONENT_KEY => "§4.9.1.4",
+    ERROR_CODES.DOTTED_INDEPENDENT_VARIABLE => "§4.9.1.5",
+    ERROR_CODES.EMPTY_DECLARATION_KEY => "§4.9.1.6",
+)
 
 """
     _reject_ic_in_reaction_system(raw_data)
@@ -675,9 +686,11 @@ function _load_parsed(
     _prepare_document_ops!(raw_data; gate = false)
     # Schema, on the document without the template-origin marks a mount's
     # expansion carries (load provenance, esm-spec §9.6.11).
-    # §4.9.1.3: a dotted component or declaration key is also a schema
-    # (`propertyNames`) error; refusing it first gives the load the rule's code.
-    # §4.9.1.4: a model and a reaction system sharing a key, refused here too.
+    # §4.9.1.3, §4.9.1.6: a dotted or empty component or declaration key is
+    # also a schema (`propertyNames`, `minLength`) error, and §4.9.1.5 a dotted
+    # independent variable (`pattern`); refusing them first gives the load the
+    # rule's code. §4.9.1.4: a model and a reaction system sharing a key,
+    # refused here too.
     _reject_component_key_errors(raw_data)
     schema_errors = validate_schema(_strip_template_origins(raw_data))
     if !isempty(schema_errors)

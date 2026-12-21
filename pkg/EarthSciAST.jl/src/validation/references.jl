@@ -34,6 +34,9 @@ function validate_reference_integrity(
         end
     end
 
+    # A dotted reference whose head is a local subsystem (esm-spec §4.6).
+    append!(errors, _local_scoped_ref_errors(file))
+
     # A reaction system's constraint equations, parameter update rules, events
     # and inline tests are the same sites as a model's, and report `undefined_variable` as the model's do
     # (only a reaction `rate` keeps `undefined_parameter`). Each is checked against
@@ -726,6 +729,55 @@ function _check_bare_variable!(
         )
     end
     return errors
+end
+
+"""
+    _local_scoped_ref_errors(file::EsmFile) -> Vector{StructuralError}
+
+`unresolved_scoped_ref` for every dotted reference in a model's or
+subsystem's equations whose first segment is a key of that component's own
+`subsystems` map, and whose rest that subsystem does not declare (esm-spec
+§4.6, "References inside a component"). Such a reference is relative to the
+component and never falls back to the top-level path it also spells. Reported
+at the equation side (`/models/A/equations/0/rhs`), each name once per side in
+sorted order. A path through a mount still held as an unresolved
+[`SubsystemRef`](@ref) cannot be judged and is skipped. Any other dotted
+reference walks from the top level and is not checked here.
+"""
+function _local_scoped_ref_errors(file::EsmFile)::Vector{StructuralError}
+    errors = StructuralError[]
+    for (name, model) in _sorted_models(file)
+        _foreach_component(model, _pointer("", "models", name); scope = name, sorted = true) do c, p, _, scope
+            isempty(c.subsystems) && return
+            for (i, eq) in enumerate(c.equations), (side, e) in (("lhs", eq.lhs), ("rhs", eq.rhs))
+                for ref in sort!(collect(free_variables(e)))
+                    segs = split(ref, '.')
+                    (length(segs) > 1 && haskey(c.subsystems, segs[1])) || continue
+                    _local_member_declared(c, segs) === false || continue
+                    head, rest = segs[1], join(segs[2:end], '.')
+                    _report!(
+                        errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer(p, "equations", i, side),
+                        "Scoped reference '$ref' cannot be resolved: '$head' is a subsystem " *
+                            "of '$scope', which declares no '$rest'",
+                        Dict{String, Any}("variable" => ref, "equation_index" => i - 1)
+                    )
+                end
+            end
+        end
+    end
+    return errors
+end
+
+# Whether the subsystem path `segs[1:end-1]` below `c` declares the member
+# `segs[end]`; `nothing` when the walk meets an unresolved mount.
+function _local_member_declared(c::Model, segs)
+    for seg in segs[1:(end - 1)]
+        next = get(c.subsystems, seg, nothing)
+        next === nothing && return false
+        next isa Model || return nothing
+        c = next
+    end
+    return haskey(c.variables, segs[end])
 end
 
 # Try to resolve `ref` as a qualified reference; on failure push a

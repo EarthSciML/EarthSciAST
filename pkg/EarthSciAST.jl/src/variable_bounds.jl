@@ -77,7 +77,7 @@ function validate_variable_bounds(
     file.models === nothing && return errors
     _any_bound(file) || return errors
     index === nothing && (index = _scoped_index(file))
-    g = _scoped_observed_graph(file; toplevel = toplevel)
+    g = _scoped_observed_graph(file; toplevel = toplevel, index = index)
     for name in sort!(collect(keys(file.models)))
         _foreach_component(
             file.models[name], _pointer("", "models", name); scope = name, sorted = true

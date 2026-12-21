@@ -82,24 +82,31 @@ function _add_declarations!(members, rs::ReactionSystem, scope::String)
 end
 
 """
-    _resolve_scoped(members, from, ref) -> Union{String, Nothing}
+    _resolve_scoped(members, components, from, ref; absolute = true) -> Union{String, Nothing}
 
 The scoped name `ref` resolves to when written in the component whose scoped
-name is `from` (esm-spec §4.9.7): its own member or a path relative to its own
-subsystems (`from.ref`), else, for a dotted `ref`, the top-level path `ref`
-itself; `nothing` when `members` (any dictionary keyed by scoped name) holds
-neither. With `from = ""` only the top-level path is tried, and with
-`absolute = false` only the paths from `from`.
+name is `from` (esm-spec §4.6, "References inside a component"; §4.9.7);
+`nothing` when `members` (any dictionary keyed by scoped name) does not hold
+it. The first segment decides the reading, and no other is tried: a bare
+`ref` is `from`'s own member (`from.ref`); a dotted `ref` whose first segment
+is a subsystem of `from` (`from.<head>` in `components`, the scoped names of
+every component) is relative to `from`; any other dotted `ref` is the
+top-level path `ref` itself, which `absolute = false` refuses. With
+`from = ""` only the top-level path is tried.
 """
 function _resolve_scoped(
-        members::AbstractDict, from::AbstractString, ref::AbstractString;
-        absolute::Bool = true
+        members::AbstractDict, components::AbstractSet, from::AbstractString,
+        ref::AbstractString; absolute::Bool = true
     )
-    if !isempty(from)
+    dot = findfirst('.', ref)
+    if !isempty(from) && (
+            dot === nothing ||
+                string(from, ".", SubString(ref, 1, prevind(ref, dot))) in components
+        )
         inner = string(from, ".", ref)
-        haskey(members, inner) && return inner
+        return haskey(members, inner) ? inner : nothing
     end
-    return absolute && occursin('.', ref) && haskey(members, ref) ? String(ref) : nothing
+    return absolute && dot !== nothing && haskey(members, ref) ? String(ref) : nothing
 end
 
 """
@@ -111,14 +118,15 @@ its kind is one of `kinds`. Callers differ on what a dotted name may reach, and
 say so with the two policy arguments: `kinds` (a data-fed record shape or a
 bound reads a model variable or a reaction-system parameter, never a species;
 an equation's left-hand side only a model variable) and `absolute` (whether a
-top-level path is tried after the paths from `from`). A member of another kind
+dotted name whose head is not a subsystem of `from` may name a top-level path).
+A member of another kind
 still occupies its name: the lookup does not fall through to a further layer.
 """
 function _resolve_declaration(
         ix::_ScopedIndex, from::AbstractString, ref::AbstractString;
         kinds = _ALL_DECLARATION_KINDS, absolute::Bool = true
     )
-    key = _resolve_scoped(ix.members, from, ref; absolute = absolute)
+    key = _resolve_scoped(ix.members, ix.components, from, ref; absolute = absolute)
     key === nothing && return nothing
     d = ix.members[key]
     return d.kind in kinds ? d : nothing

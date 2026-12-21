@@ -115,98 +115,91 @@ end
 """
     validate_model_balance(model::Model, path::String, scope::String) -> Vector{StructuralError}
 
-Validate the equation/unknown balance of a model (esm-spec §4.9.4).
+Validate the equation/unknown balance of the top-level model `model`, whose
+key is `scope`, at its pointer `path` (esm-spec §4.9.4, "Where the balance is
+checked", layer 1).
 
-The balance is stated over UNKNOWNS and EQUATIONS, not over a
-declared `state` type: an unknown's behaviour is given by the equations and
-nowhere else, so a model is well-determined exactly when it writes one equation
-per unknown. An equation counts whichever LHS form it takes — a derivative
-(`D(u,t)`), a bare variable (`y ~ f(…)`), or an expression (`H*H*SO4 ~ Ksp`) —
-because all three determine the unknowns they name. An `ic` LHS prescribes an
-initial value rather than dynamics and does not count.
+The count is over the model's SUBTREE: the unknowns the model and its inline
+subsystems declare at every depth, against the non-`ic` equations they hold. A
+subsystem is counted with its top-level model rather than on its own, because a
+parent may write an equation for a subsystem's unknown (`D(Sub.x) ~ …`) and the
+two only balance together. An unresolved mount contributes nothing. The balance
+is stated over UNKNOWNS and EQUATIONS, not over a declared `state` type: an
+equation counts whichever LHS form it takes — a derivative (`D(u,t)`), a bare
+variable (`y ~ f(…)`), or an expression (`H*H*SO4 ~ Ksp`) — because all three
+determine the unknowns they name. An `ic` LHS prescribes an initial value
+rather than dynamics and does not count.
 
-An observed unknown with nothing defining it is an unbalanced system, and
-`missing_equations_for` names it.
+Reported at the MODEL's pointer under `equation_count_mismatch`, with
+`unknowns` the unknowns as paths relative to the model (`x`, `Sub.x`), sorted,
+`equations` the count and, when some unknown is the target of no equation,
+`missing_equations_for` (sorted). A count that matches while some unknown is
+still the target of no equation is reported under the same code: the count
+alone cannot say it.
 
-Reported at the MODEL's pointer (`/models/<M>`) under `equation_count_mismatch`
-— a balance is a property of the model, not of any one equation.
-
-Two exemptions carry over, and both are one-directional:
-
-- A model **with subsystems** is exempt from the SHORTFALL direction: its
-  dynamics may live in a subsystem (`tests/valid/scoped_refs_coupling.esm`
-  declares unknowns and `equations: []` for exactly this reason).
-- `check_excess=false` exempts the SURPLUS direction. It is passed for a model
-  participating in an `operator_compose` coupling: such a model is an OPERATOR,
-  and its equations act on the unknowns of the system it is composed onto, not
-  on unknowns of its own. `tests/valid/minimal_chemistry.esm` is the canonical
-  shape — `Advection` declares only parameters and writes `D(u) ~ …`, where `u`
-  is the advected field the composition supplies.
+The caller decides which models are checked: a coupled model and an operator
+model only balance after composition, which flatten checks.
 """
-function validate_model_balance(
-        model::Model, path::String, scope::String; check_excess::Bool = true
-    )::Vector{StructuralError}
-    # The operator exemption is inherited: a subsystem of an operator still
-    # acts on the composed system's state.
+function validate_model_balance(model::Model, path::String, scope::String)::Vector{StructuralError}
     errors = StructuralError[]
-    _foreach_component(model, path; scope) do m, p, _, name
-        append!(errors, _validate_model_balance_here(m, p, name; check_excess = check_excess))
+    unknown_list = String[]
+    credited = Set{String}()   # the scoped names the LHSs define
+    n_eqs = 0
+    _foreach_component(model, path; scope) do m, _, _, s
+        rel = s == scope ? "" : s[(ncodeunits(scope) + 2):end]
+        heads = _subsystem_keys(m)
+        for u in unknowns(m)
+            push!(unknown_list, isempty(rel) ? u : "$rel.$u")
+        end
+        # An initialization equation (one that mentions `ic`, esm-spec §4.9.4,
+        # §11.4.3) holds at t0 only: it has its own balance and does not count.
+        for eq in m.equations
+            _is_initialization_equation(eq) && continue
+            n_eqs += 1
+            # A bare or subsystem-headed name is below `m`; any other dotted
+            # name is a top-level path (esm-spec §4.6).
+            for n in _equation_lhs_names(eq.lhs)
+                local_name = !occursin('.', n) || _reads_local_subsystem(heads, n)
+                push!(credited, local_name ? "$s.$n" : n)
+            end
+        end
+    end
+    sort!(unknown_list)
+    missing_for = String[u for u in unknown_list if !("$scope.$u" in credited)]
+    n_unknowns = length(unknown_list)
+    details = Dict{String, Any}("unknowns" => unknown_list, "equations" => n_eqs)
+    isempty(missing_for) || (details["missing_equations_for"] = missing_for)
+    if n_unknowns != n_eqs
+        _report!(
+            errors, ERROR_CODES.EQUATION_COUNT_MISMATCH, path,
+            "Number of equations ($n_eqs) does not match number of unknowns ($n_unknowns)",
+            details
+        )
+    elseif !isempty(missing_for)
+        # Square by COUNT but not by assignment: some unknown has nothing
+        # crediting it while some equation credits a name the model does not
+        # declare.
+        _report!(
+            errors, ERROR_CODES.EQUATION_COUNT_MISMATCH, path,
+            "Model declares unknown '$(first(missing_for))' but has no defining " *
+                "equation for it",
+            details
+        )
     end
     return errors
 end
 
-function _validate_model_balance_here(
-        model::Model, path::String, scope::String;
-        check_excess::Bool = true
-    )::Vector{StructuralError}
-    errors = StructuralError[]
-
-    unknown_list = unknowns(model)
-    n_unknowns = length(unknown_list)
-
-    # An initialization equation (one that mentions `ic`, esm-spec §4.9.4,
-    # §11.4.3) holds at t0 only: it has its own balance and does not count here.
-    n_eqs = count(eq -> !_is_initialization_equation(eq), model.equations)
-
-    # Names credited by the model's own equation left-hand sides.
-    equation_vars = Set{String}()
-    for eq in model.equations
-        _is_initialization_equation(eq) && continue
-        union!(equation_vars, _equation_lhs_names(eq.lhs))
-    end
-    missing_for = String[u for u in unknown_list if !(u in equation_vars || "$scope.$u" in equation_vars)]
-
-    has_subsystems = !isempty(model.subsystems)
-    shortfall = n_unknowns - n_eqs
-
-    report = (shortfall > 0 && !has_subsystems) || (shortfall < 0 && check_excess)
-    if report
-        details = Dict{String, Any}("unknowns" => unknown_list, "equations" => n_eqs)
-        isempty(missing_for) || (details["missing_equations_for"] = missing_for)
-        _report!(
-            errors, ERROR_CODES.EQUATION_COUNT_MISMATCH,
-            path,
-            "Number of equations ($n_eqs) does not match number of unknowns ($n_unknowns)",
-            details
-        )
-    elseif !has_subsystems && !isempty(missing_for)
-        # Square by COUNT but not by assignment: some unknown has nothing
-        # crediting it while some equation credits a name the model does not
-        # declare. Same defect class, same code — the count alone cannot say it.
-        _report!(
-            errors, ERROR_CODES.EQUATION_COUNT_MISMATCH,
-            path,
-            "Model declares unknown '$(first(missing_for))' but has no defining " *
-                "equation for it",
-            Dict{String, Any}(
-                "unknowns" => unknown_list, "equations" => n_eqs,
-                "missing_equations_for" => missing_for
-            )
+# Whether `model` or one of its inline subsystems is an operator model
+# (esm-spec §6.4): one whose equations mention the `_var` placeholder.
+function _is_operator_model(model::Model)
+    found = false
+    _foreach_component(model, "") do m, _, _
+        found = found || any(
+            eq -> PLACEHOLDER_VAR in free_variables(eq.lhs) || PLACEHOLDER_VAR in free_variables(eq.rhs),
+            m.equations
         )
     end
-
-
-    return errors
+    return found
 end
 
 """

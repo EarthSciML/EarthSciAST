@@ -953,7 +953,11 @@ anchors their `ref`s and `load_ref` optionally overrides the resolver (see
 
 Throws `ConflictingDerivativeError` if any species is both the LHS of an
 explicit `D(X, t) = ...` equation and a reactant/product of a reaction — such
-a system is over-determined.
+a system is over-determined. Refuses a composed system whose equations do not
+balance its unknowns (`equation_count_mismatch`, esm-spec §4.9.4,
+[`_flat_balance_refusal`](@ref)); the internal `_check_balance = false` skips
+that count, for a build that makes it after its own refusals
+([`_flatten_for_build`](@ref)).
 
 INVARIANT (esm-spec §9.6.4 Option B): `flatten` ALWAYS carries surviving
 `apply_expression_template` references — MODEL-equation references ride into
@@ -968,7 +972,7 @@ reference as a call.
 """
 function flatten(
         file::EsmFile; base_path::AbstractString = ".",
-        load_ref = nothing
+        load_ref = nothing, _check_balance::Bool = true
     )::FlattenedSystem
     file, records = _flatten_preflight(file; base_path = base_path, load_ref = load_ref)
     st = _collect_components(file, records)
@@ -984,7 +988,100 @@ function flatten(
         registry = st.template_registry,
         map_other_sites = f -> _map_flat_sites!(f, st)
     )
-    return _finish_flatten(st, pointwise)
+    flat = _finish_flatten(st, pointwise)
+    if _check_balance
+        refusal = _flat_balance_refusal(flat, st.file)
+        refusal === nothing || throw(refusal)
+    end
+    return flat
+end
+
+"""
+    _flatten_for_build(file::EsmFile; base_path, count = true) -> FlattenedSystem
+
+`flatten` as a build calls it (esm-spec §4.9.4 layer 2): the composed system's
+balance is counted after the build's more specific refusals of the same
+system, so a system that reads a state in an initialization equation
+(`ic_reads_state`, §11.4.2) or defines an unknown twice (CONFORMANCE §5.52)
+reports that reason, of which the count's mismatch is only the symptom. With
+`count = false` (a document `strip` made, counted before stripping) the count
+is not made.
+"""
+function _flatten_for_build(file::EsmFile; base_path::AbstractString = ".", count::Bool = true)
+    flat = flatten(file; base_path, _check_balance = false)
+    count || return flat
+    refusal = _flat_balance_refusal(flat, file)
+    refusal === nothing && return flat
+    _refuse_doubly_defined_unknown(flat.equations)
+    _refuse_flat_ic_trajectory_reads(flat)
+    throw(refusal)
+end
+
+# The flat names of the reaction-system species `file` collects as states of
+# `flat` (a constant species is a parameter), after any merge rename.
+function _flat_species(file::EsmFile, flat::FlattenedSystem)
+    renames = flat.metadata.merged_variable_renames
+    species = Set{String}()
+    function visit(rs::ReactionSystem, prefix::String)
+        for sp in rs.species
+            n = get(renames, "$prefix.$(sp.name)", "$prefix.$(sp.name)")
+            haskey(flat.state_variables, n) && push!(species, n)
+        end
+        for (k, sub) in rs.subsystems
+            visit(sub, "$prefix.$k")
+        end
+        return nothing
+    end
+    file.reaction_systems === nothing || foreach(((k, rs),) -> visit(rs, k), pairs(file.reaction_systems))
+    return species
+end
+
+"""
+    _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile) -> Union{FlattenRefusal, Nothing}
+
+The flatten-time equation balance (esm-spec §4.9.4, "Where the balance is
+checked", layer 2) of `flat`, flattened from `file`: the composed system's
+equations (`ic` ones are already out of `equations`) against its unknowns, the
+states and observeds. A reaction-system species ([`_flat_species`](@ref)) that
+no equation targets by a `D(X)` or bare `X` left-hand side is not counted: it
+is the inert or catalyst case of esm-libraries-spec §4.6.1, unconstrained on
+purpose. A mismatch is the `equation_count_mismatch` refusal returned, naming
+both counts and the unknowns no equation targets; `nothing` when it balances. The count is defined only for scalar unknowns: with an
+arrayed unknown (a declared shape, a lifted one, or one an equation writes an
+element or a region of) it is skipped (Q-142).
+"""
+function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
+    isempty(flat.lifted_shapes) || return nothing
+    unknown_vars = merge(flat.state_variables, flat.observed_variables)
+    any(v -> _is_array_shape(v.shape), values(unknown_vars)) && return nothing
+    any(eq -> _writes_array_part(eq.lhs), flat.equations) && return nothing
+    targeted = Set{String}()
+    for eq in flat.equations
+        union!(targeted, _equation_lhs_names(eq.lhs))
+    end
+    species = _flat_species(file, flat)
+    unknown_list = String[n for n in keys(unknown_vars) if n in targeted || !(n in species)]
+    n_eqs, n_unknowns = length(flat.equations), length(unknown_list)
+    n_eqs == n_unknowns && return nothing
+    untargeted = sort!(String[n for n in unknown_list if !(n in targeted)])
+    # An unknown defined twice (`D(x) ~ f` beside `x ~ g`) is named with both
+    # equations, as the build's refusal of it names them.
+    twice = _first_doubly_defined_unknown(flat.equations)
+    cause = twice === nothing ?
+        (isempty(untargeted) ? "" : "; no equation targets $(join(untargeted, ", "))") :
+        "; $(_doubly_defined_refusal(twice...).detail)"
+    return FlattenRefusal(
+        ERROR_CODES.EQUATION_COUNT_MISMATCH,
+        "[equation_count_mismatch] the flattened system has $n_eqs equations for " *
+            "$n_unknowns unknowns$cause (esm-spec §4.9.4)"
+    )
+end
+
+# Whether the left-hand side `lhs` writes an element (`index`) or a region
+# (`faq`) of an arrayed unknown, under a time derivative or not.
+function _writes_array_part(lhs::ASTExpr)
+    e = lhs isa OpExpr && _is_time_derivative(lhs) && !isempty(lhs.args) ? lhs.args[1] : lhs
+    return e isa OpExpr && e.op in ("faq", "index")
 end
 
 """
@@ -1121,8 +1218,15 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
     # esm-spec §4.9.1.4: a model and a reaction system sharing a key leave a
     # scoped reference's first segment ambiguous. A loaded document is refused
     # at load; this refuses one built in memory.
-    for e in _duplicate_component_key_errors(file.models, file.reaction_systems)
-        throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec §4.9.1.4)"))
+    # §4.9.1.5: a dotted independent variable can spell a flat variable name.
+    # §4.6 (Q-132): a dotted reference whose head is a local subsystem names
+    # a member below it or nothing; namespacing would emit the dangling path.
+    for e in vcat(
+            _duplicate_component_key_errors(file.models, file.reaction_systems),
+            _dotted_independent_variable_errors(_indep_var(file)),
+            _local_scoped_ref_errors(file),
+        )
+        throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"))
     end
     conflicting = _find_conflicting_derivatives(file)
     isempty(conflicting) || throw(ConflictingDerivativeError(conflicting))

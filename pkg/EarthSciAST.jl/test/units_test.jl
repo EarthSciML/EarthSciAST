@@ -1004,6 +1004,16 @@ using Unitful
         )
         @test isempty(codes(own))
 
+        # The first segment decides (esm-spec §4.6): a dotted name whose head is
+        # one of the component's subsystems never falls back to the top-level
+        # path it also spells, so `Sub.k` (declared only by the top-level `Sub`)
+        # is unknown from `Probe`, and gives no finding.
+        top_sub = EarthSciAST.Model(Dict("k" => MV(P; units = "kg", default = 1.0)), EarthSciAST.Equation[])
+        no_fallback = probe("m", VarExpr("Sub.k"))
+        file = EarthSciAST.EsmFile("0.1.0", md; models = Dict("Sub" => top_sub, "Probe" => no_fallback))
+        @test !haskey(EarthSciAST.scoped_reference_units(file, no_fallback), "Sub.k")
+        @test isempty(codes(no_fallback; file = file))
+
         # A relative member with NO units still occupies its dotted name: it
         # shadows the top-level `Sub.p`, and looks up as unknown — no finding.
         bare = EarthSciAST.Model(Dict("p" => MV(P; default = 1.0)), EarthSciAST.Equation[])
