@@ -5,6 +5,7 @@ import Adapter.Rewrite
 import Esm.Coupling.Compose
 import Esm.Coupling.Couple
 import Esm.Document.Source.InitMigration
+import Esm.Events.Affects
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
 The adapter operates on the ordered, resolved document and expands operator
@@ -80,10 +81,44 @@ private def modelEquations (root : Json) (path : String) (node : Json) :
       "rhs" (wrap ((get equation "rhs").getD .null))
   return equations ++ migrated
 
+/-- The declaration an event affect's left-hand side names in `node`: a local
+name, or a dotted path through its `subsystems`. -/
+private partial def affectKind (node : Json) (name : String) : Option Esm.Events.Kind :=
+  match name.splitOn "." with
+  | [local_] =>
+    let declared (field : String) := (get node field >>= (get · local_))
+    if (declared "species").isSome then some .unknown
+    else if (declared "parameters").isSome then some .parameter
+    else match declared "variables" >>= (get · "type") >>= string? with
+      | some "parameter" => some .parameter
+      | some _ => some .unknown
+      | none => none
+  | child :: rest => (get node "subsystems" >>= (get · child)).bind fun child =>
+      affectKind child (".".intercalate rest)
+  | [] => none
+
+/-- §5.3: every event affect writes an unknown (`Esm.Events.checkAffects`). -/
+private def checkEventAffects (path : String) (node : Json) : Except Failure Unit := do
+  for field in ["continuous_events", "discrete_events"] do
+    for (event, index) in (← readList node field).zipIdx do
+      let mut targets : List String := []
+      for side in ["affects", "affect_neg"] do
+        for affect in (← readList event side) do
+          if let some lhs := get affect "lhs" >>= string? then targets := targets ++ [lhs]
+      match Esm.Events.checkAffects (affectKind node) targets with
+      | none => pure ()
+      | some fault =>
+        let lhs := (targets.find? fun lhs => Esm.Events.checkAffect (affectKind node) lhs == some fault).getD ""
+        let code := match fault with
+          | .affectsParameter => "event_affects_parameter"
+          | .varUndeclared => "event_var_undeclared"
+        throw ⟨code, s!"{path}/{field}/{index}: {lhs}"⟩
+
 private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
     Except Failure (List Component) := do
   for field in ["variables", "species", "parameters", "subsystems"] do
     checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
+  checkEventAffects path node
   if ["continuous_events", "discrete_events", "guesses"].any (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
   if (get node "ref").isSome then throw ⟨"unresolved_subsystem_ref", path⟩

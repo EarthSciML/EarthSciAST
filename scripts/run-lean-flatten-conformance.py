@@ -51,7 +51,11 @@ INVALID_DOCUMENTS = (
     "enum_duplicate_value.esm",
     "enum_duplicate_zero_value.esm",
     "equation_defines_parameter.esm",
+    "event_var_undeclared.esm",
+    "event_var_undeclared_affects.esm",
     "ic_in_reaction_system.esm",
+    "invalid_discrete_param.esm",
+    "invalid_discrete_param_not_parameter.esm",
     "observed_cycle_op_named_variable.esm",
     "reserved_variable_name_observed.esm",
     "reserved_variable_name_parameter.esm",
@@ -221,6 +225,12 @@ def check_operator_compose(adapter):
         document.pop("coupling")
         sink["equations"] = [{"lhs": derivative("_var"), "rhs": decay("kd", "_var")}]
         expect_failure(adapter, write_document(path, document), "unsupported_construct", "_var")
+        # §4.9.1, §6.4: an event may write `_var`, which is never undeclared.
+        sink["continuous_events"] = [{
+            "conditions": [{"op": "-", "args": ["_var", 1]}],
+            "affects": [{"lhs": "_var", "rhs": 0}],
+        }]
+        expect_failure(adapter, write_document(path, document), "unsupported_construct", "events")
 
 
 def check_initialization_coordinates(adapter):
