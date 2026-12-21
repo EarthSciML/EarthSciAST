@@ -28,6 +28,6 @@ Reactant = "0.2"
 SciMLBase = "2, 3"
 julia = "1.10"
 
-# Compile the native methods used by the XLA fixtures on demand.
+# Compile EarthSciAST's native and solver methods on demand in this suite.
 [preferences.EarthSciAST]
 precompile_workload = false

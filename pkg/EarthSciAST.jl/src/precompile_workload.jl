@@ -9,6 +9,10 @@
 # the threaded dispatch nor any extension is exercised.
 
 using PrecompileTools: @setup_workload, @compile_workload
+using Preferences: @load_preference
+
+# The solver extension shares the parent package's workload preference.
+const _PRECOMPILE_WORKLOAD = @load_preference("precompile_workload", true)::Bool
 
 # Two documents, loaded from JSON text here and in `EarthSciASTSolverWorkloadExt`:
 # an array model (`faq` with and without a `filter`, an observed read through
@@ -90,7 +94,7 @@ function _workload_binning_arrays()
     return arrays
 end
 
-@setup_workload begin
+_PRECOMPILE_WORKLOAD && @setup_workload begin
     binning_arrays = _workload_binning_arrays()
     @compile_workload begin
         observed_field(

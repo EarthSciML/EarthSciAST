@@ -439,20 +439,6 @@ end
         end
     end
 
-    @testset "an RK4 leaf emits the operator once" begin
-        f, args = fragment_rk4_inputs()
-        h = repr(Reactant.@code_hlo optimize = false fragment_rk4(f, args...))
-        @test count(r"func\.func private @[^(]*_fragment_body", h) == 1
-        @test count(r"call @[^(]*_fragment_body", h) == 4
-        g = emit_fragment(f.ir; calls = :inline)
-        hg = repr(Reactant.@code_hlo optimize = false fragment_rk4(g, args...))
-        @test !occursin("_fragment_body", hg)
-        run_f = Reactant.@compile donated_args = :none fragment_rk4(f, args...)
-        run_g = Reactant.@compile donated_args = :none fragment_rk4(g, args...)
-        @test Array(run_f(f, args...)) ≈ Array(run_g(g, args...)) rtol = 1.0e-14
-        @test_throws EarthSciAST.DirectEmitError emit_fragment(f.ir; calls = :sometimes)
-    end
-
     @testset "vector parameters and caller-owned loop" begin
         prob = fragment_problem()
         ir = operator_ir(prob)
@@ -621,6 +607,18 @@ end
         first = run_steps(p, start, forcing, cells)
         @test first ≈ expected rtol = 1.0e-12
         @test first == run_steps(p, start, forcing, cells)
+        @testset "an RK4 leaf emits the operator once" begin
+            trace_args = (ConcreteRArray(initial), aux, p, ConcreteRNumber(start), forcing, cells, dt, stop)
+            h = repr(Reactant.@code_hlo optimize = false fragment_rk4(f, trace_args...))
+            @test count(r"func\.func private @[^(]*_fragment_body", h) == 1
+            @test count(r"call @[^(]*_fragment_body", h) == 4
+            g = emit_fragment(f.ir; calls = :inline)
+            hg = repr(Reactant.@code_hlo optimize = false fragment_rk4(g, trace_args...))
+            @test !occursin("_fragment_body", hg)
+            run_g = Reactant.@compile donated_args = :none fragment_rk4(g, trace_args...)
+            @test first ≈ Array(run_g(g, trace_args...)) rtol = 1.0e-14
+            @test_throws EarthSciAST.DirectEmitError emit_fragment(f.ir; calls = :sometimes)
+        end
         if get(ENV, "ESM_TEST_REACTANT_REPRO", "0") == "1"
             @testset "fresh-process reproducibility" begin
                 cmd = `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) $(@__FILE__)`
@@ -879,20 +877,22 @@ end
     @testset "PPM interior tiles share a program" begin
         root = joinpath(@__DIR__, "../../../../tests/conformance/range_restricted_rhs/fixtures/esd/problems")
         fixture = joinpath(root, "advection_1d_ppm_periodic.esm")
-        prob = esm_problem(fixture, (0.0, 1.0); metaparameters = Dict("N" => 24))
+        n = 16
+        prob = esm_problem(fixture, (0.0, 1.0); metaparameters = Dict("N" => n))
         prog = rhs_program(prob)
-        dec = Decomposition(axes = ["x" => 24])
-        owned = [5:8, 13:16]
-        stored = [2:11, 10:19]
+        dec = Decomposition(axes = ["x" => n])
+        owned = [4:5, 12:13]
+        stored = [1:8, 9:16]
         target = only(tile_classes(prog, dec, [(owned = ["x" => b], storage = ["x" => s]) for (b, s) in zip(owned, stored)]))
         whole = emit_fragment(operator_ir(prog))
         tile = emit_fragment(operator_ir(prog; target))
-        state = [sin(i / 4) + i / 10 for i in 1:24]
+        state = [sin(i / 4) + i / 10 for i in 1:n]
         u, aux = ConcreteRArray(state), ConcreteRArray(Float64[])
         p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
         reference = Reactant.@compile whole(u, aux, p, t, ())
         expected = Array(reference(u, aux, p, t, ()))
-        u1, origin1 = ConcreteRArray(state[stored[1]]), ConcreteRArray(Int32[5])
+        u1 = ConcreteRArray(state[stored[1]])
+        origin1 = ConcreteRArray(Int32[first(owned[1])])
         step = Reactant.@compile tile(u1, aux, p, t, (), origin1)
         for (cells, storage) in zip(owned, stored)
             v = ConcreteRArray(state[storage])

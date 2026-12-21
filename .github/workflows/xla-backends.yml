@@ -374,7 +374,9 @@ jobs:
           JULIA_VERSION_RESOLVED: ${{ steps.setup-reactant-julia.outputs.julia-version }}
           PROJECTS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/reactant/Project.toml') }}
         run: |
-          prefix="ast-reactant-depot-v2-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED-$PROJECTS"
+          depot_prefix="ast-reactant-depot-v2-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
+          prefix="$depot_prefix-$PROJECTS"
+          echo "depot-prefix=$depot_prefix" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=$prefix-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore Reactant depot
@@ -389,7 +391,9 @@ jobs:
             ~/.julia/scratchspaces
             pkg/EarthSciAST.jl/test/reactant/Manifest.toml
           key: ${{ steps.reactant-key.outputs.key }}
-          restore-keys: ${{ steps.reactant-key.outputs.prefix }}-
+          restore-keys: |
+            ${{ steps.reactant-key.outputs.prefix }}-
+            ${{ steps.reactant-key.outputs.depot-prefix }}-
 
       # Both CI consumers of Reactant run in this project. The compiled RHS
       # adapter's standalone project remains available to local users.
@@ -397,12 +401,15 @@ jobs:
         id: reactant-setup
         env:
           REFRESH_REACTANT_MANIFEST: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reactant-depot.outputs.cache-hit != 'true' }}
+          REACTANT_CACHE_KEY: ${{ steps.reactant-depot.outputs.cache-matched-key }}
+          REACTANT_PROJECT_PREFIX: ${{ steps.reactant-key.outputs.prefix }}-
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
           project=pkg/EarthSciAST.jl/test/reactant
           # The first main run of each week resolves fresh versions. PRs can
           # reuse last week's manifest while the new snapshot is being built.
-          if [[ "$REFRESH_REACTANT_MANIFEST" == true ]]; then
+          # After a Project.toml change, reuse the depot and resolve a new graph.
+          if [[ "$REFRESH_REACTANT_MANIFEST" == true || "$REACTANT_CACHE_KEY" != "$REACTANT_PROJECT_PREFIX"* ]]; then
             rm -f "$project/Manifest.toml"
           fi
           julia --project="$project" -e '

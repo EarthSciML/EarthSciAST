@@ -756,21 +756,6 @@ end
         @test occursin("computed subscript", de.construct)
     end
 
-    @testset "template calls (full-rank transport fixture)" begin
-        fix = fullrank_per_cell_fixture()
-        @test isfile(fix)
-        flat = ESM_DE.flatten(ESM_DE.load_path(fix))
-        fo, u0, p, _, _ = EarthSciAST.Internal.build(flat; form = :oop)
-        fi!, _, _, _, _ = EarthSciAST.Internal.build(flat)
-        n = length(u0)
-        u1 = Float64[sin(0.1 * i) + 1.5 for i in 1:n]
-        u2 = Float64[0.5 + 0.01 * i + cos(0.3 * i)^2 for i in 1:n]
-        d, _ = _de_compare(
-            "template_calls", fo, fi!, p,
-            [(u1, 0.0), (u2, 0.75)]; census = false
-        )
-    end
-
     @testset "the read cost model: slices per run, or one cross-producer gather" begin
         # The DECISION is pure arithmetic and needs no MLIR context.
         # `runs` is the negative control: the pre-2026-09-15 shape, never gathers.
@@ -925,7 +910,21 @@ end
         ur = RX_DE.ConcreteRArray(copy(u1)); tr = RX_DE.ConcreteRNumber(0.4)
         tallies = Dict{String, Dict{Symbol, Int}}()
         outs = Dict{String, Vector{Float64}}()
-        for mode in ("runs", "gather", "always")
+        # Reuse the default gather executable for the full-rank template-call
+        # probes. The other read modes still compile and run independently.
+        d = EXT_DE.direct_rhs(fo; options = EXT_DE.DirectEmitOptions())
+        xla = RX_DE.@compile sync = true d(ur, pr, tr)
+        outs["gather"] = Array(xla(ur, pr, tr))
+        @test isapprox(outs["gather"], ref; rtol = 1.0e-12, atol = 0.0)
+        tallies["gather"] = copy(d.stats)
+        @testset "template calls (full-rank transport fixture)" begin
+            u2 = Float64[0.5 + 0.01 * i + cos(0.3 * i)^2 for i in 1:n]
+            for (u, t) in ((u1, 0.0), (u2, 0.75))
+                got = Array(xla(RX_DE.ConcreteRArray(copy(u)), pr, RX_DE.ConcreteRNumber(t)))
+                @test isapprox(got, _de_ip(fi!, u, p, t); rtol = 1.0e-12, atol = 0.0)
+            end
+        end
+        for mode in ("runs", "always")
             let o = EXT_DE.DirectEmitOptions(; read = Symbol(mode))
                 d = EXT_DE.direct_rhs(fo; options = o)
                 xla = RX_DE.@compile sync = true d(ur, pr, tr)
