@@ -657,15 +657,28 @@ struct AsmShared<'a> {
 // positions of its own share.
 unsafe impl Sync for AsmShared<'_> {}
 
+#[cfg(test)]
+std::thread_local! {
+    static ASSEMBLY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_assembly_rows() -> usize {
+    ASSEMBLY_ROWS.with(|n| n.take())
+}
+
 /// The output positions `[lo, hi)` of a split assembly.
 unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
     let dst = sh.dst.0;
     if !sh.covered {
         unsafe { std::slice::from_raw_parts_mut(dst.add(lo), hi - lo).fill(0.0) };
     }
+    #[cfg(test)]
+    let mut rows = 0;
     for part in sh.parts {
+        let db = part.dbase as usize;
         let rsh = &sh.regions[part.region as usize].shape;
-        if rsh.contains(&0) {
+        if db >= hi || rsh.contains(&0) {
             continue;
         }
         let sstr: &[i64] = match &part.src {
@@ -676,7 +689,6 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
         // output stride apart), the others as an odometer over rows. Unit
         // axes are fixed in `dbase`.
         let axes: DimU = (0..rsh.len()).filter(|&d| rsh[d] > 1).collect();
-        let db = part.dbase as usize;
         let (row_ax, lead) = match axes.split_last() {
             Some((&r, lead)) => (Some(r), lead),
             None => (None, &[][..]),
@@ -689,38 +701,34 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
             ),
             None => (1, 1, 0),
         };
-        // Positions with first-walked index `i` lie in `[db + i s, db +
-        // (i + 1) s)` (`s` the output stride of that axis, every axis before
-        // it fixed), so only the indices in `[i0, i1)` reach the share.
-        let (i0, i1) = match lead.first() {
-            None => (0, 1),
-            Some(&a0) => {
-                let s0 = sh.out_rm[a0] as usize;
-                let i1 = if hi > db { (hi - db).div_ceil(s0) } else { 0 };
-                (lo.saturating_sub(db) / s0, i1.min(rsh[a0]))
-            }
-        };
-        if i0 >= i1 {
-            continue;
-        }
-        let mut idx: DimU = SmallVec::from_elem(0, lead.len());
-        if let Some(i) = idx.first_mut() {
-            *i = i0;
+        // Seek to the last row starting at or before `lo`, or the first row
+        // if the region starts later. Choose each axis in stride order since
+        // all the inner axes together span less than that axis's stride.
+        let mut offset = lo.saturating_sub(db);
+        let mut idx = DimU::new();
+        for &a in lead {
+            let stride = sh.out_rm[a] as usize;
+            let i = (offset / stride).min(rsh[a] - 1);
+            idx.push(i);
+            offset -= i * stride;
         }
         loop {
+            #[cfg(test)]
+            {
+                rows += 1;
+            }
             let mut f = db;
             let mut soff = 0isize;
             for (k, &a) in lead.iter().enumerate() {
                 f += idx[k] * sh.out_rm[a] as usize;
                 soff += sstr.get(a).copied().unwrap_or(0) as isize * idx[k] as isize;
             }
+            if f >= hi {
+                break;
+            }
             // The row's elements `k` with `f + k ds` in `[lo, hi)`.
             let k0 = if f >= lo { 0 } else { (lo - f).div_ceil(ds) };
-            let k1 = if hi > f {
-                (hi - f).div_ceil(ds).min(len)
-            } else {
-                0
-            };
+            let k1 = (hi - f).div_ceil(ds).min(len);
             if k0 < k1 {
                 let out = unsafe { dst.add(f + k0 * ds) };
                 let n = k1 - k0;
@@ -742,8 +750,7 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
                     }
                 }
             }
-            // Next row: the inner walked axes fastest, the first bounded by
-            // `i1`.
+            // Next row in row-major order.
             let mut k = lead.len();
             let more = loop {
                 if k == 0 {
@@ -751,12 +758,8 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
                 }
                 k -= 1;
                 idx[k] += 1;
-                let end = if k == 0 { i1 } else { rsh[lead[k]] };
-                if idx[k] < end {
+                if idx[k] < rsh[lead[k]] {
                     break true;
-                }
-                if k == 0 {
-                    break false;
                 }
                 idx[k] = 0;
             };
@@ -765,6 +768,8 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
             }
         }
     }
+    #[cfg(test)]
+    ASSEMBLY_ROWS.with(|n| n.set(n.get() + rows));
 }
 
 /// A raw pointer a split hands its workers.
