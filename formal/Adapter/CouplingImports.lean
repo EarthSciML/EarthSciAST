@@ -1,6 +1,5 @@
-import Adapter.Doc
 import Adapter.LibraryPath
-import Adapter.OrderedJson
+import Adapter.Rewrite
 import Esm.Coupling.Import
 import Esm.Rewrite.Imports
 
@@ -95,10 +94,13 @@ private def mapEdge (structural expression : String → String) (edge : Json) : 
       else trigger
   | _ => edge
 
+private def markedString (s : String) : List String :=
+  if s.startsWith "\u0000" then [(s.drop 1).toString] else []
+
 private partial def marked : Json → List String
-  | .str s => if s.startsWith "\u0000" then [(s.drop 1).toString] else []
+  | .str s => markedString s
   | .arr items => items.flatMap marked
-  | .obj fields => fields.flatMap fun (_, value) => marked value
+  | .obj fields => fields.flatMap (marked ∘ Prod.snd)
   | _ => []
 
 /-- The top-level segment at each occurrence site: every structural
@@ -108,7 +110,11 @@ rewrite that marks each one. -/
 private def segments (edge : Json) : List String :=
   let mark (scopedOnly : Bool) (ref : String) : String :=
     if scopedOnly && !ref.contains '.' then "" else "\u0000" ++ (Import.split ref).1
-  marked (mapEdge (mark false) (mark true) edge)
+  let mapped := mapEdge (mark false) (mark true) edge
+  let keys := match get mapped "type" >>= string?, get mapped "translate" with
+    | some "operator_compose", some (.obj pairs) => pairs.flatMap (markedString ∘ Prod.fst)
+    | _, _ => []
+  marked mapped ++ keys
 
 private def readEdge (edge : Json) : Import.Edge :=
   { type := (get edge "type" >>= string?).getD ""
@@ -155,9 +161,7 @@ private def readFailure (detail : String) : Failure := ⟨"coupling_import_unres
 /-- Load a coupling-library file the way a document is loaded. -/
 def loadLibrary (path : System.FilePath) : IO (Except Failure Json) := do
   try
-    let input ← IO.FS.readFile path
-    return (OrderedJson.parse input).mapError readFailure |>.map fun raw =>
-      Doc.spellRules false raw (omitFaqDefaults := false)
+    return (← Rewrite.loadSource path).mapError (fun error => readFailure error.detail)
   catch error => return .error (readFailure s!"{path}: {error}")
 
 /-- §10.10.3: replace every `coupling_import` entry of `resolved` (the
@@ -173,8 +177,8 @@ def expand (file : System.FilePath) (resolved authored : Json) :
   let mut expandedAuthored : List Json := []
   for (entry, authoredEntry) in coupling.zip authoredCoupling do
     unless (get entry "type" >>= string?) == some "coupling_import" do
-      expanded := expanded ++ [entry]
-      expandedAuthored := expandedAuthored ++ [authoredEntry]
+      expanded := entry :: expanded
+      expandedAuthored := authoredEntry :: expandedAuthored
       continue
     let some ref := get entry "ref" >>= string? | return .error (readFailure "coupling_import has no ref")
     let bind : List (String × String) := match get entry "bind" with
@@ -192,9 +196,11 @@ def expand (file : System.FilePath) (resolved authored : Json) :
     if let .error code := Import.checkBind roles bind (isComponent resolved) then
       return .error ⟨codeName code, ref⟩
     let .some (.arr edges) := get library "coupling" | return .error ⟨codeName .illegalPayload, ref⟩
-    let edges := edges.map (mapEdge (Import.substitute bind) (Import.substitute bind))
-    expanded := expanded ++ edges
-    expandedAuthored := expandedAuthored ++ edges
-  return .ok (set resolved "coupling" (.arr expanded), set authored "coupling" (.arr expandedAuthored))
+    let substitute := Import.substitute bind
+    let edges := edges.map (mapEdge substitute fun name =>
+      if name.contains '.' then substitute name else name)
+    expanded := edges.reverse ++ expanded
+    expandedAuthored := edges.reverse ++ expandedAuthored
+  return .ok (set resolved "coupling" (.arr expanded.reverse), set authored "coupling" (.arr expandedAuthored.reverse))
 
 end Adapter.CouplingImports

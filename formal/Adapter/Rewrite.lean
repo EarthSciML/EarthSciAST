@@ -590,21 +590,31 @@ private def project (document authored : Json) (componentName : String) (mode : 
   let normalized := Doc.spellRules false projection
   return if mode == .emitted then sortEmitted normalized else normalized
 
+/-- Read the ordered, normalized source shared by the loaders. -/
+def loadSource (file : System.FilePath) : IO (Except Failure Json) := do
+  let input ← IO.FS.readFile file
+  return (OrderedJson.parse input).mapError (fun error => ⟨"invalid_document", error⟩) |>.map
+    (fun raw => Doc.spellRules false raw (omitFaqDefaults := false))
+
+def resolveSource (file : System.FilePath) (authored : Json) : IO (Except Failure Json) :=
+  SubsystemMounts.resolve file authored (some lowerMounted)
+
+/-- Expand the operators in a resolved document using its authored scopes. -/
+def expandedProjection (document authored : Json) : Except Failure Json :=
+  documentProjection document authored .expanded
+
 private def loadProjection {α : Type} (file : System.FilePath) (view : Json → Json → Except Failure α) :
     IO (Except Failure α) := do
-  let input ← IO.FS.readFile file
-  match OrderedJson.parse input with
-  | .error error => pure (.error ⟨"invalid_document", error⟩)
-  | .ok raw => do
-    let authored := Doc.spellRules false raw (omitFaqDefaults := false)
-    let resolved ← SubsystemMounts.resolve file authored (some lowerMounted)
-    pure (resolved >>= fun document => view document authored)
+  let authored ← match ← loadSource file with
+    | .ok authored => pure authored
+    | .error error => return .error error
+  let resolved ← resolveSource file authored
+  pure (resolved >>= fun document => view document authored)
 
-/-- Load the explicit rewrite view, with authored declaration order, and keep
-the normalized source available to distinguish expression and named transforms. -/
+/-- Load the explicit rewrite view alongside its normalized source. -/
 def loadExpanded (file : System.FilePath) : IO (Except Imports.Failure (Json × Json)) :=
   loadProjection file fun document authored => do
-    return (← documentProjection document authored .expanded, authored)
+    return (← expandedProjection document authored, authored)
 
 private inductive Target where
   | component (name : String)

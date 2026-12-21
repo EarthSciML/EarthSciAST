@@ -1,4 +1,5 @@
 import Mathlib.Data.List.Basic
+import Std.Data.HashSet.Lemmas
 
 /-! Initialization at the start of a run (esm-spec §11.4.2, §11.4.3).
 
@@ -85,6 +86,105 @@ theorem readsState_spec (fuel : Nat) (reads : List String) :
   · rintro ⟨name, mem, path, reaches, short⟩
     exact List.findSome?_isSome_iff.2
       ⟨name, mem, chain_complete observed isState fuel name path reaches short⟩
+
+private abbrev Misses := Std.HashSet (Nat × String)
+
+private def findWithCache (search : String → Misses → Option (List String) × Misses) :
+    List String → Misses → Option (List String) × Misses
+  | [], cache => (none, cache)
+  | name :: rest, cache =>
+    match search name cache with
+    | (some path, cache) => (some path, cache)
+    | (none, cache) => findWithCache search rest cache
+
+private def chainCached : Nat → String → Misses → Option (List String) × Misses
+  | 0, _, cache => (none, cache)
+  | fuel + 1, name, cache =>
+    if (fuel + 1, name) ∈ cache then (none, cache)
+    else if isState name then (some [name], cache)
+    else
+      let (path, cache) := findWithCache (chainCached fuel) ((observed name).getD []) cache
+      match path with
+      | some path => (some (name :: path), cache)
+      | none => (none, cache.insert (fuel + 1, name))
+
+private def ValidCache (cache : Misses) : Prop :=
+  ∀ key ∈ cache, chain observed isState key.1 key.2 = none
+
+private theorem findWithCache_spec (search : String → Misses → Option (List String) × Misses)
+    (expected : String → Option (List String))
+    (valid : ∀ name cache, ValidCache observed isState cache →
+      (search name cache).1 = expected name ∧ ValidCache observed isState (search name cache).2) :
+    ∀ reads cache, ValidCache observed isState cache →
+      (findWithCache search reads cache).1 = reads.findSome? expected ∧
+      ValidCache observed isState (findWithCache search reads cache).2
+  | [], cache, sound => ⟨rfl, sound⟩
+  | name :: rest, cache, sound => by
+    have h := valid name cache sound
+    cases result : search name cache with
+    | mk path next =>
+      rw [result] at h
+      cases path with
+      | none =>
+        simpa [findWithCache, result, List.findSome?, ← h.1] using findWithCache_spec
+          search expected valid rest next h.2
+      | some path =>
+        simpa [findWithCache, result, List.findSome?, ← h.1] using h.2
+
+private theorem chainCached_spec :
+    ∀ fuel name cache, ValidCache observed isState cache →
+      (chainCached observed isState fuel name cache).1 = chain observed isState fuel name ∧
+      ValidCache observed isState (chainCached observed isState fuel name cache).2
+  | 0, _, _, sound => ⟨rfl, sound⟩
+  | fuel + 1, name, cache, sound => by
+    rw [chainCached]
+    split
+    · rename_i hit
+      exact ⟨(sound _ hit).symm, sound⟩
+    split
+    · rename_i state
+      exact ⟨by simp [chain, state], sound⟩
+    rename_i notState
+    have h := findWithCache_spec observed isState (chainCached observed isState fuel)
+      (chain observed isState fuel) (chainCached_spec fuel) ((observed name).getD []) cache sound
+    have expected : chain observed isState (fuel + 1) name =
+        (((observed name).getD []).findSome? (chain observed isState fuel)).map (name :: ·) := by
+      simp only [chain, notState]
+      cases observed name <;> simp [Function.comp_def]
+    cases result : findWithCache (chainCached observed isState fuel) ((observed name).getD []) cache with
+    | mk path next =>
+      rw [result] at h
+      rw [expected, ← h.1]
+      cases path with
+      | some path => exact ⟨rfl, h.2⟩
+      | none =>
+        refine ⟨rfl, ?_⟩
+        intro key mem
+        rcases Std.HashSet.mem_insert.mp mem with fresh | old
+        · have eq := beq_iff_eq.mp fresh
+          subst key
+          simp [expected, ← h.1]
+        · exact h.2 key old
+
+private theorem emptyValid : ValidCache observed isState (∅ : Misses) := by
+  intro key mem
+  simp at mem
+
+private def chainFromEmpty (fuel : Nat) (name : String) : Option (List String) :=
+  (chainCached observed isState fuel name ∅).1
+
+@[csimp] private theorem chain_eq_cached : @chain = @chainFromEmpty := by
+  funext observed isState fuel name
+  exact (chainCached_spec observed isState fuel name ∅ (emptyValid observed isState)).1.symm
+
+private def readsStateCached (fuel : Nat) (reads : List String) : Option (List String) :=
+  (findWithCache (chainCached observed isState fuel) reads ∅).1
+
+/-- Use the same bounded depth-first search at runtime, reusing failed subsearches. -/
+@[csimp] theorem readsState_eq_cached : @readsState = @readsStateCached := by
+  funext observed isState fuel reads
+  exact (findWithCache_spec observed isState _ _ (chainCached_spec observed isState fuel)
+    reads ∅ (emptyValid observed isState)).1.symm
 
 /-! ## Triangular initialization systems (§11.4.3) -/
 

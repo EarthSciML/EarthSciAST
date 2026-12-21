@@ -62,16 +62,21 @@ def localName (dep : String) : String :=
   | [] | [_] => dep
   | _ :: rest => ".".intercalate rest
 
+/-- Match using the caller's dependent-variable, translation and suffix lookups. -/
+def findMatchWith (hasDep : String → Bool) (translation : String → Option (String × F))
+    (bySuffix : String → Option String) (dep : String) : Option (Target F) :=
+  if hasDep dep then some ⟨dep, none, false⟩
+  else match translation dep with
+    | some (target, factor) => if hasDep target then some ⟨target, some factor, false⟩ else none
+    | none => (bySuffix (localName dep)).map fun target => ⟨target, none, true⟩
+
 /-- §4.7.1 step 3: a direct match, else the translation (which, when it names
 no equation of `A`, leaves the variable unmatched), else the first equation
 of `A` whose dependent variable has the same local name. -/
 def findMatch (aDeps : List String) (map : List (String × String × F)) (dep : String) :
     Option (Target F) :=
-  if aDeps.contains dep then some ⟨dep, none, false⟩
-  else match map.lookup dep with
-    | some (target, factor) => if aDeps.contains target then some ⟨target, some factor, false⟩ else none
-    | none => (aDeps.find? fun candidate => candidate.endsWith ("." ++ localName dep)).map
-        fun target => ⟨target, none, true⟩
+  findMatchWith aDeps.contains (fun name => map.lookup name)
+    (fun suffix => aDeps.find? (·.endsWith ("." ++ suffix))) dep
 
 /-- The decision for each dependent variable of `B`'s equations, in order. -/
 def plan (a b : String) (rename : String → String) (aDeps : List String) (entries : List (Entry F))
@@ -238,7 +243,7 @@ theorem findMatch_translate (a b : String) (aDeps : List String) (before after :
   have split : inverse a b id (before ++ entry :: after) =
       inverse a b id before ++ (dep, qualify a entry.key, entry.factor) :: inverse a b id after := by
     simp [inverse, List.filter_append, notPlaceholder, named]
-  simp only [findMatch, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
+  simp only [findMatch, findMatchWith, List.contains_iff_mem, notDirect, ite_false, split, lookup_skip dep _ _ skip,
     List.lookup_cons, beq_self_eq_true, target, ite_true]
 
 end Esm.Coupling.Compose

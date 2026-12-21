@@ -333,6 +333,10 @@ jobs:
     - name: Score the flattener on operator_compose merge outcomes
       run: python3 formal/scripts/test_operator_compose_merge.py
 
+    - name: Check initialization reachability on shared dependencies
+      working-directory: formal
+      run: lake env lean scripts/test_initialization_reachability.lean
+
     - name: Score the flattener on coupling libraries and coupling_import
       run: python3 formal/scripts/test_coupling_libraries.py
 

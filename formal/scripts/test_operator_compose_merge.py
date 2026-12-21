@@ -44,14 +44,28 @@ def main() -> int:
             failures.append(f"{name}: refused: {result.stderr.strip()}")
             continue
         warnings = [
-            json.loads(line)["warning"]["code"]
+            json.loads(line)["warning"]
             for line in result.stderr.splitlines()
             if line.startswith('{"warning"')
         ]
         expected = [case["code"]] if case["outcome"] == "warning" else []
-        if warnings != expected:
+        if [warning["code"] for warning in warnings] != expected:
             failures.append(f"{name}: warnings {warnings}, expected {expected}")
+        elif warnings:
+            _, _, detail = warnings[0]["detail"].partition(": ")
+            if detail.split(", ") != case["unmatched"]:
+                failures.append(f"{name}: warning detail {detail!r}, expected {case['unmatched']}")
         flat = json.loads(result.stdout)
+        states = flat["state_variables"]
+        if "state_variables" in case and set(states) != set(case["state_variables"]):
+            failures.append(f"{name}: states {list(states)}, expected {case['state_variables']}")
+        defined = {
+            eq["lhs"]["args"][0]
+            for eq in flat["equations"]
+            if isinstance(eq["lhs"], dict) and eq["lhs"].get("op") == "D"
+        }
+        if missing := set(case.get("unmatched", [])) - defined:
+            failures.append(f"{name}: missing unmatched tendencies {sorted(missing)}")
         if "surviving_state" in case:
             state = flat["state_variables"].get(case["surviving_state"])
             if state is None:

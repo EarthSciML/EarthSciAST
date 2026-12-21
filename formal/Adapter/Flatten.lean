@@ -162,7 +162,7 @@ private def Variable.mapOf (decls : List Variable) : Json :=
 
 private abbrev NameMap := String → Except Failure Json
 
-private def qualify (names : List String) (time owner name : String) : Except Failure Json := do
+private def qualify (names : Std.HashSet String) (time owner name : String) : Except Failure Json := do
   if !time.isEmpty && name == time then return .str name
   -- §4.9.1, §6.4: the placeholder is declared wherever a state is legal and
   -- is never namespaced; an operator_compose expands it.
@@ -394,7 +394,7 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int 1)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
-private def readEquations (names coordinates : List String) (time : String) (component : Component) :
+private def readEquations (names : Std.HashSet String) (coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
   component.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{component.path}: missing equation lhs")
@@ -418,25 +418,27 @@ private structure Flat where
   /-- Reported, not refused (`operator_compose_partial_merge`). -/
   warnings : List Json := []
 
-/-- Equations sit grouped by their slot, in component order; a new one goes
-at the end of its slot's group. -/
-private def insertEquation (roots : List String) (equation : Equation) (equations : List Equation) :
-    List Equation :=
-  let (before, after) := equations.span (fun old => roots.idxOf old.slot ≤ roots.idxOf equation.slot)
-  before ++ (equation :: after)
+/-- Append new equations within each top-level slot, preserving order. -/
+private def appendInSlots (roots : List String) (equations added : List Equation) : List Equation :=
+  if added.isEmpty then equations
+  else
+    let add := fun (slots : Std.HashMap String (List Equation)) (equation : Equation) =>
+      slots.insert equation.slot (equation :: slots[equation.slot]?.getD [])
+    let slots := added.foldl add (equations.foldl add {})
+    roots.flatMap fun root => (slots[root]?.getD []).reverse
 
 /-- §10.3, §10.4 (Q-63, Q-127): a coupling-authored expression (a `variable_map`
 transform, a `couple` connector expression) may name the independent variable
 unscoped; any other bare name is `undefined_variable` at `site`. -/
-private def qualifyScoped (names : List String) (time site : String) (merged : List (String × String))
+private def qualifyScoped (names : Std.HashSet String) (time site : String) (rename : String → String)
     (name : String) : Except Failure Json := do
   if name == time then return .str name
   -- A spelling an operator_compose merged away reads its survivor (§4.7.1 step 4).
-  if names.contains name then return .str ((merged.lookup name).getD name)
+  if names.contains name then return .str (rename name)
   let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, s!"{site}: {name}"⟩
 
-private def applyVariableMap (names roots : List String) (time : String) (index : Nat) (flat : Flat)
+private def applyVariableMap (names : Std.HashSet String) (roots owners : List String) (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
   if (get entry "type" >>= string?) != some "variable_map" || hasContent entry "lifting" then
     throw (unsupported s!"coupling[{index}] is outside scalar variable_map")
@@ -454,8 +456,8 @@ private def applyVariableMap (names roots : List String) (time : String) (index 
   -- still denotes an expression transform and authors an observed equation.
   if let some (.obj _) := get authored "transform" then
     if factor.isSome then throw (invalid "an expression transform cannot carry a factor")
-    let body ← mapExpr (qualifyScoped names time s!"coupling[{index}].transform" flat.merged) .equation
-      transform
+    let rename := fun name => (flat.merged.lookup name).getD name
+    let body ← mapExpr (qualifyScoped names time s!"coupling[{index}].transform" rename) .equation transform
     unless references source body do
       throw ⟨"variable_map_transform_missing_from", s!"coupling[{index}]: {source}"⟩
     let body ← mapExpr (replaceName flat.replacements) .equation body
@@ -464,7 +466,11 @@ private def applyVariableMap (names roots : List String) (time : String) (index 
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
     let equation : Equation := ⟨targetVariable.owner, rootOf targetVariable.owner, .str target, body,
       [(body, [.obj [("coupling", int index)]])]⟩
-    let equations := insertEquation roots equation flat.equations
+    let (before, after) := flat.equations.span fun old =>
+      if old.slot == equation.slot then
+        rootOf old.owner == old.slot && owners.idxOf old.owner ≤ owners.idxOf equation.owner
+      else roots.idxOf old.slot < roots.idxOf equation.slot
+    let equations := before ++ equation :: after
     let couplingRules :=
       flat.couplingRules ++ [(index, s!"variable_map({authoredSource} -> {authoredTarget}, transform=expression)")]
     return { flat with decls, equations, couplingRules }
@@ -509,57 +515,71 @@ private def definitionTarget (equation : Equation) : Option String :=
   | .str name => some name
   | lhs => scalarTarget lhs "D"
 
-/-- The adapter's instance of the generic connector application: JSON terms,
-equations placed after their owner's (as a merged equation is, §4.7.1 step 4). -/
-private def coupleOps (decls : List Variable) (roots : List String) (equations : List Equation) :
-    Esm.Coupling.Couple.Ops Head Contribution where
-  tendencyOf head := scalarTarget head.2.2 "D"
-  scale terms term := (times (foldTerms terms) term.1, unionOrigins terms term.2)
-  newHead target :=
-    let owner := ((decls.find? (·.name == target)).map (·.owner)).getD ""
-    (owner, rootOf owner, .obj [("op", .str "D"), ("args", .arr [.str target]), ("wrt", .str "t")])
-  place equation equations :=
-    let rank (slot : String) := roots.idxOf slot
-    let (before, after) := equations.span (fun old => rank old.head.2.1 ≤ rank equation.head.2.1)
-    before ++ equation :: after
-  absent target :=
-    match decls.find? (·.name == target) with
-    | some var =>
-      if var.isParameter then .skip
-      else if equations.any (definitionTarget · == some target) then .refuse
-      else .create
-    | none => .refuse
-
-private def applyCouple (names roots : List String) (time : String) (index : Nat) (flat : Flat)
-    (entry : Json) : Except Failure Flat := do
+private def applyCouple (names : Std.HashSet String) (roots : List String) (time : String)
+    (index : Nat) (flat : Flat) (entry : Json) : Except Failure Flat := do
   let systems ← (← readList entry "systems").mapM fun system => match system with
     | .str name => pure name
     | _ => throw (invalid s!"coupling[{index}].systems must name systems")
   let some connector := get entry "connector" | throw (invalid s!"coupling[{index}] has no connector")
-  let mut equations := flat.equations
-  for (connectorEquation, j) in (← readList connector "equations").zipIdx do
+  let updates ← readList connector "equations"
+  let mut equations := flat.equations.toArray
+  let decls := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var))
+  let merged := Std.HashMap.ofList flat.merged.reverse
+  let mut tendencies : Std.HashMap String Nat := {}
+  let mut defined : Std.HashSet String := {}
+  for (equation, i) in flat.equations.zipIdx do
+    if let some target := definitionTarget equation then
+      defined := defined.insert target
+      if opName equation.lhs == some "D" then
+        tendencies := tendencies.insert target i
+  for (connectorEquation, j) in updates.zipIdx do
     let site := s!"coupling[{index}].connector.equations[{j}]"
     let some source := get connectorEquation "from" >>= string? | throw (invalid s!"{site} has no from")
     let some target := get connectorEquation "to" >>= string? | throw (invalid s!"{site} has no to")
     for endpoint in [source, target] do
       unless names.contains endpoint do throw ⟨"unresolved_scoped_ref", s!"{site}: {endpoint}"⟩
-    let target := (flat.merged.lookup target).getD target
-    let expression ← mapExpr (qualifyScoped names time s!"{site}.expression" flat.merged) .equation
+    let rename := fun name => merged[name]?.getD name
+    let target := rename target
+    let expression ← mapExpr (qualifyScoped names time s!"{site}.expression" rename) .equation
       ((get connectorEquation "expression").getD (.str source))
     let transform ← match get connectorEquation "transform" >>= string? with
       | some "additive" => pure Esm.Coupling.Couple.Transform.additive
       | some "multiplicative" => pure .multiplicative
       | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-141)")
       | _ => throw (invalid s!"{site} has no connector transform")
-    let ops := coupleOps flat.decls roots equations
-    match Esm.Coupling.Couple.apply ops (equations.map Equation.toCouple) target transform
+    let position := tendencies[target]?
+    let old := position.bind (equations[·]?)
+    let targetVariable := decls[target]?
+    let ops : Esm.Coupling.Couple.Ops Head Contribution := {
+      tendencyOf := fun head => scalarTarget head.2.2 "D"
+      scale := fun terms term => (times (foldTerms terms) term.1, unionOrigins terms term.2)
+      newHead := fun target =>
+        let owner := (targetVariable.map (·.owner)).getD ""
+        (owner, rootOf owner, .obj [("op", .str "D"), ("args", .arr [.str target]), ("wrt", .str "t")])
+      place := List.cons
+      absent := fun _ =>
+        match targetVariable with
+        | some var => if var.isParameter then .skip else if defined.contains target then .refuse else .create
+        | none => .refuse
+    }
+    -- The core operation only needs the indexed tendency, if any.
+    match Esm.Coupling.Couple.apply ops (old.map Equation.toCouple).toList target transform
         (expression, [.obj [("coupling", int index)]]) with
-    | .ok updated => equations := updated.map Equation.ofCouple
+    | .ok [updated] =>
+      let equation := Equation.ofCouple updated
+      if let some i := position then
+        equations := equations.set! i equation
+      else
+        tendencies := tendencies.insert target equations.size
+        equations := equations.push equation
+    | .ok _ => pure ()
     | .error .noTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
     | .error .notCreatable =>
       throw (unsupported s!"{site}: additive term onto {target}, which has no tendency (Q-140)")
+  let (original, added) := equations.toList.splitAt flat.equations.length
+  let ordered := appendInSlots roots original added
   let rule := s!"couple({" <-> ".intercalate systems})"
-  return { flat with equations, couplingRules := flat.couplingRules ++ [(index, rule)] }
+  return { flat with equations := ordered, couplingRules := flat.couplingRules ++ [(index, rule)] }
 
 /-! ### `operator_compose` (esm-spec §10.2, esm-libraries-spec §4.7.1) -/
 
@@ -579,15 +599,16 @@ declarations of the names it moved away (esm-libraries-spec §4.7.1 step 4). -/
 private def retarget (renames : List (String × String)) (decls : List Variable)
     (equations : List Equation) : Except Failure (List Variable × List Equation) := do
   if renames.isEmpty then return (decls, equations)
-  let f := replaceName (renames.map fun (gone, survivor) => (gone, .str survivor))
+  let names := Std.HashMap.ofList renames.reverse
+  let f : NameMap := fun name => pure (.str (names[name]?.getD name))
   let equations ← equations.mapM (Equation.mapNames f)
-  let decls ← (decls.filter fun var => !(renames.map Prod.fst).contains var.name).mapM (Variable.mapNames f)
+  let decls ← (decls.filter fun var => !names.contains var.name).mapM (Variable.mapNames f)
   return (decls, equations)
 
-/-- A state carries an initial condition: an unknown no bare equation defines. -/
-private def isState (decls : List Variable) (equations : List Equation) (name : String) : Bool :=
-  (decls.any fun var => var.name == name && !var.isParameter) &&
-    !(equations.any fun equation => string? equation.lhs == some name)
+-- The suffix fallback accepts a match after any dot, including in a nested path.
+private def dependentSuffixes : List String → List String
+  | [] | [_] => []
+  | _ :: rest => ".".intercalate rest :: dependentSuffixes rest
 
 /-- The factor rendered as the coupling-rule metadata spells it (a float). -/
 private def renderFactor (factor : Json) : String :=
@@ -610,24 +631,32 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
     | _ => throw (invalid s!"coupling[{index}].require_match must be a boolean")
   -- Step 3, placeholder expansion: one clone of each of B's `_var` equations
   -- per ODE state of A (§4.9.1: `ode_states`), in declaration order.
+  let dynamic := Std.HashSet.ofList (flat.equations.filterMap fun e => scalarTarget e.lhs "D")
   let odeStates := flat.decls.filter (fun var => rootOf var.owner == a && !var.isParameter &&
-    flat.equations.any fun equation => scalarTarget equation.lhs "D" == some var.name)
-  let mut expanded : List Equation := []
+    dynamic.contains var.name)
+  let mut expanded := #[]
   for equation in flat.equations do
     if equation.slot == b && (referenceNames equation.lhs ++ referenceNames equation.rhs).contains "_var" then
       for state in odeStates do
-        expanded := expanded ++ [← Equation.mapNames (replaceName [("_var", .str state.name)]) equation]
-    else expanded := expanded ++ [equation]
-  let equations := expanded
+        expanded := expanded.push (← Equation.mapNames (replaceName [("_var", .str state.name)]) equation)
+    else expanded := expanded.push equation
+  let equations := expanded.toList
   -- Steps 2-3: the plan, on A's and B's equations as they now stand.
   let aEquations := equations.filter (·.slot == a)
-  let aDeps := aEquations.filterMap definitionTarget
   let bEquations := equations.filter (·.slot == b)
-  let renamed (name : String) := (flat.merged.lookup name).getD name
-  let map := inverse a b renamed translate
-  -- Step 4: merge each matched equation of B into A's equation for its target.
-  let mut aMerged := aEquations
-  let mut mergedAt : List Nat := []
+  let mut positions : Std.HashMap String Nat := {}
+  let mut suffixes : Std.HashMap String String := {}
+  for (equation, i) in aEquations.zipIdx do
+    if let some dep := definitionTarget equation then
+      positions := positions.insert dep i
+      for suffix in dependentSuffixes (dep.splitOn ".") do
+        unless suffixes.contains suffix do suffixes := suffixes.insert suffix dep
+  let previous := Std.HashMap.ofList flat.merged.reverse
+  let translations := Std.HashMap.ofList (inverse a b (fun name => previous[name]?.getD name) translate).reverse
+  let matchTarget := findMatchWith positions.contains (fun name => translations[name]?)
+    (fun suffix => suffixes[suffix]?)
+  -- Step 4: merge each matched equation of B into A's last equation for its target.
+  let mut aMerged := (aEquations.map (·, false)).toArray
   let mut bKept : List Equation := []
   let mut moved : List (String × String) := []
   let mut bare : List (String × String) := []
@@ -635,32 +664,31 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
   let mut unmatched : List String := []
   for equation in bEquations do
     match definitionTarget equation with
-    | none => bKept := bKept ++ [equation]
+    | none => bKept := equation :: bKept
     | some dep =>
-    authored := authored + 1
-    match findMatch aDeps map dep with
-    | none =>
-      unmatched := unmatched ++ [dep]
-      bKept := bKept ++ [equation]
-    | some target =>
-      let some position := (aMerged.zipIdx.filter fun (old, _) => definitionTarget old == some target.dep).getLast?.map Prod.snd
-        | throw (invalid s!"operator_compose target {target.dep} has no equation")
-      let some old := aMerged[position]? | throw (invalid "operator_compose position")
-      let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
-      let terms := match target.factor with
-        | some factor =>
-          if isInt 1 factor then onto.contributions
-          else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
-        | none => onto.contributions
-      let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
-      aMerged := aMerged.set position ({ old with lhs }.withTerms (old.contributions ++ terms))
-      mergedAt := mergedAt ++ [position]
-      if target.dep != dep then
-        moved := moved ++ [(dep, target.dep)]
-        if target.bare then bare := bare ++ [(dep, target.dep)]
+      authored := authored + 1
+      match matchTarget dep with
+      | none =>
+        unmatched := dep :: unmatched
+        bKept := equation :: bKept
+      | some target =>
+        let some position := positions[target.dep]?
+          | throw (invalid s!"operator_compose target {target.dep} has no equation")
+        let some (old, _) := aMerged[position]? | throw (invalid "operator_compose position")
+        let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
+        let terms := match target.factor with
+          | some factor =>
+            if isInt 1 factor then onto.contributions
+            else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
+          | none => onto.contributions
+        let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
+        aMerged := aMerged.set! position (({ old with lhs }.withTerms (old.contributions ++ terms)), true)
+        if target.dep != dep then
+          moved := (dep, target.dep) :: moved
+          if target.bare then bare := (dep, target.dep) :: bare
   -- Step 5: report what the entry merged.
   let where_ := s!"operator_compose({a} + {b})"
-  let names := ", ".intercalate unmatched
+  let names := ", ".intercalate unmatched.reverse
   let mut warnings := flat.warnings
   match report requireMatch authored (authored - unmatched.length) with
   | .clean => pure ()
@@ -671,47 +699,59 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
       ("detail", .str s!"{where_}: {names}")]]
   -- The bare-name fallback keeps the spelling of the side that is a state;
   -- two states are ambiguous (§4.7.1 step 3).
+  let observed := Std.HashSet.ofList (equations.filterMap fun equation => string? equation.lhs)
+  let unknowns := Std.HashSet.ofList (Variable.keys (flat.decls.filter (fun var => !var.isParameter)))
+  let isState := fun name => unknowns.contains name && !observed.contains name
   let mut inverted : List (String × String) := []
-  for (dep, target) in bare do
-    let bState := isState flat.decls equations dep
-    let aState := isState flat.decls equations target
-    if bState && aState then
-      throw ⟨"operator_compose_ambiguous_bare_name", s!"{where_}: {dep}, {target}"⟩
-    if bState then
-      inverted := inverted ++ [(target, dep)]
-      moved := moved.filter (·.1 != dep)
-  -- Reassemble: A's equations with the merges, B's unmatched, everything else
-  -- untouched; then each merged equation moves to its dependent variable's
-  -- component (step 4, attribution).
-  let mut tagged : List (Equation × Bool) := []
+  let mut stateWins : Std.HashSet String := {}
+  for (dep, target) in bare.reverse do
+    if isState dep then
+      if isState target then
+        throw ⟨"operator_compose_ambiguous_bare_name", s!"{where_}: {dep}, {target}"⟩
+      inverted := (target, dep) :: inverted
+      stateWins := stateWins.insert dep
+  inverted := inverted.reverse
+  moved := moved.reverse.filter (fun (dep, _) => !stateWins.contains dep)
+  -- Reassemble in document order, then relocate merged equations whose
+  -- dependent variable belongs to another top-level component.
+  let mut tagged := #[]
   let mut aPos := 0
   let mut bDone := false
   for equation in equations do
     if equation.slot == a then
-      if let some updated := aMerged[aPos]? then tagged := tagged ++ [(updated, mergedAt.contains aPos)]
+      if let some updated := aMerged[aPos]? then tagged := tagged.push updated
       aPos := aPos + 1
     else if equation.slot == b then
       unless bDone do
-        tagged := tagged ++ bKept.map (·, false)
+        tagged := bKept.reverse.foldl (fun acc e => acc.push (e, false)) tagged
         bDone := true
-    else tagged := tagged ++ [(equation, false)]
-  let (decls, retargeted) ← retarget inverted flat.decls (tagged.map Prod.fst)
+    else tagged := tagged.push (equation, false)
+  let taggedEquations := tagged.toList
+  let (decls, retargeted) ← retarget inverted flat.decls (taggedEquations.map Prod.fst)
   let mut kept : List Equation := []
   let mut relocated : List Equation := []
-  for (equation, isMerged) in retargeted.zip (tagged.map Prod.snd) do
+  let rootNames := Std.HashSet.ofList roots
+  for (equation, isMerged) in retargeted.zip (taggedEquations.map Prod.snd) do
     match isMerged, (definitionTarget equation).map rootOf with
     | true, some root =>
-      if root != a && roots.contains root then relocated := relocated ++ [{ equation with slot := root }]
-      else kept := kept ++ [equation]
-    | _, _ => kept := kept ++ [equation]
-  let equations := relocated.foldl (fun acc equation => insertEquation roots equation acc) kept
+      if root != a && rootNames.contains root then relocated := { equation with slot := root } :: relocated
+      else kept := equation :: kept
+    | _, _ => kept := equation :: kept
+  let equations := appendInSlots roots kept.reverse relocated.reverse
   let (decls, equations) ← retarget moved decls equations
   -- Renames chain: an earlier survivor that is now merged away moves on.
   let renames := moved ++ inverted
-  let merged := (flat.merged.map fun (gone, survivor) => (gone, (renames.lookup survivor).getD survivor)) ++
-    renames
+  let next := Std.HashMap.ofList renames.reverse
+  let previous := flat.merged.map fun (gone, survivor) => (gone, next[survivor]?.getD survivor)
+  let mut seen : Std.HashSet String := {}
+  let mut merged : List (String × String) := []
+  for (gone, survivor) in previous ++ renames do
+    unless seen.contains gone do
+      seen := seen.insert gone
+      merged := (gone, survivor) :: merged
+  merged := merged.reverse
   let translateText := if translate.isEmpty then ""
-    else " [translate: " ++ ", ".intercalate (translate.map fun entry =>
+    else " [translate: " ++ ", ".intercalate (translate.map fun (entry : Entry Json) =>
       s!"{entry.key}->{entry.value}*{renderFactor entry.factor}") ++ "]"
   let rule := s!"operator_compose({a} + {b})" ++ translateText
   let couplingRules := flat.couplingRules ++ [(index, rule)]
@@ -761,32 +801,36 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   for equation in flat.equations do
     match scalarTarget equation.lhs "ic", scalarTarget equation.rhs "ic" with
     | some state, none =>
-      if mentionsOp "ic" equation.rhs then initialization := initialization ++ [equation]
-      else initial := initial ++ [(state, equation.rhs)]
+      if mentionsOp "ic" equation.rhs then initialization := equation :: initialization
+      else initial := (state, equation.rhs) :: initial
     | none, some state =>
-      if mentionsOp "ic" equation.lhs then initialization := initialization ++ [equation]
-      else initial := initial ++ [(state, equation.lhs)]
+      if mentionsOp "ic" equation.lhs then initialization := equation :: initialization
+      else initial := (state, equation.lhs) :: initial
     | _, _ =>
       if mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs then
-        initialization := initialization ++ [equation]
-      else equations := equations ++ [equation]
+        initialization := equation :: initialization
+      else equations := equation :: equations
+  equations := equations.reverse
+  initial := initial.reverse
+  initialization := initialization.reverse
   let parameters := flat.decls.filter Variable.isParameter
   let unknowns := flat.decls.filter (fun var => !var.isParameter)
+  let unknownNames := Std.HashSet.ofList (Variable.keys unknowns)
   for equation in equations do
     if let some name := definitionTarget equation then
-      unless (Variable.keys unknowns).contains name do throw ⟨"equation_defines_parameter", name⟩
-  let observedNames := equations.filterMap fun equation => string? equation.lhs
+      unless unknownNames.contains name do throw ⟨"equation_defines_parameter", name⟩
+  let observedNames := Std.HashSet.ofList (equations.filterMap fun equation => string? equation.lhs)
   let dynamicNames := equations.filterMap fun equation => scalarTarget equation.lhs "D"
   let observed := unknowns.filter (fun var => observedNames.contains var.name)
   let states := unknowns.filter (fun var => !observedNames.contains var.name)
-  let (_, duplicateTendencies) := dynamicNames.foldl (init := (({} : Std.HashSet String), []))
+  let (dynamicSet, duplicateTendencies) := dynamicNames.foldl (init := (({} : Std.HashSet String), []))
     fun (seen, duplicates) name =>
       if seen.contains name then (seen, name :: duplicates) else (seen.insert name, duplicates)
   unless duplicateTendencies.isEmpty do
     throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames duplicateTendencies)⟩
   -- §6.3.1 makes such an unknown an ODE state; CONFORMANCE §5.52 refuses the
   -- second definition, naming the unknown and both equations.
-  if let some name := (sortedNames (observedNames.filter dynamicNames.contains)).head? then
+  if let some name := (sortedNames (observedNames.toList.filter dynamicSet.contains)).head? then
     let spell (equation : Equation) := s!"{Doc.render equation.lhs} ~ {Doc.render equation.rhs}"
     let defining := equations.filter fun equation => definitionTarget equation == some name
     throw ⟨"equation_count_mismatch", s!"{name}: " ++ "; ".intercalate (defining.map spell)⟩
@@ -808,7 +852,7 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   initial ← initial.mapM fun (name, rhs) => do
     return (name, ← Tendencies.resolve tendencies rhs)
   checkObservedCycles observed equations
-  let algebraic := states.filter (fun var => !dynamicNames.contains var.name)
+  let algebraic := states.filter (fun var => !dynamicSet.contains var.name)
   let brownian := parameters.filter (fun var => (updateRules var.declaration).any
     (fun rule => updateKind rule == some "wiener"))
   let discrete := parameters.filter (fun var => !((updateRules var.declaration).isEmpty) &&
@@ -817,7 +861,8 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   let kind := if !brownian.isEmpty then "sde" else if dynamicNames.isEmpty then "nonlinear" else "ode"
   let metadata := Json.obj [("source_systems", .arr (roots.map Json.str)),
     ("coupling_rules", .arr ((flat.couplingRules.mergeSort (fun a b => a.1 ≤ b.1)).map (Json.str ·.2))), ("operator_applies", .arr []),
-    ("callbacks", .arr []), ("merged_variable_renames", .obj [])]
+    ("callbacks", .arr []), ("merged_variable_renames", .obj (flat.merged.map fun (name, target) =>
+      (name, .str target)))]
   return .obj [("independent_variables", .arr [.str "t"]), ("state_variables", Variable.mapOf states),
     ("parameters", Variable.mapOf parameters), ("observed_variables", Variable.mapOf observed),
     ("algebraic_variables", Variable.mapOf algebraic), ("brownian_parameters", Variable.mapOf brownian),
@@ -847,8 +892,8 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   let components := modelComponents.flatten ++ reactionComponents.flatten
   let decls : List Variable := components.flatMap fun component =>
     component.decls.map fun (name, declaration) => ⟨scopedName component.path name, component.path, declaration⟩
-  let names := Variable.keys decls
-  if names.eraseDups.length != names.length then throw (invalid "duplicate qualified variable name")
+  let names := Std.HashSet.ofList (Variable.keys decls)
+  if names.size != decls.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
   -- §4.9.1.1: no declaration at any depth spells the independent variable or `_var`.
   for component in components do
@@ -860,7 +905,7 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   let componentEquations ← components.mapM (readEquations names coordinates time)
   checkReactionConflicts components componentEquations
   let equations := componentEquations.flatten
-  let parameterNames := Variable.keys (decls.filter Variable.isParameter)
+  let parameterNames := Std.HashSet.ofList (Variable.keys (decls.filter Variable.isParameter))
   for equation in equations do
     if (definitionTarget equation).any parameterNames.contains then
       throw ⟨"equation_defines_parameter", (definitionTarget equation).getD ""⟩
@@ -878,7 +923,7 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
   let flat ← entries.foldlM (init := flat) fun flat ((entry, _), index) =>
     if kind entry == "couple" then applyCouple names roots time index flat entry else pure flat
   let flat ← entries.foldlM (init := flat) fun flat ((entry, authoredEntry), index) =>
-    if kind entry == "variable_map" then applyVariableMap names roots time index flat entry authoredEntry
+    if kind entry == "variable_map" then applyVariableMap names roots (components.map (·.path)) time index flat entry authoredEntry
     else pure flat
   -- §6.4: a placeholder no operator_compose expanded names no state.
   for equation in flat.equations do
@@ -893,15 +938,19 @@ def flatten (document authored : Json) : Except Failure Json :=
 (§10.9) and has nothing to flatten; a document's `coupling_import` entries are
 expanded after its mounts resolve (§10.10.3). -/
 private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) := do
-  if let .ok raw ← CouplingImports.loadLibrary file then
-    if (get raw "coupling_roles").isSome then
-      -- §4.9.1.3 walks a role key before the library's payload is judged.
-      return readEntries raw "coupling_roles" >>= (checkWalkedKeys "" "/coupling_roles" <| ·.map Prod.fst) >>=
-        fun () => CouplingImports.checkLibrary file.toString raw >>= fun () =>
-        .error (invalid "flatten requires a model or reaction system")
-  match ← Rewrite.loadExpanded file with
-  | .error error => return .error error
-  | .ok (document, authored) => CouplingImports.expand file document authored
+  let authored ← match ← Rewrite.loadSource file with
+    | .error error => return .error error
+    | .ok authored => pure authored
+  if (get authored "coupling_roles").isSome then
+    -- §4.9.1.3 walks a role key before the library's payload is judged.
+    return readEntries authored "coupling_roles" >>= (checkWalkedKeys "" "/coupling_roles" <| ·.map Prod.fst) >>=
+      fun () => CouplingImports.checkLibrary file.toString authored >>= fun () =>
+      .error (invalid "flatten requires a model or reaction system")
+  let resolved ← match ← Rewrite.resolveSource file authored with
+    | .error error => return .error error
+    | .ok resolved => pure resolved
+  pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored) => do
+    return (← Rewrite.expandedProjection document authored, authored))
 
 def main (args : List String) : IO UInt32 := do
   let [file] := args | IO.eprintln "usage: esm-lean flatten <document.esm>"; return 2
