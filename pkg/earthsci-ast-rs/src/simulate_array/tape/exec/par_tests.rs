@@ -156,21 +156,24 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
         .find(|p| p.ends_with("atol"))
         .expect("an atol parameter")
         .clone();
+    // Target strips overlap their sources by 1.0 or 0.5: an atol of 0.6
+    // drops every half overlap; going back re-admits them. Both split widths
+    // use the same two oracle evaluations for that sequence.
+    let references = [1e-12, 0.6].map(|a| {
+        let p = HashMap::from([(atol.clone(), a)]);
+        let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
+        (a, c.debug_resolve_params(&p), oracle)
+    });
     for ways in [1, 3] {
         let mut scratch = c
             .debug_new_scratch_taped()
             .expect("the tape lowers every rule");
         let mut stats = crate::simulate_array::RhsStats::default();
         let mut dy = vec![0.0; n];
-        // Target strips overlap their sources by 1.0 or 0.5: an atol of 0.6
-        // drops every half overlap; going back re-admits them.
-        for a in [1e-12, 0.6, 1e-12] {
-            let p: HashMap<String, f64> = [(atol.clone(), a)].into_iter().collect();
-            let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &p);
-            let params = c.debug_resolve_params(&p);
+        for (a, params, oracle) in [&references[0], &references[1], &references[0]] {
             force_split(Some(ways));
             for _ in 0..2 {
-                c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+                c.debug_eval_rhs_into(&state, 0.0, params, &mut dy, &mut scratch, &mut stats);
                 for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
                     assert_eq!(
                         x.to_bits(),
