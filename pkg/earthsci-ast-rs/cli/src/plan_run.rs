@@ -31,7 +31,8 @@ const STATES_FILE: &str = "states.json";
 #[cfg(not(feature = "integrator"))]
 pub(crate) fn needs_integrator(command: &str) -> Box<dyn std::error::Error> {
     crate::esm_impl::fail(format!(
-        "{command} requires EarthSciIntegrator, which is unavailable in this release of `esm`"
+        "{command} runs EarthSciIntegrator, which this build of `esm` does not \
+         have: rebuild with `--features integrator`"
     ))
 }
 
