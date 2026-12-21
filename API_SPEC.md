@@ -1669,11 +1669,11 @@ returns, and is returned as `RhsError::Fault` with the code and message the
 `native` program returns, naming the same element. The program evaluates both
 arms of a branch and selects; a check inside a branch also returns whether the
 tape takes the arm it is in (the conjunction of the enclosing branches'
-conditions), and the host reports its fault only where it does. The arm not
-taken reads a defined element whatever its subscript, and its value is
-discarded by the select. A recurrence sweep inside a branch is refused at
-build with `compiler_refused_rule`; a fault raised outright outside every
-branch, which every call would raise, is refused at build with that fault. A failure of
+conditions), and the host reports its fault only where it does. A faulting
+gather keeps physical reads in bounds and returns NaN to subsequent tape
+instructions, as the native runner does. The build refuses a recurrence sweep
+inside a branch with `compiler_refused_rule`. It refuses an unconditional
+fault with that fault's diagnostic. A failure of
 the XLA runtime is `RhsError::Runtime`. Julia has no `xla` program, and none
 is planned: Julia's XLA route is the Problem's own compiler.
 

@@ -42,9 +42,23 @@ const ENV0 = Dict{String, Any}(
 )
 const SHAPES = Dict{String, Vector{String}}("kI" => ["I"], "kJ" => ["J"])
 
+struct _GeoCheckedVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+    checks::Base.RefValue{Int}
+end
+Base.size(a::_GeoCheckedVector) = size(a.data)
+Base.IndexStyle(::Type{_GeoCheckedVector}) = IndexLinear()
+Base.@propagate_inbounds function Base.getindex(a::_GeoCheckedVector, i::Int)
+    @boundscheck begin
+        a.checks[] += 1
+        checkbounds(a.data, i)
+    end
+    return @inbounds a.data[i]
+end
+
 # Materialize `json` under the default compiler.
-materialize(json, env = ENV0, idx = IDX) =
-    EA._materialize_geom_array(EA.expression_from_json(json), copy(env), nothing, idx, SHAPES)
+materialize(json, env = ENV0, idx = IDX; kwargs...) =
+    EA._materialize_geom_array(EA.expression_from_json(json), copy(env), nothing, idx, SHAPES; kwargs...)
 
 # The contracted indices in the order the sweep nests them (first fastest).
 contracted(json) = (
@@ -53,6 +67,65 @@ contracted(json) = (
 )
 
 @testset "geometry sweep rank specialization" begin
+
+    @testset "setup materialization honors supplied boundary policies" begin
+        model = EA.Model(Dict{String, EA.ModelVariable}(), EA.Equation[])
+        rhs = EA.expression_from_json(_agg(["i"], ["i" => "I"], jidx("tbl", jop("+", "i", 1))))
+        for (policy, last) in ((:periodic, 10.0), (:clamp, 40.0))
+            out = EA._materialize_geometry_setup(
+                Set(["shifted"]), Dict("shifted" => rhs), model,
+                Dict("tbl" => [10.0, 20.0, 30.0, 40.0]), Dict{String, EA.IndexSet}(), Dict("I" => 4);
+                const_array_boundaries = Dict("tbl" => [policy])
+            )
+            @test out["shifted"] == [20.0, 30.0, 40.0, last]
+        end
+    end
+
+    @testset "slice faults keep the source and original axis" begin
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                for (row, col, dim) in ((6, 1, 1), (1, 5, 2))
+                    body = jidx(jidx("A", row), col)
+                    rhs = _agg(["i"], ["i" => "I"], body)
+                    @test_throws EA.TreeWalkError(
+                        "E_TREEWALK_CONSTARRAY_OOB",
+                        "const array 'A' index $(dim == 1 ? row : col) out of range 1..$(size(A, dim)) in dim $dim"
+                    ) materialize(rhs)
+                end
+                bounded = EA._wrap_bounded_const(A, [:periodic, :clamp], "A")
+                rhs = _agg(["i"], ["i" => "I"], jidx(jidx("A", jop("+", "i", 1)), 5))
+                @test materialize(rhs, Dict("A" => bounded)) == A[[2, 3, 4, 5, 1], 4]
+            end
+        end
+    end
+
+    @testset "renamed gathers reuse the kernel and report their own names" begin
+        cache = EA._GeoKernelCache()
+        gather(name) = _agg(["i"], ["i" => "I"], jidx(name, jop("+", "i", 1), 1))
+        @test materialize(gather("A"), ENV0, Dict("I" => 4); kernel_cache = cache) == A[2:5, 1]
+        @test materialize(gather("B"), ENV0, Dict("I" => 4); kernel_cache = cache) == B[2:5, 1]
+        @test_throws EA.TreeWalkError(
+            "E_TREEWALK_CONSTARRAY_OOB", "const array 'B' index 6 out of range 1..5 in dim 1"
+        ) materialize(gather("B"); kernel_cache = cache)
+        @test length(cache.byshape) == length(cache.byexpr) == 1
+    end
+
+    @testset "only the final gather load is inbounds" begin
+        checked = _GeoCheckedVector([10.0, 20.0, 30.0, 40.0, 50.0], Ref(0))
+        @test materialize(_agg(["i"], ["i" => "I"], jidx("tbl", "i")), Dict("tbl" => checked)) == checked.data
+        @test checked.checks[] == (Base.JLOptions().check_bounds == 1 ? 5 : 0)
+
+        rhs = _agg(["i"], ["i" => "I"], jidx("A", jidx("kI", jop("+", "i", 1)), 1))
+        # All inner reads before the last cell yield a valid outer row.
+        env = merge(ENV0, Dict("kI" => ones(5)))
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                @test_throws EA.TreeWalkError(
+                    "E_TREEWALK_CONSTARRAY_OOB", "const array 'kI' index 6 out of range 1..5 in dim 1"
+                ) materialize(rhs, env)
+            end
+        end
+    end
 
     @testset "zero codegen budget walks small geometry sweeps in a non-strict build" begin
         doc = _agg(["i", "j"], ["i" => "I", "j" => "J"], jop("*", jidx("A", "i", "j"), "s"))
@@ -247,7 +320,7 @@ contracted(json) = (
     end
 
     @testset "narrowed and generic gather arms agree" begin
-        # `_geo_gather_value` / `_geo_ring_value` narrow an `Array{Float64,1..3}`
+        # `_geo_gather_value` narrows an `Array{Float64,1..3}`
         # payload with a concrete `isa` so the read dispatches statically; every
         # other source type keeps the generic call. Both sweeps in this file go
         # through those arms, so the kill switch cannot oracle them — feed the

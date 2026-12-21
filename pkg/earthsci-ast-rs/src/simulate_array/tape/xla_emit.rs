@@ -665,7 +665,7 @@ pub struct XlaFragment {
     hoisted: Option<Hoisted>,
     /// [`hoist`]'s results for called functions, keyed by function program
     /// address inside `prog` (stable: `prog` is behind an `Arc`).
-    func_hoists: Mutex<HashMap<usize, Option<Hoisted>>>,
+    func_hoists: Mutex<FuncHoists>,
     checked: bool,
     forcing_layout: Vec<(ForcingRef, usize)>,
     forcing_len: usize,
@@ -1298,7 +1298,7 @@ fn constant_slots_in(prog: &TapeProgram, args_const: bool) -> Vec<bool> {
 }
 
 /// The phrase every refusal of a fault raised on every call carries, so that
-/// one found while hoisting a called function propagates as that refusal.
+/// one found while hoisting a called function propagates through unguarded calls.
 const FAULTS_ON_EVERY_CALL: &str = "raises a fail-closed evaluation fault on every call";
 
 /// A faulting computed-subscript gather [`hoist`] emitted as a constant: its
@@ -1604,6 +1604,7 @@ fn hoist(prog: &TapeProgram, model: &ModelLayout) -> R<Option<Hoisted>> {
 // ---------------------------------------------------------------------------
 
 type R<T> = Result<T, XlaEmitError>;
+type FuncHoists = HashMap<usize, R<Option<Hoisted>>>;
 
 struct Emitter<'a> {
     b: &'a XlaBuilder,
@@ -1642,7 +1643,7 @@ struct Emitter<'a> {
     /// Per called function program (keyed by its address): what [`hoist`]
     /// evaluated of its constant section, computed once and shared by every
     /// call of it, nested calls included.
-    func_hoists: Rc<RefCell<HashMap<usize, Option<Hoisted>>>>,
+    func_hoists: Rc<RefCell<FuncHoists>>,
     /// Set only while [`hoist`] emits a constant section: a faulting gather
     /// is then emitted and its subscripts recorded for the host to check,
     /// instead of refused.
@@ -3281,13 +3282,18 @@ impl<'a> Emitter<'a> {
         };
         let key = std::ptr::from_ref(f) as usize;
         let cached = self.func_hoists.borrow().get(&key).cloned();
-        let hoisted = match cached {
+        let hoist_result = match cached {
             Some(h) => h,
             None => {
-                let h = hoist(f, self.model)?;
+                let h = hoist(f, self.model);
                 self.func_hoists.borrow_mut().insert(key, h.clone());
                 h
             }
+        };
+        let hoisted = match hoist_result {
+            // Keep the faulting instructions so they can inherit the caller's guard.
+            Err(e) if self.guard.is_some() && e.reason.contains(FAULTS_ON_EVERY_CALL) => None,
+            result => result?,
         };
         let mut sub = Emitter {
             b: self.b,
@@ -3687,7 +3693,7 @@ impl<'a> Emitter<'a> {
     /// `kind`: out of range reads the zero ghost, or follows the const
     /// array's boundary policy. Also returns, for a const array with an axis
     /// that can fault (`error`, or an empty extent), where the read faults
-    /// (`PRED` over `dims`); the value there is meaningless.
+    /// (`PRED` over `dims`); those positions read as NaN, as on the native tape.
     fn runtime_gather(
         &self,
         s: &XlaOp,
@@ -3792,6 +3798,13 @@ impl<'a> Emitter<'a> {
                 let zero = self.splat(0.0, dims)?;
                 self.wrap(gh.select(&zero, &g), "data gather: zero ghost")?
             }
+        };
+        let v = match &fault {
+            None => v,
+            Some(bad) => self.wrap(
+                bad.select(&self.splat(f64::NAN, dims)?, &v),
+                "data gather: fault value",
+            )?,
         };
         Ok((v, fault))
     }
@@ -4710,6 +4723,87 @@ mod tests {
             let got = run_flat(&comp, &[lit]);
             let host = check.first_fault(&got[1..]);
             assert_eq!(got[0] != 0.0, host.is_some(), "u = {u:?}: host {host:?}");
+        }
+    }
+
+    #[test]
+    fn guarded_fragment_device_checks_follow_the_branch() {
+        use super::super::test_support::compile;
+        use serde_json::json;
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return;
+        }
+        for raise in [false, true] {
+            let taken = if raise {
+                json!({"op": "apply_operator", "args": [], "name": "lookup", "bindings": {"j": "u"}})
+            } else {
+                json!({"op": "index", "args": ["tbl", "u"]})
+            };
+            let c = compile(json!({
+                "esm": "2.4.0",
+                "metadata": {"name": "guarded_check", "authors": ["test"]},
+                "index_sets": {"rows": {"kind": "interval", "size": 4}},
+                "models": {"M": {
+                    "variables": {
+                        "u": {"type": "unknown", "default": 0.0},
+                        "tbl": {"type": "parameter", "shape": ["rows"], "default": [10, 20, 30, 40]}
+                    },
+                    "operators": {"lookup": {"params": ["j"], "body": {"op": "index", "args": ["tbl", 12]}}},
+                    "equations": [{
+                        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                        "rhs": {"op": "ifelse", "args": [{"op": ">", "args": ["t", 0]}, taken, 0]}
+                    }]
+                }}
+            }));
+            let frag = XlaFragment::build(&c, &HashSet::new(), true).expect("fragment");
+            let b = XlaBuilder::new("guarded_check");
+            let s = b.parameter(0, f64::TY, &[1], "s").expect("s");
+            let t = b.parameter(1, f64::TY, &[], "t").expect("t");
+            let p = b.c1(&vec![0.0f64; frag.params_len()]).expect("p");
+            let mut bind = StateBinding::new();
+            for (name, vs) in &c.var_shapes {
+                bind.bind(name.clone(), 0, vs.flat_offset);
+            }
+            let out = frag
+                .emit(
+                    &b,
+                    &bind,
+                    FragmentArgs {
+                        slots: &[s],
+                        p,
+                        t,
+                        forcing: None,
+                    },
+                )
+                .expect("emit");
+            let [check] = out.checks.as_slice() else {
+                panic!("expected one guarded check");
+            };
+            assert!(check.check.guarded);
+            assert!(if raise {
+                matches!(check.check.what, FaultCheckKind::Raise(..))
+            } else {
+                matches!(check.check.what, FaultCheckKind::Gather(..))
+            });
+            let flag = check
+                .fault()
+                .expect("device predicate")
+                .expect("fault")
+                .convert(PrimitiveType::F64)
+                .expect("numeric flag");
+            let comp = b.build(&flag).expect("build");
+            for (u, t, fault) in [
+                (5.0f64, -1.0f64, false),
+                (5.0, 1.0, true),
+                (1.0, 1.0, raise),
+            ] {
+                assert_eq!(
+                    run_flat(&comp, &[xla::Literal::vec1(&[u]), xla::Literal::scalar(t)]),
+                    vec![if fault { 1.0 } else { 0.0 }],
+                    "raise={raise}, u={u}, t={t}"
+                );
+            }
         }
     }
 

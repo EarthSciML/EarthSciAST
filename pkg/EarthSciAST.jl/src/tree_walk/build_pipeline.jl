@@ -192,6 +192,7 @@ end
 function _build_partition_and_materialize(
         model::Model, cls::_VariableClasses;
         index_sets::AbstractDict, const_arrays::AbstractDict,
+        const_array_boundaries::AbstractDict,
         param_arrays::AbstractDict, parameter_overrides::AbstractDict, vi_vars::Set{String}, vi_extents::AbstractDict,
         vi_maps,
         # Build-time parameter-read sink (see `_record_param_read`): the two consumers
@@ -241,7 +242,8 @@ function _build_partition_and_materialize(
                 cls.geom_setup_vars,
                 cls.geom_defs, model, const_arrays, index_sets, derived_extents;
                 vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
-                const_obs_arrays = cls.const_obs_arrays
+                const_obs_arrays = cls.const_obs_arrays,
+                const_array_boundaries = const_array_boundaries
             )
         end
     end
@@ -1589,6 +1591,7 @@ function _build_evaluator_impl_inner(
     parts = _build_partition_and_materialize(
         model, cls;
         index_sets = index_sets, const_arrays = const_arrays,
+        const_array_boundaries = const_array_boundaries,
         param_arrays = param_arrays, parameter_overrides = parameter_overrides, vi_vars = _vi_vars,
         vi_extents = _vi_extents, vi_maps = _vi_maps,
         param_reads = param_reads,

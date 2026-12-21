@@ -1760,12 +1760,51 @@ fn other_faults_inside_a_branch_fault_only_where_their_arm_is_taken() {
     // arm is taken.
     let mut raise = call.clone();
     raise["models"]["M"]["operators"]["look"]["body"] = idx("tbl".into(), 12.0.into());
+
+    let lookup = serde_json::json!({"op": "apply_operator", "args": [], "name": "look",
+                                   "bindings": {"j": "k"}});
+    // A faulting condition gather must not make the nested arm call look(k).
+    let mut nested = doc(
+        ife(
+            gt0("c"),
+            ife(
+                op(
+                    ">",
+                    op(
+                        "+",
+                        idx("tbl".into(), "j".into()),
+                        idx("tbl".into(), "k".into()),
+                    ),
+                    0.0.into(),
+                ),
+                lookup.clone(),
+                0.0.into(),
+            ),
+            0.0.into(),
+        ),
+        false,
+        &["c", "j", "k"],
+    );
+    nested["models"]["M"]["operators"] = raise["models"]["M"]["operators"].clone();
+    nested["models"]["M"]["variables"]["k"]["default"] = 5.0.into();
+
+    // The callee's constant gather faults when taken, but must not refuse the
+    // whole program during hoisting.
+    let mut hoisted = doc(ife(gt0("c"), lookup, 0.0.into()), false, &["c", "k"]);
+    hoisted["models"]["M"]["variables"]["indices"] =
+        serde_json::json!({"type": "parameter", "shape": ["rows"], "default": [12, 1, 1, 1]});
+    hoisted["models"]["M"]["operators"] = serde_json::json!({
+        "look": {"params": ["j"], "body": op("+", "j".into(),
+            idx("tbl".into(), idx("indices".into(), 1.into())))}
+    });
     for (id, d, opcode) in [
         // The operator's program raises the fault outright (`Fault`).
         ("raise", &raise, " Fault {"),
         ("literal", &literal, "FaultScan"),
         ("scan", &scan, "FaultScan"),
         ("call", &call, "Call"),
+        ("nested", &nested, "DataGather"),
+        ("hoisted", &hoisted, "DataGather"),
     ] {
         let tape = tape_of(d);
         assert!(tape.contains("JmpIfZero"), "{id}: no branch on the tape");
