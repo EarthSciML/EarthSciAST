@@ -184,6 +184,38 @@ struct Hit {
     subs: Vec<XlaOp>,
 }
 
+/// Index the first hit of each site in one pass when ordered sites need it.
+fn index_first_hits<'a>(
+    ordered_sites: &[usize],
+    hits: &'a [Hit],
+) -> Option<HashMap<usize, &'a Hit>> {
+    if ordered_sites.is_empty() {
+        return None;
+    }
+    let mut hit_of = HashMap::with_capacity(hits.len());
+    for hit in hits {
+        hit_of.entry(hit.site).or_insert(hit);
+    }
+    Some(hit_of)
+}
+
+#[cfg(test)]
+#[test]
+fn skips_hit_index_with_only_unordered_hits() {
+    let builder = XlaBuilder::new("unordered_hit");
+    let hits = [Hit {
+        site: 0,
+        pred: builder
+            .c0(1i32)
+            .unwrap()
+            .convert(PrimitiveType::Pred)
+            .unwrap(),
+        subs: Vec::new(),
+    }];
+
+    assert!(index_first_hits(&[], &hits).is_none());
+}
+
 /// The emitter's view of the body while it is emitted over a row of lanes
 /// ([`Emitter::lane`]).
 pub(super) struct LaneCtx {
@@ -962,14 +994,12 @@ impl Emitter<'_> {
             let ctx = sub.lane.take().expect("set above");
             (best_ord, best_site, best_subs) =
                 sub.first_hit(&ctx, &ctx.hits, n_subs, (best_ord, best_site, best_subs))?;
-            // The first hit of each site, found in one pass over the hits.
-            let mut hit_of = HashMap::with_capacity(ctx.hits.len());
-            for hit in &ctx.hits {
-                hit_of.entry(hit.site).or_insert(hit);
-            }
-            for (site, best) in ordered_sites.iter().zip(&mut site_hits) {
-                if let Some(&hit) = hit_of.get(site) {
-                    *best = sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
+            if let Some(hit_of) = index_first_hits(&ordered_sites, &ctx.hits) {
+                for (site, best) in ordered_sites.iter().zip(&mut site_hits) {
+                    if let Some(&hit) = hit_of.get(site) {
+                        *best =
+                            sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
+                    }
                 }
             }
             if let Some(g) = &ctx.bad {
