@@ -1639,6 +1639,44 @@ class TestReferencesInsideAComponent:
         assert exc.value.code == "unresolved_scoped_ref"
         assert exc.value.pointer == "/models/A/equations/0/rhs"
 
+    def test_flatten_refuses_a_nested_local_reference_without_fallback(self):
+        from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
+
+        doc = json.loads((FIXTURES_ROOT / "invalid" / self.FIXTURE).read_text())
+        inner = doc["models"]["A"]
+        doc["models"]["A"] = {"variables": {}, "equations": [], "subsystems": {"Inner": inner}}
+        esm_file = load_string(json.dumps(doc))
+        with pytest.raises(UnresolvedScopedRefError, match="subsystem of 'A.Inner'") as exc:
+            flatten(esm_file)
+        assert exc.value.pointer == "/models/A/subsystems/Inner/equations/0/rhs"
+
+    def test_local_lookup_reuses_list_index_and_does_not_scan_declaration_maps(self):
+        from earthsci_ast.esm_types import Parameter, ReactionSystem
+        from earthsci_ast.structural_checks import local_scoped_ref_problem
+
+        class DeclarationMap(dict):
+            def __iter__(self):
+                raise AssertionError("declaration lookup scanned the map")
+
+        class Parameters(list):
+            reads = 0
+
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__()
+
+        parameters = Parameters([Parameter(name="k", value=1), Parameter(name="m", value=2)])
+        host = {
+            "subsystems": {
+                "Model": {"variables": DeclarationMap(k={})},
+                "Chem": ReactionSystem(name="Chem", parameters=parameters),
+            }
+        }
+        list_members = {}
+        for ref in ("Model.k", "Chem.k", "Chem.m"):
+            assert local_scoped_ref_problem(host, "Host", ref, list_members) is None
+        assert parameters.reads == 1
+
 
 class TestEquationBalanceWhereChecked:
     """esm-spec §4.9.4, "Where the balance is checked" (Q-134): validate

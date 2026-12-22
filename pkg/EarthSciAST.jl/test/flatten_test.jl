@@ -52,6 +52,27 @@ function _has_op(expr::EarthSciAST.ASTExpr, op_name::String)
     return false
 end
 
+@testset "A local declaration does not qualify an absolute dotted reference" begin
+    file = EarthSciAST.load_string("""
+        {
+          "esm": "2.6.0",
+          "metadata": {"name": "Absolute reference"},
+          "models": {
+            "A": {
+              "variables": {"x": {"type": "unknown"}, "B": {"type": "parameter", "default": 1}},
+              "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "B.k"}]
+            },
+            "B": {
+              "variables": {"k": {"type": "parameter", "default": 2}},
+              "equations": []
+            }
+          }
+        }
+        """)
+    flat = EarthSciAST.flatten(file)
+    @test EarthSciAST.free_variables(_find_eq(flat, "A.x").rhs) == Set(["B.k"])
+end
+
 @testset "Flatten System" begin
 
     @testset "1. Reactions-only Model" begin
@@ -980,7 +1001,7 @@ end
             ranges = Dict{String, Any}("j" => Any[1, 3]),
             expr_body = _op("*", _op("index", _V("u"), _V("j")), _V("j.x"))
         )
-        out = E.namespace_expr(sub, "M", Set(["u", "j"]))
+        out = E.namespace_expr(sub, "M", Set(["u", "j"]); subsystem_names = Set(["j"]))
         @test _cj(out.expr_body) == _cj(_op("*", _op("index", _V("M.u"), _V("j")), _V("M.j.x")))
 
         flat = flatten(

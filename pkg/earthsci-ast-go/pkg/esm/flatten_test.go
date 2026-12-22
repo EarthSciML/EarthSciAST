@@ -670,3 +670,35 @@ func TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic(t *test
 			sawTendency, sawAlgebraic)
 	}
 }
+
+func TestFlatten_ModelWithReactionSubsystem(t *testing.T) {
+	file := &ESMFile{Models: map[string]Model{
+		"Host": {
+			Variables: map[string]ModelVariable{"y": {Type: VarTypeUnknown}},
+			Equations: []Equation{
+				{LHS: ExprNode{Op: "D", Args: []any{"y"}, Wrt: strPtr("t")}, RHS: "Chem.X"},
+			},
+			Subsystems: map[string]any{"Chem": map[string]any{
+				"species":   map[string]any{"X": map[string]any{"constant": true, "default": 1.0}},
+				"reactions": []any{},
+			}},
+		},
+	}}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == "Host.Chem.X" }) {
+		t.Fatal("flattened system is missing Host.Chem.X")
+	}
+	if rhs := flat.Equations[0].RHS; rhs != "Host.Chem.X" {
+		t.Fatalf("equation RHS = %v, want Host.Chem.X", rhs)
+	}
+
+	file.Models["Host"].Equations[0].RHS = "Chem.missing"
+	_, err = Flatten(file)
+	var refusal *ExpressionTemplateError
+	if !errors.As(err, &refusal) || refusal.Code != ErrorUnresolvedScopedRef || refusal.Path != "/models/Host/equations/0/rhs" {
+		t.Fatalf("flatten error = %v, want unresolved_scoped_ref at the equation RHS", err)
+	}
+}

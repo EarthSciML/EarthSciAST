@@ -2401,6 +2401,11 @@ fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_bu
 
     let refusal = earthsci_ast::flatten(&file).expect_err("flatten must refuse the collision");
     assert_eq!(refusal.code(), Some("duplicate_component_key"));
+    assert!(matches!(
+        refusal,
+        FlattenError::DuplicateComponentKey { ref path, ref message }
+            if path == "/reaction_systems/a~1b" && message.contains("a/b")
+    ));
     assert!(refusal.to_string().contains("/reaction_systems/a~1b"));
 
     let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
@@ -2599,6 +2604,29 @@ fn a_reference_headed_by_a_local_subsystem_never_falls_back_to_the_top_level() {
     let errors = validate(&file).structural_errors;
     assert!(errors.is_empty(), "{errors:?}");
     flatten(&file).expect("both readings resolve");
+}
+
+#[test]
+fn local_reference_preflight_walks_a_shared_dag_without_expanding_it() {
+    let mut file = load_string(include_str!(
+        "../../../tests/invalid/scoped_ref_local_head_no_fallback.esm"
+    ))
+    .expect("fixture loads");
+    let mut rhs = Expr::Variable("B.k".into());
+    for _ in 0..32 {
+        rhs = Expr::operator(ExpressionNode {
+            op: "+".into(),
+            args: vec![rhs.clone(), rhs],
+            ..Default::default()
+        });
+    }
+    file.models.as_mut().unwrap()["A"].equations[0].rhs = rhs;
+    let err = flatten(&file).expect_err("shared expression still reads a missing member");
+    assert_eq!(err.code(), Some("unresolved_scoped_ref"));
+    assert!(
+        err.to_string().contains("/models/A/equations/0/rhs"),
+        "{err}"
+    );
 }
 
 // ---------------------------------------------------------------------------

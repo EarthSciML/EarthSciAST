@@ -112,15 +112,8 @@ func subsystemChainExists(path []string, subsystems map[string]any) bool {
 	if len(path) == 1 {
 		return true
 	}
-	// Descend: the nested value may be spelled as either component kind, so try
-	// a Model first and fall back to a ReactionSystem.
-	if sub, ok := decodeSubsystemAs[Model](raw); ok && len(sub.Subsystems) > 0 {
-		return subsystemChainExists(path[1:], sub.Subsystems)
-	}
-	if sub, ok := decodeSubsystemAs[ReactionSystem](raw); ok && len(sub.Subsystems) > 0 {
-		return subsystemChainExists(path[1:], sub.Subsystems)
-	}
-	return false
+	comp := subsystemObject(raw)
+	return subsystemChainExists(path[1:], subsystemObject(comp["subsystems"]))
 }
 
 // resolveScopedInModel resolves a scoped reference within a model
@@ -147,24 +140,42 @@ func resolveScopedInModel(path []string, model *Model) (string, bool) {
 	return strings.Join(path, "."), false
 }
 
-// resolveScopedInSubsystem continues the walk in a raw inline subsystem, which
-// may be a model or a reaction system whichever kind its parent is. One
-// carrying `species` or `reactions` is a reaction system; any other is read
-// as a model first and then as a reaction system (one declaring only
-// `parameters`).
+// resolveScopedInSubsystem follows the shared subsystem maps before choosing
+// the declaration fields at the leaf. A failed lookup visits each edge once.
 func resolveScopedInSubsystem(path []string, raw any) (string, bool) {
-	comp, _ := raw.(map[string]any)
-	if !isReactionSystemMap(comp) {
-		if subsystem, ok := decodeSubsystemAs[Model](raw); ok {
-			if resolved, found := resolveScopedInModel(path, &subsystem); found {
-				return resolved, true
-			}
+	comp := subsystemObject(raw)
+	for _, segment := range path[:len(path)-1] {
+		subs := subsystemObject(comp["subsystems"])
+		comp = subsystemObject(subs[segment])
+		if comp == nil {
+			return strings.Join(path, "."), false
 		}
 	}
-	if subsystem, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
-		return resolveScopedInReactionSystem(path, &subsystem)
+	name := path[len(path)-1]
+	if !isReactionSystemMap(comp) {
+		if _, exists := subsystemObject(comp["variables"])[name]; exists {
+			return name, true
+		}
+	}
+	for _, field := range []string{"species", "parameters"} {
+		if _, exists := subsystemObject(comp[field])[name]; exists {
+			return name, true
+		}
 	}
 	return strings.Join(path, "."), false
+}
+
+// Loaded subsystems are already JSON maps. Normalize typed values supplied
+// by callers constructing a document in Go when needed.
+func subsystemObject(raw any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	if comp, ok := raw.(map[string]any); ok {
+		return comp
+	}
+	comp, _ := decodeSubsystemAs[map[string]any](raw)
+	return comp
 }
 
 // decodeSubsystemAs re-decodes a raw subsystem value (a generic JSON map, as it

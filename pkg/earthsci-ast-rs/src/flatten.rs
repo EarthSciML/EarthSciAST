@@ -435,12 +435,15 @@ pub enum FlattenError {
     #[error("{0}")]
     Migration(crate::diagnostic::DiagnosticError),
 
+    /// A model and a reaction system share a top-level key.
+    #[error("[duplicate_component_key] {path}: {message}")]
+    DuplicateComponentKey { path: String, message: String },
+
     /// A structural defect `validate` reports too, which no flattened system
     /// may carry: a key or independent variable no scoped path can carry
     /// (`dotted_declaration_key`, `empty_declaration_key`,
     /// `dotted_independent_variable`, esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6), a
-    /// model and a reaction system sharing a key (`duplicate_component_key`,
-    /// §4.9.1.4), a reference relative to a component that does not resolve
+    /// reference relative to a component that does not resolve
     /// below it (`unresolved_scoped_ref`, §4.6), or a composed system whose
     /// equations and unknowns do not balance (`equation_count_mismatch`,
     /// §4.9.4). Carries the finding, whose code it reports, boxed to keep
@@ -484,6 +487,7 @@ impl FlattenError {
             FlattenError::OperatorComposeAmbiguousBareName { .. } => {
                 "operator_compose_ambiguous_bare_name"
             }
+            FlattenError::DuplicateComponentKey { .. } => codes::DUPLICATE_COMPONENT_KEY,
             FlattenError::Structural(e) => e.code.as_str(),
             FlattenError::ConflictingDerivative { .. } => codes::CONFLICTING_DERIVATIVE,
             FlattenError::VariableMapExpressionMissingFrom { .. } => {
@@ -1079,10 +1083,22 @@ pub fn flatten_with_options(
 /// loaded document is refused at load for the first two already, so those
 /// cover one built in code.
 pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
-    let mut findings = crate::structural::declaration_name_errors(file);
-    findings.extend(crate::structural::duplicate_component_key_errors(file));
-    findings.extend(crate::structural::unresolved_local_reference(file));
-    match findings.into_iter().next() {
+    if let Some(finding) = crate::structural::declaration_name_errors(file)
+        .into_iter()
+        .next()
+    {
+        return Err(FlattenError::Structural(Box::new(finding)));
+    }
+    if let Some(finding) = crate::structural::duplicate_component_key_errors(file)
+        .into_iter()
+        .next()
+    {
+        return Err(FlattenError::DuplicateComponentKey {
+            path: finding.path,
+            message: finding.message,
+        });
+    }
+    match crate::structural::unresolved_local_reference(file) {
         Some(finding) => Err(FlattenError::Structural(Box::new(finding))),
         None => Ok(()),
     }

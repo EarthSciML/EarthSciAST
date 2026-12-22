@@ -12,7 +12,7 @@ every declaration by its dotted path (`qualifiedNames`) and rewrites each
 reference of a component's equations and declarations into a flat name
 (`qualifyName`). The flatten adapter (`Adapter/Flatten.lean`) reads the
 document into a `Tree` and uses these three functions for its name list and
-its name resolution, with the flat names indexed in a hash set.
+its name resolution, with flat names and component paths indexed in hash sets.
 
 The hierarchical system the flat one must agree with resolves each reference
 in the scope of the component that owns it (§4.6, esm-libraries-spec §4.7.5
@@ -450,23 +450,24 @@ def isTime (time name : String) : Bool := !time.isEmpty && name == time
 /-- `owner.name`. -/
 def scopedName (owner name : String) : String := owner ++ "." ++ name
 
-/-- §4.6 (Q-132 ruling 2026-12-21): whether a reference read in the component
-at `owner` is read relative to it. A bare name is; a dotted one is exactly when
-its first segment is a key of the owner's `subsystems` (`components` lists the
-paths of every component). The rest of the document is not consulted. -/
-def isLocal (components : List (List String)) (owner : List String) (name : String) : Bool :=
+/-- §4.6 (Q-132 ruling 2026-12-21): a bare reference is local. A dotted
+reference is local exactly when its head names a child of `owner`. -/
+def isLocalWith (hasComponent : List String → Bool) (owner : List String) (name : String) : Bool :=
   match segments name with
-  | head :: _ :: _ => components.contains (owner ++ [head])
+  | head :: _ :: _ => hasComponent (owner ++ [head])
   | _ => true
 
-/-- The flat name of a reference `name` read in the component at `owner`,
-given a membership test for the flat name index: the independent variable
-stays itself; a local reference (`isLocal`) is the owner-relative name, a
-non-local one the name as written, when that name is in the index. -/
-def qualifyNameWith (contains : String → Bool) (components : List (List String)) (time : String)
+/-- Read a reference's scope using the list of component paths. -/
+def isLocal (components : List (List String)) (owner : List String) (name : String) : Bool :=
+  isLocalWith components.contains owner name
+
+/-- The flat name of a reference, given membership tests for the flat names
+and component paths. The independent variable stays itself, a local reference
+is prefixed with its owner, and an absolute reference keeps its spelling. -/
+def qualifyNameWith (contains : String → Bool) (hasComponent : List String → Bool) (time : String)
     (owner : List String) (name : String) : Option String :=
   if isTime time name then some name
-  else if isLocal components owner name then
+  else if isLocalWith hasComponent owner name then
     if contains (scopedName (dotted owner) name) then some (scopedName (dotted owner) name)
     else none
   else if contains name then some name
@@ -475,21 +476,28 @@ def qualifyNameWith (contains : String → Bool) (components : List (List String
 /-- Resolve a reference with the model's flat name list. -/
 def qualifyName (components : List (List String)) (names : List String) (time : String)
     (owner : List String) (name : String) : Option String :=
-  qualifyNameWith names.contains components time owner name
+  qualifyNameWith names.contains components.contains time owner name
 
-/-- The adapter's hash index gives the same resolution as the model's list. -/
+/-- The hash indexes give the same resolution as the model's lists. -/
 theorem qualifyNameWith_ofList (components : List (List String)) (names : List String)
-    (time : String) (owner : List String) (name : String) :
-    qualifyNameWith (Std.HashSet.ofList names).contains components time owner name =
-      qualifyName components names time owner name := by
-  simp [qualifyNameWith, qualifyName]
+    (time : String) (owner : List String) :
+    qualifyNameWith (Std.HashSet.ofList names).contains (Std.HashSet.ofList components).contains
+      time owner = qualifyName components names time owner := by
+  funext name
+  simp [qualifyNameWith, qualifyName, isLocalWith]
+
+-- The child path makes B.k local even when only the top-level B declares k.
+#guard qualifyNameWith (Std.HashSet.ofList ["B.k"]).contains
+  (Std.HashSet.ofList [["A"], ["A", "B"], ["B"]]).contains "t" ["A"] "B.k" == none
 
 /-- Flatten: name every declaration by its dotted path and rewrite every
 reference of each component in that component's scope. -/
 def flatten (time : String) (tops : List (String × Model L)) : Option (Assembled String String L) :=
+  let parts := components tops
+  let paths := Std.HashSet.ofList (parts.map (·.path))
+  let names := Std.HashSet.ofList (qualifiedNames parts)
   (traverseL (fun c => renameComponent (fun key => dotted (c.path ++ [key]))
-    (qualifyName ((components tops).map (·.path)) (qualifiedNames (components tops)) time c.path) c)
-    (components tops)).map Assembled.join
+    (qualifyNameWith names.contains paths.contains time c.path) c) parts).map Assembled.join
 
 /-! ## The hierarchical system -/
 
@@ -635,7 +643,7 @@ theorem qualifyName_read {time : String} {models reactionSystems : List (String 
   have ownerSegments : segments (dotted c.path) = c.path :=
     segments_dotted c.path pathAvoids nonempty
   unfold qualifyName qualifyNameWith resolveAt
-  rw [components_eq_componentPaths time]
+  rw [← isLocal, components_eq_componentPaths time]
   by_cases timeName : isTime time name = true
   · simp [timeName, readName]
   · simp only [timeName, Bool.false_eq_true, ite_false, List.contains_iff_mem]
@@ -766,7 +774,8 @@ theorem flatten_read (time : String) (models reactionSystems : List (String × M
     (flatten time (models ++ reactionSystems)).map (Assembled.read time) =
       hierarchical (document time models reactionSystems).system time (models ++ reactionSystems) := by
   rw [hierarchical_eq_byComponents]
-  unfold flatten byComponents
+  dsimp only [flatten, byComponents]
+  simp only [qualifyNameWith_ofList]
   have parts := traverseL_map _ (Assembled.read time) _ (components (models ++ reactionSystems))
     (fun c belongs => renameComponent_read valid c belongs)
   rw [← parts]

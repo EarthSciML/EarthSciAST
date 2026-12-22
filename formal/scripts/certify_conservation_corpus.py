@@ -55,8 +55,8 @@ def is_reaction_system(component):
     return isinstance(component, dict) and ("species" in component or "reactions" in component)
 
 
-def mounted(path, edge):
-    """(file, component) a `ref` subsystem mounts, or (None, problem)."""
+def mounted(path, edge, expected):
+    """(file, kind, component) selected by a mount, or (None, problem)."""
     ref = edge.get("ref")
     if not isinstance(ref, str) or "://" in ref:
         return None, f"mounts {ref!r}, which is not a local file"
@@ -71,23 +71,45 @@ def mounted(path, edge):
         "reaction_system": document.get("reaction_systems"),
     }
     sections = {kind: entries for kind, entries in sections.items() if isinstance(entries, dict)}
-    for kind, entries in sections.items():
+    for kind in ("model", "reaction_system"):
         selector = edge.get(kind)
         if isinstance(selector, str):
-            if selector not in entries:
+            entries = sections.get(kind, {})
+            if (expected is not None and kind != expected) or selector not in entries:
                 return None, f"mounts {ref}, which has no {kind} {selector!r}"
-            return (target, entries[selector]), None
-    candidates = [component for entries in sections.values() for component in entries.values()]
+            return (target, kind, entries[selector]), None
+    candidates = [
+        (kind, component)
+        for kind, entries in sections.items()
+        if expected is None or kind == expected
+        for component in entries.values()
+    ]
     if len(candidates) != 1:
         return None, f"mounts {ref}, which does not hold exactly one component"
-    return (target, candidates[0]), None
+    kind, component = candidates[0]
+    return (target, kind, component), None
 
 
 def components(path, document):
     """(component path, component) for every component, and the problems."""
     found, problems = [], []
 
-    def walk(prefix, component, where, mounting):
+    def walk(prefix, component, where, mounting, expected=None):
+        while isinstance(component, dict) and "ref" in component:
+            target, problem = mounted(where, component, expected)
+            if problem:
+                problems.append(f"{prefix} {problem}")
+                return
+            where, expected, component = target
+            if where in mounting:
+                problems.append(f"{prefix} mounts {where.name} inside itself")
+                return
+            mounting = mounting | {where}
+
+        if not isinstance(component, dict):
+            problems.append(f"{prefix} is not an object")
+            return
+        found.append((prefix, component))
         children = component.get("subsystems")
         if children is None:
             return
@@ -95,24 +117,9 @@ def components(path, document):
             problems.append(f"{prefix}.subsystems is not an object")
             return
         for key, child in children.items():
-            name = f"{prefix}.{key}"
-            here = where
-            if isinstance(child, dict) and "ref" in child:
-                target, problem = mounted(where, child)
-                if problem:
-                    problems.append(f"{name} {problem}")
-                    continue
-                here, child = target
-                if here in mounting:
-                    problems.append(f"{name} mounts {here.name} inside itself")
-                    continue
-            if not isinstance(child, dict):
-                problems.append(f"{name} is not an object")
-                continue
-            found.append((name, child))
-            walk(name, child, here, mounting | {here})
+            walk(f"{prefix}.{key}", child, where, mounting)
 
-    for section in ("models", "reaction_systems"):
+    for section, kind in (("models", "model"), ("reaction_systems", "reaction_system")):
         entries = document.get(section)
         if entries is None:
             continue
@@ -120,19 +127,13 @@ def components(path, document):
             problems.append(f"{section} is not an object")
             continue
         for key, component in entries.items():
-            here = path.resolve()
-            if isinstance(component, dict) and "ref" in component:
-                target, problem = mounted(path, component)
-                if problem:
-                    problems.append(f"{key} {problem}")
-                    continue
-                here, component = target
             if not isinstance(component, dict):
                 problems.append(f"{section}.{key} is not an object")
                 continue
-            found.append((key, component))
-            walk(key, component, here, {path.resolve(), here})
+            here = path.resolve()
+            walk(key, component, here, {here}, kind)
     return found, problems
+
 
 
 def reaction_systems(root):

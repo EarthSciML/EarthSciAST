@@ -1417,12 +1417,23 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	for _, subName := range orderedKeys(model.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[Model](model.Subsystems[subName])
-		if !ok {
-			continue
+		raw := model.Subsystems[subName]
+		prefix, path := fullPrefix+"."+subName, docPath+"/subsystems/"+subName
+		var subComponent *componentSystem
+		var err error
+		if isReactionSystemMap(subsystemObject(raw)) {
+			sub, ok := decodeSubsystemAs[ReactionSystem](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+		} else {
+			sub, ok := decodeSubsystemAs[Model](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectModel(file, &sub, prefix, path, sources)
 		}
-		subComponent, err := collectModel(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
 		if err != nil {
 			return nil, err
 		}
@@ -1441,8 +1452,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 // such a name is read below the model only, so namespacing qualifies it to
 // `<model>.<ref>`, and with nothing declared there it would dangle in the
 // flattened system. component holds the model's flattened declarations, its
-// subsystems' merged in. A reaction-system or unresolved `ref` subsystem is
-// not collected as a model here, so a reference into one is not judged.
+// subsystems' merged in. A reference into an unresolved mount is deferred.
 func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem) error {
 	for i, eq := range model.Equations {
 		for _, side := range []struct {
@@ -1457,7 +1467,7 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 				if !dotted || !local {
 					continue
 				}
-				if sub, ok := raw.(map[string]any); !ok || isReactionSystemMap(sub) || sub["ref"] != nil {
+				if sub := subsystemObject(raw); sub == nil || sub["ref"] != nil {
 					continue
 				}
 				flat := fullPrefix + "." + name

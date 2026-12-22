@@ -72,6 +72,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
+    _pointer_token,
     duplicate_component_key_findings,
     judge_record_shapes,
     local_scoped_ref_problem,
@@ -312,30 +313,37 @@ class UnresolvedScopedRefError(FlattenError):
 
 
 def _check_local_scoped_refs(esm_file: EsmFile) -> None:
-    """Raise :class:`UnresolvedScopedRefError` for the first equation side of a
-    top-level component that reads ``Sub.….x`` for one of its own subsystems
-    ``Sub`` that does not declare it (see :func:`local_scoped_ref_problem`)."""
+    """Refuse the first unresolved local reference in a component's equations."""
     from .expression import free_variables
 
-    for section, table, field_name in (
-        ("models", esm_file.models, "equations"),
-        ("reaction_systems", esm_file.reaction_systems, "constraint_equations"),
+    list_members: dict[int, set[str]] = {}
+
+    def walk(component: Model | ReactionSystem, owner: str, pointer: str) -> None:
+        subsystems = component.subsystems
+        if not subsystems:
+            return
+        field_name = "equations" if isinstance(component, Model) else "constraint_equations"
+        for i, eq in enumerate(getattr(component, field_name)):
+            for side in ("lhs", "rhs"):
+                for ref in sorted(free_variables(getattr(eq, side))):
+                    if "." not in ref or ref.split(".", 1)[0] not in subsystems:
+                        continue
+                    problem = local_scoped_ref_problem(component, owner, ref, list_members)
+                    if problem is not None:
+                        raise UnresolvedScopedRefError(
+                            f"{pointer}/{field_name}/{i}/{side}",
+                            f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                        )
+        for name, child in subsystems.items():
+            if isinstance(child, (Model, ReactionSystem)):
+                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{_pointer_token(name)}")
+
+    for section, table in (
+        ("models", esm_file.models),
+        ("reaction_systems", esm_file.reaction_systems),
     ):
         for owner, component in (table or {}).items():
-            subsystems = getattr(component, "subsystems", None) or {}
-            if not subsystems:
-                continue
-            for i, eq in enumerate(getattr(component, field_name, None) or []):
-                for side in ("lhs", "rhs"):
-                    for ref in sorted(free_variables(getattr(eq, side))):
-                        if "." not in ref or ref.split(".", 1)[0] not in subsystems:
-                            continue
-                        problem = local_scoped_ref_problem(component, owner, ref)
-                        if problem is not None:
-                            raise UnresolvedScopedRefError(
-                                f"/{section}/{owner}/{field_name}/{i}/{side}",
-                                f"Scoped reference '{ref}' cannot be resolved: {problem}",
-                            )
+            walk(component, owner, f"/{section}/{_pointer_token(owner)}")
 
 
 class EquationCountMismatchError(FlattenError):
