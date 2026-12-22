@@ -896,16 +896,13 @@ Terms. A *literal* is a JSON number, integer or not (not a boolean, and not a
 rewrite only plain nodes, and look inside an operand only when it is a plain
 node, so a node carrying an `id`, an `expect_cadence`, or any other field is
 neither rewritten nor taken apart. A *negation* is a plain `-` node with one
-operand. Two expressions are *equal* when they are the same JSON value, numbers
-compared by value. The *elementwise operators* are `broadcast`'s scalar
-operators (esm-spec §4.3.4: the §4.2 arithmetic, the elementary functions,
-the comparisons, `and`, `or`, `not`) and `ifelse`. A node is *on the value path* of
-its expression when it is the expression's root (an equation side, an operator
-definition's body, an event condition, a bound; in a document, the outermost
-node of every expression) or an operand (an element of `args`) of an
-elementwise node on the value path: a node there can give the expression its
-shape (esm-spec §4.3.4, an `ifelse` with an array branch), so the rules that
-drop an operand do not apply there. A *fault-free* expression is built from
+operand. Structural equality distinguishes `+0` and `-0`, including in
+nested operands. A *scalar FAQ position* is a `faq`'s per-cell `expr` or
+`filter`, or an operand reached from it through elementwise `args`. The
+elementwise operators are `broadcast`'s scalar operators (esm-spec §4.3.4) and
+`ifelse`. Rules 9–11 require a scalar FAQ position. Other positions can
+observe the shape contributed by a discarded operand, including inside a
+shape operator. A *fault-free* expression is built from
 names, literals and elementwise operators alone (no `index`, `faq`,
 `apply_operator` or other node that can raise an error). The *exact fold* of two
 literals `a` and `b` under `+`, `-`, `*` or `/` exists when both are finite and
@@ -921,7 +918,10 @@ simplified first, then the rules are tried at the node in the order of the table
 and the first that applies is applied. Its result is simplified in turn: a node
 a rule builds is simplified before the rule uses it, and the rules are tried
 again at the result's root, until none applies. Each rule shrinks the tree or
-removes a negation, so this ends.
+removes a negation, so this ends. An `index` base keeps its computed-array
+category when a rewrite would otherwise expose a bare name or inline constant.
+That distinction controls out-of-extent reads. The pass applies the same
+restriction at operator binding roots, which can be substituted as gather bases.
 
 | # | Node | Rewrite |
 |---|---|---|
@@ -933,9 +933,9 @@ removes a negation, so this ends.
 | 6 | `==`, `!=`, `<`, `<=`, `>`, `>=` with two operands | Both operands negations: the mirrored comparison of their operands. One a negation `-(y)` and the other a literal `c`: the mirrored comparison of `y` and `-c` (a zero literal is kept as written), in the same operand order. The mirror of `<` is `>`, of `<=` is `>=` and back; `==` and `!=` are their own. |
 | 7 | `abs(-(x))` | `abs(x)` |
 | 8 | `ifelse(not(d), a, b)` (a plain `not` with one operand) | `ifelse(d, b, a)` |
-| 9 | `ifelse(c, a, b)` off the value path, `c` a literal, a `true` or `false` node, or a comparison of two literals | the branch `c` selects (a literal selects `a` when it is nonzero), unless the other branch holds a node with an `id` |
-| 10 | `ifelse(c, a, b)` off the value path, `a` (or `b`) a plain `ifelse` whose condition equals `c` | that inner `ifelse` replaced by its first (for `b`: its second) branch, unless what is dropped holds a node with an `id` |
-| 11 | `ifelse(c, a, b)` off the value path, `a` equal to `b`, `c` fault-free and holding no node with an `id` | `a` |
+| 9 | `ifelse(c, a, b)` in a scalar FAQ position, `c` a literal, a `true` or `false` node, or a comparison of two literals. Numeric predicates are folded only when their literals are exactly representable in binary32 | the branch `c` selects (a literal selects `a` when it is nonzero), unless the other branch holds a node with an `id` |
+| 10 | `ifelse(c, a, b)` in a scalar FAQ position, `a` (or `b`) a plain `ifelse` whose condition equals `c` | that inner `ifelse` replaced by its first (for `b`: its second) branch, unless what is dropped holds a node with an `id` |
+| 11 | `ifelse(c, a, b)` in a scalar FAQ position, `a` equal to `b`, `c` fault-free and holding no node with an `id` | `a` |
 | 12 | `ifelse(c, -(a), -(b))` | `-(ifelse(c, a, b))` |
 
 Why each rule is exact. Negation flips the sign bit, and IEEE 754 rounds to
@@ -977,10 +977,11 @@ a value (`may_change` is `nan_payload`).
   algebraic identities for symbolic work, which do include `x * 0 → 0`) are not
   this pass and are unchanged by it.
 
-Each binding exposes the rewrite over a document's JSON as
-`simplify_expressions(doc) -> (rewritten, fired)`: every expression of `doc`,
-the bodies of operator definitions included, except the `match` pattern of an
-expression template, which says what a template matches. Fixtures:
+Each binding exposes `simplify_expressions(doc) -> (rewritten, fired)` for
+resolved document JSON, including the bodies of retained operator definitions.
+A document with a match rule or a nonempty operator import is returned
+unchanged with a count of zero, since the rewrite could otherwise change which
+patterns match when the document loads. Fixtures:
 `tests/conformance/simplification/`.
 
 **No pass introduces data-dependent control flow or data-dependent array

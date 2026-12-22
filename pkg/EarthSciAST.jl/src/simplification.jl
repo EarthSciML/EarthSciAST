@@ -24,9 +24,8 @@ const _SIMP_COMPARISONS = Dict(
     "==" => "==", "!=" => "!=", "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<="
 )
 
-# The operators an expression's value path runs through (`broadcast`'s scalar
-# operators and `ifelse`), and those a fault-free condition may hold (with the
-# nullary `true`/`false`).
+# A scalar FAQ position extends through elementwise operands. A fault-free
+# condition can also contain the nullary `true` and `false` operators.
 const _SIMP_ELEMENTWISE = let names = Set{String}(["ifelse"])
     for (name, spec) in _OP_INDEX
         spec.category in (:arithmetic, :comparison, :logical, :elementary) && push!(names, name)
@@ -37,10 +36,14 @@ const _SIMP_FAULT_FREE = union(_SIMP_ELEMENTWISE, Set(["true", "false"]))
 
 mutable struct _Simplifier{T}
     fired::Int
-    memo::IdDict{Any, Any}      # node => result, on the value path
-    memo_off::IdDict{Any, Any}  # node => result, off it
+    memo::IdDict{Any, Any}        # node => result, shape may be required
+    memo_scalar::IdDict{Any, Any} # node => result, scalar FAQ position
+    memo_base::IdDict{Any, Any}   # node => result, gather base or binding
+    fault_free::IdDict{Any, Bool}
 end
-_Simplifier{T}() where {T} = _Simplifier{T}(0, IdDict{Any, Any}(), IdDict{Any, Any}())
+_Simplifier{T}() where {T} = _Simplifier{T}(
+    0, IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Bool}()
+)
 
 # ---- the exact fold of two literals ----
 
@@ -84,7 +87,7 @@ _simp_lit(::_Simplifier{:typed}, x) = x isa IntExpr ? x.value : x isa NumExpr ? 
 _simp_mklit(::_Simplifier{:json}, v) = v
 _simp_mklit(::_Simplifier{:typed}, v) = v isa Integer ? IntExpr(Int64(v)) : NumExpr(Float64(v))
 
-_simp_isnode(::_Simplifier{:json}, x) = x isa AbstractDict && haskey(x, "op")
+_simp_isnode(::_Simplifier{:json}, x) = x isa AbstractDict && get(x, "op", nothing) isa AbstractString
 _simp_isnode(::_Simplifier{:typed}, x) = x isa OpExpr
 _simp_op(::_Simplifier{:json}, e) = String(e["op"])
 _simp_op(::_Simplifier{:typed}, e) = e.op
@@ -92,8 +95,8 @@ _simp_args(::_Simplifier{:json}, e) = get(e, "args", Any[])
 _simp_args(::_Simplifier{:typed}, e) = e.args
 
 # A plain node has no field but `op` and `args`.
-_simp_plain(::_Simplifier{:json}, e) =
-    e isa AbstractDict && haskey(e, "op") && all(k -> String(k) in ("op", "args"), keys(e)) &&
+_simp_plain(s::_Simplifier{:json}, e) =
+    _simp_isnode(s, e) && all(k -> String(k) in ("op", "args"), keys(e)) &&
     get(e, "args", Any[]) isa AbstractVector
 const _SIMP_OTHER_FIELDS = Tuple(f for f in fieldnames(OpExpr) if !(f in (:op, :args)))
 _simp_plain(::_Simplifier{:typed}, e) =
@@ -110,7 +113,7 @@ _simp_has_id(::_Simplifier{:typed}, e) =
 # Equality: the same JSON value, numbers compared by value.
 function _simp_equal(s::_Simplifier{:json}, a, b)
     la, lb = _simp_lit(s, a), _simp_lit(s, b)
-    (la !== nothing || lb !== nothing) && return la !== nothing && lb !== nothing && la == lb
+    (la !== nothing || lb !== nothing) && return la !== nothing && lb !== nothing && la == lb && (!iszero(la) || signbit(la) == signbit(lb))
     if a isa AbstractDict && b isa AbstractDict
         length(a) == length(b) || return false
         for (k, v) in a
@@ -125,60 +128,78 @@ function _simp_equal(s::_Simplifier{:json}, a, b)
 end
 function _simp_equal(s::_Simplifier{:typed}, a, b)
     la, lb = _simp_lit(s, a), _simp_lit(s, b)
-    (la !== nothing || lb !== nothing) && return la !== nothing && lb !== nothing && la == lb
-    return _expr_equal(a, b)
+    (la !== nothing || lb !== nothing) && return la !== nothing && lb !== nothing && la == lb && (!iszero(la) || signbit(la) == signbit(lb))
+    return a === b || (
+        a isa OpExpr && b isa OpExpr &&
+            _opexpr_equal(a, b, (x, y) -> _simp_equal(s, x, y), true)
+    )
 end
 
 # ---- the walk ----
 
-function _simp_walk(s::_Simplifier, e, vp::Bool)
+function _simp_walk(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
     _simp_isnode(s, e) || return e
-    memo = vp ? s.memo : s.memo_off
-    hit = get(memo, e, nothing)
-    hit === nothing || return hit
-    args_vp = vp && _simp_op(s, e) in _SIMP_ELEMENTWISE
-    out = _simp_at(s, _simp_map_operands(s, e, args_vp), vp)
-    memo[e] = out
-    return out
+    memo = gather_base ? s.memo_base : vp ? s.memo : s.memo_scalar
+    return get!(memo, e) do
+        op = _simp_op(s, e)
+        args_vp = vp || !(op in _SIMP_ELEMENTWISE)
+        mapped = _simp_map_operands(s, e, args_vp, op == "faq", op == "index")
+        _simp_at(s, mapped, vp, gather_base)
+    end
 end
 
-# `e` with its operands simplified: `args` on the value path when `args_vp`,
-# every other expression field off it.
-function _simp_map_operands(s::_Simplifier{:json}, e, args_vp::Bool)
-    out = OrderedDict{String, Any}()
+function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, index)
+    out = OrderedDict{String, Any}(e)
     for (k, v) in e
-        k = String(k)
-        out[k] = k == "args" && v isa AbstractVector ? Any[_simp_walk(s, x, args_vp) for x in v] :
-            _simp_map_json(x -> _simp_walk(s, x, false), v)
+        if k == "args" && v isa AbstractVector
+            out[k] = Any[_simp_walk(s, x, args_vp, index && i == 1) for (i, x) in enumerate(v)]
+        elseif k == "values" && v isa AbstractVector
+            out[k] = Any[_simp_walk(s, x, true) for x in v]
+        elseif k == "bindings" && v isa AbstractDict
+            out[k] = OrderedDict{String, Any}(name => _simp_walk(s, x, true, true) for (name, x) in v)
+        elseif k in ("expr", "filter", "lower", "upper", "key")
+            out[k] = _simp_walk(s, v, !(faq && k in ("expr", "filter")))
+        end
     end
     return out
 end
-function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp::Bool)
-    new_args = _map_child_vec(c -> _simp_walk(s, c, args_vp), e.args)
+
+function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, index)
+    args = if index
+        mapped = ASTExpr[_simp_walk(s, x, args_vp, i == 1) for (i, x) in enumerate(e.args)]
+        all(x === y for (x, y) in zip(mapped, e.args)) ? e.args : mapped
+    else
+        _map_child_vec(c -> _simp_walk(s, c, args_vp), e.args)
+    end
     children = Ref(0)
     foreach_child(_ -> (children[] += 1), e)
     if children[] == length(e.args)
-        return new_args === e.args ? e : reconstruct(e; args = new_args)
+        return args === e.args ? e : reconstruct(e; args)
     end
-    stripped = reconstruct(e; args = ASTExpr[])
-    mapped = map_children(c -> _simp_walk(s, c, false), stripped)
-    mapped === stripped && new_args === e.args && return e
-    return reconstruct(mapped; args = new_args)
-end
-
-# `f` applied to every outermost expression node inside the JSON value `v`.
-_simp_map_json(f, v) = v
-_simp_map_json(f, v::AbstractVector) = Any[_simp_map_json(f, x) for x in v]
-function _simp_map_json(f, v::AbstractDict)
-    haskey(v, "op") && return f(v)
-    return OrderedDict{String, Any}(String(k) => _simp_map_json(f, x) for (k, x) in v)
+    expr_body = _simp_walk(s, e.expr_body, !faq)
+    filter = _simp_walk(s, e.filter, !faq)
+    bindings = e.bindings === nothing ? nothing :
+        typeof(e.bindings)(k => _simp_walk(s, x, true, true) for (k, x) in e.bindings)
+    stripped = reconstruct(e; args = ASTExpr[], expr_body = nothing, filter = nothing, bindings = nothing)
+    mapped = map_children(c -> _simp_walk(s, c, true), stripped)
+    if mapped === stripped && args === e.args && expr_body === e.expr_body && filter === e.filter &&
+            (bindings === e.bindings || all(bindings[k] === x for (k, x) in e.bindings))
+        return e
+    end
+    return reconstruct(mapped; args, expr_body, filter, bindings)
 end
 
 # The rules at `e`, whose operands are simplified, until none applies.
-function _simp_at(s::_Simplifier, e, vp::Bool)
+function _simp_at(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
     while _simp_plain(s, e)
+        fired = s.fired
         r = _simp_rule(s, e, vp)
         r === nothing && break
+        if gather_base && _simp_op(s, e) != "const" &&
+                (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
+            s.fired = fired
+            break
+        end
         s.fired += 1
         e = r
     end
@@ -236,13 +257,18 @@ function _simp_sum(s::_Simplifier, op, a, vp::Bool)  # rule 2
             _simp_neutral_zero(_simp_lit(s, x), sg) && continue
             push!(ts, (sg, x))
         end
-        while length(ts) >= 2
-            c1, c2 = _simp_lit(s, ts[1][2]), _simp_lit(s, ts[2][2])
-            (c1 !== nothing && c2 !== nothing) || break
-            folded = _simp_exact_fold(ts[2][1] > 0 ? "+" : "-", c1, c2)
+        acc = _simp_lit(s, ts[1][2])
+        i = 2
+        while i <= length(ts) && acc !== nothing
+            sg, x = ts[i]
+            lit = _simp_lit(s, x)
+            lit === nothing && break
+            folded = _simp_exact_fold(sg > 0 ? "+" : "-", acc, lit)
             folded === nothing && break
-            ts = Tuple{Int, Any}[(1, _simp_mklit(s, folded)); ts[3:end]]
+            acc = folded
+            i += 1
         end
+        i > 2 && (ts = Tuple{Int, Any}[(1, _simp_mklit(s, acc)); @view(ts[i:end])])
         if absorb && length(ts) >= 2 && _simp_is_neg(s, ts[1][2]) && ts[2][1] > 0
             # (-y) + b is b - y: IEEE addition is commutative.
             ts = Tuple{Int, Any}[ts[2]; (-1, _simp_operand(s, ts[1][2])); ts[3:end]]
@@ -293,12 +319,18 @@ function _simp_product(s::_Simplifier, a, vp::Bool)  # rule 4
         end
         push!(out, x)
     end
-    while length(out) >= 2
-        c1, c2 = _simp_lit(s, out[1]), _simp_lit(s, out[2])
-        (c1 !== nothing && c2 !== nothing) || break
-        folded = _simp_exact_fold("*", c1, c2)
-        folded === nothing && break
-        out = Any[_simp_mklit(s, folded); out[3:end]]
+    if !isempty(out)
+        acc = _simp_lit(s, out[1])
+        i = 2
+        while i <= length(out) && acc !== nothing
+            lit = _simp_lit(s, out[i])
+            lit === nothing && break
+            folded = _simp_exact_fold("*", acc, lit)
+            folded === nothing && break
+            acc = folded
+            i += 1
+        end
+        i > 2 && (out = Any[_simp_mklit(s, acc); @view(out[i:end])])
     end
     negs == 0 && length(out) == length(a) && all(out[i] === a[i] for i in eachindex(out)) &&
         return nothing
@@ -342,7 +374,7 @@ end
 # The value of a condition known as written, or `nothing`.
 function _simp_truth(s::_Simplifier, c)
     v = _simp_lit(s, c)
-    v !== nothing && return v != 0
+    v !== nothing && return _simp_binary32(Float64(v)) ? v != 0 : nothing
     _simp_plain(s, c) || return nothing
     op, a = _simp_op(s, c), _simp_args(s, c)
     op in ("true", "false") && isempty(a) && return op == "true"
@@ -350,6 +382,7 @@ function _simp_truth(s::_Simplifier, c)
         x, y = _simp_lit(s, a[1]), _simp_lit(s, a[2])
         (x === nothing || y === nothing) && return nothing
         x, y = Float64(x), Float64(y)
+        (_simp_binary32(x) && _simp_binary32(y)) || return nothing
         return op == "==" ? x == y : op == "!=" ? x != y : op == "<" ? x < y :
             op == "<=" ? x <= y : op == ">" ? x > y : x >= y
     end
@@ -357,18 +390,20 @@ function _simp_truth(s::_Simplifier, c)
 end
 
 # Names, literals and elementwise operators alone: nothing that can fault.
-_simp_fault_free(s::_Simplifier, e) =
-    !_simp_isnode(s, e) || (
-    _simp_plain(s, e) && _simp_op(s, e) in _SIMP_FAULT_FREE &&
-        all(x -> _simp_fault_free(s, x), _simp_args(s, e))
-)
+function _simp_fault_free(s::_Simplifier, e)
+    _simp_isnode(s, e) || return true
+    return get!(s.fault_free, e) do
+        _simp_plain(s, e) && _simp_op(s, e) in _SIMP_FAULT_FREE &&
+            all(x -> _simp_fault_free(s, x), _simp_args(s, e))
+    end
+end
 
 function _simp_ifelse(s::_Simplifier, a, vp::Bool)
     c, x, y = a[1], a[2], a[3]
     if _simp_plain(s, c) && _simp_op(s, c) == "not" && length(_simp_args(s, c)) == 1  # rule 8
         return _simp_make(s, "ifelse", Any[_simp_args(s, c)[1], y, x])
     end
-    if !vp  # the rules that drop an operand: off the value path only
+    if !vp  # rules that drop operands require a scalar FAQ position
         truth = _simp_truth(s, c)  # rule 9
         truth !== nothing && !_simp_has_id(s, truth ? y : x) && return truth ? x : y
         for k in (2, 3)  # rule 10
@@ -383,7 +418,7 @@ function _simp_ifelse(s::_Simplifier, a, vp::Bool)
                 return _simp_make(s, "ifelse", out)
             end
         end
-        if _simp_equal(s, x, y) && _simp_fault_free(s, c) && !_simp_has_id(s, c) &&
+        if _simp_equal(s, x, y) && _simp_fault_free(s, c) &&
                 !_simp_has_id(s, y)
             return x  # rule 11
         end
@@ -400,27 +435,41 @@ end
 """
     simplify_expressions(doc) -> (rewritten, fired)
 
-The simplification pass over a document's JSON (esm-libraries-spec §2.5.14,
-"Simplification"): every expression of `doc`, wherever it sits, the bodies of
-operator definitions included, rewritten by the pass's exact rules, except the
-`match` pattern of an expression template. Returns the rewritten document and
-how many times a rule applied. `doc` is not changed; a document with nothing
-to rewrite comes back equal to it.
-
-Not [`simplify`](@ref), which folds constants and applies identities such as
-`x * 0 → 0` that change a value at some inputs, and which no build runs.
+Simplify resolved document JSON or a standalone expression. Documents with
+match rules or operator imports are returned unchanged to preserve load-time
+matching. Returns the rewritten value and rule count.
 """
 function simplify_expressions(doc)
+    _simp_unresolved(doc) && return (doc, 0)
     s = _Simplifier{:json}()
     return (_simplify_json(s, doc), s.fired)
 end
 
-_simplify_json(s::_Simplifier, v) = v
-_simplify_json(s::_Simplifier, v::AbstractVector) = Any[_simplify_json(s, x) for x in v]
-function _simplify_json(s::_Simplifier, v::AbstractDict)
-    haskey(v, "op") && return _simp_walk(s, v, true)
+_simp_name_map(k) = k in _DOCUMENT_MAP_KEYS || k == "expression_templates"
+
+_simp_unresolved(v, names = false) = false
+_simp_unresolved(v::AbstractVector, names = false) = any(_simp_unresolved, v)
+function _simp_unresolved(v::AbstractDict, names = false)
+    !names && get(v, "op", nothing) isa AbstractString && return false
+    return any(v) do (k, x)
+        !names && k in _DOCUMENT_FREE_KEYS && return false
+        !names && k == "match" && x !== nothing && return true
+        if !names && k in ("operator_imports", "expression_template_imports") && !isempty(x)
+            return true
+        end
+        return _simp_unresolved(x, !names && _simp_name_map(k))
+    end
+end
+
+_simplify_json(s::_Simplifier, v, names = false) = v
+_simplify_json(s::_Simplifier, v::AbstractVector, names = false) = Any[_simplify_json(s, x) for x in v]
+function _simplify_json(s::_Simplifier, v::AbstractDict, names = false)
+    !names && _simp_isnode(s, v) && return _simp_walk(s, v, true)
     return OrderedDict{String, Any}(
-        String(k) => (String(k) == "match" ? x : _simplify_json(s, x)) for (k, x) in v
+        String(k) => (
+            !names && (k == "match" || k in _DOCUMENT_FREE_KEYS) ? x :
+                _simplify_json(s, x, !names && _simp_name_map(k))
+        ) for (k, x) in v
     )
 end
 

@@ -11,7 +11,7 @@
 //! multiplications and divisions by one and subtractions of `+0`, fold two
 //! literals when binary64 computes the result without rounding, and decide an
 //! `ifelse` whose condition is a literal, is repeated in a branch, or stands
-//! between equal branches, off the value path.
+//! between equal branches, in scalar FAQ positions.
 //!
 //! The pass runs on the flattened system a build compiles
 //! ([`simplify_flattened`]), after power lowering, through
@@ -137,19 +137,21 @@ trait Tree {
     fn make(op: &str, args: Vec<Self::E>) -> Self::E;
     fn literal(e: &Self::E) -> Option<Lit>;
     fn from_literal(l: Lit) -> Self::E;
-    fn has_id(e: &Self::E) -> bool;
+    fn has_id(e: &Self::E, recurse: &mut dyn FnMut(&Self::E) -> bool) -> bool;
     fn equal(a: &Self::E, b: &Self::E) -> bool;
     /// A key under which a walk of `e` is memoized (shared sub-trees).
     fn memo_key(e: &Self::E) -> Option<usize>;
-    /// `e` with `f(child, through_args)` applied to every child expression.
-    fn map_operands(e: &Self::E, f: &mut dyn FnMut(&Self::E, bool) -> Self::E) -> Self::E;
+    /// `e` with `f(child, field, position)` applied to every child expression.
+    fn map_operands(e: &Self::E, f: &mut dyn FnMut(&Self::E, &str, usize) -> Self::E) -> Self::E;
 }
 
 struct Simplifier<T: Tree> {
     fired: usize,
     /// Per node and value-path flag: the node (kept alive so its address is
     /// not reused) and its result.
-    memo: HashMap<(usize, bool), (T::E, T::E)>,
+    memo: HashMap<(usize, bool, bool), (T::E, T::E)>,
+    ids: HashMap<usize, (T::E, bool)>,
+    faults: HashMap<usize, (T::E, bool)>,
 }
 
 impl<T: Tree> Simplifier<T> {
@@ -157,24 +159,32 @@ impl<T: Tree> Simplifier<T> {
         Simplifier {
             fired: 0,
             memo: HashMap::new(),
+            ids: HashMap::new(),
+            faults: HashMap::new(),
         }
     }
 
     fn walk(&mut self, e: &T::E, vp: bool) -> T::E {
+        self.walk_operand(e, vp, false)
+    }
+
+    fn walk_operand(&mut self, e: &T::E, vp: bool, gather_base: bool) -> T::E {
         let Some(op) = T::op(e) else {
             return e.clone();
         };
-        let key = T::memo_key(e).map(|k| (k, vp));
+        let key = T::memo_key(e).map(|k| (k, vp, gather_base));
         if let Some(k) = key
             && let Some((_, out)) = self.memo.get(&k)
         {
             return out.clone();
         }
-        let ew = elementwise(op);
-        let mapped = T::map_operands(e, &mut |c, through_args| {
-            self.walk(c, vp && ew && through_args)
+        let mapped = T::map_operands(e, &mut |c, field, position| {
+            let scalar = (op == "faq" && matches!(field, "expr" | "filter"))
+                || (!vp && elementwise(op) && field == "args");
+            let base = (op == "index" && field == "args" && position == 0) || field == "bindings";
+            self.walk_operand(c, !scalar, base)
         });
-        let out = self.at(mapped, vp);
+        let out = self.at(mapped, vp, gather_base);
         if let Some(k) = key {
             self.memo.insert(k, (e.clone(), out.clone()));
         }
@@ -182,9 +192,18 @@ impl<T: Tree> Simplifier<T> {
     }
 
     /// The rules at `e`, whose operands are simplified, until none applies.
-    fn at(&mut self, mut e: T::E, vp: bool) -> T::E {
+    fn at(&mut self, mut e: T::E, vp: bool, gather_base: bool) -> T::E {
         while T::plain(&e) {
+            let fired = self.fired;
             match self.rule(&e, vp) {
+                Some(ref r)
+                    if gather_base
+                        && T::op(&e) != Some("const")
+                        && matches!(T::op(r), None | Some("const")) =>
+                {
+                    self.fired = fired;
+                    break;
+                }
                 Some(r) => {
                     self.fired += 1;
                     e = r;
@@ -197,7 +216,7 @@ impl<T: Tree> Simplifier<T> {
 
     /// A node a rule builds, simplified.
     fn node(&mut self, op: &str, args: Vec<T::E>, vp: bool) -> T::E {
-        self.at(T::make(op, args), vp)
+        self.at(T::make(op, args), vp, false)
     }
 
     fn neg(&mut self, x: T::E, vp: bool) -> T::E {
@@ -264,14 +283,20 @@ impl<T: Tree> Simplifier<T> {
             }
             ts.push((s, x));
         }
-        while ts.len() >= 2 {
-            let (Some(l0), Some(l1)) = (T::literal(&ts[0].1), T::literal(&ts[1].1)) else {
+        let mut acc = T::literal(&ts[0].1);
+        let mut i = 1;
+        while i < ts.len() {
+            let (Some(l0), Some(l1)) = (acc, T::literal(&ts[i].1)) else {
                 break;
             };
-            let Some(f) = exact_fold(if ts[1].0 > 0 { "+" } else { "-" }, l0, l1) else {
+            let Some(f) = exact_fold(if ts[i].0 > 0 { "+" } else { "-" }, l0, l1) else {
                 break;
             };
-            ts.splice(0..2, [(1, T::from_literal(f))]);
+            acc = Some(f);
+            i += 1;
+        }
+        if i > 1 {
+            ts.splice(..i, [(1, T::from_literal(acc.expect("folded prefix")))]);
             changed = true;
         }
         if absorb && ts.len() >= 2 && Self::is_neg(&ts[0].1) && ts[1].0 > 0 {
@@ -347,14 +372,20 @@ impl<T: Tree> Simplifier<T> {
             }
             out.push(x);
         }
-        while out.len() >= 2 {
-            let (Some(l0), Some(l1)) = (T::literal(&out[0]), T::literal(&out[1])) else {
+        let mut acc = out.first().and_then(T::literal);
+        let mut i = 1;
+        while i < out.len() {
+            let (Some(l0), Some(l1)) = (acc, T::literal(&out[i])) else {
                 break;
             };
             let Some(f) = exact_fold("*", l0, l1) else {
                 break;
             };
-            out.splice(0..2, [T::from_literal(f)]);
+            acc = Some(f);
+            i += 1;
+        }
+        if i > 1 {
+            out.splice(..i, [T::from_literal(acc.expect("folded prefix"))]);
             changed = true;
         }
         if negs == 0 && !changed {
@@ -419,7 +450,7 @@ impl<T: Tree> Simplifier<T> {
     /// The value of a condition known as written.
     fn truth(c: &T::E) -> Option<bool> {
         if let Some(l) = T::literal(c) {
-            return Some(!l.is(0.0));
+            return binary32(l.value()).then_some(!l.is(0.0));
         }
         if !T::plain(c) {
             return None;
@@ -436,6 +467,9 @@ impl<T: Tree> Simplifier<T> {
             return None;
         };
         let (x, y) = (x.value(), y.value());
+        if !binary32(x) || !binary32(y) {
+            return None;
+        }
         Some(match op {
             "==" => x == y,
             "!=" => x != y,
@@ -447,13 +481,33 @@ impl<T: Tree> Simplifier<T> {
         })
     }
 
-    fn fault_free(e: &T::E) -> bool {
+    fn has_id(&mut self, e: &T::E) -> bool {
+        let key = T::memo_key(e);
+        if let Some(hit) = key.and_then(|k| self.ids.get(&k)) {
+            return hit.1;
+        }
+        let result = T::has_id(e, &mut |c| self.has_id(c));
+        if let Some(k) = key {
+            self.ids.insert(k, (e.clone(), result));
+        }
+        result
+    }
+
+    fn fault_free(&mut self, e: &T::E) -> bool {
         let Some(op) = T::op(e) else {
             return true;
         };
-        T::plain(e)
+        let key = T::memo_key(e);
+        if let Some(hit) = key.and_then(|k| self.faults.get(&k)) {
+            return hit.1;
+        }
+        let result = T::plain(e)
             && (elementwise(op) || op == "true" || op == "false")
-            && T::args(e).iter().all(Self::fault_free)
+            && T::args(e).iter().all(|c| self.fault_free(c));
+        if let Some(k) = key {
+            self.faults.insert(k, (e.clone(), result));
+        }
+        result
     }
 
     /// Rules 8 to 12.
@@ -467,7 +521,7 @@ impl<T: Tree> Simplifier<T> {
         }
         if !vp {
             if let Some(truth) = Self::truth(c)
-                && !T::has_id(if truth { y } else { x })
+                && !self.has_id(if truth { y } else { x })
             {
                 return Some(if truth { x.clone() } else { y.clone() });
             }
@@ -475,7 +529,9 @@ impl<T: Tree> Simplifier<T> {
                 let b = &a[k];
                 if T::plain(b) && T::op(b) == Some("ifelse") && T::args(b).len() == 3 {
                     let inner = T::args(b);
-                    if T::equal(&inner[0], c) && !T::has_id(&inner[0]) && !T::has_id(&inner[3 - k])
+                    if T::equal(&inner[0], c)
+                        && !self.has_id(&inner[0])
+                        && !self.has_id(&inner[3 - k])
                     {
                         let mut out = a.to_vec();
                         out[k] = inner[k].clone();
@@ -483,7 +539,7 @@ impl<T: Tree> Simplifier<T> {
                     }
                 }
             }
-            if T::equal(x, y) && Self::fault_free(c) && !T::has_id(c) && !T::has_id(y) {
+            if T::equal(x, y) && self.fault_free(c) && !self.has_id(y) {
                 return Some(x.clone());
             }
         }
@@ -620,24 +676,15 @@ impl Tree for Typed {
         }
     }
 
-    fn has_id(e: &Expr) -> bool {
+    fn has_id(e: &Expr, recurse: &mut dyn FnMut(&Expr) -> bool) -> bool {
         let Expr::Operator(node) = e else {
             return false;
         };
-        node.id.is_some() || node.any_child(&mut |c| Self::has_id(c))
+        node.id.is_some() || node.any_child(&mut |c| recurse(c))
     }
 
-    /// Literals by value; nodes structurally (a literal nested in a node is
-    /// compared by its type too, which can only miss a rewrite).
     fn equal(a: &Expr, b: &Expr) -> bool {
-        match (Self::literal(a), Self::literal(b)) {
-            (Some(x), Some(y)) => x.value() == y.value(),
-            (None, None) => match (a, b) {
-                (Expr::Operator(x), Expr::Operator(y)) => Arc::ptr_eq(x, y) || x == y,
-                _ => a == b,
-            },
-            _ => false,
-        }
+        crate::intern::exact_expr_eq(a, b)
     }
 
     fn memo_key(e: &Expr) -> Option<usize> {
@@ -647,33 +694,50 @@ impl Tree for Typed {
         }
     }
 
-    fn map_operands(e: &Expr, f: &mut dyn FnMut(&Expr, bool) -> Expr) -> Expr {
+    fn map_operands(e: &Expr, f: &mut dyn FnMut(&Expr, &str, usize) -> Expr) -> Expr {
         let Expr::Operator(node) = e else {
             return e.clone();
         };
+        let mut out = (**node).clone();
         let mut changed = false;
-        let args: Vec<Expr> = node
-            .args
-            .iter()
-            .map(|c| {
-                let out = f(c, true);
-                changed |= !same_expr(&out, c);
-                out
-            })
-            .collect();
-        let mut out = ExpressionNode {
-            args: Vec::new(),
-            ..(**node).clone()
+        let mut map = |child: &mut Expr, field: &str, position| {
+            let new = f(child, field, position);
+            changed |= !same_expr(&new, child);
+            *child = new;
         };
-        out.for_each_child_mut(&mut |c| {
-            let new = f(c, false);
-            changed |= !same_expr(&new, c);
-            *c = new;
-        });
+        for (i, child) in out.args.iter_mut().enumerate() {
+            map(child, "args", i);
+        }
+        for (field, child) in [("expr", &mut out.expr), ("filter", &mut out.filter)] {
+            if let Some(child) = child {
+                map(child, field, 0);
+            }
+        }
+        let (args, expr, filter, mut bindings) = (
+            std::mem::take(&mut out.args),
+            out.expr.take(),
+            out.filter.take(),
+            out.bindings.take(),
+        );
+        if let Some(bindings) = bindings.as_mut() {
+            let mut names: Vec<_> = bindings.keys().cloned().collect();
+            names.sort_unstable();
+            for name in names {
+                map(
+                    bindings.get_mut(&name).expect("known binding"),
+                    "bindings",
+                    0,
+                );
+            }
+        }
+        out.for_each_child_mut(&mut |c| map(c, "", 0));
         if !changed {
             return e.clone();
         }
         out.args = args;
+        out.expr = expr;
+        out.filter = filter;
+        out.bindings = bindings;
         Expr::operator(out)
     }
 }
@@ -692,26 +756,12 @@ fn json_literal(v: &Value) -> Option<Lit> {
     }
 }
 
-/// `f` applied to every outermost expression node inside `v`.
-fn map_json(v: &Value, f: &mut dyn FnMut(&Value) -> Value) -> Value {
-    match v {
-        Value::Object(map) if map.contains_key("op") => f(v),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, x)| (k.clone(), map_json(x, f)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(|x| map_json(x, f)).collect()),
-        other => other.clone(),
-    }
-}
-
 impl Tree for Json {
     type E = Value;
 
     fn op(e: &Value) -> Option<&str> {
         match e {
-            Value::Object(map) => map.get("op").map(|op| op.as_str().unwrap_or("")),
+            Value::Object(map) => map.get("op").and_then(Value::as_str),
             _ => None,
         }
     }
@@ -727,7 +777,9 @@ impl Tree for Json {
         let Value::Object(map) = e else {
             return false;
         };
-        map.keys().all(|k| k == "op" || k == "args") && map.get("args").is_none_or(Value::is_array)
+        Self::op(e).is_some()
+            && map.keys().all(|k| k == "op" || k == "args")
+            && map.get("args").is_none_or(Value::is_array)
     }
 
     fn make(op: &str, args: Vec<Value>) -> Value {
@@ -748,21 +800,25 @@ impl Tree for Json {
         }
     }
 
-    fn has_id(e: &Value) -> bool {
-        match e {
-            Value::Object(map) => {
-                (map.contains_key("op") && map.contains_key("id")) || map.values().any(Self::has_id)
+    fn has_id(e: &Value, _: &mut dyn FnMut(&Value) -> bool) -> bool {
+        fn contains_id(e: &Value) -> bool {
+            match e {
+                Value::Object(map) => {
+                    (map.contains_key("op") && map.contains_key("id"))
+                        || map.values().any(contains_id)
+                }
+                Value::Array(items) => items.iter().any(contains_id),
+                _ => false,
             }
-            Value::Array(items) => items.iter().any(Self::has_id),
-            _ => false,
         }
+        contains_id(e)
     }
 
-    /// The same JSON value, numbers compared by value.
+    /// The same JSON value, distinguishing the signs of zero.
     fn equal(a: &Value, b: &Value) -> bool {
         match (json_literal(a), json_literal(b)) {
             (Some(Lit::Int(i)), Some(Lit::Int(j))) => return i == j,
-            (Some(x), Some(y)) => return x.value() == y.value(),
+            (Some(x), Some(y)) => return x.value().to_bits() == y.value().to_bits(),
             (None, None) => {}
             _ => return false,
         }
@@ -783,18 +839,37 @@ impl Tree for Json {
         None
     }
 
-    fn map_operands(e: &Value, f: &mut dyn FnMut(&Value, bool) -> Value) -> Value {
-        let Value::Object(map) = e else {
+    fn map_operands(e: &Value, f: &mut dyn FnMut(&Value, &str, usize) -> Value) -> Value {
+        let Some(map) = e.as_object() else {
             return e.clone();
         };
         Value::Object(
             map.iter()
                 .map(|(k, v)| {
                     let out = match v {
-                        Value::Array(items) if k == "args" => {
-                            Value::Array(items.iter().map(|x| f(x, true)).collect())
+                        Value::Array(items) if matches!(k.as_str(), "args" | "values") => {
+                            Value::Array(
+                                items
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, child)| f(child, k, i))
+                                    .collect(),
+                            )
                         }
-                        _ => map_json(v, &mut |x| f(x, false)),
+                        Value::Object(bindings) if k == "bindings" => Value::Object(
+                            bindings
+                                .iter()
+                                .map(|(name, child)| (name.clone(), f(child, k, 0)))
+                                .collect(),
+                        ),
+                        _ if matches!(
+                            k.as_str(),
+                            "expr" | "filter" | "lower" | "upper" | "key"
+                        ) =>
+                        {
+                            f(v, k, 0)
+                        }
+                        _ => v.clone(),
                     };
                     (k.clone(), out)
                 })
@@ -803,29 +878,59 @@ impl Tree for Json {
     }
 }
 
-/// The pass over a document's JSON (esm-libraries-spec §2.5.14,
-/// "Simplification"): every expression of `doc`, wherever it sits, the bodies
-/// of operator definitions included, rewritten by the pass's rules, except the
-/// `match` pattern of an expression template. Returns the rewritten document
-/// and how many times a rule applied. The input is not changed; a document
-/// with nothing to rewrite comes back equal to it.
+fn name_map(key: &str) -> bool {
+    crate::canonicalize::DOCUMENT_MAP_KEYS.contains(&key) || key == "expression_templates"
+}
+
+fn opaque(key: &str) -> bool {
+    crate::canonicalize::DOCUMENT_FREE_KEYS.contains(&key)
+}
+
+fn unresolved(v: &Value, names: bool) -> bool {
+    match v {
+        Value::Array(items) => items.iter().any(|x| unresolved(x, false)),
+        Value::Object(map) if names || Json::op(v).is_none() => map.iter().any(|(k, x)| {
+            (names || !opaque(k))
+                && ((!names
+                    && match k.as_str() {
+                        "match" => !x.is_null(),
+                        "operator_imports" | "expression_template_imports" => {
+                            x.as_array().is_some_and(|xs| !xs.is_empty())
+                                || x.as_object().is_some_and(|xs| !xs.is_empty())
+                        }
+                        _ => false,
+                    })
+                    || unresolved(x, !names && name_map(k)))
+        }),
+        _ => false,
+    }
+}
+
+/// Simplify resolved document JSON or a standalone expression and return the
+/// rewritten value and rule count. Documents with match rules or operator
+/// imports are returned unchanged to preserve load-time matching.
 pub fn simplify_expressions(doc: &Value) -> (Value, usize) {
+    if unresolved(doc, false) {
+        return (doc.clone(), 0);
+    }
     let mut s = Simplifier::<Json>::new();
-    let out = simplify_json(doc, &mut s);
+    let out = simplify_json(doc, &mut s, false);
     (out, s.fired)
 }
 
-fn simplify_json(v: &Value, s: &mut Simplifier<Json>) -> Value {
+fn simplify_json(v: &Value, s: &mut Simplifier<Json>, names: bool) -> Value {
     match v {
-        Value::Array(items) => Value::Array(items.iter().map(|x| simplify_json(x, s)).collect()),
-        Value::Object(map) if map.contains_key("op") => s.walk(v, true),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|x| simplify_json(x, s, false)).collect())
+        }
+        Value::Object(_) if !names && Json::op(v).is_some() => s.walk(v, true),
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, x)| {
-                    let out = if k == "match" {
+                    let out = if !names && (k == "match" || opaque(k)) {
                         x.clone()
                     } else {
-                        simplify_json(x, s)
+                        simplify_json(x, s, !names && name_map(k))
                     };
                     (k.clone(), out)
                 })
@@ -866,7 +971,7 @@ pub(crate) fn simplify_flattened(flat: &mut FlattenedSystem) -> usize {
             .get(i)
             .filter(|cs| !cs.is_empty() && crate::flatten::fold_contributions(cs) == *body);
         let rhs = if let Some(cs) = contributions {
-            // A lifted body is its `faq`'s `expr`, off the value path.
+            // A lifted body is its `faq`'s scalar `expr`.
             let vp = wrapper.is_none();
             let cs: Vec<_> = cs
                 .iter()
@@ -938,10 +1043,11 @@ pub(crate) fn simplify_flattened(flat: &mut FlattenedSystem) -> usize {
     }
     let mut fired = s.fired;
     for body in flat.template_registry.values_mut() {
-        let (out, n) = simplify_expressions(body);
-        if n > 0 {
+        let mut js = Simplifier::<Json>::new();
+        let out = simplify_json(body, &mut js, false);
+        if js.fired > 0 {
             *body = out;
-            fired += n;
+            fired += js.fired;
         }
     }
     fired

@@ -200,4 +200,52 @@ end
     end
 end
 
+@testset "resolved JSON and declaration names" begin
+    doc = JSON.parse(
+        """
+        {
+          "esm": "2.6.0",
+          "metadata": {"name": "NamedOp", "x_esd": {"op": "*", "args": [3, 1]}},
+          "models": {"op": {"equations": [{"lhs": "y", "rhs": {"op": "*", "args": ["x", 1]}}]}}
+        }
+        """
+    )
+    out, fired = simplify_expressions(doc)
+    @test fired == 1
+    @test out["models"]["op"]["equations"][1]["rhs"] == "x"
+    @test out["metadata"] == doc["metadata"]
+    doc["models"]["op"]["operators"] = JSON.parse(
+        """
+        {"double": {"params": ["u"], "match": {"op": "*", "args": ["u", 1]},
+                    "body": {"op": "*", "args": ["u", 2]}}}
+        """
+    )
+    @test simplify_expressions(doc) == (doc, 0)
+end
+
+@testset "signed zero inside a scalar FAQ" begin
+    doc = JSON.parse(
+        """
+        {
+          "esm": "2.6.0", "metadata": {"name": "SignedZeroFAQ"},
+          "models": {"M": {
+            "variables": {"x": {"type": "unknown", "units": "1", "default": 1}},
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+              "op": "faq", "args": [], "ranges": {"i": [1, 1]}, "output_idx": [],
+              "expr": {"op": "atan", "args": [{"op": "/", "args": [1, {
+                "op": "ifelse", "args": [{"op": ">", "args": ["t", 0]}, 0.0, -0.0]
+              }]}]}
+            }}]
+          }}
+        }
+        """
+    )
+    for passes in ("simplification=off", "simplification=on")
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter, passes)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du[1] == -Float64(pi) / 2
+    end
+end
+
 end # module

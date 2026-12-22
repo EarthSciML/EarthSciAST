@@ -377,3 +377,107 @@ fn a_build_agrees_bit_for_bit_with_the_pass_off() {
         }
     }
 }
+
+#[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn scalar_faq_keeps_precision_and_signed_zero() {
+    use earthsci_ast::{Compiler, PassSwitches, ProblemOptions, esm_problem, rhs_program};
+    let conditional = json!({"op": "ifelse", "args": [
+        {"op": "==", "args": [16_777_216, 16_777_217]}, 1, 2
+    ]});
+    let sign = json!({"op": "ifelse", "args": [
+        {"op": "<", "args": [
+            {"op": "/", "args": [1, {"op": "ifelse", "args": [
+                {"op": ">", "args": ["t", 0]},
+                {"op": "sin", "args": [0.0]},
+                {"op": "sin", "args": [-0.0]}
+            ]}]}, 0
+        ]}, 3, 4
+    ]});
+    for (expr, precision, expected) in [
+        (conditional.clone(), "Float32", 1.0),
+        (conditional, "Float64", 2.0),
+        (sign, "Float64", 3.0),
+    ] {
+        let doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "ScalarFaqSimplification"},
+            "domain": {"element_type": precision},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "units": "1", "default": 1.0}},
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+                    "op": "faq", "args": [], "expr": expr, "output_idx": [], "ranges": {"i": [1, 1]}
+                }}]
+            }}
+        });
+        for on in [false, true] {
+            let prob = esm_problem(
+                &doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(Compiler::Interpreter),
+                    passes: PassSwitches::new().with("simplification", on).unwrap(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let prog = rhs_program(&prob).unwrap();
+            let mut du = [f64::NAN];
+            prog.eval_into(
+                &[1.0],
+                &[],
+                &prog.parameter_vector(&Default::default()).unwrap(),
+                0.0,
+                &prog.default_forcing(),
+                &mut du,
+                &mut prog.new_workspace(),
+            )
+            .unwrap();
+            assert_eq!(du, [expected], "{precision}, simplification={on}");
+        }
+    }
+}
+
+#[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn build_passes_inspect_shared_operands_once() {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, initial_state};
+    let mut power = json!("p");
+    for _ in 0..40 {
+        power = json!({"op": "^", "args": [power, 2]});
+    }
+    // Power lowering gives each product two references to the same child.
+    // Exercise rule 9's discarded branch and rule 11's discarded predicate.
+    for expr in [
+        json!({"op": "ifelse", "args": [1, 7, power]}),
+        json!({"op": "ifelse", "args": [power, 7, 7]}),
+    ] {
+        let doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "SharedFaqSimplification"},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "units": "1", "default": 1},
+                    "p": {"type": "parameter", "units": "1", "default": 1}
+                },
+                "equations": [
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0},
+                    {"lhs": {"op": "ic", "args": ["x"]}, "rhs": {
+                        "op": "faq", "args": [], "expr": expr, "output_idx": [], "ranges": {"i": [1, 1]}
+                    }}
+                ]
+            }}
+        });
+        let prob = esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Interpreter),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(prob.compiler_report().pass("simplification").unwrap().fired > 0);
+        assert_eq!(initial_state(&prob).unwrap(), [7.0]);
+    }
+}

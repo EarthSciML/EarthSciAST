@@ -312,10 +312,14 @@ fn child_hash<H: Hasher>(e: &Expr, h: &mut H) {
     }
 }
 
-fn opt_child_eq(a: &Option<Box<Expr>>, b: &Option<Box<Expr>>) -> bool {
+fn opt_child_eq(
+    a: &Option<Box<Expr>>,
+    b: &Option<Box<Expr>>,
+    eq: fn(&Expr, &Expr) -> bool,
+) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => child_eq(x, y),
+        (Some(x), Some(y)) => eq(x, y),
         _ => false,
     }
 }
@@ -330,20 +334,21 @@ fn opt_child_hash<H: Hasher>(e: &Option<Box<Expr>>, h: &mut H) {
     }
 }
 
-fn child_vec_eq(a: &[Expr], b: &[Expr]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| child_eq(x, y))
+fn child_vec_eq(a: &[Expr], b: &[Expr], eq: fn(&Expr, &Expr) -> bool) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| eq(x, y))
 }
 
 fn child_map_eq(
     a: &Option<std::collections::HashMap<String, Expr>>,
     b: &Option<std::collections::HashMap<String, Expr>>,
+    eq: fn(&Expr, &Expr) -> bool,
 ) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(x), Some(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).map(|w| child_eq(v, w)).unwrap_or(false))
+                    .all(|(k, v)| y.get(k).map(|w| eq(v, w)).unwrap_or(false))
         }
         _ => false,
     }
@@ -369,6 +374,22 @@ fn child_map_hash<H: Hasher>(m: &Option<std::collections::HashMap<String, Expr>>
 /// exhaustively so that a newly added `ExpressionNode` field is a compile
 /// error here until its interning role is decided.
 fn node_eq(a: &ExpressionNode, b: &ExpressionNode) -> bool {
+    node_eq_by(a, b, child_eq)
+}
+
+/// Compare literals by their bits at every depth. Nodes with joins can only
+/// compare equal by identity since the interner does not compare joins.
+pub(crate) fn exact_expr_eq(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Operator(x), Expr::Operator(y)) => {
+            Arc::ptr_eq(x, y)
+                || (x.join.is_none() && y.join.is_none() && node_eq_by(x, y, exact_expr_eq))
+        }
+        _ => child_eq(a, b),
+    }
+}
+
+fn node_eq_by(a: &ExpressionNode, b: &ExpressionNode, eq: fn(&Expr, &Expr) -> bool) -> bool {
     let ExpressionNode {
         op,
         args,
@@ -410,23 +431,23 @@ fn node_eq(a: &ExpressionNode, b: &ExpressionNode) -> bool {
             (Some(x), Some(y)) => const_eq(x, y),
             _ => false,
         }
-        && child_vec_eq(args, &b.args)
+        && child_vec_eq(args, &b.args, eq)
         && wrt == &b.wrt
         && units == &b.units
         && dim == &b.dim
         && int_var == &b.int_var
-        && opt_child_eq(lower, &b.lower)
-        && opt_child_eq(upper, &b.upper)
-        && opt_child_eq(expr, &b.expr)
+        && opt_child_eq(lower, &b.lower, eq)
+        && opt_child_eq(upper, &b.upper, eq)
+        && opt_child_eq(expr, &b.expr, eq)
         && output_idx == &b.output_idx
         && ranges == &b.ranges
         && reduce == &b.reduce
         && semiring == &b.semiring
-        && opt_child_eq(filter, &b.filter)
+        && opt_child_eq(filter, &b.filter, eq)
         && regions == &b.regions
         && match (values, &b.values) {
             (None, None) => true,
-            (Some(x), Some(y)) => child_vec_eq(x, y),
+            (Some(x), Some(y)) => child_vec_eq(x, y, eq),
             _ => false,
         }
         && shape == &b.shape
@@ -435,9 +456,9 @@ fn node_eq(a: &ExpressionNode, b: &ExpressionNode) -> bool {
         && broadcast_fn == &b.broadcast_fn
         && name == &b.name
         && id == &b.id
-        && child_map_eq(bindings, &b.bindings)
+        && child_map_eq(bindings, &b.bindings, eq)
         && distinct == &b.distinct
-        && opt_child_eq(key, &b.key)
+        && opt_child_eq(key, &b.key, eq)
         // Both are author-supplied annotations with no bearing on the value a
         // node computes, but they are still emitted, so two nodes differing
         // only in one of them MUST NOT collapse to a single allocation — that

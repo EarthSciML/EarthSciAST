@@ -761,7 +761,17 @@
           "rhs": {
             "args": [],
             "bindings": {
-              "p": "a"
+              "p": {
+                "args": [
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "-"
+              }
             },
             "name": "twice_neg",
             "op": "apply_operator"
@@ -769,28 +779,6 @@
         }
       ],
       "operators": {
-        "match_kept": {
-          "body": "F",
-          "match": {
-            "args": [
-              {
-                "args": [
-                  {
-                    "args": [
-                      "F"
-                    ],
-                    "op": "-"
-                  }
-                ],
-                "op": "-"
-              }
-            ],
-            "op": "double_negate"
-          },
-          "params": [
-            "F"
-          ]
-        },
         "twice_neg": {
           "body": {
             "args": [
@@ -925,7 +913,7 @@
           "units": "1"
         },
         "in_call": {
-          "description": "An operator call stays a call; its bindings are simplified, and so is the definition's body.",
+          "description": "An operator call keeps a computed binding when simplifying it would expose a bare name. The definition's body is simplified.",
           "type": "unknown",
           "units": "1"
         },

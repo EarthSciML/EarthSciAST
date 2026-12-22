@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .canonicalize import _DOCUMENT_FREE_KEYS, _DOCUMENT_MAP_KEYS
 from .esm_types import EXPR_CHILD_SPEC, ExprNode, ParameterUpdate
 from .expr_walk import iter_children
 from .flatten import Contribution, _authoritative_contributions, _equation_from
@@ -33,8 +34,8 @@ from .op_registry import resolve_alias, scalar_fn_names
 __all__ = ["simplify_expressions", "simplify_flattened"]
 
 _COMPARISONS = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
-# The operators an expression's value path runs through, and that a
-# fault-free condition may hold (with the nullary ``true``/``false``).
+# A scalar FAQ position extends through elementwise operands. A fault-free
+# condition can also contain the nullary true and false operators.
 _ELEMENTWISE = frozenset(scalar_fn_names() | {"ifelse"})
 _FAULT_FREE = _ELEMENTWISE | {"true", "false"}
 
@@ -80,21 +81,21 @@ class _Tree:
     def args(self, e: Any) -> list: ...
     def plain(self, e: Any) -> bool: ...
     def make(self, op: str, args: list) -> Any: ...
-    def has_id(self, e: Any) -> bool: ...
+    def has_id(self, e: Any, recurse: Callable[[Any], bool]) -> bool: ...
     def equal(self, a: Any, b: Any) -> bool: ...
-    def map_operands(self, e: Any, fn: Callable[[Any, bool], Any]) -> Any:
-        """``e`` with ``fn(child, through_args)`` applied to every child."""
+    def map_operands(self, e: Any, fn: Callable[[Any, str, int], Any]) -> Any:
+        """``e`` with ``fn(child, field, position)`` applied to every child."""
 
 
 def _literal_equal(a: Any, b: Any) -> bool:
     if _is_literal(a) and _is_literal(b):
-        return a == b
+        return a == b and not (a == 0 and _neg_zero(a) != _neg_zero(b))
     return False
 
 
 class _JsonTree(_Tree):
     def is_node(self, e):
-        return isinstance(e, dict) and "op" in e
+        return isinstance(e, dict) and isinstance(e.get("op"), str)
 
     def op(self, e):
         return e["op"]
@@ -103,17 +104,15 @@ class _JsonTree(_Tree):
         return e.get("args", [])
 
     def plain(self, e):
-        return (
-            isinstance(e, dict) and set(e) <= {"op", "args"} and isinstance(e.get("args", []), list)
-        )
+        return self.is_node(e) and set(e) <= {"op", "args"} and isinstance(e.get("args", []), list)
 
     def make(self, op, args):
         return {"op": op, "args": list(args)}
 
-    def has_id(self, e):
+    def has_id(self, e, recurse):
         if isinstance(e, dict):
-            return ("op" in e and "id" in e) or any(self.has_id(x) for x in e.values())
-        return isinstance(e, list) and any(self.has_id(x) for x in e)
+            return ("op" in e and "id" in e) or any(recurse(x) for x in e.values())
+        return isinstance(e, list) and any(recurse(x) for x in e)
 
     def equal(self, a, b):
         if _is_literal(a) or _is_literal(b):
@@ -125,25 +124,18 @@ class _JsonTree(_Tree):
         return type(a) is type(b) and a == b
 
     def map_operands(self, e, fn):
-        return {
-            k: (
-                [fn(x, True) for x in v]
-                if k == "args" and isinstance(v, list)
-                else _map_json(v, lambda x: fn(x, False))
-            )
-            for k, v in e.items()
-        }
-
-
-def _map_json(v: Any, fn: Callable[[Any], Any]) -> Any:
-    """``fn`` applied to every outermost expression node inside ``v``."""
-    if isinstance(v, dict):
-        if "op" in v:
-            return fn(v)
-        return {k: _map_json(x, fn) for k, x in v.items()}
-    if isinstance(v, list):
-        return [_map_json(x, fn) for x in v]
-    return v
+        out = dict(e)
+        for k, kind in EXPR_CHILD_SPEC:
+            v = e.get(k)
+            if v is None:
+                continue
+            if kind == "expr":
+                out[k] = fn(v, k, 0)
+            elif kind == "expr_list":
+                out[k] = [fn(x, k, i) for i, x in enumerate(v)]
+        if isinstance(e.get("bindings"), dict):
+            out["bindings"] = {k: fn(v, "bindings", 0) for k, v in e["bindings"].items()}
+        return out
 
 
 _NODE_FIELDS = tuple(f.name for f in fields(ExprNode) if f.name not in ("op", "args"))
@@ -167,14 +159,22 @@ class _TypedTree(_Tree):
     def make(self, op, args):
         return ExprNode(op=op, args=list(args))
 
-    def has_id(self, e):
+    def has_id(self, e, recurse):
         if not isinstance(e, ExprNode):
             return False
-        return e.id is not None or any(self.has_id(c) for c in iter_children(e))
+        return e.id is not None or any(recurse(c) for c in iter_children(e))
 
     def equal(self, a, b):
+        if a is b:
+            return True
         if _is_literal(a) or _is_literal(b):
             return _literal_equal(a, b)
+        if isinstance(a, ExprNode) and isinstance(b, ExprNode):
+            return all(self.equal(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(self.equal(a[k], b[k]) for k in a)
+        if isinstance(a, (tuple, list)) and type(a) is type(b):
+            return len(a) == len(b) and all(self.equal(x, y) for x, y in zip(a, b))
         return type(a) is type(b) and a == b
 
     def map_operands(self, e, fn):
@@ -184,9 +184,9 @@ class _TypedTree(_Tree):
             if child is None:
                 continue
             if kind == "expr":
-                updates[name] = fn(child, False)
+                updates[name] = fn(child, name, 0)
             elif kind == "expr_list":
-                updates[name] = [fn(c, name == "args") for c in child]
+                updates[name] = [fn(c, name, i) for i, c in enumerate(child)]
         if all(
             updates[k] is getattr(e, k)
             if not isinstance(updates[k], list)
@@ -201,30 +201,43 @@ class _Simplifier:
     def __init__(self, tree: _Tree):
         self.t = tree
         self.fired = 0
-        self.memo: dict[tuple[int, bool], tuple[Any, Any]] = {}
+        self.memo: dict[tuple[int, bool, bool], tuple[Any, Any]] = {}
+        self.ids: dict[int, tuple[Any, bool]] = {}
+        self.faults: dict[int, tuple[Any, bool]] = {}
 
     # ---- the walk ----
-    def walk(self, e: Any, value_path: bool) -> Any:
+    def walk(self, e: Any, shape_required: bool, gather_base: bool = False) -> Any:
         t = self.t
         if not t.is_node(e):
             return e
-        hit = self.memo.get((id(e), value_path))
+        key = (id(e), shape_required, gather_base)
+        hit = self.memo.get(key)
         if hit is not None and hit[0] is e:
             return hit[1]
-        elementwise = t.op(e) in _ELEMENTWISE
-        mapped = t.map_operands(
-            e, lambda c, through_args: self.walk(c, value_path and elementwise and through_args)
-        )
-        out = self.at(mapped, value_path)
-        self.memo[(id(e), value_path)] = (e, out)
+        op = t.op(e)
+
+        def child(c, field, position):
+            scalar = (op == "faq" and field in ("expr", "filter")) or (
+                not shape_required and op in _ELEMENTWISE and field == "args"
+            )
+            base = (op == "index" and field == "args" and position == 0) or field == "bindings"
+            return self.walk(c, not scalar, base)
+
+        mapped = t.map_operands(e, child)
+        out = self.at(mapped, shape_required, gather_base)
+        self.memo[key] = (e, out)
         return out
 
-    def at(self, e: Any, value_path: bool) -> Any:
+    def at(self, e: Any, value_path: bool, gather_base: bool = False) -> Any:
         """The rules at ``e``, whose operands are simplified, until none applies."""
         t = self.t
         while t.plain(e):
+            fired = self.fired
             r = self.rule(e, value_path)
             if r is None:
+                break
+            if gather_base and t.op(e) != "const" and (not t.is_node(r) or t.op(r) == "const"):
+                self.fired = fired
                 break
             self.fired += 1
             e = r
@@ -287,11 +300,17 @@ class _Simplifier:
                 if _is_literal(x) and x == 0 and (s < 0) != _neg_zero(x):
                     continue  # x - (+0), x + (-0)
                 ts.append((s, x))
-            while len(ts) >= 2 and _is_literal(ts[0][1]) and _is_literal(ts[1][1]):
-                folded = _exact_fold("+" if ts[1][0] > 0 else "-", ts[0][1], ts[1][1])
+            acc = ts[0][1]
+            i = 1
+            while i < len(ts) and _is_literal(acc) and _is_literal(ts[i][1]):
+                sign, operand = ts[i]
+                folded = _exact_fold("+" if sign > 0 else "-", acc, operand)
                 if folded is None:
                     break
-                ts = [(1, folded)] + ts[2:]
+                acc = folded
+                i += 1
+            if i > 1:
+                ts = [(1, acc)] + ts[i:]
             if absorb and len(ts) >= 2 and self.is_neg(ts[0][1]) and ts[1][0] > 0:
                 # (-y) + b is b - y: IEEE addition is commutative.
                 ts = [ts[1], (-1, self.operand(ts[0][1]))] + ts[2:]
@@ -338,11 +357,17 @@ class _Simplifier:
                 negs += 1 if x == -1 else 0
                 continue
             out.append(x)
-        while len(out) >= 2 and _is_literal(out[0]) and _is_literal(out[1]):
-            folded = _exact_fold("*", out[0], out[1])
-            if folded is None:
-                break
-            out = [folded] + out[2:]
+        if out:
+            acc = out[0]
+            i = 1
+            while i < len(out) and _is_literal(acc) and _is_literal(out[i]):
+                folded = _exact_fold("*", acc, out[i])
+                if folded is None:
+                    break
+                acc = folded
+                i += 1
+            if i > 1:
+                out = [acc] + out[i:]
         if negs == 0 and len(out) == len(a) and all(x is y for x, y in zip(out, a)):
             return None
         r = 1 if not out else out[0] if len(out) == 1 else self.node("*", out, vp)
@@ -379,7 +404,7 @@ class _Simplifier:
     def truth(self, c: Any) -> bool | None:
         t = self.t
         if _is_literal(c):
-            return c != 0
+            return (c != 0) if _binary32(c) else None
         if not t.plain(c):
             return None
         op, a = t.op(c), t.args(c)
@@ -387,6 +412,8 @@ class _Simplifier:
             return op == "true"
         if op in _COMPARISONS and len(a) == 2 and all(_is_literal(x) for x in a):
             x, y = float(a[0]), float(a[1])
+            if not (_binary32(x) and _binary32(y)):
+                return None
             return {
                 "==": x == y,
                 "!=": x != y,
@@ -397,11 +424,28 @@ class _Simplifier:
             }[op]
         return None
 
+    def has_id(self, e: Any) -> bool:
+        if not self.t.is_node(e):
+            return self.t.has_id(e, self.has_id)
+        hit = self.ids.get(id(e))
+        if hit is not None:
+            return hit[1]
+        result = self.t.has_id(e, self.has_id)
+        self.ids[id(e)] = (e, result)
+        return result
+
     def fault_free(self, e: Any) -> bool:
         t = self.t
         if not t.is_node(e):
             return True
-        return t.plain(e) and t.op(e) in _FAULT_FREE and all(self.fault_free(x) for x in t.args(e))
+        hit = self.faults.get(id(e))
+        if hit is not None:
+            return hit[1]
+        result = (
+            t.plain(e) and t.op(e) in _FAULT_FREE and all(self.fault_free(x) for x in t.args(e))
+        )
+        self.faults[id(e)] = (e, result)
+        return result
 
     def ifelse(self, a: list, vp: bool) -> Any:
         t = self.t
@@ -410,7 +454,7 @@ class _Simplifier:
             return t.make("ifelse", [t.args(c)[0], y, x])
         if not vp:
             truth = self.truth(c)  # rule 9
-            if truth is not None and not t.has_id(y if truth else x):
+            if truth is not None and not self.has_id(y if truth else x):
                 return x if truth else y
             for k, keep in ((1, 1), (2, 2)):  # rule 10
                 b = a[k]
@@ -419,13 +463,13 @@ class _Simplifier:
                     and t.op(b) == "ifelse"
                     and len(t.args(b)) == 3
                     and t.equal(t.args(b)[0], c)
-                    and not t.has_id(t.args(b)[0])
-                    and not t.has_id(t.args(b)[3 - keep])
+                    and not self.has_id(t.args(b)[0])
+                    and not self.has_id(t.args(b)[3 - keep])
                 ):
                     out = list(a)
                     out[k] = t.args(b)[keep]
                     return t.make("ifelse", out)
-            if t.equal(x, y) and self.fault_free(c) and not t.has_id(c) and not t.has_id(y):
+            if t.equal(x, y) and self.fault_free(c) and not self.has_id(y):
                 return x  # rule 11
         if self.is_neg(x) and self.is_neg(y):  # rule 12
             return self.neg(self.node("ifelse", [c, self.operand(x), self.operand(y)], vp), vp)
@@ -433,24 +477,60 @@ class _Simplifier:
 
 
 def simplify_expressions(doc: Any) -> tuple[Any, int]:
-    """The pass over a document's JSON (esm-libraries-spec §2.5.14,
-    "Simplification"): every expression of ``doc``, wherever it sits, the
-    bodies of operator definitions included, rewritten by the pass's rules,
-    except the ``match`` pattern of an expression template. Returns the
-    rewritten document and how many times a rule applied. ``doc`` is not
-    changed; a document with nothing to rewrite comes back equal to it."""
+    """Simplify resolved document JSON or a standalone expression.
+
+    Documents with match rules or operator imports are returned unchanged.
+    Resolve those rules before simplifying to preserve load-time matching.
+    Returns the rewritten value and rule count.
+    """
+    if _unresolved(doc):
+        return doc, 0
     s = _Simplifier(_JsonTree())
     return _simplify_json(doc, s), s.fired
 
 
-def _simplify_json(v: Any, s: _Simplifier) -> Any:
+_NAME_MAPS = _DOCUMENT_MAP_KEYS | {"expression_templates"}
+
+
+def _document_fields(v: dict, names: bool):
+    for k, x in v.items():
+        yield (
+            k,
+            x,
+            not names and k in _NAME_MAPS,
+            (not names and k in _DOCUMENT_FREE_KEYS),
+        )
+
+
+def _unresolved(v: Any, names: bool = False) -> bool:
+    if isinstance(v, list):
+        return any(_unresolved(x) for x in v)
+    if not isinstance(v, dict) or isinstance(v.get("op"), str) and not names:
+        return False
+    for k, x, child_names, opaque in _document_fields(v, names):
+        if opaque:
+            continue
+        if not names and (
+            (k == "match" and x is not None)
+            or (k in {"operator_imports", "expression_template_imports"} and x)
+        ):
+            return True
+        if _unresolved(x, child_names):
+            return True
+    return False
+
+
+def _simplify_json(v: Any, s: _Simplifier, names: bool = False) -> Any:
     if isinstance(v, list):
         return [_simplify_json(x, s) for x in v]
     if not isinstance(v, dict):
         return v
-    if "op" in v:
+    if not names and s.t.is_node(v):
         return s.walk(v, True)
-    return {k: (x if k == "match" else _simplify_json(x, s)) for k, x in v.items()}
+    return {
+        k: x if opaque or (not names and k == "match") else _simplify_json(x, s, child_names)
+        for k, x, child_names, opaque in _document_fields(v, names)
+    }
 
 
 def simplify_flattened(flat: Any) -> int:
@@ -460,6 +540,7 @@ def simplify_flattened(flat: Any) -> int:
     rebuilt from them, so no rule acts across a contribution boundary.
     Returns how many times a rule applied."""
     s = _Simplifier(_TypedTree())
+    js = _Simplifier(_JsonTree())
 
     def f(e: Any) -> Any:
         return s.walk(e, True)
@@ -477,7 +558,7 @@ def simplify_flattened(flat: Any) -> int:
                     else None
                 ),
             )
-        return _simplify_json(rule, s) if isinstance(rule, dict) else rule
+        return _simplify_json(rule, js) if isinstance(rule, dict) else rule
 
     for field in flat.loader_fields:
         field.unit_conversion = f(field.unit_conversion)
@@ -523,6 +604,6 @@ def simplify_flattened(flat: Any) -> int:
                 if isinstance(bound, ExprNode):
                     setattr(var, side, f(bound))
     flat.template_registry = {
-        name: _simplify_json(body, s) for name, body in flat.template_registry.items()
+        name: _simplify_json(body, js) for name, body in flat.template_registry.items()
     }
-    return s.fired
+    return s.fired + js.fired

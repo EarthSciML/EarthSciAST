@@ -1178,11 +1178,11 @@ exponent is the literal `c`.
 
 The document pass `simplification` (esm-libraries-spec §2.5.14,
 "Simplification") likewise has `simplify_expressions(doc) -> (rewritten,
-fired)` in the same three bindings: the pass's exact rewrites over a
-document's JSON (a new document and the number of rule applications; the
-conformance corpus `tests/conformance/simplification/` pins it). It is not
-`simplify` (§5.4), which folds constants and applies identities such as
-`x * 0 → 0` that change a value at some inputs, and which no build runs.
+fired)` in the same three bindings. It applies the pass to resolved document
+JSON and returns the result and rule count. Documents with match rules or
+nonempty operator imports return unchanged with a count of zero to preserve
+load-time matching. The conformance corpus lives in
+`tests/conformance/simplification/`.
 
 #### `observed_field` on a document with no state variables
 

@@ -206,3 +206,94 @@ def test_build_agrees_bit_for_bit_with_the_pass_off():
         state[0] = x
         with np.errstate(all="ignore"):
             assert _same(on_rhs(0.0, state)[0], off_rhs(0.0, state)[0]), x
+
+
+def test_long_literal_prefix():
+    for op, values, folded in (("+", [1] * 4096, 4096), ("*", [2, 0] + [2] * 4094, 0)):
+        expr = {"op": op, "args": [*values, "x"]}
+        assert simplify_expressions(expr) == ({"op": op, "args": [folded, "x"]}, 1)
+
+
+def _regression_document(rhs):
+    return {
+        "esm": "2.6.0",
+        "metadata": {"name": "SimplificationRegression"},
+        "models": {
+            "op": {
+                "variables": {"x": {"type": "unknown", "units": "1", "default": 1.0}},
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": rhs}],
+            }
+        },
+    }
+
+
+def _op(op, *args, **fields):
+    return {"op": op, "args": list(args), **fields}
+
+
+def test_json_respects_declaration_names_and_metadata():
+    doc = _regression_document(_op("*", "x", 1))
+    doc["metadata"]["x_esd"] = _op("*", 3, 1)
+    rewritten, count = simplify_expressions(doc)
+    assert count == 1
+    assert rewritten["models"]["op"]["equations"][0]["rhs"] == "x"
+    assert rewritten["metadata"] == doc["metadata"]
+
+
+def test_json_preserves_pending_template_matches():
+    rhs = _op("*", "x", 1)
+    doc = _regression_document(rhs)
+    doc["models"]["op"]["operators"] = {
+        "double": {"params": ["u"], "match": _op("*", "u", 1), "body": _op("*", "u", 2)}
+    }
+    assert simplify_expressions(doc) == (doc, 0)
+    problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+    evaluate, state, _ = _rhs_of(problem)
+    assert evaluate(0.0, state)[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("rhs", "expected"),
+    [
+        (
+            _op(
+                "index",
+                _op(
+                    "reshape",
+                    _op("ifelse", _op(">", _op("const", value=[1, 2]), 0), 7, 7),
+                    shape=[2, 1],
+                ),
+                2,
+                1,
+            ),
+            7,
+        ),
+        (_op("index", _op("*", _op("const", value=[1, 2]), 1), 3), 0),
+        (
+            _op(
+                "faq",
+                expr=_op("atan", _op("/", 1, _op("ifelse", _op(">", "t", 0), 0.0, -0.0))),
+                output_idx=[],
+                ranges={"i": [1, 1]},
+            ),
+            -math.pi / 2,
+        ),
+        (
+            _op(
+                "faq",
+                expr=_op("ifelse", _op("==", 16777216, 16777217), 1, 2),
+                output_idx=[],
+                ranges={"i": [1, 1]},
+            ),
+            2,
+        ),
+    ],
+    ids=["reshape", "zero-ghost", "signed-zero", "literal-precision"],
+)
+def test_build_preserves_conditional_and_gather_semantics(rhs, expected):
+    doc = _regression_document(rhs)
+    for passes in ("simplification=off", "simplification=on"):
+        problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes=passes)
+        evaluate, state, _ = _rhs_of(problem)
+        with np.errstate(divide="ignore"):
+            assert _same(evaluate(0.0, state)[0], expected)

@@ -7,8 +7,8 @@
       "id": "simplification/forms",
       "input": "conformance/simplification/fixtures/forms.esm",
       "golden": "conformance/simplification/golden/forms.simplified.json",
-      "fired": 50,
-      "tags": ["core", "simplification", "every_rule", "value_path", "operator_body", "template_match", "faq", "ifelse", "id"]
+      "fired": 48,
+      "tags": ["core", "simplification", "every_rule", "value_path", "operator_body", "faq", "ifelse", "id"]
     },
     {
       "id": "simplification/keeps",

@@ -4,7 +4,7 @@ The simplification document pass (esm-libraries-spec §2.5.14,
 "Simplification") rewrites expressions by a fixed table of exact rules: every
 rewritten expression evaluates to the bits the expression as written evaluates
 to, except that a NaN may have another sign or payload. Every binding exposes
-the rewrite over a document's JSON as `simplify_expressions(doc)`, which
+the rewrite over resolved document JSON as `simplify_expressions(doc)`, which
 returns the rewritten document and how many times a rule applied. This corpus
 pins that function, so every binding rewrites every expression the same way.
 
@@ -23,10 +23,10 @@ For each entry of `manifest.json`:
 
 `forms.esm` holds every rule (one equation per case, named for it, its
 description saying what the rule makes of it), the cases each rule leaves as
-written (an inexact literal fold, an `ifelse` on the value path, a dropped
-branch holding an `id`, a condition that can fault), an operator call whose
-binding and whose definition's body are simplified, and an expression template
-whose `match` pattern is left as written. `keeps.esm` holds rewrites the pass
+written (an inexact literal fold, an `ifelse` in a shape-sensitive position, a
+dropped branch holding an `id`, a condition that can fault), and an operator
+call whose definition body is simplified while its binding retains its
+computed form. `keeps.esm` holds rewrites the pass
 does not make because they would change a value at some input (`x + 0`,
 `x * 0`, `x - x`, a negation moved out of a sum), regroup a fold, or need a
 shape.
