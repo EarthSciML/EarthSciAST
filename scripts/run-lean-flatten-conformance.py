@@ -82,6 +82,7 @@ INVALID_DOCUMENTS = (
     "scoped_ref_local_head_no_fallback.esm",
     "scoped_ref_local_head_no_fallback_nested.esm",
     "undefined_variable_in_subsystem.esm",
+    "undefined_variable_parent_name_in_subsystem.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
@@ -234,6 +235,14 @@ def check_scoped_refusals(adapter):
         '"op":"*"',
     )
     flatten(adapter, directory / "control_scalar_derivative_only.esm")
+    # §4.6, §6.3.2: a reference in an equation or a bound that resolves nowhere.
+    fixtures = TESTS / "conformance/flatten/fixtures"
+    for name, detail in (
+        ("undefined_bound_reference.esm", "nothere"),
+        ("undefined_subsystem_bound_reference.esm", "vmax"),
+        ("undefined_equation_reference.esm", "nothere"),
+    ):
+        expect_failure(adapter, fixtures / name, "undefined_variable", detail)
     # §4.9.1.3: a `coupling_roles` key is walked too, so it never contains `.`.
     document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
     document["models"] = {"Host": document["models"]["Host"]}

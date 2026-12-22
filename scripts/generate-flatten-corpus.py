@@ -718,6 +718,36 @@ REFUSALS: list[dict[str, str]] = [
             "`equation_count_mismatch`."
         ),
     },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.x`'s expression `ub` reads `nothere`, which nothing declares. A reference in "
+            "a bound, an `update` field or an equation that resolves nowhere is "
+            "`undefined_variable` (esm-spec §4.6, §6.3.2); a binding refuses it at load or "
+            "at flatten, never emitting the dangling name."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_subsystem_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.Sub.v`'s bound reads the bare `vmax`, which only the parent `M` declares. A "
+            "bound is read in the declaring component (esm-spec §4.6), so it resolves "
+            "nowhere: `undefined_variable`, not a dangling `M.Sub.vmax`."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_equation_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "A top-level equation reads `nothere`, which nothing declares: "
+            "`undefined_variable` (esm-spec §4.6), at load or at flatten."
+        ),
+    },
 ]
 
 # Tiers requested for this corpus that no fixture in the shared tree supports.
@@ -1023,10 +1053,13 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected {entry['error']}, got {actual}"
                 ) from exc
-            if "code" in entry and getattr(exc, "code", None) != entry["code"]:
+            # A load-time structural refusal carries its codes on its findings.
+            codes = {getattr(exc, "code", None)} | {
+                finding[0] for finding in getattr(exc, "findings", None) or []
+            }
+            if "code" in entry and entry["code"] not in codes:
                 raise SystemExit(
-                    f"{entry['fixture']}: expected code {entry['code']}, got "
-                    f"{getattr(exc, 'code', None)}"
+                    f"{entry['fixture']}: expected code {entry['code']}, got {codes}"
                 ) from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")
