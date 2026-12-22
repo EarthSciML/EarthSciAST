@@ -416,3 +416,34 @@ func mustExpr(t *testing.T, s string) Expression {
 	}
 	return e
 }
+
+// A subsystem's equations are read in the subsystem's own scope at every
+// depth (esm-spec §4.6): validate reports a bare name it does not declare and
+// a dotted name whose head is its own subsystem key but whose path that
+// subsystem does not declare, and flatten refuses both.
+func TestSubsystemEquationScope(t *testing.T) {
+	root := filepath.Join(conformanceRepoRoot(t), "tests", "invalid")
+	for name, want := range map[string]struct{ code, variable string }{
+		"undefined_variable_in_subsystem.esm":          {ErrorUndefinedVariable, "zzz"},
+		"scoped_ref_local_head_no_fallback_nested.esm": {ErrorUnresolvedScopedRef, "B.k"},
+	} {
+		file, err := LoadPath(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("%s: load: %v", name, err)
+		}
+		found := false
+		for _, e := range Validate(file).StructuralErrors {
+			if e.Code == want.code && e.Path == "/models/A/subsystems/S/equations/0/rhs" && e.Details["variable"] == want.variable {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: validate did not report %s for %s at the subsystem equation", name, want.code, want.variable)
+		}
+		_, err = Flatten(file)
+		var de DiagnosticError
+		if err == nil || !errors.As(err, &de) || de.DiagnosticCode() != want.code {
+			t.Errorf("%s: flatten = %v, want a %s refusal", name, err, want.code)
+		}
+	}
+}

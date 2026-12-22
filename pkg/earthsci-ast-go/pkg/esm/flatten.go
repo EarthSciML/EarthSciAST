@@ -1428,7 +1428,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 		component.merge(subComponent)
 	}
-	if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component); err != nil {
+	if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, subsystemBareScope(file, model, fullPrefix)); err != nil {
 		return nil, err
 	}
 
@@ -1443,8 +1443,13 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 // flattened system. component holds the model's flattened declarations, its
 // subsystems' merged in. A reaction-system or unresolved `ref` subsystem is
 // not collected as a model here, so a reference into one is not judged.
-func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem) error {
+//
+// bareScope, when not nil, is every bare name the model's equations may read
+// (subsystemBareScope); a bare name outside it is `undefined_variable`, since
+// namespacing would qualify it to `<model>.<name>`, which nothing declares.
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, bareScope map[string]bool) error {
 	for i, eq := range model.Equations {
+		bound := equationBoundSymbols(eq)
 		for _, side := range []struct {
 			name string
 			expr Expression
@@ -1453,6 +1458,13 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 			collectUnboundNames(side.expr, nil, names)
 			for _, name := range sortedKeys(names) {
 				head, _, dotted := strings.Cut(name, ".")
+				if !dotted && bareScope != nil && !bareScope[name] && !bound[name] {
+					return withETPath(newETErr(ErrorUndefinedVariable, fmt.Sprintf(
+						"flatten: '%s' reads the bare name '%s', which it does not declare; a bare reference names "+
+							"a variable of the component holding the equation (esm-spec §4.6)",
+						fullPrefix, name)),
+						fmt.Sprintf("%s/equations/%d/%s", docPath, i, side.name))
+				}
 				raw, local := model.Subsystems[head]
 				if !dotted || !local {
 					continue
@@ -1473,6 +1485,32 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 		}
 	}
 	return nil
+}
+
+// subsystemBareScope is the set of bare names an inline subsystem's equations
+// may read: its own variables and subsystem keys, the independent variable,
+// the coordinates, the document's index-set names and the `_var` placeholder.
+// It is nil — no bare-name check — for a top-level model, and for a subsystem
+// of a model a coupling entry names, whose scopes composition merges (the
+// same leniency validate gives it).
+func subsystemBareScope(file *ESMFile, model *Model, fullPrefix string) map[string]bool {
+	top, _, nested := strings.Cut(fullPrefix, ".")
+	if !nested || coupledSystemNames(file)[top] {
+		return nil
+	}
+	scope := coordinateNames(file)
+	scope[fileIndepVar(file)] = true
+	scope[operatorPlaceholderVar] = true
+	for name := range file.IndexSets {
+		scope[name] = true
+	}
+	for name := range model.Variables {
+		scope[name] = true
+	}
+	for name := range model.Subsystems {
+		scope[name] = true
+	}
+	return scope
 }
 
 // collectReactionSystem collects a ReactionSystem (lowered through mass-action

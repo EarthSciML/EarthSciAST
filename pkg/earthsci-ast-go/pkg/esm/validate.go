@@ -1060,6 +1060,13 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 		})
 	}
 
+	// An inline subsystem's equations are read in the subsystem's own scope
+	// (esm-spec §4.6), at every depth. A coupled model's subsystems share its
+	// merged-scope leniency and are not walked here.
+	if !isCoupled {
+		s.validateSubsystemEquationRefs(modelName, basePath, model.Subsystems)
+	}
+
 	// A PARAMETER's `update` carries Expression positions of its own — the
 	// trigger `when`, the new-value `expression`, and a data binding's
 	// `unit_conversion` — and each is a reference site like any other (esm-spec
@@ -1200,9 +1207,9 @@ func (s *structuralScan) validateExpressionVariables(expr Expression, allVars ma
 			return
 		}
 		if s.file != nil && strings.Contains(e, ".") {
-			if _, resolved := resolveScopedReference(e, s.file, currentSystem); !resolved {
+			if !s.scopedReferenceResolves(e, currentSystem) {
 				message := fmt.Sprintf("Unresolved scoped reference '%s'", e)
-				if head, rest, _ := strings.Cut(e, "."); localSubsystemHead(s.file, currentSystem, head) {
+				if head, rest, _ := strings.Cut(e, "."); s.localSubsystemHead(currentSystem, head) {
 					// esm-spec §4.6: read below the component only, no fallback.
 					message = fmt.Sprintf("Scoped reference '%s' cannot be resolved: '%s' is a subsystem of '%s', "+
 						"which declares no '%s'", e, head, currentSystem, rest)
@@ -1268,6 +1275,61 @@ func (s *structuralScan) validateExpressionVariables(expr Expression, allVars ma
 			Details: map[string]any{"type": fmt.Sprintf("%T", e)},
 		})
 	}
+}
+
+// validateSubsystemEquationRefs checks reference integrity in the equations
+// of every inline model subsystem below the component prefix, at every depth:
+// a bare name must be one the subsystem declares, and a dotted name must
+// resolve by the first-segment rule read from the subsystem (esm-spec §4.6).
+// A reaction-system or unresolved `{"ref": …}` subsystem is not walked.
+func (s *structuralScan) validateSubsystemEquationRefs(prefix, basePath string, subsystems map[string]any) {
+	for _, name := range sortedKeys(subsystems) {
+		raw, ok := subsystems[name].(map[string]any)
+		if !ok || isReactionSystemMap(raw) || raw["ref"] != nil {
+			continue
+		}
+		sub, ok := decodeSubsystemAs[Model](raw)
+		if !ok {
+			continue
+		}
+		subPrefix, subPath := prefix+"."+name, basePath+"/subsystems/"+name
+		scope := make(map[string]bool, len(sub.Variables))
+		for v := range sub.Variables {
+			scope[v] = true
+		}
+		s.creditIndexSetNames(scope)
+		s.creditIndependentVariable(scope)
+		s.creditCoordinateNames(scope)
+		for i, eq := range sub.Equations {
+			s.withEqIndex(i, func() {
+				s.validateEquationRefs(eq, scope, fmt.Sprintf("%s/equations/%d", subPath, i), subPrefix)
+			})
+		}
+		s.validateSubsystemEquationRefs(subPrefix, subPath, sub.Subsystems)
+	}
+}
+
+// scopedReferenceResolves reports whether the dotted reference ref, written
+// in the component whose scoped name is currentSystem, resolves by the
+// first-segment rule of esm-spec §4.6. A top-level component resolves through
+// resolveScopedReference; an inline subsystem (`A.S`) through the scoped-name
+// index, which knows its subsystems at every depth.
+func (s *structuralScan) scopedReferenceResolves(ref, currentSystem string) bool {
+	if strings.Contains(currentSystem, ".") {
+		ix := s.scopedNameIndex()
+		return ix.declared[ix.resolve(currentSystem, ref)]
+	}
+	_, resolved := resolveScopedReference(ref, s.file, currentSystem)
+	return resolved
+}
+
+// localSubsystemHead reports whether head is a subsystem key of the component
+// whose scoped name is currentSystem, at any depth.
+func (s *structuralScan) localSubsystemHead(currentSystem, head string) bool {
+	if strings.Contains(currentSystem, ".") {
+		return s.scopedNameIndex().subsystems[currentSystem+"."+head]
+	}
+	return localSubsystemHead(s.file, currentSystem, head)
 }
 
 // creditIndexSetNames marks every document-scoped `index_sets` registry name as
