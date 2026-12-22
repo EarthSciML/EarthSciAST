@@ -351,7 +351,8 @@ export function resolveSubsystemRefsSync(
   raiseFaqVersionFloor(file)
   // Likewise a mounted esm 1.2.0 leaf's unit-bearing `const` (esm-spec §4.8.5).
   raiseConstUnitsVersionFloor(file)
-  // Likewise a mounted esm 2.1.0 leaf's variable bounds (esm-spec §6.3.2).
+  // Likewise a mounted esm 2.1.0 leaf's variable bounds, or a 2.7.0 leaf's
+  // expression bounds (esm-spec §6.3.2).
   raiseVariableBoundsVersionFloor(file)
   // Likewise a mounted esm 2.6.0 leaf's special functions (esm-spec §4.2).
   raiseSpecialFunctionVersionFloor(file)

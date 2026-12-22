@@ -480,8 +480,8 @@ export interface ModelVariable {
   update?: ParameterUpdateSpec
   /**
    * Lower bound (esm-spec §6.3.2, esm 2.1.0): a number in `units`, a reference
-   * to another variable written as in the model's expressions, or (Q-151) any
-   * expression over the declaring component's variables. A string is always
+   * to another variable written as in the model's expressions, or (esm 2.7.0)
+   * any expression over the declaring component's variables. A string is always
    * the reference form. A physical fact; it prescribes no solver behaviour.
    */
   lb?: GeneratedExpression

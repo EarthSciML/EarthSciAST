@@ -1,6 +1,6 @@
 /**
  * Variable bounds `lb` / `ub` (esm-spec §6.3.2): round-trip, the four
- * structural rules, the esm 2.1.0 version gate, and flattening
+ * structural rules, the esm 2.1.0 and 2.7.0 version gates, and flattening
  * (esm-libraries-spec §4.7.5, "Bounds follow the renaming").
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -52,8 +52,11 @@ function boundsOf(doc: unknown): Record<string, unknown> {
   return out
 }
 
-/** A one-model 2.1.0 document whose variables and equations are given. */
-function doc(model: object, esm = '2.1.0'): EsmFile {
+/**
+ * A one-model document whose variables and equations are given, at 2.7.0 by
+ * default so a bound in the expression form passes the version gate.
+ */
+function doc(model: object, esm = '2.7.0'): EsmFile {
   return { esm, metadata: { name: 'bounds' }, models: { M: model } } as unknown as EsmFile
 }
 
@@ -353,7 +356,7 @@ describe('expression bounds (esm-spec §6.3.2, Q-151)', () => {
   it('reads a dotted reference by its first segment in the declaring component (Q-150)', () => {
     // `Sub.cap` names M's own subsystem; `Other.cap` the top-level model.
     const file = {
-      esm: '2.6.0',
+      esm: '2.7.0',
       metadata: { name: 'bounds-scope' },
       models: {
         M: {
@@ -493,6 +496,96 @@ describe('version gate (esm 2.1.0)', () => {
 
       // The same leaf declaring 2.0.0 is refused, by its own version.
       writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.0.0'))
+      const stale = loadString(host, { basePath: dir })
+      expect(errCode(() => resolveSubsystemRefsSync(stale, dir))).toBe(
+        'variable_bounds_version_too_old',
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('version gate (esm 2.7.0, expression bounds)', () => {
+  const model = (x: object) => ({
+    variables: {
+      x: { type: 'unknown', units: '1', default: 0, ...x },
+      cap: { type: 'parameter', units: '1', default: 2 },
+      k: { type: 'parameter', units: '1/s', default: 0.1, lb: 0 },
+    },
+    equations: [decay('x')],
+  })
+  const twice = { ub: { op: '*', args: [2, 'cap'] } }
+
+  it('rejects the shared fixture with variable_bounds_version_too_old at the expression bound', () => {
+    const name = 'variable_bound_expression_version_too_old.esm'
+    const text = readFixture('invalid', name)
+    expect(expectedErrors[name].resolver_error_code).toBe('variable_bounds_version_too_old')
+    expect(errCode(() => loadString(text))).toBe('variable_bounds_version_too_old')
+    expect(() => loadString(text)).toThrow(/\/models\/M\/variables\/x\/ub/)
+    expect(() => loadString(text)).toThrow(/expression form requires esm >= 2\.7\.0/)
+  })
+
+  it('accepts number and single-name bounds at 2.6.0, and an expression at 2.7.0', () => {
+    const text = (x: object, esm: string) => JSON.stringify(doc(model(x), esm))
+    expect(() => loadString(text({ ub: 'cap' }, '2.6.0'))).not.toThrow()
+    expect(() => loadString(text({ lb: -1, ub: 3 }, '2.1.0'))).not.toThrow()
+    expect(errCode(() => loadString(text(twice, '2.6.0')))).toBe('variable_bounds_version_too_old')
+    expect(() => loadString(text(twice, '2.7.0'))).not.toThrow()
+    // Below 2.1.0 the first bound of any form is named, with the 2.1.0 message.
+    expect(() => loadString(text({ lb: 0 }, '2.0.0'))).toThrow(
+      /require esm >= 2\.1\.0; file declares 2\.0\.0\. Offending path: \/models\/M\/variables\/x\/lb/,
+    )
+  })
+
+  it('names an expression bound inside a subsystem', () => {
+    const raw = { variables: {}, equations: [], subsystems: { S: model(twice) } }
+    expect(() => loadString(JSON.stringify(doc(raw, '2.6.0')))).toThrow(
+      /\/models\/M\/subsystems\/S\/variables\/x\/ub/,
+    )
+  })
+
+  it('raises the saved version to 2.7.0 for an expression bound, and never lowers it', () => {
+    const file = loadString(JSON.stringify(doc(model({ ub: 'cap' }), '2.6.0')))
+    expect(JSON.parse(toJson(file)).esm).toBe('2.6.0')
+    const x = (file.models!.M as Model).variables!.x as { ub?: unknown }
+    x.ub = twice.ub
+    const text = toJson(file)
+    expect(JSON.parse(text).esm).toBe('2.7.0')
+    expect(file.esm).toBe('2.6.0')
+    expect(() => loadString(text)).not.toThrow()
+    // From 2.0.0 the expression floor wins over the 2.1.0 one.
+    expect(JSON.parse(toJson({ ...file, esm: '2.0.0' })).esm).toBe('2.7.0')
+    expect(JSON.parse(toJson({ ...file, esm: '2.8.0' })).esm).toBe('2.8.0')
+  })
+
+  it('holds each file to its own declared version across a mount', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'esm-variable-bounds-expr-'))
+    try {
+      const leaf = (esm: string) =>
+        JSON.stringify({ esm, metadata: { name: 'leaf' }, models: { Leaf: model(twice) } })
+      const host = JSON.stringify({
+        esm: '2.6.0',
+        metadata: { name: 'host' },
+        models: {
+          H: {
+            variables: { k: { type: 'parameter', units: '1/s', default: 0.1 } },
+            equations: [],
+            subsystems: { L: { ref: './leaf.esm' } },
+          },
+        },
+      })
+
+      // A 2.6.0 host mounting a 2.7.0 leaf with an expression bound is valid,
+      // and the resolved document is raised to 2.7.0 so it re-loads.
+      writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.7.0'))
+      const resolved = loadString(host, { basePath: dir })
+      resolveSubsystemRefsSync(resolved, dir)
+      expect(resolved.esm).toBe('2.7.0')
+      expect(() => loadString(toJson(resolved))).not.toThrow()
+
+      // The same leaf declaring 2.6.0 is refused, by its own version.
+      writeFileSync(path.join(dir, 'leaf.esm'), leaf('2.6.0'))
       const stale = loadString(host, { basePath: dir })
       expect(errCode(() => resolveSubsystemRefsSync(stale, dir))).toBe(
         'variable_bounds_version_too_old',
