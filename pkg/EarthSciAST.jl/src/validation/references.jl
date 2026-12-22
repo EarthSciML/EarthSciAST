@@ -823,27 +823,28 @@ end
 
 function _dotted_free_reads(expr::ASTExpr)::Set{String}
     reads = Set{String}()
-    empty_scope = _RefScope(Set{String}(), nothing, String[])
-    pending = Tuple{ASTExpr, _RefScope, Base.IdSet{OpExpr}}[(expr, empty_scope, Base.IdSet{OpExpr}())]
+    empty_scope = Set{String}()
+    pending = Tuple{ASTExpr, Set{String}, Base.IdSet{OpExpr}}[(expr, empty_scope, Base.IdSet{OpExpr}())]
+    seen_by_scope = Dict{Set{String}, Base.IdSet{OpExpr}}()
     while !isempty(pending)
         node, scope, seen = pop!(pending)
         if node isa VarExpr
-            occursin('.', node.name) && !_in_ref_scope(node.name, scope) && push!(reads, node.name)
+            occursin('.', node.name) && !(node.name in scope) && push!(reads, node.name)
         elseif node isa OpExpr
             node in seen && continue
             push!(seen, node)
             # As in free_variables, a node's own binders apply to its
             # children, while its wrt is read in the enclosing scope.
             wrt = node.wrt
-            if wrt !== nothing && occursin('.', wrt) && !_in_ref_scope(wrt, scope)
+            if wrt !== nothing && occursin('.', wrt) && !(wrt in scope)
                 push!(reads, wrt)
             end
-            bound = filter!(name -> occursin('.', name) && !_in_ref_scope(name, scope), _bound_symbols(node))
-            child_scope, child_seen = if isempty(bound)
-                scope, seen
-            else
-                # Shared nodes can read different names only when the bound names change.
-                _RefScope(scope.base, scope, bound), Base.IdSet{OpExpr}()
+            bound = filter!(name -> occursin('.', name) && !(name in scope), _bound_symbols(node))
+            child_scope, child_seen = scope, seen
+            if !isempty(bound)
+                # Scope keys are sets of bound dotted names and are never mutated.
+                child_scope = union(scope, bound)
+                child_seen = get!(Base.IdSet{OpExpr}, seen_by_scope, child_scope)
             end
             foreach_child(node) do child
                 push!(pending, (child, child_scope, child_seen))

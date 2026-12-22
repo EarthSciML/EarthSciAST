@@ -168,6 +168,15 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         bound = integral(expr)
         @test ESM._dotted_free_reads(bound) == Set(["source.k"])
         @test (@allocated ESM._dotted_free_reads(bound)) < 2^20
+
+        # With the axis free at the root, each level enters the same bound scope.
+        alloc(e) = @allocated ESM._dotted_free_reads(e)
+        small = expr
+        for _ in 1:48
+            expr = _op("+", expr, integral(expr))
+        end
+        alloc(small)
+        @test alloc(expr) < 8 * alloc(small)
     end
 
     @testset "wide expressions do not retain subtree name sets" begin
