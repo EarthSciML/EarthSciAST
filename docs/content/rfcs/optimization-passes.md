@@ -332,8 +332,16 @@ and arithmetic, comparisons, logical operators, `ifelse`, `min`, `max`, `abs`
 and the elementary functions of them, evaluated with the executor's own
 kernels so a value known here is the value the program would compute. A state,
 the time, a parameter, a forcing input or a run-time array parameter is not
-known, nor is anything computed from one; an operator body is compiled once
-for every call site, so its arguments are not known inside it either. A `pow`
+known, nor is anything computed from one. An operator body is compiled once
+for every call site, so an argument the call passes as a value (an array it
+reads by reference, a scalar) is not known inside it either; an argument
+whose values the build knows (an array written in the document, an observed
+it folds) is part of the instance and is known inside the body as it is in
+the caller. The body defines such a payload only if one of its instructions
+reads it whole: a read at positions the build knows (a gather at the tuples
+of a join-gated contraction, the overlap gate's envelopes) is the values
+read, so a function passed a large table it reads at a few positions holds
+those positions' values, not the table. A `pow`
 is not evaluated (power lowering may compute it otherwise). The analysis only
 declines: a read outside its array, an operator it does not follow, a box over
 2^20 elements, or a program built in single precision is not known.

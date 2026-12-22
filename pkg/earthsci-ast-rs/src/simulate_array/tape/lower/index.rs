@@ -904,10 +904,10 @@ impl<'m> TapeBuilder<'m> {
                 .map(|b| pos.iter().map(|&p| b[p as usize]).collect::<Vec<f64>>()),
             _ => None,
         };
-        // Under `defer_consts` the gathered values ARE the gather's result:
+        // Where [`Self::gathers_known`], the gathered values ARE the gather's result:
         // the `TableGather` would copy exactly these elements out of a slot
         // that holds the whole base.
-        if self.defer_consts
+        if self.gathers_known(base)
             && self.lv_cadence(base) == Cadence::Const
             && let Some(v) = vals
         {

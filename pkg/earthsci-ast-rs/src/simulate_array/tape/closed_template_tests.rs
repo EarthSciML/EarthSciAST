@@ -1075,3 +1075,125 @@ fn a_sorted_axis_passed_by_reference_matches_the_inline_axis() {
         assert_eq!(taped_dy(&by_ref), taped_dy(&inline), "axis {axis}");
     }
 }
+
+/// The regrid of [`template_regrid`] with its apply `F_rg` written as an
+/// operator the model calls, as `conservative_overlap_apply_gated` is: an
+/// overlap-gated sum over the source cells, filtered by `A_ij > atol`, whose
+/// weights `A_ij` and `A_j` are build-time data passed by the call. With
+/// `nested`, the filter and the summand are operators of their own that read
+/// the enclosing loop symbols (`conservative_overlap_survives_ij`,
+/// `conservative_overlap_weighted_ij`).
+fn called_apply_regrid(src_n: usize, targets: &[usize], nested: bool) -> Value {
+    let mut doc = template_regrid(src_n, targets, 2.0);
+    let m = &mut doc["models"]["Regrid"];
+    let a_ij = ix("A_ij", vec![json!("i"), json!("j")]);
+    let (filter, term) = if nested {
+        (
+            apply("survives_ij", json!({"A_ij": "A_ij", "atol": "atol"})),
+            apply(
+                "weighted_ij",
+                json!({"A_ij": "A_ij", "A_j": "A_j", "F_i": ix("F_src", vec![json!("i")])}),
+            ),
+        )
+    } else {
+        (
+            op(">", vec![a_ij.clone(), json!("atol")]),
+            op(
+                "/",
+                vec![
+                    op("*", vec![a_ij.clone(), ix("F_src", vec![json!("i")])]),
+                    ix("A_j", vec![json!("j")]),
+                ],
+            ),
+        )
+    };
+    let body = json!({"op": "faq", "semiring": "sum_product", "output_idx": ["j"], "args": [],
+        "ranges": {"i": {"from": "src_cells"}, "j": {"from": "tgt_cells"}},
+        "join": [{"overlap": {"src_env": ["src_poly"], "tgt_env": ["tgt_poly"], "eps": 1e-9}}],
+        "filter": filter, "expr": term});
+    let ops = m["operators"].as_object_mut().expect("operators");
+    ops.insert(
+        "apply_gated".into(),
+        json!({"params": ["A_ij", "A_j", "F_src", "src_poly", "tgt_poly", "atol"], "body": body}),
+    );
+    if nested {
+        ops.insert(
+            "survives_ij".into(),
+            json!({"params": ["A_ij", "atol"], "body": op(">", vec![a_ij.clone(), json!("atol")])}),
+        );
+        ops.insert(
+            "weighted_ij".into(),
+            json!({"params": ["A_ij", "A_j", "F_i"], "body": op("/", vec![
+                op("*", vec![a_ij, json!("F_i")]), ix("A_j", vec![json!("j")])])}),
+        );
+    }
+    for eq in m["equations"].as_array_mut().expect("equations") {
+        if eq["lhs"].as_str() == Some("F_rg") {
+            eq["rhs"] = apply(
+                "apply_gated",
+                json!({"A_ij": "A_ij", "A_j": "A_j", "F_src": "F_src", "src_poly": "src_poly",
+                       "tgt_poly": "tgt_poly", "atol": "atol"}),
+            );
+        }
+    }
+    doc
+}
+
+/// A function the build passes a payload it knows (the overlap areas
+/// `A_ij`, the polygon rings) defines only the parts of it an instruction
+/// reads: the apply reads `A_ij` at the candidate pairs the overlap gate
+/// lists, which are build-time positions, so the function holds those
+/// values and no slot over the source x target box, and the rings the gate
+/// reads while the program is built are not defined at all. Every executor
+/// writes the oracle's `dy`, in the spelling with the filter and the summand
+/// inline and in the one with them as nested operators.
+#[test]
+fn a_called_apply_holds_only_the_weights_it_reads() {
+    let src_n = 8;
+    let targets = [0, 1, 20, 21, 22, 23, 24, 25, 26];
+    let n_box = src_n * targets.len();
+    for nested in [false, true] {
+        let doc = called_apply_regrid(src_n, &targets, nested);
+        let (prog, _) = oracle_ab(doc.clone());
+        ab_check_at_times(doc, 0.5, 2.0, &[0.37]);
+        assert!(
+            count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0,
+            "the apply is a call (nested {nested})"
+        );
+        let applies: Vec<_> = prog
+            .funcs
+            .iter()
+            .filter(|f| f.rules.iter().any(|r| r.name == "operator apply_gated"))
+            .collect();
+        assert_eq!(applies.len(), 1, "one apply function (nested {nested})");
+        // The apply and the operators it calls.
+        let called = prog.funcs.iter().filter(|f| {
+            f.rules.iter().any(|r| {
+                ["apply_gated", "survives_ij", "weighted_ij"]
+                    .iter()
+                    .any(|n| r.name == format!("operator {n}"))
+            })
+        });
+        for f in called {
+            // What the function stores: the slots its instructions define
+            // and the payloads it holds.
+            for ins in &f.instrs {
+                if let Some(o) = ins.out() {
+                    let d = &f.tables.slots[o as usize];
+                    assert_ne!(
+                        d.shape.iter().product::<usize>(),
+                        n_box,
+                        "{ins:?} defines a slot over the source x target box (nested {nested})"
+                    );
+                }
+            }
+            for d in &f.tables.const_data {
+                assert!(
+                    d.values.len() < n_box && d.shape.len() < 3,
+                    "a payload of shape {:?}: the weights or the rings whole (nested {nested})",
+                    d.shape
+                );
+            }
+        }
+    }
+}
