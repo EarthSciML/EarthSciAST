@@ -163,10 +163,11 @@ function _geo_compile_uncached(expr, g::_GeoCompileCtx)::_Node
                 children = vcat(src.idx, children)
                 src = src.src
             end
-            # The source's name rides in `sym` for the out-of-range fault.
+            # The source's name rides in `sym` for the out-of-range fault,
+            # escaped: a lifted name can hold a `\0`, which a `Symbol` cannot.
             return _mknode(
                 kind = _NK_OP, op = :geo_gather, children = children, payload = src,
-                sym = Symbol(_geo_source_name(expr.args[1]))
+                sym = Symbol(escape_string(_geo_source_name(expr.args[1])))
             )
         elseif op == "true"
             return _mknode(kind = _NK_LITERAL, literal = 1.0)
@@ -280,7 +281,9 @@ _geo_source_name(_) = "geometry source"
 @inline function _geo_sub(arr::AbstractArray, name::Symbol, d::Int, i::Int)
     n = size(arr, d)
     (1 <= i <= n) && return i
-    return _resolve_const_index_oob(_const_dim_boundary(arr, d), String(name), d, i, n)
+    return _resolve_const_index_oob(
+        _const_dim_boundary(arr, d), unescape_string(String(name)), d, i, n
+    )
 end
 
 _geo_source_rank(a::AbstractArray) = ndims(a)
