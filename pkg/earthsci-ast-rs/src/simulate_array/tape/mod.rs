@@ -62,6 +62,7 @@ mod batch;
 #[cfg(test)]
 mod batch_tests;
 mod census;
+mod const_pool;
 #[cfg(test)]
 mod closed_template_tests;
 #[cfg(test)]

@@ -429,6 +429,10 @@ pub(super) fn finish_program(
         let parts = prog.kept_reach.as_ref().map_or(0, |r| r.n_parts());
         counts.note(Pass::KeptReach, parts);
     }
+    // Equal payloads, in this program and every other one, share one copy.
+    for d in prog.tables.const_data.iter_mut() {
+        d.values = super::super::const_pool::intern(std::mem::take(&mut d.values));
+    }
     Ok(())
 }
 

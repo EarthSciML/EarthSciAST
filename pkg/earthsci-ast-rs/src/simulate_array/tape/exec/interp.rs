@@ -1321,19 +1321,35 @@ pub(super) unsafe fn exec_calls(
         ff.args
             .push(&prog.tables.calls[call_of(ins) as usize], env, slab, target);
     }
-    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true, ways) } {
+    if !unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true, ways) } {
+        for (k, ins) in calls.iter().enumerate() {
+            let out = out_of(ins);
+            let len = prog.tables.slots[out as usize].elems().max(1);
+            // SAFETY: the result is the function's slot of the same box, in
+            // the frame's own slab; `out` is this program's slot, written by
+            // this call alone.
+            unsafe { std::ptr::copy_nonoverlapping(ff.result(k), slab.slot(out), len) };
+        }
+    }
+    if keeps_frames(prog, pc) {
         funcs[func_of(prog, pc)] = Some(ff);
-        return;
     }
-    for (k, ins) in calls.iter().enumerate() {
-        let out = out_of(ins);
-        let len = prog.tables.slots[out as usize].elems().max(1);
-        // SAFETY: the result is the function's slot of the same box, in the
-        // frame's own slab; `out` is this program's slot, written by this
-        // call alone.
-        unsafe { std::ptr::copy_nonoverlapping(ff.result(k), slab.slot(out), len) };
-    }
-    funcs[func_of(prog, pc)] = Some(ff);
+}
+
+/// Whether the context of the call at `pc` outlives it. Only a call in the
+/// CONTINUOUS section, which runs again at every call of `prog`, keeps its
+/// function's context (its slab, its frames, its primed CONST values and
+/// the contexts of the calls inside it) for the next run. A call in the
+/// CONST or SEGMENT section runs again only when the parameters or the
+/// forcing set change, and once it returns its result is in the caller's
+/// slot, so its context is dropped as it returns, as a stack frame is.
+/// Kept, every function a priming run calls would hold its whole slab,
+/// times the frames of its batch, for as long as the caller's context
+/// lives: a build-time regridding over a fine source grid kept gigabytes of
+/// intermediates in every workspace of every program that read it. The next
+/// priming run makes the contexts again and computes the same values.
+pub(super) fn keeps_frames(prog: &TapeProgram, pc: usize) -> bool {
+    pc >= (prog.n_const + prog.n_segment) as usize
 }
 
 fn call_of(ins: &Instr) -> u32 {

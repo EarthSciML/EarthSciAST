@@ -311,7 +311,11 @@ fn reverse(prog: &mut TapeProgram) {
         r.shape = rev(&r.shape);
     }
     for d in const_data.iter_mut() {
-        d.values = std::sync::Arc::new(transpose_values(&d.values, &d.shape));
+        let shape = d.shape.to_vec();
+        if !order_free(&shape) {
+            d.values =
+                super::const_pool::transposed(&d.values, &shape, |v| transpose_values(v, &shape));
+        }
         d.shape = rev(&d.shape);
     }
     for g in index_gathers.iter_mut() {
