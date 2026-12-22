@@ -1134,7 +1134,11 @@
             "ModelB.b",
             "ModelA.a"
           ]
-        }
+        },
+        "names": [
+          "ModelA.a",
+          "ModelB.b"
+        ]
       }
     ],
     "is_valid": false
@@ -1152,7 +1156,11 @@
             "ModelN.a",
             "ModelN.Sub.c"
           ]
-        }
+        },
+        "names": [
+          "ModelN.Sub.c",
+          "ModelN.a"
+        ]
       }
     ],
     "is_valid": false
@@ -3450,7 +3458,7 @@
       {
         "path": "/models/OperandIndexSetNotInResult/equations/0/rhs",
         "code": "array_shape_mismatch",
-        "message": "Operand 'z1' of the array-level expression for 'dp' is declared over index set 'lev', which 'dp' is not shaped over",
+        "message": "Operand 'OperandIndexSetNotInResult.z1' of the array-level expression for 'OperandIndexSetNotInResult.dp' is declared over index set 'lev', which 'OperandIndexSetNotInResult.dp' is not shaped over",
         "details": {
           "variable": "dp",
           "operand": "z1",
@@ -3462,7 +3470,11 @@
             "lat"
           ],
           "missing_index_set": "lev"
-        }
+        },
+        "names": [
+          "OperandIndexSetNotInResult.dp",
+          "OperandIndexSetNotInResult.z1"
+        ]
       }
     ],
     "is_valid": false,
@@ -4646,7 +4658,7 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "variable_bound_shape_mismatch",
-        "message": "The ub of 'M.x' references 'M.Chem.Pool.cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
+        "message": "The ub of 'M.x' references 'Chem.Pool.cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
         "details": {
           "variable": "x",
           "bound": "ub",
@@ -4654,7 +4666,7 @@
         },
         "names": [
           "M.x",
-          "M.Chem.Pool.cap"
+          "Chem.Pool.cap"
         ]
       }
     ],
@@ -4667,12 +4679,15 @@
       {
         "path": "/models/M/variables/x/lb",
         "code": "variable_bound_circular",
-        "message": "The lb of 'x' refers to 'x' itself",
+        "message": "The lb of 'M.x' refers to 'M.x' itself",
         "details": {
           "variable": "x",
           "bound": "lb",
           "reference": "x"
-        }
+        },
+        "names": [
+          "M.x"
+        ]
       }
     ],
     "is_valid": false,
@@ -4684,12 +4699,17 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "variable_bound_circular",
-        "message": "The ub of 'x' refers to 'a', whose definition depends on 'x' (a -> b -> x)",
+        "message": "The ub of 'M.x' refers to 'M.a', whose definition depends on 'M.x' (M.a -> M.b -> M.x)",
         "details": {
           "variable": "x",
           "bound": "ub",
           "reference": "a"
-        }
+        },
+        "names": [
+          "M.x",
+          "M.a",
+          "M.b"
+        ]
       }
     ],
     "is_valid": false,
@@ -4701,12 +4721,15 @@
       {
         "path": "/models/M/variables/x",
         "code": "variable_bounds_inverted",
-        "message": "'x' has lb 2 greater than ub 1",
+        "message": "'M.x' has lb 2 greater than ub 1",
         "details": {
           "variable": "x",
           "lb": 2,
           "ub": 1
-        }
+        },
+        "names": [
+          "M.x"
+        ]
       }
     ],
     "is_valid": false,
@@ -5032,7 +5055,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords key 'z' is not an index set of its shape [x, y] (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords key 'z' is not an index set of its shape [x, y] (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -5040,7 +5063,10 @@
             "y"
           ],
           "axis": "z"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,
@@ -5052,7 +5078,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords x = 3.6 resolves to index 4, outside 1..3 (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords x = 3.6 resolves to index 4, outside 1..3 (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -5060,7 +5086,10 @@
             "y"
           ],
           "axis": "x"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,
@@ -5072,7 +5101,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords leave axis 'x' (extent 3) unpinned (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords leave axis 'x' (extent 3) unpinned (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -5080,7 +5109,10 @@
             "y"
           ],
           "axis": "x"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,

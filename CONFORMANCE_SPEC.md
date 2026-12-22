@@ -8512,7 +8512,9 @@ A binding MUST NOT "fix" a rejection by editing the fixture.
 declaration of a component refers to, it MUST write the component path, a `.`, and the name:
 `SuperFast.O4`, or `Atmosphere.Chemistry.O4` inside the subsystem `Chemistry` of `Atmosphere`.
 The component is the one the error's `path` lies in, whether or not it declares the name. A
-name already written from that component's own path is not prefixed again.
+name that is already a full path is not prefixed again: one that starts with that component's
+own path, or a scoped reference that resolves from the top of the document (esm-spec §4.6), such
+as `Chem.Pool.cap` written in model `M` when `Chem` is a top-level component.
 
 Three things are quoted as the document writes them:
 
