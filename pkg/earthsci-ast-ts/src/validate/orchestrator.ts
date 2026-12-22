@@ -45,6 +45,7 @@ import { unspecifiedKeys } from '../precision.js'
 import { unreadOperatorParams } from './operator-param-checks.js'
 import { isInlineModel } from './expr-utils.js'
 import {
+  coupledTopLevelSystems,
   implicitNames,
   validateEquationBalance,
   validateReferenceIntegrity,
@@ -185,29 +186,10 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
     })
   }
 
-  // Collect the top-level systems that participate in coupling, by the FIRST
-  // segment of each name a coupling entry gives (`systems`, `from`, `to`): a
-  // `systems` entry `"A.B"` couples the top-level model `A`. These may reference
-  // variables from other systems, so equation balance and reference integrity
-  // checks must be relaxed.
-  const coupledSystems = new Set<string>()
-  if (esmFile.coupling) {
-    for (const entry of esmFile.coupling) {
-      if ('systems' in entry && Array.isArray((entry as any).systems)) {
-        for (const s of (entry as any).systems) {
-          if (typeof s === 'string') coupledSystems.add(s.split('.')[0]!)
-        }
-      }
-      if ('from' in entry && typeof (entry as any).from === 'string') {
-        const fromSystem = (entry as any).from.split('.')[0]
-        coupledSystems.add(fromSystem)
-      }
-      if ('to' in entry && typeof (entry as any).to === 'string') {
-        const toSystem = (entry as any).to.split('.')[0]
-        coupledSystems.add(toSystem)
-      }
-    }
-  }
+  // The top-level systems a coupling entry names (`systems`, `from`, `to`):
+  // these may reference variables from other systems, so equation balance and
+  // reference integrity are relaxed for them.
+  const coupledSystems = coupledTopLevelSystems(esmFile)
 
   // Validate models. Unresolved SubsystemRef entries are reported by
   // validateSubsystemRefs below. (A data source is not a subsystem from 1.0.0,

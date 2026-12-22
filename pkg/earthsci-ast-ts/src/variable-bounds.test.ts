@@ -364,6 +364,7 @@ describe('expression bounds (esm-spec §6.3.2, Q-151)', () => {
               default: 0,
               ub: { op: '+', args: ['Sub.cap', 'Other.cap'] },
             },
+            k: { type: 'parameter', units: '1/s', default: 0.1 },
           },
           equations: [decay('x')],
           subsystems: {

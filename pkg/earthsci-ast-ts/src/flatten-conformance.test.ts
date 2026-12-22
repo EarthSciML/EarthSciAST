@@ -560,6 +560,39 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     )
   })
 
+  it('refuses a bare name a subsystem does not declare (esm-spec §4.6)', () => {
+    const doc: EsmFile = JSON.parse(readFixture('invalid/undefined_variable_in_subsystem.esm'))
+    // Namespacing used to emit `A.S.zzz`, a name nothing declares.
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: {
+          variable: 'zzz',
+          equation_index: 0,
+          path: '/models/A/subsystems/S/equations/0/rhs',
+        },
+      }),
+    )
+  })
+
+  it('refuses a local-head reference one level down (esm-spec §4.6, Q-132)', () => {
+    const doc: EsmFile = JSON.parse(
+      readFixture('invalid/scoped_ref_local_head_no_fallback_nested.esm'),
+    )
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: { reference: 'B.k', component: 'A.S', equation_index: 0 },
+      }),
+    )
+  })
+
+  it('refuses an undeclared bare name in a top-level model too', () => {
+    expect(() => flatten(load('invalid/undefined_variable_in_rhs.esm'))).toThrow(
+      expect.objectContaining({ code: 'undefined_variable' }),
+    )
+  })
+
   describe('equation balance of the flattened system (esm-spec §4.9.4, Q-134)', () => {
     const state = { type: 'unknown', units: '1', default: 0 }
     const D = (name: string, rhs: unknown = 0) => ({

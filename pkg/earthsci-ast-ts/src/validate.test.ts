@@ -1665,6 +1665,26 @@ describe('equation balance per top-level model (§4.9.4, Q-134)', () => {
   })
 })
 
+describe('references one level down (esm-spec §4.6)', () => {
+  it.each([
+    [
+      'undefined_variable_in_subsystem.esm',
+      'undefined_variable',
+      { variable: 'zzz', equation_index: 0 },
+    ],
+    [
+      'scoped_ref_local_head_no_fallback_nested.esm',
+      'unresolved_scoped_ref',
+      { reference: 'B.k', equation_index: 0 },
+    ],
+  ])('%s is reported at the subsystem equation', (file, code, details) => {
+    const result = validate(loadFixture('invalid', file))
+    expect(result.structural_errors.map((e) => [e.code, e.path, e.details])).toEqual([
+      [code, '/models/A/subsystems/S/equations/0/rhs', details],
+    ])
+  })
+})
+
 describe('coordinate symbols in initialization equations (§4.9.1 clause iii)', () => {
   const file = (equations: unknown[], patch: Record<string, unknown> = {}) => ({
     esm: '2.6.0',

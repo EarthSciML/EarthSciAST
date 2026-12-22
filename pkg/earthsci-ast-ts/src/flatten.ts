@@ -99,7 +99,11 @@ import {
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
-import { declarationKeyFindings } from './validate/model-checks.js'
+import {
+  coupledTopLevelSystems,
+  declarationKeyFindings,
+  validateReferenceIntegrity,
+} from './validate/model-checks.js'
 import {
   countDerivatives,
   declaresName,
@@ -1305,6 +1309,43 @@ function flattenedVariableOf(
     )
   }
   return out
+}
+
+/**
+ * Refuse a bare name in a model's equations, at any depth of inline
+ * subsystems, that the model does not declare (esm-spec §4.6, "References
+ * inside a component"): namespacing would otherwise turn it into a name
+ * nothing declares (`A.S.zzz`), and the flattened system would read it as an
+ * undefined symbol. What a bare name may be is exactly what `validate`'s
+ * reference integrity allows — the component's variables, index sets, the
+ * implicit coordinates, binder symbols, callback-injected names, and in a
+ * coupled model the document-wide names and `_var` — so the two agree.
+ */
+function checkBareEquationReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
+  // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
+  const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
+  const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
+    const finding = validateReferenceIntegrity(model, path, file, name, isCoupled).find(
+      (e) =>
+        e.code === ERROR_CODES.UNDEFINED_VARIABLE && /\/equations\/\d+\/(lhs|rhs)$/.test(e.path),
+    )
+    if (finding !== undefined) {
+      const variable = (finding.details as { variable: string }).variable
+      const index = Number(/\/equations\/(\d+)\//.exec(finding.path)![1])
+      throw new FlattenError(
+        `${finding.path}: '${variable}' is not declared by the component whose equation ` +
+          `reads it (esm-spec §4.6)`,
+        ERROR_CODES.UNDEFINED_VARIABLE,
+        { variable, equation_index: index, path: finding.path },
+      )
+    }
+    for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
+      if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
+    }
+  }
+  for (const [name, model] of Object.entries(file.models ?? {})) {
+    if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
+  }
 }
 
 /**
@@ -3846,6 +3887,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // BEFORE any coupling processing. A file with no such entries yields its
   // `coupling` array verbatim and needs no options.
   const couplingEntries = expandCouplingImports(file, options) ?? []
+
+  // esm-spec §4.6: a bare name in an equation is the component's own.
+  checkBareEquationReferences(file, couplingEntries)
 
   // esm-spec §8.5.1 "When rules 2 and 3 are checked": a record shape
   // validation could not see (an imported `param_to_var` edge) is judged

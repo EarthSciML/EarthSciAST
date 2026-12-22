@@ -654,6 +654,26 @@ export function declaredNamesFor(
   return names
 }
 
+/**
+ * The top-level systems that participate in coupling, by the FIRST segment of
+ * each name a coupling entry gives in `systems`, `from` or `to` (a `systems`
+ * entry `"A.B"` couples the top-level model `A`; esm-spec §4.9.4, Q-153). A
+ * coupled model may read another composed system's variables by bare name, so
+ * reference integrity checks it against the document-wide names
+ * ({@link declaredNamesFor}), and equation balance skips it.
+ */
+export function coupledTopLevelSystems(esmFile: EsmFile): Set<string> {
+  const coupled = new Set<string>()
+  for (const entry of esmFile.coupling ?? []) {
+    const { systems, from, to } = entry as { systems?: unknown; from?: unknown; to?: unknown }
+    const names = [...(Array.isArray(systems) ? systems : []), from, to]
+    for (const name of names) {
+      if (typeof name === 'string') coupled.add(name.split('.')[0]!)
+    }
+  }
+  return coupled
+}
+
 export function validateReferenceIntegrity(
   model: Model,
   modelPath: string,
@@ -671,6 +691,9 @@ export function validateReferenceIntegrity(
     coordinatesInScope: boolean,
   ): void => {
     const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
+    // An equation site also names the equation, as the pinned details do.
+    const equation = /\/equations\/(\d+)\/(?:lhs|rhs)$/.exec(sitePath)
+    const at = equation === null ? {} : { equation_index: Number(equation[1]) }
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     for (const varRef of extractVariableReferences(expr)) {
       if (isReference && referenceNames?.has(varRef)) continue
@@ -690,7 +713,7 @@ export function validateReferenceIntegrity(
               ? `Scoped reference '${varRef}' cannot be resolved: '${head}' is a subsystem of ` +
                 `'${modelName}', which declares no '${varRef.slice(head.length + 1)}'`
               : `Scoped reference "${varRef}" cannot be resolved`,
-            details: { reference: varRef },
+            details: { reference: varRef, ...at },
           })
         }
         // `declaredVariables` is the COMPLETE declaration-site union (see
@@ -705,7 +728,7 @@ export function validateReferenceIntegrity(
           path: sitePath,
           code: ERROR_CODES.UNDEFINED_VARIABLE,
           message: `Variable "${varRef}" referenced in equation is not declared`,
-          details: { variable: varRef },
+          details: { variable: varRef, ...at },
         })
       }
     }
