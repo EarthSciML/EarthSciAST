@@ -347,6 +347,33 @@ function _liftref_mount(
     end
 end
 
+@testset "lifted operator gathers use the caller's state storage" begin
+    body = _liftref_op("index", _liftref_op("+", "a", _liftref_op("index", "y", 1)), _liftref_op("-", "s", 1))
+    operators = Dict("shifted" => Dict("params" => ["s"], "body" => body))
+    variables = Dict(
+        "a" => Dict("type" => "parameter", "shape" => ["lev"], "default" => [2, 4, 8]),
+        "y" => Dict("type" => "unknown", "shape" => ["lev"], "default" => [10, 20, 30])
+    )
+    rate = Dict(
+        "lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"),
+        "rhs" => _liftref_faq(_liftref_call("shifted"; s = "k"))
+    )
+    doc = _liftref_mount(operators, variables, [rate])
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(doc, (0.0, 1.0); compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test [du[prob.var_map["Col.y[$x,$k]"]] for x in 1:2, k in 1:3] == [0 12 14; 0 12 14]
+    end
+
+    variables["z"] = Dict("type" => "unknown", "shape" => ["lev"], "default" => 0)
+    init = Dict("lhs" => _liftref_op("ic", "z"), "rhs" => _liftref_call("shifted"; s = 2))
+    model = serialize_esm_file(_liftref_mount(operators, variables, [init, rate]))["models"]["Col"]
+    init_call, rate_call = (eq["rhs"]["expr"] for eq in model["equations"])
+    @test model["operators"][init_call["name"]]["body"]["op"] == "index"
+    @test model["operators"][rate_call["name"]]["body"]["op"] == "ifelse"
+end
+
 @testset "lifted calls respect indexed definitions and caller scope" begin
     q = Dict("type" => "parameter", "shape" => ["lev"], "default" => [10.0, 20.0, 30.0])
     state = Dict("type" => "unknown", "shape" => ["lev"], "default" => 0.0)

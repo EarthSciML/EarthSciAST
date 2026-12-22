@@ -307,7 +307,7 @@ include("testutils.jl")
             model = state_column["models"]["Col"]
             model["variables"]["y"]["default"] = [10, 20, 30]
             operands = model["equations"][1]["rhs"]["expr"]["args"][1]["args"]
-            operands[2] = jidx("y", "k")
+            operands[2] = jidx("y", jop("max", 1, jop("-", "k", 1)))
             write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(state_column))
             lifted = load_path(joinpath(tmp, "host.esm"))
             @test rhs_of(lifted)["op"] == "ifelse"
@@ -315,7 +315,7 @@ include("testutils.jl")
                 prob = esm_problem(lifted, (0.0, 1.0); compiler)
                 du = similar(prob.u0)
                 prob.f!(du, prob.u0, prob.p, 0.0)
-                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 22.0, 34.0]
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 12.0, 24.0]
             end
         end
         rhs["expr"]["args"][2] = "k"

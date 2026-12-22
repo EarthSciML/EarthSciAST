@@ -58,7 +58,6 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)
-    refs = isempty(registry) ? nothing : _LiftRefs(registry, OrderedDict{String, Any}(), Dict{Any, Any}(), length(axes), where, axes)
     sizes = Dict{String, Any}()
     axis_size(axis) = get!(() -> _mount_lift_axis_size(host_sets, axis, env), sizes, axis)
     fixed_parameters = Set{String}()
@@ -108,6 +107,9 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
         end
         push!(stored_variables, key)
     end
+    # The two storage sets also identify the reference cache contexts.
+    length(stored_variables) == length(fixed_parameters) && (stored_variables = fixed_parameters)
+    refs = isempty(registry) ? nothing : _LiftRefs(registry, OrderedDict{String, Any}(), Dict{Any, Any}(), length(axes), where, axes, fixed_parameters)
 
     task_local_storage(_LIFT_REFS_KEY, refs) do
         for ((path, eq), (_, expanded_eq)) in zip(equations, expanded_equations)
@@ -272,7 +274,7 @@ end
 function _mount_lift_cell(
         shapes, path, lift_loops, own_loops, own_axes, where, index_sets, output_faq = nothing;
         refs = nothing, params = Set{String}(), value_params = Set{String}(), ctx = nothing,
-        stored_variables = Set{String}()
+        stored_variables
     )
     return _MountLiftCell(
         shapes, path, lift_loops, own_loops, Dict{String, String}(zip(own_axes, own_loops)),
@@ -447,19 +449,55 @@ function _lift_distribute_index(cell, base, subscripts, bound)
     return isempty(checks) ? value : _lift_expr("ifelse", _lift_expr("and", checks...), value, 0)
 end
 
-function _lift_subscript_on_axis(cell, axis, s, size)
+function _lift_subscript_on_axis(cell, axis, s, size; allow_computed = false)
     s isa Integer && return size isa Integer && 1 <= s <= size
-    s isa AbstractString && get(cell.at, axis, nothing) == s || return false
-    cell.output_faq === nothing && return true
-    _lift_from(cell.output_faq, s) == axis && return true
-    bounds = get(_lift_ranges(cell.output_faq), s, nothing)
+    if s isa AbstractString && get(cell.at, axis, nothing) == s &&
+            (cell.output_faq === nothing || _lift_from(cell.output_faq, s) == axis)
+        return true
+    end
+    size isa Integer && (s isa AbstractString || allow_computed) || return false
+    bounds = _lift_subscript_bounds(cell, axis, s, size)
+    return bounds !== nothing && 1 <= first(bounds) <= last(bounds) <= size
+end
+
+function _lift_subscript_bounds(cell, axis, s, size)
+    s isa Integer && !(s isa Bool) && return (s, s)
+    if s isa AbstractString
+        get(cell.at, axis, nothing) == s || return nothing
+        if cell.output_faq === nothing || _lift_from(cell.output_faq, s) == axis
+            return size >= 1 ? (1, size) : nothing
+        end
+        return _lift_inline_bounds(get(_lift_ranges(cell.output_faq), s, nothing))
+    end
+    # A clamp of an integer offset is bounded by the loop endpoints.
+    op = _lift_op(s)
+    op in ("min", "max", "-") || return nothing
+    args = _raw_get(s, "args", ())
+    length(args) == 2 || return nothing
+    left, right = args
+    if op == "-"
+        right isa Integer && !(right isa Bool) || return nothing
+        bounds = _lift_subscript_bounds(cell, axis, left, size)
+        bounds === nothing && return nothing
+        # Gather arithmetic uses floating-point coordinates.
+        offset = Float64(right)
+        return (Float64(first(bounds)) - offset, Float64(last(bounds)) - offset)
+    end
+    left_bounds = _lift_subscript_bounds(cell, axis, left, size)
+    right_bounds = _lift_subscript_bounds(cell, axis, right, size)
+    (left_bounds === nothing || right_bounds === nothing) && return nothing
+    combine = op == "min" ? min : max
+    return (combine(first(left_bounds), first(right_bounds)), combine(last(left_bounds), last(right_bounds)))
+end
+
+function _lift_inline_bounds(bounds)
     bounds isa AbstractVector && length(bounds) in (2, 3) &&
-        all(b -> b isa Integer, bounds) && size isa Integer || return false
+        all(b -> b isa Integer, bounds) || return nothing
     start, stop = first(bounds), last(bounds)
     step = length(bounds) == 3 ? bounds[2] : 1
-    iszero(step) && return false
+    iszero(step) && return nothing
     indices = start:step:stop
-    return !isempty(indices) && 1 <= min(start, last(indices)) <= max(start, last(indices)) <= size
+    return isempty(indices) ? nothing : minmax(start, last(indices))
 end
 
 # Whether `e` is an elementwise expression whose known array leaves are
@@ -509,10 +547,12 @@ function _lift_scalar_lookup!(cell, e, bound, frame)
     # A full lookup contributes no axes. Only skip reads proven in bounds on
     # fixed parameters or ODE states. Observeds can depend on an unfinished recurrence.
     skippable = key in cell.stored_variables && all(zip(shape, indices)) do (axis, s)
+        # A cached definition's positional formals have no caller range proof.
+        (cell.ctx === nothing || s isa Integer) || return false
         set = _raw_get(cell.index_sets, axis, nothing)
         kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
         size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
-        return kind == "interval" && _lift_subscript_on_axis(cell, axis, s, size)
+        return kind == "interval" && _lift_subscript_on_axis(cell, axis, s, size; allow_computed = true)
     end
     frame.may_fault_operand |= !skippable
     return true
@@ -1082,10 +1122,11 @@ struct _LiftRefs
     hoisted::Dict{String, Vector{Any}}   # twin => its column parameters (`_LiftBodyCtx.items`)
     twinq::Dict{String, Vector{String}}  # twin => the names its body reads the lift coordinates by
     anon::IdDict{Any, String}            # an array written in a body => its definition ("" if none)
+    initial_storage::Set{String}
 end
-_LiftRefs(registry, added, twins, nlift, where, axes = String[]) = _LiftRefs(
+_LiftRefs(registry, added, twins, nlift, where, axes, initial_storage) = _LiftRefs(
     registry, added, twins, nlift, where, Dict{String, Set{String}}(), collect(String, axes),
-    Dict{String, Vector{Any}}(), Dict{String, Vector{String}}(), IdDict{Any, String}()
+    Dict{String, Vector{Any}}(), Dict{String, Vector{String}}(), IdDict{Any, String}(), initial_storage
 )
 
 # The body of a twin being lifted: its parameters, the per-column scalars
@@ -1320,7 +1361,7 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
             push!(own_axes, byloop[l])
         end
     end
-    key = (name, sort(lifted_arr), own_axes, cell.path, whole)
+    key = (name, sort(lifted_arr), own_axes, cell.path, whole, cell.stored_variables === refs.initial_storage)
     tname, qs, es = get(refs.twins, key, (nothing, String[], String[]))
     if tname === nothing
         used = _mount_lift_names!(Set{String}(), body)
@@ -1331,7 +1372,8 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es))
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
-            refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)), ctx = bctx
+            refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)),
+            ctx = bctx, stored_variables = cell.stored_variables
         )
         newbody = whole ? _lift_whole_body(bcell, body, Set{String}()) : _lift_at_cell(bcell, body)
         base = name * (whole ? "__liftcol" : "__lift")
@@ -1591,7 +1633,7 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
         end
     end
     cols = sort!(collect(keys(colp)))
-    key = (:all, name, sort(lifted_arr), cols, cell.path)
+    key = (:all, name, sort(lifted_arr), cols, cell.path, cell.stored_variables === refs.initial_storage)
     tname = get(refs.twins, key, nothing)
     if tname === nothing
         used = _mount_lift_names!(Set{String}(), body)
@@ -1602,7 +1644,8 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
         bctx = _LiftBodyCtx(Set{String}(params), Set{String}(cols), Any[], used)
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, String[], String[], cell.where, cell.index_sets;
-            refs, params = Set{String}(vcat(lifted_arr, cols)), value_params = sc, ctx = bctx
+            refs, params = Set{String}(vcat(lifted_arr, cols)), value_params = sc, ctx = bctx,
+            stored_variables = cell.stored_variables
         )
         wb = try
             _lift_whole_body(bcell, body, Set{String}())
