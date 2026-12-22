@@ -808,3 +808,25 @@ def test_validate_reports_dangling_imported_translate_at_the_import():
     assert error.path == "/coupling/0"
     assert error.details["reference"] == "Dep.ozone"
     assert error.details["role"] == "Sink"
+
+
+def test_missing_translate_endpoints_deduplicate_without_pairwise_comparisons():
+    from earthsci_ast.flatten import unresolved_translate_endpoints
+
+    comparisons = 0
+
+    class Endpoint(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    missing = [Endpoint(f"B.cell{i}") for i in range(128)]
+    values = [*missing, Endpoint("B.cell0")]
+    translate = {f"cell{i}": endpoint for i, endpoint in enumerate(values)}
+    declared = {f"A.{cell}" for cell in translate}
+
+    assert unresolved_translate_endpoints(["A", "B"], translate, declared) == missing
+    assert comparisons <= 2 * len(values)

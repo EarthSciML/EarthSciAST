@@ -794,3 +794,13 @@ end
     doc.coupling[1].translate["y"] = "missing"
     @test_throws EarthSciAST.FlattenRefusal EarthSciAST._refuse_unresolved_translate_endpoints(doc)
 end
+
+@testset "import diagnostic uses the deepest bound component and sorted roles" begin
+    labels = EarthSciAST._binding_role_labels(
+        Dict("Root" => "Grid", "Sink" => "Grid.α", "Alias" => "Grid.α")
+    )
+    @test EarthSciAST._bound_component_for(labels, "Grid.α.missing") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(labels, "Grid.α") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(labels, "Grid.α2.missing") == ("Grid", "Root")
+    @test EarthSciAST._bound_component_for(labels, "Other.child.missing") == ("Other", "")
+end

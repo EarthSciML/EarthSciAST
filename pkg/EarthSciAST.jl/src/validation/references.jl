@@ -113,19 +113,27 @@ _document_names(file::EsmFile) = (
     coordinates = _coordinate_names(file), injected = _callback_injected_names(file),
 )
 
+function _binding_role_labels(bind::AbstractDict)
+    roles_by_component = Dict{String, Vector{String}}()
+    for (role, component) in bind
+        push!(get!(Vector{String}, roles_by_component, component), role)
+    end
+    return Dict(component => join(sort!(roles), ", ") for (component, roles) in roles_by_component)
+end
+
 # The component a `bind` points a role at for `ref`, and the role(s) that point
 # there. A bind value may be a dotted subsystem path (`Parent.Child`, §10.10.1),
 # so the LONGEST bound component that prefixes the reference wins; a reference
 # no bind covers falls back to its own head segment.
-function _bound_component_for(bind::AbstractDict, ref::AbstractString)
-    best = ""
-    for v in values(bind)
-        (ref == v || startswith(ref, v * ".")) || continue
-        length(v) > length(best) && (best = v)
+function _bound_component_for(role_labels::AbstractDict, ref::AbstractString)
+    component = ref
+    while !isempty(component)
+        haskey(role_labels, component) && break
+        dot = findlast(==('.'), component)
+        dot === nothing && break
+        component = SubString(component, firstindex(component), prevind(component, dot))
     end
-    isempty(best) && (best = String(first(split(ref, '.'))))
-    roles = sort!([String(k) for (k, v) in pairs(bind) if v == best])
-    return best, join(roles, ", ")
+    return component, get(role_labels, component, "")
 end
 
 """
@@ -162,12 +170,14 @@ function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vect
             e isa InterruptException && rethrow()
             continue
         end
+        role_labels = nothing
         for edge in edges
             if edge isa CouplingOperatorCompose
                 edge.translate === nothing && continue
                 index === nothing && (index = _scoped_index(file))
                 for (ref, cause) in _unresolved_translate_endpoints(file, edge; members = index.members)
-                    component, roles = _bound_component_for(entry.bind, ref)
+                    role_labels === nothing && (role_labels = _binding_role_labels(entry.bind))
+                    component, roles = _bound_component_for(role_labels, ref)
                     _report!(
                         errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer("", "coupling", i),
                         "coupling_import '$(entry.ref)' binds role '$roles' to '$component', " *
@@ -191,7 +201,8 @@ function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vect
                     isa(e, QualifiedReferenceError) ? e.message : rethrow()
                 end
                 cause === nothing && continue
-                component, roles = _bound_component_for(entry.bind, ref)
+                role_labels === nothing && (role_labels = _binding_role_labels(entry.bind))
+                component, roles = _bound_component_for(role_labels, ref)
                 _report!(
                     errors, ERROR_CODES.UNRESOLVED_SCOPED_REF,
                     _pointer("", "coupling", i),

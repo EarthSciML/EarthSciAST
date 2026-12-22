@@ -3211,12 +3211,24 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 				}
 			}
 		}
+		if len(sub.errors) == 0 {
+			continue
+		}
+		rolesByComponent := make(map[string][]string)
+		for role, component := range imp.Bind {
+			rolesByComponent[component] = append(rolesByComponent[component], role)
+		}
+		roleLabels := make(map[string]string, len(rolesByComponent))
+		for component, roles := range rolesByComponent {
+			sort.Strings(roles)
+			roleLabels[component] = strings.Join(roles, ", ")
+		}
 		for _, se := range sub.errors {
 			if se.Code != ErrorUnresolvedScopedRef {
 				continue
 			}
 			ref, _ := se.Details["scoped_ref"].(string)
-			component, role := boundComponentFor(imp.Bind, ref)
+			component, role := boundComponentFor(roleLabels, ref)
 			se.Path = fmt.Sprintf("/coupling/%d", i)
 			se.Message = fmt.Sprintf("coupling_import '%s' binds role '%s' to '%s', which does not provide '%s' referenced by the library: %s",
 				imp.Ref, role, component, ref, se.Message)
@@ -3239,27 +3251,19 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 // than one. A bind value may be a dotted subsystem path (`Parent.Child`,
 // esm-spec §10.10.1), so the LONGEST bound component that prefixes the reference
 // wins; a reference no bind covers falls back to its own head segment.
-func boundComponentFor(bind map[string]string, ref string) (string, string) {
-	component := ""
-	for _, bound := range bind {
-		if ref != bound && !strings.HasPrefix(ref, bound+".") {
-			continue
+func boundComponentFor(roleLabels map[string]string, ref string) (string, string) {
+	component := ref
+	for component != "" {
+		if roles, ok := roleLabels[component]; ok {
+			return component, roles
 		}
-		if len(bound) > len(component) {
-			component = bound
+		dot := strings.LastIndexByte(component, '.')
+		if dot < 0 {
+			break
 		}
+		component = component[:dot]
 	}
-	if component == "" {
-		component, _, _ = strings.Cut(ref, ".")
-	}
-	roles := make([]string, 0, len(bind))
-	for role, bound := range bind {
-		if bound == component {
-			roles = append(roles, role)
-		}
-	}
-	sort.Strings(roles)
-	return component, strings.Join(roles, ", ")
+	return component, roleLabels[component]
 }
 
 // validateCouplingEventAffectsUnknown reports `event_affects_parameter` for a

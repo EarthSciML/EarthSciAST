@@ -1920,12 +1920,14 @@ def unresolved_translate_endpoints(
     placeholders = {PLACEHOLDER_VAR, f"{b_sys}.{PLACEHOLDER_VAR}"}
     mount_prefixes = tuple(f"{m}." for m in mounts)
     out: list[str] = []
+    reported: set[str] = set()
     for a_q, b_q, _factor in _translate_pairs(systems, translate):
         for name, is_value in ((a_q, False), (b_q, True)):
             if name is None or (is_value and name in placeholders):
                 continue
-            if name in declared or name.startswith(mount_prefixes) or name in out:
+            if name in declared or name.startswith(mount_prefixes) or name in reported:
                 continue
+            reported.add(name)
             out.append(name)
     return out
 
