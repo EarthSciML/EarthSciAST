@@ -1786,8 +1786,7 @@ fn an_elementwise_operation_read_off_its_axes_is_not_taken_apart() {
     let prog = program(&doc(shifted));
     let err = prog
         .cell_program(&sets(), 1)
-        .err()
-        .expect("refused")
+        .expect_err("refused")
         .to_string();
     assert!(
         err.contains("subscripts an array expression a lane cannot restrict"),
@@ -1862,8 +1861,7 @@ fn column_elementwise_read_keeps_the_bottom_level_zero_ghost() {
             },
             2,
         )
-        .err()
-        .expect("shifted read cannot be projected");
+        .expect_err("shifted read cannot be projected");
     assert!(
         err.to_string()
             .contains("subscripts an array expression a lane cannot restrict"),
