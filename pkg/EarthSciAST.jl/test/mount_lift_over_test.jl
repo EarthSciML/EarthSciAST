@@ -302,6 +302,22 @@ include("testutils.jl")
             write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
             @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == "index"
         end
+        @testset "an in-bounds ODE state lookup preserves the zero ghost" begin
+            state_column = deepcopy(column)
+            model = state_column["models"]["Col"]
+            model["variables"]["y"]["default"] = [10, 20, 30]
+            operands = model["equations"][1]["rhs"]["expr"]["args"][1]["args"]
+            operands[2] = jidx("y", "k")
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(state_column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            @test rhs_of(lifted)["op"] == "ifelse"
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 22.0, 34.0]
+            end
+        end
         rhs["expr"]["args"][2] = "k"
         write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
         direct = rhs_of(load_path(joinpath(tmp, "host.esm")))
@@ -339,9 +355,11 @@ include("testutils.jl")
         # The lookup is scalar even when its loop is over a different named axis.
         model["variables"]["c"] = Dict("type" => "parameter", "shape" => ["col"], "default" => [100, 200])
         lookup = Dict("op" => "index", "args" => ["c", "i"])
+        clamped_lookup = jidx("c", jop("max", 1, jop("-", "i", 1)))
         cases = (
             (["a", "b"], [11.0 32.0; 23.0 44.0]),
             (Any["a", "b", lookup], [111.0 132.0; 223.0 244.0]),
+            (Any["a", "b", clamped_lookup], [111.0 132.0; 123.0 144.0]),
         )
         for (operands, expected) in cases
             rhs["expr"] = Dict("op" => "index", "args" => Any[Dict("op" => "+", "args" => operands), "i", "j"])
