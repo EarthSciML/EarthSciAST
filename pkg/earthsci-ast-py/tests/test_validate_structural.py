@@ -1631,12 +1631,17 @@ class TestReferencesInsideAComponent:
 
     @pytest.mark.parametrize(
         "fixture",
-        ["scoped_ref_local_head_no_fallback_nested.esm", "undefined_variable_in_subsystem.esm"],
+        [
+            "scoped_ref_local_head_no_fallback_nested.esm",
+            "undefined_variable_in_subsystem.esm",
+            "undefined_variable_parent_name_in_subsystem.esm",
+        ],
     )
     def test_a_subsystem_equation_is_read_in_its_own_scope(self, fixture):
         """A subsystem's equations are walked like a top-level component's, at
         any depth: a local head that misses and an undeclared bare name are
-        reported at the subsystem's pointer, and the load refuses the file."""
+        reported at the subsystem's pointer, and the load refuses the file. A
+        bare name only the parent declares is undeclared too (§4.6)."""
         pins = json.loads((FIXTURES_ROOT / "invalid" / "expected_errors.json").read_text())
         result = validate_path(FIXTURES_ROOT / "invalid" / fixture)
         assert result.schema_errors == []
@@ -1648,6 +1653,19 @@ class TestReferencesInsideAComponent:
             assert pin["details"].items() <= got.details.items()
         with pytest.raises(Exception, match="cannot be resolved|not declared"):
             load_path(FIXTURES_ROOT / "invalid" / fixture)
+
+    def test_a_coupled_models_subsystem_keeps_the_top_level_reading(self):
+        """A subsystem of a model a coupling entry names may read a bare name
+        declared elsewhere in the document, since the coupling may supply it."""
+        doc = json.loads(
+            (
+                FIXTURES_ROOT / "invalid" / "undefined_variable_parent_name_in_subsystem.esm"
+            ).read_text()
+        )
+        doc["models"]["Other"] = _scalar_model()
+        doc["coupling"] = [{"type": "operator_compose", "systems": ["M", "Other"]}]
+        result = validate_text(json.dumps(doc))
+        assert (result.schema_errors, result.structural_errors) == ([], [])
 
     def test_flatten_refuses_a_nested_local_head_in_memory(self):
         from earthsci_ast.flatten import UnresolvedScopedRefError, flatten

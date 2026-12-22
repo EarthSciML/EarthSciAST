@@ -1676,6 +1676,21 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                 )
 
 
+def coupling_named_components(doc: Any) -> set[str]:
+    """The top-level components a ``coupling`` entry names, by the first
+    segment of each name in its ``systems``, ``from`` and ``to`` (esm-spec
+    §4.9.4, Q-153): their equations balance only after composition, and a
+    subsystem of one may read names the coupling supplies. ``doc`` is a raw
+    document or a parsed :class:`~earthsci_ast.esm_types.EsmFile`."""
+    named: set[str] = set()
+    for entry in _field(doc, "coupling") or []:
+        names = [*(_field(entry, "systems") or [])]
+        for key in ("from", "to", "from_var", "to_var"):
+            names.append(_field(entry, key))
+        named.update(n.split(".", 1)[0] for n in names if isinstance(n, str))
+    return named
+
+
 def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
     """Build symbol tables for all systems and global symbols in the file."""
     models = {}
@@ -1721,11 +1736,10 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
     # index-set / coordinate name — §5.3), and a coupling edge's
     # `config.callback_variables`, which a callback INJECTS into the target
     # system (§4.9.5 row (k); `tests/coupling/callback_examples.esm`).
-    global_symbols = set(_BUILTIN_SYMBOLS) | _implicit_document_symbols(data)
-    for m in models.values():
-        global_symbols.update(m.keys())
-    for rs in reaction_systems.values():
-        global_symbols.update(rs.keys())
+    #
+    # `document_symbols` is the part of it no component declares: what a bare
+    # name in a subsystem may name besides the subsystem's own variables (§4.6).
+    document_symbols = set(_BUILTIN_SYMBOLS) | _implicit_document_symbols(data)
     for c in data.get("coupling", []) or []:
         if not isinstance(c, dict):
             continue
@@ -1734,8 +1748,13 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(name, str):
                 # A callback variable may be injected under a bare or a qualified
                 # name; register both spellings' tail so either resolves.
-                global_symbols.add(name)
-                global_symbols.add(name.split(".")[-1])
+                document_symbols.add(name)
+                document_symbols.add(name.split(".")[-1])
+    global_symbols = set(document_symbols)
+    for m in models.values():
+        global_symbols.update(m.keys())
+    for rs in reaction_systems.values():
+        global_symbols.update(rs.keys())
 
     # A data source is NOT a system from 1.0.0: it is not a coupling endpoint,
     # not a subsystem, and not a path root in a scoped reference. It contributes
@@ -1746,6 +1765,7 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
         "reaction_systems": reaction_systems,
         "data_sources": set(data.get("data_sources") or {}),
         "global_symbols": global_symbols,
+        "document_symbols": document_symbols,
         "all_systems": set(models.keys()) | set(reaction_systems.keys()),
         "ref_systems": ref_systems,
     }
@@ -2028,6 +2048,7 @@ def _check_variable_references(
     references (esm-spec §5).
     """
     global_symbols = tables["global_symbols"]
+    coupled = coupling_named_components(data)
     list_members: dict[int, set[str]] = {}
     parameter_suffixes: set[str] | None = None
     # The template pass resolves a call against the component's registry, which
@@ -2039,6 +2060,14 @@ def _check_variable_references(
         # A component's own declarations: what a bare name in it names (§4.6).
         # A subsystem's are not in `global_symbols`, which holds the top level.
         own_symbols = set(m.get("variables") or {})
+        # A bare name in a subsystem names one of its own variables or a
+        # document-level symbol, never its parent's (§4.6). A subsystem of a
+        # model a coupling entry names keeps the top-level reading, since the
+        # coupling may supply its names (as flatten's own check does).
+        if ancestors and owner.split(".", 1)[0] not in coupled:
+            bare_scope = own_symbols | tables["document_symbols"]
+        else:
+            bare_scope = own_symbols | global_symbols
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
         # binding for one is an enum symbol, not a reference — strip
         # those bindings before the reference walk (never mutating the
@@ -2137,7 +2166,7 @@ def _check_variable_references(
                             f"{location}: reference '{ref}' — variable '{var}' not found "
                             f"in system '{system}'"
                         )
-                elif check_bare and ref not in global_symbols and ref not in own_symbols:
+                elif check_bare and ref not in bare_scope:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).

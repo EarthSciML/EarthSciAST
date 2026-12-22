@@ -670,18 +670,6 @@ def _is_operator_style(model) -> bool:
     return False
 
 
-def _coupling_named_components(esm_file: EsmFile) -> set[str]:
-    """The top-level components a ``coupling`` entry names, by the first
-    segment of each name in its ``systems``, ``from`` and ``to`` (esm-spec
-    §4.9.4): their equations balance only after composition."""
-    named: set[str] = set()
-    for entry in getattr(esm_file, "coupling", None) or []:
-        names = [*(getattr(entry, "systems", None) or [])]
-        names += [getattr(entry, "from_var", None), getattr(entry, "to_var", None)]
-        named.update(n.split(".", 1)[0] for n in names if isinstance(n, str))
-    return named
-
-
 def _validate_equation_balance_enhanced(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
@@ -709,10 +697,13 @@ def _validate_equation_balance_enhanced(
     Two kinds of model balance only after composition, so flatten counts them
     and this check skips them:
 
-    * a model a ``coupling`` entry names (:func:`_coupling_named_components`);
+    * a model a ``coupling`` entry names
+      (:func:`~earthsci_ast.structural_checks.coupling_named_components`);
     * an OPERATOR-style model (§6.4) — see :func:`_is_operator_style`.
     """
-    coupled = _coupling_named_components(esm_file)
+    from .structural_checks import coupling_named_components
+
+    coupled = coupling_named_components(esm_file)
     for mname, model in esm_file.models.items():
         if mname in coupled or not isinstance(model, Model):
             continue
