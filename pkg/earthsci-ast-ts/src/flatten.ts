@@ -104,6 +104,9 @@ import {
   declarationKeyFindings,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { validateVariableBounds } from './validate/bounds-checks.js'
+import type { StructuralError } from './validate/types.js'
+import { validateDataSourceExpressions } from './validate/coupling-checks.js'
 import {
   countDerivatives,
   declaresName,
@@ -1312,32 +1315,37 @@ function flattenedVariableOf(
 }
 
 /**
- * Refuse a bare name in a model's equations, at any depth of inline
- * subsystems, that the model does not declare (esm-spec §4.6, "References
- * inside a component"): namespacing would otherwise turn it into a name
- * nothing declares (`A.S.zzz`), and the flattened system would read it as an
- * undefined symbol. What a bare name may be is exactly what `validate`'s
- * reference integrity allows — the component's variables, index sets, the
- * implicit coordinates, binder symbols, callback-injected names, and in a
- * coupled model the document-wide names and `_var` — so the two agree.
+ * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
+ * in a component's equations, its variables' `update` rules (`when`,
+ * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
+ * reference or an expression) (esm-spec §4.6 "References inside a component",
+ * §6.3.2): namespacing would otherwise turn it into a name nothing declares
+ * (`A.S.zzz`), and the flattened system would read it as an undefined symbol.
+ *
+ * The findings are exactly `validate`'s, so the two agree. A bare name in an
+ * equation or update rule may be what reference integrity allows — the
+ * component's variables, index sets, the implicit coordinates, binder symbols,
+ * callback-injected names, and in a coupled model the document-wide names and
+ * `_var`; a bound and a `unit_conversion` are read strictly in the declaring
+ * component. In an equation only an undeclared bare name is refused here (a
+ * dotted one is {@link checkLocalHeadReferences}'s); elsewhere a dotted name
+ * that resolves nowhere is refused too, with the code `validate` gives it.
  */
-function checkBareEquationReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
+function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
   // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
   const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
+  const equationSite = /\/equations\/(\d+)\/(lhs|rhs)$/
+  const updateSite = /\/variables\/[^/]+\/update(\/\d+)?\/(when|expression)$/
+  const findings: StructuralError[] = []
   const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
-    const finding = validateReferenceIntegrity(model, path, file, name, isCoupled).find(
-      (e) =>
-        e.code === ERROR_CODES.UNDEFINED_VARIABLE && /\/equations\/\d+\/(lhs|rhs)$/.test(e.path),
-    )
-    if (finding !== undefined) {
-      const variable = (finding.details as { variable: string }).variable
-      const index = Number(/\/equations\/(\d+)\//.exec(finding.path)![1])
-      throw new FlattenError(
-        `${finding.path}: '${variable}' is not declared by the component whose equation ` +
-          `reads it (esm-spec §4.6)`,
-        ERROR_CODES.UNDEFINED_VARIABLE,
-        { variable, equation_index: index, path: finding.path },
-      )
+    for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled)) {
+      const isEquation = equationSite.test(e.path)
+      if (
+        (isEquation && e.code === ERROR_CODES.UNDEFINED_VARIABLE) ||
+        (updateSite.test(e.path) && UNRESOLVED.has(e.code))
+      ) {
+        findings.push(e)
+      }
     }
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
       if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
@@ -1346,7 +1354,31 @@ function checkBareEquationReferences(file: EsmFile, couplingEntries: readonly un
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
   }
+  for (const e of [...validateDataSourceExpressions(file), ...validateVariableBounds(file)]) {
+    if (UNRESOLVED.has(e.code)) findings.push(e)
+  }
+  const finding = findings[0]
+  if (finding === undefined) return
+  const details = finding.details as { variable?: string; reference?: string }
+  const variable = details.variable ?? details.reference
+  const equation = equationSite.exec(finding.path)
+  throw new FlattenError(
+    `${finding.path}: '${variable}' does not resolve in the component that carries it ` +
+      `(esm-spec §4.6, §6.3.2)`,
+    finding.code,
+    {
+      variable,
+      ...(equation === null ? {} : { equation_index: Number(equation[1]) }),
+      path: finding.path,
+    },
+  )
 }
+
+/** The `validate` codes of a reference that resolves nowhere. */
+const UNRESOLVED: ReadonlySet<string> = new Set([
+  ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNRESOLVED_SCOPED_REF,
+])
 
 /**
  * Refuse a dotted reference in `model`'s equations whose first segment is one of
@@ -3888,8 +3920,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // `coupling` array verbatim and needs no options.
   const couplingEntries = expandCouplingImports(file, options) ?? []
 
-  // esm-spec §4.6: a bare name in an equation is the component's own.
-  checkBareEquationReferences(file, couplingEntries)
+  // esm-spec §4.6, §6.3.2: every name a component's equations, update rules
+  // and bounds read resolves.
+  checkUndefinedReferences(file, couplingEntries)
 
   // esm-spec §8.5.1 "When rules 2 and 3 are checked": a record shape
   // validation could not see (an imported `param_to_var` edge) is judged

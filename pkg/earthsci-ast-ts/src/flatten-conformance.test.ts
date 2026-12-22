@@ -245,7 +245,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // plus `array_region_cover_exact`, an arrayed unknown whose stencil and two
     // ends cover its extent exactly once (esm-spec §4.9.4, Q-149).
     expect(corpus.cases.length).toBe(70)
-    // 15 = template_import_lib, couple_multiplicative_no_tendency, the
+    // 18 = template_import_lib, couple_multiplicative_no_tendency, the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
     // `lift_synthetic_name_clash`, a declared index set that takes the
@@ -258,8 +258,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
     // §10.4 transform that never reads its `from`, and the `cover_gap` and
-    // `cover_overlap` region covers (esm-spec §4.9.4, Q-149).
-    expect(corpus.refusals.length).toBe(15)
+    // `cover_overlap` region covers (esm-spec §4.9.4, Q-149), and three
+    // references that resolve nowhere — `undefined_bound_reference` and
+    // `undefined_subsystem_bound_reference` in a bound, and
+    // `undefined_equation_reference` in a top-level equation (esm-spec §4.6,
+    // §6.3.2).
+    expect(corpus.refusals.length).toBe(18)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -464,6 +468,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // A `FlattenError` carrying the code.
     EquationCountMismatchError: 'equation_count_mismatch',
     VariableMapTransformError: 'variable_map_transform_missing_from',
+    // Each pins its code, checked by 'refuses %s with the pinned code' above.
+    StructuralValidationError: undefined,
     // Checked by class and message in their own tests below.
     ValueError: undefined,
     CoupleMultiplicativeNoTendencyError: undefined,

@@ -363,6 +363,76 @@ describe('flatten', () => {
 })
 
 /**
+ * A name a variable's `update` rule reads must resolve in the component that
+ * declares the variable, as its equations' names do (esm-spec §4.6, Q-150);
+ * flatten refuses one that resolves nowhere, as `validate` reports it.
+ */
+describe('flatten refuses an update rule that reads an unresolved name', () => {
+  const doc = (update: unknown): EsmFile =>
+    ({
+      esm: '2.7.0',
+      metadata: { name: 'UpdateRef' },
+      models: {
+        M: {
+          variables: {
+            x: { type: 'unknown', units: '1', default: 1 },
+            p: { type: 'parameter', units: '1', default: 1, update },
+          },
+          equations: [
+            {
+              lhs: { op: 'D', args: ['x'], wrt: 't' },
+              rhs: { op: '*', args: ['p', 'x'] },
+            },
+          ],
+        },
+      },
+    }) as unknown as EsmFile
+
+  it.each([
+    ['when', { kind: 'condition', when: { op: '>', args: ['x', 'nothere'] }, expression: 2 }],
+    [
+      'expression',
+      { kind: 'schedule', interval: 1, expression: { op: '*', args: [2, 'nothere'] } },
+    ],
+  ])('in its %s', (field, update) => {
+    expect(() => flatten(doc(update))).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: expect.objectContaining({
+          variable: 'nothere',
+          path: `/models/M/variables/p/update/${field}`,
+        }),
+      }),
+    )
+  })
+
+  it('in a dotted name whose first segment names nothing', () => {
+    const update = { kind: 'schedule', interval: 1, expression: 'Nowhere.q' }
+    expect(() => flatten(doc(update))).toThrow(
+      expect.objectContaining({ code: 'unresolved_scoped_ref' }),
+    )
+  })
+
+  it('in a unit_conversion', () => {
+    const file = loadPath(fixturesDir('invalid', 'undefined_variable_in_unit_conversion.esm'))
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: expect.objectContaining({
+          variable: 'undefined_xyz',
+          path: '/models/TestModel/variables/v/update/from/unit_conversion',
+        }),
+      }),
+    )
+  })
+
+  it('but not one that reads its own component', () => {
+    const update = { kind: 'schedule', interval: 1, expression: { op: '*', args: [2, 'x'] } }
+    expect(() => flatten(doc(update))).not.toThrow()
+  })
+})
+
+/**
  * The `operator_compose` `translate` map, in the direction esm-spec §10.2 and
  * esm-libraries-spec §4.7.1 step 2 fix: for `"systems": [A, B]` every KEY names
  * a variable of A and every VALUE names a variable of B.
