@@ -1731,9 +1731,14 @@ fn couple_multiplicative_onto_a_doubly_defined_target_is_refused() {
 }
 
 /// Two `Chem`/`Surface` models and one couple connector equation onto `to`
-/// with `transform`. `Chem` has an ODE state `O3`, an observed `ratio`, an
-/// unknown `mix` no equation defines, and a parameter `k`.
+/// with `transform`. `Chem` has an ODE state `O3`, an observed `ratio`, and a
+/// parameter `k`. Only connectors targeting `mix` need an undefined unknown.
 fn couple_onto(to: &str, transform: &str) -> String {
+    let mix_declaration = if to == "Chem.mix" {
+        r#""mix": {"type": "unknown"},"#
+    } else {
+        ""
+    };
     format!(
         r#"{{
       "esm": "2.0.0",
@@ -1743,7 +1748,7 @@ fn couple_onto(to: &str, transform: &str) -> String {
           "variables": {{
             "O3": {{"type": "unknown", "default": 1.0}},
             "ratio": {{"type": "unknown"}},
-            "mix": {{"type": "unknown"}},
+            {mix_declaration}
             "k":  {{"type": "parameter", "default": 0.5}}
           }},
           "equations": [
