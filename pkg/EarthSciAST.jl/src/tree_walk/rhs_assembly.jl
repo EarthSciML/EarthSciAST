@@ -8,7 +8,7 @@
 #      entries;
 #   2. its access kernels, as one generated section (codegen_kernel.jl), which
 #      may read the prelude cache filled in step 1 at the same value type;
-#   3. its prefix scans, which read back the terms step 2 wrote;
+#   3. its prefix scans, which read back the terms its scalars or kernels wrote;
 #   4. its whole-array contractions, each over its own slots;
 #   5. its recurrence sweeps (observed levels only), each one ordered pass over
 #      its own buffer.

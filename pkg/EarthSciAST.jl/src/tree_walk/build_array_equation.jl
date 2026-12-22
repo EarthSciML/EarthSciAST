@@ -46,7 +46,8 @@ function _compile_derivative_equations(
         # stand for something that is not an equation of the document (a
         # materialized observed's fill is labelled by the observed's name);
         # `nothing` labels each by its derivative target (`_faq_debug_label`).
-        rule_label::Union{Nothing, String} = nothing
+        rule_label::Union{Nothing, String} = nothing,
+        scan_fill::Bool = false
     )
     scalar_inline = scalar_obs_inline === nothing ? resolved_obs : scalar_obs_inline
     scalar_entries = Tuple{Int, ASTExpr}[]
@@ -68,7 +69,7 @@ function _compile_derivative_equations(
     pooled_cells = _cross_eq_class_emit_enabled() ? Tuple{Int, _Node}[] : nothing
     var_map = cs.var_map
     faq_scope = _FaqScope(
-        resolved_obs, cs, xeq, pooled_cells, rhs_list_compiled, obs_nst,
+        resolved_obs, cs, xeq, pooled_cells, rhs_list_compiled, obs_nst, scan_fill,
         percell_scalar, acc_kernels, scan_folds, array_contractions, covered
     )
 
@@ -182,6 +183,7 @@ function _compile_fill_level(
         n_total::Int; label_by_name::Bool = false, kw...
     )
     lv = _LevelParts(cadence)
+    scan_fill = _array_obs_inline_forced()
     for name in names
         sw = recurrence(name)
         if sw !== nothing
@@ -190,7 +192,8 @@ function _compile_fill_level(
         end
         ce = _compile_derivative_equations(
             fill_equations(name), resolved_obs, cs, n_total;
-            rule_label = label_by_name ? String(name) : nothing, kw...
+            rule_label = label_by_name ? String(name) : nothing,
+            scan_fill, kw...
         )
         for (slot, ex) in ce.scalar_entries
             push!(lv.scalars, (slot, _compile_in(cs, ex)))
@@ -772,6 +775,9 @@ const _CASCADE_ROUTING_TIER = Dict{Symbol, Symbol}(
     # …except under the forced per-cell reference, where they stay plain scalar
     # nodes on `rhs_list` and are walked per cell on every call.
     :percell_disabled => :interpreter,
+    # The interpreter's fill of an arrayed observed compiled once and walked
+    # at each cell (`_compile_fill_once!`).
+    :fill_once => :interpreter,
 )
 
 # A scalar equation is filed on the scalar walker: interpreted, once per slot, on
@@ -937,6 +943,8 @@ struct _FaqScope{O, S <: _CompileScope}
     # The state length of the two-buffer slot space the in-place RHS runs on
     # (`_ObsSplitVec`), or 0; the contraction nests address by it.
     obs_nst::Int
+    # Share scan terms when the interpreter fills a whole observed array.
+    scan_fill::Bool
     # The products.
     percell_scalar::Vector{Tuple{Int, _Node}}
     acc_kernels::Vector{_AccKernel}
@@ -1391,6 +1399,17 @@ _admits(::_PerCellTier, a, sc, st) = true
 function _offer(::_PerCellTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
     use_loop = sc.oop && _loop_why!(st, a, sc) === nothing
     cells_token = sc.oop ? _OopCells() : _faq_percell_license(a, sc, st)
+    # The interpreter's fill of an arrayed observed: its body compiled once and
+    # walked at each cell of its range, when the body resolves that way.
+    if sc.scan_fill && !sc.oop
+        why = _compile_fill_once!(cells_token, a, sc)
+        if why === nothing
+            _tally_cascade!(:fill_once)
+            return nothing
+        end
+        _note_decline!(:fill_once, why)
+        _count!(:fill_percell)
+    end
     # A non-strict in-place build reaches here too, and a LONG contraction must
     # not unroll in it either: the per-cell build would write every one of its
     # terms into every output cell (and a 10^5-term fold is deep enough to
@@ -1419,6 +1438,66 @@ function _offer(::_PerCellTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
     # differential reference).
     _tally_cascade!(use_loop ? :percell_loop : _stencil_disabled() ? :percell_disabled : :percell_acc)
     _compile_faq_percell!(cells_token, a, sc; contraction_loop = use_loop)
+    return nothing
+end
+
+# The interpreter's fill of an arrayed observed, compiled once. An arrayed
+# observed is evaluated over its whole range (esm-spec §4.3.3), and the
+# interpreter fills it on every call. Built per cell, the fill would keep one
+# resolved and compiled tree per cell, so its memory would grow with the cells
+# times the size of the definition. Here the body is resolved once with the
+# output indices symbolic (`_resolve_array_contraction_term`, as an
+# initialization equation's compile-once form is), compiled once, and each
+# cell's entry binds the indices and walks that one body (`:cell_at`,
+# `_eval_cell_at`). A read the cell takes raises as the per-cell build's does
+# when evaluated: an out-of-range constant read is a run-time gather that
+# raises `E_TREEWALK_CONSTARRAY_OOB`, and `ifelse`, `and` and `or` stay lazy.
+#
+# Taken for a body with no contracted index and no join gate. A body that does
+# not resolve with its indices symbolic declines, and the equation takes the
+# per-cell build (counted as `:fill_percell`, the decline filed on its rule).
+# Returns `nothing` when it took the equation, else the `_Decline`.
+function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
+    isempty(a.contract_names) || return _Decline(:contracted_index, join(a.contract_names, ", "))
+    a.gates === nothing || return _Decline(:gated_reduction)
+    isempty(a.range_iters) && return _Decline(:no_output_index)
+    resolved_obs = sc.resolved_obs
+    body = isempty(resolved_obs) ? a.rhs_body :
+        _sub_preserving(a.rhs_body, resolved_obs, _SubMemo())
+    cs = sc.cs
+    cell_state = _build_state()
+    cell_state.array_cell_depth += 1
+    got = try
+        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs))
+    finally
+        cell_state.array_cell_depth -= 1
+    end
+    got isa _Decline && return got
+    refs, _, resolved = got
+    node = try
+        _compile_in(cs, resolved)
+    catch err
+        # Only a document-level refusal is a decline (see resolve_loops.jl).
+        err isa EarthSciASTError || rethrow()
+        return _Decline(:symbolic_body_did_not_lower, sprint(showerror, err))
+    end
+    var_map = cs.var_map
+    payload = _CellAt(refs, a.range_iters)
+    children = _Node[node]
+    for (cell, idx_tuple) in enumerate(Iterators.product(a.range_iters...))
+        idx_exprs = Dict{String, ASTExpr}(
+            a.idx_names[d] => IntExpr(Int64(idx_tuple[d])) for d in eachindex(a.idx_names)
+        )
+        idx = _claim_cell!(sc.covered, _lhs_cell_slot_at(a.lhs_body, idx_exprs, var_map)...)
+        push!(
+            sc.percell_scalar, (
+                idx, _mknode(
+                    kind = _NK_OP, op = :cell_at, idx = cell,
+                    payload = payload, children = children
+                ),
+            )
+        )
+    end
     return nothing
 end
 
@@ -2094,6 +2173,20 @@ function _compile_faq_percell!(
     rhs_body = inline(a.rhs_body)
     filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
     reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
+    scan = sc.scan_fill ? _detect_prefix_scan(
+            idx_names, a.range_iters, contract_names, a.contract_const,
+            agg_gates, filter_body, rhs_body
+        ) : nothing
+    # The fold expects an ascending output range and the per-cell fold's direction.
+    if scan !== nothing
+        axis_range = a.range_iters[scan[1]]
+        (isempty(axis_range) || first(axis_range) > last(axis_range) || scan[5] != reverse_window) &&
+            (scan = nothing)
+    end
+    scan_axis = scan === nothing ? 0 : scan[1]
+    unused_endpoint = if scan !== nothing && !scan[2]
+        scan[5] ? first(a.range_iters[scan_axis]) : last(a.range_iters[scan_axis])
+    end
     fold_op = Symbol(rhs_oplus)
     # The in-place walker can fix admission after substituting both indices.
     # The out-of-place IR is also consumed by Reactant, which uses the public reducers.
@@ -2105,7 +2198,7 @@ function _compile_faq_percell!(
     var_map = cs.var_map
     const_registry = cs.const_registry
     covered = sc.covered
-    contract_const = _contract_lists(a.contract_const)
+    contract_const = scan_axis == 0 ? _contract_lists(a.contract_const) : nothing
     cell_entries = Tuple{Int, _Node}[]
     cell_memo = _BuildMemo()
     # A scalar aggregate NESTED in this array-equation cell body must keep
@@ -2133,11 +2226,20 @@ function _compile_faq_percell!(
                 push!(cell_entries, (idx, _compile_in(cs, NumExpr(rhs_zerobar), cell_memo)))
                 continue
             end
+            cell_body = rhs_body
+            if scan_axis != 0
+                # The strict window never reads the final term of a lane.
+                if idx_tuple[scan_axis] === unused_endpoint
+                    cell_body = NumExpr(rhs_zerobar)
+                else
+                    idx_exprs[scan[3]] = idx_exprs[idx_names[scan_axis]]
+                end
+            end
             # Substitute output loop vars into the RHS body.
-            sub_rhs_outer = _sub_preserving(rhs_body, idx_exprs)
+            sub_rhs_outer = _sub_preserving(cell_body, idx_exprs)
 
-            if isempty(contract_names)
-                # No contracted indices — standard unrolled-body path.
+            if isempty(contract_names) || scan_axis != 0
+                # A pointwise body or a single term for the scan fold.
                 rhs_r = _resolve_in(cs, sub_rhs_outer, cell_memo)
                 push!(cell_entries, (idx, _compile_in(cs, rhs_r, cell_memo)))
             elseif contraction_loop
@@ -2233,6 +2335,14 @@ function _compile_faq_percell!(
         end
     finally
         cell_state.array_cell_depth -= 1
+    end
+    if scan_axis != 0
+        push!(
+            sc.scan_folds, _build_scan_fold(
+                scan_axis, scan[2], idx_names, a.range_iters, a.lhs_body,
+                var_map, rhs_oplus, rhs_zerobar; reverse = scan[5]
+            )
+        )
     end
     if contraction_loop || _stencil_disabled() ||
             _anyof(e -> _acc_scalar_only(e[2]), cell_entries)

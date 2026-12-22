@@ -127,14 +127,15 @@ const ESM_CTG = EarthSciAST
         @test build(d; named = true)[1].report.stats.n_mat_array_obs == d + 1
     end
 
-    @testset "a table reader stays under its consumer's guard" begin
-        _, du_guarded = build(2; named = true, partial = true)
-        table_entry = sum(stoich[1, i] * ion_species[i, 2] for i in 1:2)
-        reduction = sum(stoich[e, i] * ion_species[i, 1] for e in 1:2, i in 1:2)
-        @test du_guarded ≈ [
-            ics["M.u[$k]"] * (reduction + (f >= 1 ? table_entry * acosh(f) : 0.0))
-                for (k, f) in enumerate(F)
-        ]
+    # An array observed is a value over its whole range (esm-spec §4.3.3): a
+    # guard protects only the reads in its own expression. `a1` reads
+    # `acosh(F)` with no guard of its own, so it faults at the cell where
+    # `F < 1` although its only reader, `a2`, reads it there under a false
+    # guard, and the build raises in every configuration.
+    @testset "a consumer's guard does not protect an array observed's own reads" begin
+        for kw in ((; named = true), (; named = false), (; named = true, slots = true))
+            @test_throws DomainError build(2; kw..., partial = true)
+        end
     end
 end
 
@@ -201,10 +202,9 @@ end
     products = b.report.products
     # A is a setup `join` reduction and W is computed from it: both setup arrays.
     @test all(n -> haskey(products.setup_arrays, "M.$n"), ("A", "W", "B", "T"))
-    # g reads W and the live field under the reader's guard: a live-field
-    # geometry observed, spliced into its reader rather than given a buffer.
-    # a is also read under a guard and keeps its buffer.
-    @test b.report.stats.n_mat_array_obs == 1
+    # Both g and a fill their own ranges even though the derivative reads
+    # them under a guard.
+    @test b.report.stats.n_mat_array_obs == 2
     du = similar(b.u0)
     b.f!(du, b.u0, b.p, 0.0)
     Aref = [sum(c[i, j] * d[j, k] for j in 1:2, k in 1:2) for i in 1:3]

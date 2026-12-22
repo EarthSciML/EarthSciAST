@@ -337,6 +337,7 @@ end
 # tail: they exist only in build-time compiled geometry bodies, where `u` is a
 # small loop-index frame, never the ODE state, so the right-hand side's operators
 # never reach that arm.
+# Before them sits `:cell_at`, one cell of an interpreter fill compiled once.
 @eval function _eval_node_op(n::_Node, u, p, t, ::Type{T}) where {T}
     op = n.op
     c = n.children
@@ -344,6 +345,7 @@ end
         _op_ladder(
             i -> :(_eval_node(c[$i], u, p, t, T)), :(length(c)),
             quote
+                op === :cell_at && return _eval_cell_at(n, u, p, t, T)
                 if op === :geo_gather || op === :geo_agg || op === :geo_count ||
                         op === :cellmemo || op === :geomemo
                     return _eval_geo_op(n, u, p, t, T)
@@ -352,4 +354,18 @@ end
             end
         )
     )
+end
+
+# One cell of an interpreter fill compiled once (`_CellAt`): bind the output
+# indices to the cell, then walk the shared body.
+function _eval_cell_at(n::_Node, u, p, t, ::Type{T}) where {T}
+    c = n.payload::_CellAt
+    remaining = n.idx - 1
+    # Iterators.product advances the first axis fastest.
+    @inbounds for d in eachindex(c.refs)
+        range = c.ranges[d]
+        remaining, offset = divrem(remaining, length(range))
+        c.refs[d][] = range[offset + 1]
+    end
+    return _eval_node(n.children[1], u, p, t, T)
 end

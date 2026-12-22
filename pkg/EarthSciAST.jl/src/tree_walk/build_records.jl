@@ -72,6 +72,9 @@ struct _VariableClasses
     mat_array_vars::Set{String}
     # Gated live-field geometry observeds moved onto the buffered path.
     gated_geom_vars::Set{String}
+    # Structural array observeds whose readers need substitution. Their own
+    # fills still evaluate the whole range (esm-spec §4.3.3).
+    fill_only_vars::Set{String}
 end
 
 # The mechanism that owns `name` when it carries no ODE partition slot, by the
