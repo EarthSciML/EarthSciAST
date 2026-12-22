@@ -870,7 +870,7 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
 		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
 	})
-	if len(out.Join) > 0 && len(locals) > 0 {
+	if len(out.Join) > 0 && (len(locals) > 0 || len(subsystemKeys) > 0) {
 		// THIS node's own loop symbols, not childBound (which also holds
 		// enclosing nodes'). A join column resolves against this node's
 		// `ranges`, so its own binders are the exact shadowing set.
@@ -883,7 +883,7 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		for name := range out.Ranges {
 			binders[name] = true
 		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
+		out.Join = namespaceJoinNames(out.Join, binders, prefix, subsystemKeys, locals)
 	}
 	return out
 }
@@ -935,17 +935,16 @@ func namespaceVariableUpdate(update any, prefix string, leaveAlone, subsystemKey
 // Those are references, not opaque metadata — the engines that materialise a
 // join resolve each name against the VARIABLE REGISTRY, which after flattening
 // is the namespaced one. They are only encoded as strings rather than as child
-// expressions. The gate is `locals`, the component's own declared names: a key
-// column naming a document-scoped index set is not a declared variable of this
-// component and is left alone. Mirrors Julia `_namespace_join`, Rust
-// `namespace_join_names`, and Python `_namespace_join`.
+// expressions. Bare names qualify only if declared in `locals`, leaving
+// document-scoped index sets alone. Dotted names qualify only if their head
+// is in `subsystemKeys`.
 //
 // `binders` — the loop symbols the node binds (`output_idx` entries, `ranges`
 // keys) — WINS over `locals`. An index symbol is local to the enclosing
 // `faq` and shadows any coincident variable name (esm-spec §4.3.1), and an
 // `on` key column is resolved against this node's own ranges, so prefixing a
 // shadowed symbol makes it resolve to nothing.
-func namespaceJoinNames(join []any, binders map[string]bool, prefix string, locals map[string]bool) []any {
+func namespaceJoinNames(join []any, binders map[string]bool, prefix string, subsystemKeys, locals map[string]bool) []any {
 	ns := func(v any) any {
 		s, ok := v.(string)
 		if !ok {
@@ -955,7 +954,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 			return s
 		}
 		if head, _, found := strings.Cut(s, "."); found {
-			if locals[head] {
+			if subsystemKeys[head] {
 				return prefix + "." + s
 			}
 			return s
@@ -1341,9 +1340,6 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 	for k := range model.Variables {
 		locals[k] = true
 	}
-	for k := range subKeys {
-		locals[k] = true
-	}
 	// Computed BEFORE the variable loop, which needs them: a parameter's
 	// `update` expressions are references in this component's scope and
 	// namespace exactly like an equation side.
@@ -1417,16 +1413,41 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	for _, subName := range orderedKeys(model.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		raw := model.Subsystems[subName]
-		subObject := subsystemObject(raw)
-		if subObject != nil && subObject["ref"] == nil {
-			checkedSubKeys[subName] = true
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+		return nil, err
+	}
+	if len(checkedSubKeys) > 0 {
+		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys); err != nil {
+			return nil, err
 		}
-		prefix, path := fullPrefix+"."+subName, docPath+"/subsystems/"+subName
+	}
+
+	return component, nil
+}
+
+// collectSubsystems collects either kind of child under either kind of parent.
+// A model parent supplies checkedSubKeys to record children for equation reference checks.
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
+		raw := subsystems[subName]
+		isReaction := false
+		switch raw.(type) {
+		case ReactionSystem, *ReactionSystem:
+			isReaction = true
+		}
+		if !isReaction || checkedSubKeys != nil {
+			object := subsystemObject(raw)
+			if checkedSubKeys != nil && object != nil && object["ref"] == nil {
+				checkedSubKeys[subName] = true
+			}
+			// For partial Go subsystem maps, default to the parent's kind.
+			_, hasVariables := object["variables"]
+			isReaction = isReactionSystemMap(object) || (checkedSubKeys == nil && !hasVariables)
+		}
+		prefix, path := c.name+"."+subName, docPath+"/subsystems/"+subName
 		var subComponent *componentSystem
 		var err error
-		if isReactionSystemMap(subObject) {
+		if isReaction {
 			sub, ok := decodeSubsystemAs[ReactionSystem](raw)
 			if !ok {
 				continue
@@ -1440,17 +1461,11 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			subComponent, err = collectModel(file, &sub, prefix, path, sources)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		component.merge(subComponent)
+		c.merge(subComponent)
 	}
-	if len(checkedSubKeys) > 0 {
-		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys); err != nil {
-			return nil, err
-		}
-	}
-
-	return component, nil
+	return nil
 }
 
 // checkLocalSubsystemRefs refuses a reference in one of model's equations
@@ -1569,17 +1584,8 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
 	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
 
-	for _, subName := range orderedKeys(rs.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[ReactionSystem](rs.Subsystems[subName])
-		if !ok {
-			continue
-		}
-		subComponent, err := collectReactionSystem(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
-		if err != nil {
-			return nil, err
-		}
-		component.merge(subComponent)
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+		return nil, err
 	}
 
 	return component, nil

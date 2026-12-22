@@ -739,6 +739,8 @@ func TestFlatten_TypedSubsystemSerializationDoesNotGrowWithReferences(t *testing
 }
 
 func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
+	keyShape := []string{"Cells"}
+	n := 2
 	file := &ESMFile{Models: map[string]Model{
 		"Host": {Subsystems: map[string]any{"Chem": ReactionSystem{
 			Species: map[string]Species{"X": {}, "Y": {}},
@@ -748,14 +750,32 @@ func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
 			}},
 			ConstraintEquations: []Equation{{LHS: "Y", RHS: "Rates.k"}},
 			Parameters: map[string]Parameter{"p": {Update: ParameterUpdate{
-				Kind: "condition", When: ExprNode{Op: ">", Args: []any{"Rates.k", 0.0}}, Expression: "Rates.k",
+				Kind: "condition", When: ExprNode{Op: ">", Args: []any{"Rates.k", 0.0}},
+				Expression: ExprNode{
+					Op: "faq", Reduce: strPtr("sum"), OutputIdx: []any{},
+					Expr: ExprNode{Op: "index", Args: []any{"Rates.key", "i"}},
+					Ranges: map[string]any{
+						"i": map[string]any{"from": "Cells"},
+						"j": map[string]any{"from": "Cells"},
+					},
+					Join: []any{map[string]any{
+						"on":   []any{[]any{"Rates.key", "j"}},
+						"syms": []any{"i", "j"},
+					}},
+				},
 			}}},
 			Subsystems: map[string]any{"Rates": ReactionSystem{
-				Parameters: map[string]Parameter{"k": {Default: 2.0}},
+				Parameters: map[string]Parameter{
+					"k":   {Default: 2.0},
+					"key": {Shape: &keyShape},
+				},
 			}},
 		}}},
-		"Rates": {Variables: map[string]ModelVariable{"k": {Type: VarTypeParameter, Default: 9.0}}},
-	}}
+		"Rates": {Variables: map[string]ModelVariable{
+			"k":   {Type: VarTypeParameter, Default: 9.0},
+			"key": {Type: VarTypeParameter, Shape: &keyShape},
+		}},
+	}, IndexSets: map[string]IndexSet{"Cells": {Kind: "interval", Size: &n}}}
 	flat, err := Flatten(file)
 	if err != nil {
 		t.Fatal(err)
@@ -775,8 +795,54 @@ func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
 		t.Fatal("missing Host.Chem.p")
 	}
 	rules := flat.Parameters[i].UpdateRules()
-	if len(rules) != 1 || rules[0].Expression != local ||
+	if len(rules) != 1 ||
 		!sameExpression(rules[0].When, ExprNode{Op: ">", Args: []any{local, 0.0}}) {
-		t.Errorf("update rules = %+v, want trigger and value to use %s", rules, local)
+		t.Fatalf("update rules = %+v, want a trigger using %s", rules, local)
+	}
+	const localKey = "Host.Chem.Rates.key"
+	faq, ok := asExprNode(rules[0].Expression)
+	if !ok || faq.Op != "faq" || !sameExpression(faq.Expr, ExprNode{Op: "index", Args: []any{localKey, "i"}}) {
+		t.Fatalf("update expression = %s, want a faq body using %s", showJSON(rules[0].Expression), localKey)
+	}
+	on := faq.Join[0].(map[string]any)["on"]
+	if got, want := showJSON(on), showJSON([]any{[]any{localKey, "j"}}); got != want {
+		t.Errorf("join columns = %s, want %s", got, want)
+	}
+}
+
+func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "rates.esm"), json.RawMessage(`{
+		"esm": "1.0.0",
+		"metadata": {"name": "Rates"},
+		"models": {"Rates": {
+			"variables": {"k": {"type": "parameter", "default": 2}},
+			"equations": []
+		}}
+	}`))
+	file := &ESMFile{ReactionSystems: map[string]ReactionSystem{
+		"Chem": {
+			Species: map[string]Species{"X": {}},
+			Reactions: []Reaction{{
+				ID: "source", Products: []SubstrateProduct{{Species: "X", Stoichiometry: 1}},
+				Rate: "Rates.k",
+			}},
+			Subsystems: map[string]any{"Rates": map[string]any{"ref": "rates.esm"}},
+		},
+	}}
+	if err := ResolveSubsystemRefs(file, dir); err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rate = "Chem.Rates.k"
+	if !slices.ContainsFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == rate }) {
+		t.Errorf("flattened system is missing mounted parameter %s", rate)
+	}
+	if len(flat.Equations) != 1 || !sameExpression(flat.Equations[0].LHS, timeDerivative("Chem.X")) ||
+		!sameExpression(flat.Equations[0].RHS, rate) {
+		t.Errorf("equations = %+v, want D(Chem.X) with rate %s", flat.Equations, rate)
 	}
 }
