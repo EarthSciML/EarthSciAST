@@ -130,6 +130,13 @@ variable (`y ~ f(…)`), or an expression (`H*H*SO4 ~ Ksp`) — because all thre
 determine the unknowns they name. An `ic` LHS prescribes an initial value
 rather than dynamics and does not count.
 
+An ARRAYED unknown (a declared shape, or one an equation writes an element or
+a region of) counts as one unknown, and every equation whose LHS writes it — as
+a whole, an element or a region — counts as one equation between them (Q-149
+ruling): an interior stencil written with one equation per boundary is one
+equation's worth. Whether those regions cover it exactly once is checked at
+flatten ([`_flat_balance_refusal`](@ref)), where the extents are known.
+
 Reported at the MODEL's pointer under `equation_count_mismatch`, with
 `unknowns` the unknowns as paths relative to the model (`x`, `Sub.x`), sorted,
 `equations` the count and, when some unknown is the target of no equation,
@@ -144,26 +151,39 @@ function validate_model_balance(model::Model, path::String, scope::String)::Vect
     errors = StructuralError[]
     unknown_list = String[]
     credited = Set{String}()   # the scoped names the LHSs define
-    n_eqs = 0
+    arrayed = Set{String}()    # the scoped names of arrayed unknowns
+    # Per counted equation, the scoped name of the variable its LHS writes as a
+    # whole, an element or a region, or `nothing` for any other LHS.
+    writes = Union{String, Nothing}[]
     _foreach_component(model, path; scope) do m, _, _, s
         rel = s == scope ? "" : s[(ncodeunits(scope) + 2):end]
         heads = _subsystem_keys(m)
+        # A bare or subsystem-headed name is below `m`; any other dotted name
+        # is a top-level path (esm-spec §4.6).
+        scoped(n) = !occursin('.', n) || _reads_local_subsystem(heads, n) ? "$s.$n" : n
         for u in unknowns(m)
             push!(unknown_list, isempty(rel) ? u : "$rel.$u")
+            _is_array_shape(m.variables[u].shape) && push!(arrayed, "$s.$u")
         end
         # An initialization equation (one that mentions `ic`, esm-spec §4.9.4,
         # §11.4.3) holds at t0 only: it has its own balance and does not count.
         for eq in m.equations
             _is_initialization_equation(eq) && continue
-            n_eqs += 1
-            # A bare or subsystem-headed name is below `m`; any other dotted
-            # name is a top-level path (esm-spec §4.6).
             for n in _equation_lhs_names(eq.lhs)
-                local_name = !occursin('.', n) || _reads_local_subsystem(heads, n)
-                push!(credited, local_name ? "$s.$n" : n)
+                push!(credited, scoped(n))
             end
+            role, name = _lhs_role(eq.lhs)
+            target = role in (:derivative, :definition) ? scoped(name) : nothing
+            # Written element by element, the unknown is arrayed whatever its
+            # declaration says.
+            target !== nothing && _lhs_writes_part(eq.lhs) && push!(arrayed, target)
+            push!(writes, target)
         end
     end
+    # An arrayed unknown's equations (whole-variable, element, region) count as
+    # one between them (Q-149); whether they cover it is flatten's check.
+    n_eqs = count(w -> w === nothing || !(w in arrayed), writes) +
+        length(Set(w for w in writes if w !== nothing && w in arrayed))
     sort!(unknown_list)
     missing_for = String[u for u in unknown_list if !("$scope.$u" in credited)]
     n_unknowns = length(unknown_list)

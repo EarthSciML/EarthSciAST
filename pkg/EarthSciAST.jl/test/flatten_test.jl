@@ -1,6 +1,7 @@
 using EarthSciAST
 using EarthSciAST: ASTExpr as ESMExpr
 using Test
+using JSON3
 
 include("testutils.jl")  # _op builder + TESTUTILS_REPO_ROOT
 
@@ -1479,4 +1480,141 @@ end
     flat = EarthSciAST.flatten(EarthSciAST.load_document(doc(true)))
     @test !haskey(flat.guesses, "Photo.O3")
     @test flat.guesses["Chem.ozone"] == 7.0
+end
+
+# An arrayed unknown's region cover (esm-spec §4.9.4 item 2, Q-149): its
+# equations count as one when their left-hand regions cover its index space
+# exactly once; a gap or an overlap is refused as `equation_count_mismatch`.
+const _COVER_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "array_region_cover", "fixtures")
+
+# A model `Rod` whose unknown `u` (shape `shape`, or none) is written by the
+# left-hand sides `lhss`, each with right-hand side 0; `sets` are the index sets.
+function _cover_doc(lhss; shape = ["x"], sets = Dict("x" => Dict("kind" => "interval", "size" => 10)))
+    u = Dict{String, Any}("type" => "unknown", "units" => "1", "default" => 0.0)
+    shape === nothing || (u["shape"] = shape)
+    return EarthSciAST.load_string(
+        JSON3.write(
+            Dict(
+                "esm" => "2.6.0", "metadata" => Dict("name" => "cover"), "index_sets" => sets,
+                "models" => Dict(
+                    "Rod" => Dict(
+                        "variables" => Dict("u" => u),
+                        "equations" => [Dict("lhs" => l, "rhs" => 0) for l in lhss]
+                    )
+                )
+            )
+        )
+    )
+end
+_cd(e) = Dict("op" => "D", "args" => [e], "wrt" => "t")
+_ci(k...) = Dict("op" => "index", "args" => Any["u", k...])
+_cplus(s, c) = Dict("op" => "+", "args" => [s, c])
+# `faq` over `output_idx` with `ranges`, writing `D(index(u, subs…))`.
+_cfaq(subs, ranges) = Dict(
+    "op" => "faq", "args" => [], "output_idx" => collect(keys(ranges)),
+    "expr" => _cd(_ci(subs...)), "ranges" => ranges
+)
+function _cover_refusal(file)
+    return try
+        flatten(file)
+        nothing
+    catch e
+        e
+    end
+end
+
+@testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
+    @testset "the shared fixtures" begin
+        exact = EarthSciAST.load_path(joinpath(_COVER_DIR, "cover_exact.esm"))
+        @test flatten(exact) isa FlattenedSystem
+        @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(exact).structural_errors)
+        for (f, what) in (("cover_gap.esm", "by none of them"), ("cover_overlap.esm", "twice"))
+            file = EarthSciAST.load_path(joinpath(_COVER_DIR, f))
+            # validate counts the region equations as one: only flatten refuses.
+            @test !any(e -> e.error_type == "equation_count_mismatch", EarthSciAST.validate(file).structural_errors)
+            err = _cover_refusal(file)
+            @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+            @test occursin("Rod.u[9]", err.message) && occursin(what, err.message)
+        end
+    end
+
+    @testset "a build refuses the same cover" begin
+        err = try
+            EarthSciAST._flatten_for_build(EarthSciAST.load_path(joinpath(_COVER_DIR, "cover_gap.esm")))
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+    end
+
+    @testset "a whole-variable equation beside an element equation overlaps" begin
+        err = _cover_refusal(_cover_doc([_cd("u"), _cd(_ci(3))]))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[3]", err.message)
+        @test flatten(_cover_doc([_cd("u")])) isa FlattenedSystem
+    end
+
+    @testset "an element outside the declared space" begin
+        err = _cover_refusal(_cover_doc([_cfaq(["i"], Dict("i" => [1, 10])), _cd(_ci(11))]))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[11], outside", err.message)
+    end
+
+    @testset "no declared shape: the space runs from the smallest to the largest index written" begin
+        err = _cover_refusal(_cover_doc([_cd(_ci(1)), _cd(_ci(3))]; shape = nothing))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2]", err.message)
+        @test flatten(_cover_doc([_cd(_ci(1)), _cd(_ci(2))]; shape = nothing)) isa FlattenedSystem
+        # An origin other than 1 leaves nothing uncovered below it.
+        @test flatten(_cover_doc([_cd(_ci(3)), _cd(_ci(4))]; shape = nothing)) isa FlattenedSystem
+        @test flatten(
+            EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "native_probes", "offset_origin_observed.esm"))
+        ) isa FlattenedSystem
+    end
+
+    @testset "a `{from}` range and an offset subscript" begin
+        sets = Dict("x" => Dict("kind" => "interval", "size" => 10), "y" => Dict("kind" => "interval", "size" => 9))
+        ok = _cover_doc(
+            [_cfaq([_cplus("i", 1)], Dict("i" => Dict("from" => "y"))), _cd(_ci(1))]; sets
+        )
+        @test flatten(ok) isa FlattenedSystem
+    end
+
+    @testset "two axes: a gap found without enumerating elements" begin
+        sets = Dict("x" => Dict("kind" => "interval", "size" => 4), "y" => Dict("kind" => "interval", "size" => 5))
+        two(ri, rj) = _cfaq(["i", "j"], Dict("i" => ri, "j" => rj))
+        cover = [two([1, 4], [1, 2]), two([1, 2], [3, 5]), two([3, 4], [3, 4])]   # misses (3..4, 5)
+        err = _cover_refusal(_cover_doc(cover; shape = ["x", "y"], sets))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[3, 5]", err.message)
+        push!(cover, two([3, 4], [5, 5]))
+        @test flatten(_cover_doc(cover; shape = ["x", "y"], sets)) isa FlattenedSystem
+        overlap = [two([1, 4], [1, 3]), two([2, 3], [3, 5]), two([1, 1], [4, 5]), two([4, 4], [4, 5])]
+        err = _cover_refusal(_cover_doc(overlap; shape = ["x", "y"], sets))
+        @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[2, 3]", err.message)
+    end
+
+    @testset "an unanalysable region leaves the cover unchecked" begin
+        # A strided range: the cover is not checked, so the overlap of the two
+        # element equations with it is not refused, and `u` is still one unknown.
+        strided = _cover_doc([_cfaq(["i"], Dict("i" => [1, 2, 9])), _cd(_ci(1)), _cd(_ci(1))])
+        @test flatten(strided) isa FlattenedSystem
+    end
+end
+
+# esm-spec §4.6 one level down: a subsystem's bare reference names its own
+# variable, and a dotted one headed by its own subsystem key is read below it
+# only; validate reports either at the subsystem's equation side and flatten
+# refuses it with the same code.
+@testset "a subsystem reference it does not declare is refused" begin
+    for (f, code, var) in (
+            ("undefined_variable_in_subsystem.esm", "undefined_variable", "zzz"),
+            ("scoped_ref_local_head_no_fallback_nested.esm", "unresolved_scoped_ref", "B.k"),
+        )
+        file = EarthSciAST.load_path(joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", f))
+        at = "/models/A/subsystems/S/equations/0/rhs"
+        @test any(
+            e -> (e.error_type, e.path, e.details["variable"]) == (code, at, var),
+            EarthSciAST.validate(file).structural_errors
+        )
+        err = _cover_refusal(file)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == code && occursin(at, err.message)
+    end
 end

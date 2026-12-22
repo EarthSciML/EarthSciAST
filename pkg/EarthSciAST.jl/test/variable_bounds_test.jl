@@ -258,6 +258,91 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         @test !haskey(vars["Chem__x_min"], "lb")
     end
 
+    @testset "an expression bound: load, validate, emit, flatten (Q-151)" begin
+        path = joinpath(_VB_VALID, "variable_bound_expression.esm")
+        file = EarthSciAST.load_path(path)
+        vars = file.models["MESA"].variables
+        @test vars["E_NaCl"].ub isa EarthSciAST.ASTExpr
+        @test vars["E_NaCl"].lb === 0
+        @test vars["theta"].ub == "theta_hi"
+        @test EarthSciAST.validate(file).is_valid
+        # Round-trip: the expression is written back as authored.
+        raw = JSON3.read(read(path, String), Dict{String, Any})
+        emitted = EarthSciAST.serialize_esm_file(file)
+        for v in ("E_NaCl", "theta"), field in ("lb", "ub")
+            @test JSON3.write(emitted["models"]["MESA"]["variables"][v][field]) ==
+                JSON3.write(raw["models"]["MESA"]["variables"][v][field])
+        end
+        reloaded = EarthSciAST.load_string(JSON3.write(emitted))
+        @test canonical_expr_json(reloaded.models["MESA"].variables["theta"].lb) ==
+            canonical_expr_json(vars["theta"].lb)
+        # Flatten renames every reference inside the expression.
+        flat = EarthSciAST.flatten(file)
+        all = merge(flat.state_variables, flat.parameters, flat.observed_variables)
+        @test EarthSciAST.free_variables(all["MESA.E_NaCl"].ub) == Set(["MESA.E_NaCl_max"])
+        @test EarthSciAST.free_variables(all["MESA.theta"].lb) == Set(["MESA.theta_hi"])
+        @test all["MESA.theta"].ub == "MESA.theta_hi"
+    end
+
+    @testset "an expression bound is checked at every reference inside it" begin
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        doc = _vb_doc(
+            Dict(
+                "x" => _vb_unknown(default = 0.0, ub = times(0.9, "nope"), lb = times(2, "x")),
+                "y" => _vb_unknown(default = 0.0, ub = Dict("op" => "+", "args" => ["t", "cap", "S.cap"])),
+                "cap" => _vb_param(),
+            ); odes = ["x", "y"],
+            subsystems = Dict(
+                "S" => Dict(
+                    "variables" => Dict("cap" => _vb_param(shape = ["k"])),
+                    "equations" => []
+                )
+            )
+        )
+        doc["index_sets"] = Dict("k" => Dict("kind" => "interval", "size" => 3))
+        @test _vb_errors(doc) == [
+            (
+                "variable_bound_circular", "/models/M/variables/x/lb",
+                Dict{String, Any}("variable" => "x", "bound" => "lb", "reference" => "x"),
+            ),
+            (
+                "undefined_variable", "/models/M/variables/x/ub",
+                Dict{String, Any}("variable" => "nope", "bound" => "ub"),
+            ),
+            (
+                "variable_bound_shape_mismatch", "/models/M/variables/y/ub",
+                Dict{String, Any}("variable" => "y", "bound" => "ub", "reference" => "S.cap"),
+            ),
+        ]
+    end
+
+    # Q-150: a bound and an update expression are read in the declaring
+    # component's scope by the first segment: a head that is a local subsystem
+    # never falls back to the top-level path it also spells.
+    @testset "a local subsystem head does not fall back to the top level" begin
+        doc = _vb_doc(
+            Dict(
+                "x" => _vb_unknown(default = 0.0, ub = "S.cap"),
+                "p" => _vb_param(
+                    shape = [], update = Dict("kind" => "schedule", "interval" => 1.0, "expression" => "S.cap")
+                ),
+            ); odes = ["x"],
+            subsystems = Dict("S" => Dict("variables" => Dict("other" => _vb_param()), "equations" => []))
+        )
+        # A top-level `S` that does declare `cap`.
+        doc["models"]["S"] = Dict("variables" => Dict("cap" => _vb_param()), "equations" => [])
+        errs = _vb_errors(doc)
+        @test (
+            "undefined_variable", "/models/M/variables/x/ub",
+            Dict{String, Any}("variable" => "S.cap", "bound" => "ub"),
+        ) in errs
+        @test any(
+            e -> e[1] == "unresolved_scoped_ref" && startswith(e[2], "/models/M/variables/p/update") &&
+                e[3]["variable"] == "S.cap",
+            errs
+        )
+    end
+
     @testset "a scaled variable_map leaves the replacement expression" begin
         doc = Dict{String, Any}(
             "esm" => "2.1.0", "metadata" => Dict("name" => "scaled"),

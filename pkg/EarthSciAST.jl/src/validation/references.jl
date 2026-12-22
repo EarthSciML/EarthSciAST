@@ -734,15 +734,20 @@ end
 """
     _local_scoped_ref_errors(file::EsmFile) -> Vector{StructuralError}
 
-`unresolved_scoped_ref` for every dotted reference in a model's or
-subsystem's equations whose first segment is a key of that component's own
+`unresolved_scoped_ref` for every dotted reference in an expression a model or
+subsystem carries whose first segment is a key of that component's own
 `subsystems` map, and whose rest that subsystem does not declare (esm-spec
 §4.6, "References inside a component"). Such a reference is relative to the
-component and never falls back to the top-level path it also spells. Reported
-at the equation side (`/models/A/equations/0/rhs`), each name once per side in
-sorted order. A path through a mount still held as an unresolved
-[`SubsystemRef`](@ref) cannot be judged and is skipped. Any other dotted
-reference walks from the top level and is not checked here.
+component and never falls back to the top-level path it also spells. The
+expressions are the component's equations (reported at the equation side,
+`/models/A/equations/0/rhs`, with `equation_index`) and every other site
+`_LOCAL_SCOPE_SITES` lists (reported at the site's pointer): its variables'
+`update` expressions, its initialization equations, guesses and events (Q-150).
+A bound is not among them: [`validate_variable_bounds`](@ref) reads it by the
+same rule and reports it as `undefined_variable` (§6.3.2 rule 1). Each name is
+reported once per site in sorted order. A path through a mount still held as an
+unresolved [`SubsystemRef`](@ref) cannot be judged and is skipped. Any other
+dotted reference walks from the top level and is not checked here.
 """
 function _local_scoped_ref_errors(file::EsmFile)::Vector{StructuralError}
     errors = StructuralError[]
@@ -750,19 +755,69 @@ function _local_scoped_ref_errors(file::EsmFile)::Vector{StructuralError}
         _foreach_component(model, _pointer("", "models", name); scope = name, sorted = true) do c, p, _, scope
             isempty(c.subsystems) && return
             for (i, eq) in enumerate(c.equations), (side, e) in (("lhs", eq.lhs), ("rhs", eq.rhs))
-                for ref in sort!(collect(free_variables(e)))
-                    segs = split(ref, '.')
-                    (length(segs) > 1 && haskey(c.subsystems, segs[1])) || continue
-                    _local_member_declared(c, segs) === false || continue
-                    head, rest = segs[1], join(segs[2:end], '.')
-                    _report!(
-                        errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer(p, "equations", i, side),
-                        "Scoped reference '$ref' cannot be resolved: '$head' is a subsystem " *
-                            "of '$scope', which declares no '$rest'",
-                        Dict{String, Any}("variable" => ref, "equation_index" => i - 1)
-                    )
-                end
+                _report_local_scoped_refs!(
+                    errors, c, scope, e, _pointer(p, "equations", i, side),
+                    Dict{String, Any}("equation_index" => i - 1)
+                )
             end
+            foreach_expression(c, p; subsystems = false) do e, at, kind
+                kind in _LOCAL_SCOPE_SITES || return nothing
+                _report_local_scoped_refs!(errors, c, scope, e, at, Dict{String, Any}())
+                return nothing
+            end
+        end
+    end
+    return errors
+end
+
+# The sites besides a component's equations whose dotted references
+# `_local_scoped_ref_errors` checks (esm-spec §4.6, Q-150).
+const _LOCAL_SCOPE_SITES = (
+    :initialization_lhs, :initialization_rhs, :guess,
+    :update_when, :update_expression, :update_unit_conversion,
+    :event_condition, :event_trigger, :affect, :affect_neg,
+)
+
+# Report every dotted reference in `e` whose head is a subsystem of `c` that
+# does not declare the rest, at `pointer`, `details` extended by the reference.
+function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer, details)
+    for ref in sort!(collect(free_variables(e)))
+        segs = split(ref, '.')
+        (length(segs) > 1 && haskey(c.subsystems, segs[1])) || continue
+        _local_member_declared(c, segs) === false || continue
+        head, rest = segs[1], join(segs[2:end], '.')
+        _report!(
+            errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, pointer,
+            "Scoped reference '$ref' cannot be resolved: '$head' is a subsystem " *
+                "of '$scope', which declares no '$rest'",
+            merge(Dict{String, Any}("variable" => ref), details)
+        )
+    end
+    return errors
+end
+
+"""
+    _undefined_subsystem_ref_errors(file::EsmFile) -> Vector{StructuralError}
+
+`undefined_variable` for every bare reference in a subsystem's equation, at any
+depth, that the subsystem does not declare (esm-spec §4.6: a bare reference
+names a variable of the component holding the equation, and nothing else is
+consulted). Namespacing leaves such a name unprefixed, naming nothing in the
+flattened system, so flatten refuses it. These are the findings
+[`validate_model_references`](@ref) reports at a subsystem's equation side; the
+subsystems of a coupled model are skipped, since validate widens a coupled
+model's names to the document's.
+"""
+function _undefined_subsystem_ref_errors(file::EsmFile)::Vector{StructuralError}
+    errors = StructuralError[]
+    names = nothing
+    for (name, model) in _sorted_models(file)
+        any(p -> p.second isa Model, model.subsystems) || continue
+        names === nothing && (names = _document_names(file))
+        name in names.coupled && continue
+        for e in validate_model_references(file, model, _pointer("", "models", name); model_name = name, names)
+            e.error_type == ERROR_CODES.UNDEFINED_VARIABLE &&
+                occursin(r"/subsystems/[^/]+/equations/\d+/(lhs|rhs)$", e.path) && push!(errors, e)
         end
     end
     return errors

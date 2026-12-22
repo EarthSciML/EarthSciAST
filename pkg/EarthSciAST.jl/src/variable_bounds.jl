@@ -64,8 +64,12 @@ inline subsystem, at `/models/M[/subsystems/S…]/variables/v`:
 4. two numeric bounds with `lb > ub` are `variable_bounds_inverted` at the
    variable.
 
-A reference resolves as a variable reference in the owning model's expressions
-does (§4.9.7 precedence), through the same resolver and observed-definition
+A bound in the expression form (Q-151) is checked by rules 1-3 at every free
+reference inside it, each finding at the bound's own pointer with `reference`
+the offending reference. A reference resolves as a variable reference in the
+declaring component's expressions does (§4.6, "References inside a component":
+by its first segment, a local subsystem head never falling back to the top
+level), through the same resolver and observed-definition
 graph [`validate_coupling_cycles`](@ref) uses (`_scoped_observed_graph`), so the
 two walks cannot disagree about what a name means or where a definition stops.
 An unresolved reference is not checked against rules 2 and 3.
@@ -78,11 +82,12 @@ function validate_variable_bounds(
     _any_bound(file) || return errors
     index === nothing && (index = _scoped_index(file))
     g = _scoped_observed_graph(file; toplevel = toplevel, index = index)
+    indep = _indep_var(file)
     for name in sort!(collect(keys(file.models)))
         _foreach_component(
             file.models[name], _pointer("", "models", name); scope = name, sorted = true
         ) do m, p, _, s
-            _check_variable_bounds!(errors, index, g, m, s, p)
+            _check_variable_bounds!(errors, index, g, m, s, p, indep)
         end
     end
     return errors
@@ -94,18 +99,26 @@ function _any_bound(file::EsmFile)
     return any(has, values(file.models))
 end
 
+# The references a bound makes, each checked by rules 1-3: a reference form's
+# name, or every free reference of an expression form in sorted order (the
+# independent variable `indep` is a reference to no variable); none for a
+# number.
+_bound_references(::Any, ::String) = ()
+_bound_references(b::String, ::String) = (b,)
+_bound_references(b::ASTExpr, indep::String) =
+    sort!(String[r for r in free_variables(b) if r != indep])
+
 # The bounds of one component's own variables (not its subsystems').
 function _check_variable_bounds!(
         errors::Vector{StructuralError}, index::_ScopedIndex, g,
-        model::Model, scoped_path::String, pointer::String
+        model::Model, scoped_path::String, pointer::String, indep::String
     )
     for vname in sort!(collect(keys(model.variables)))
         var = model.variables[vname]
         vpointer = _pointer(pointer, "variables", vname)
-        for (field, bound) in (("lb", var.lb), ("ub", var.ub))
-            bound isa String || continue
+        for (field, bound) in (("lb", var.lb), ("ub", var.ub)), ref in _bound_references(bound, indep)
             _check_bound_reference!(
-                errors, index, g, var, vname, scoped_path, field, bound, _pointer(vpointer, field)
+                errors, index, g, var, vname, scoped_path, field, ref, _pointer(vpointer, field)
             )
         end
         if var.lb isa Real && var.ub isa Real && var.lb > var.ub

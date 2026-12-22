@@ -162,6 +162,48 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test isempty(balance(EarthSciAST.validate_structural(file)))
         end
 
+        # esm-spec §4.9.4 layer 1 (Q-149): an arrayed unknown counts as one
+        # unknown, and every equation writing it (whole, element or region) as
+        # one equation between them.
+        @testset "Model balance counts an arrayed unknown's equations once" begin
+            balance(errors) = [
+                e.details for e in errors if e.error_type == "equation_count_mismatch"
+            ]
+            d(e) = OpExpr("D", ASTExpr[e]; wrt = "t")
+            ix(k...) = OpExpr("index", ASTExpr[VarExpr("u"), k...])
+            stencil = OpExpr(
+                "faq", ASTExpr[]; output_idx = Any["i"],
+                expr_body = d(ix(OpExpr("+", ASTExpr[VarExpr("i"), IntExpr(1)]))),
+                ranges = Dict{String, Any}("i" => Any[1, 8])
+            )
+            eqs = [Equation(stencil, NumExpr(0.0)), Equation(d(ix(IntExpr(1))), NumExpr(0.0)), Equation(d(ix(IntExpr(10))), NumExpr(0.0))]
+            u = ModelVariable(UnknownVariable; default = 0.0, shape = ["x"])
+            sets = EarthSciAST.OrderedDict{String, EarthSciAST.IndexSet}("x" => EarthSciAST.IndexSet("interval"; size = 10))
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => u), eqs)), index_sets = sets)
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+            # Undeclared shape: writing it element by element makes it arrayed.
+            bare = ModelVariable(UnknownVariable; default = 0.0)
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => bare), eqs)), index_sets = sets)
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+            # The three region equations are one equation: a second unknown
+            # with no equation is a shortfall of one.
+            y = ModelVariable(UnknownVariable; default = 0.0)
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => u, "y" => y), eqs)), index_sets = sets)
+            @test balance(EarthSciAST.validate_structural(file)) == [
+                Dict{String, Any}("unknowns" => ["u", "y"], "equations" => 1, "missing_equations_for" => ["y"]),
+            ]
+        end
+
+        @testset "faq fixtures balance at validate" begin
+            dir = joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "faq")
+            for f in sort!(filter(endswith(".esm"), readdir(dir)))
+                file = EarthSciAST.load_path(joinpath(dir, f))
+                errs = EarthSciAST.validate(file).structural_errors
+                @test (f, filter(e -> e.error_type == "equation_count_mismatch", errs)) == (f, [])
+                @test (f, EarthSciAST.flatten(file) isa EarthSciAST.FlattenedSystem) == (f, true)
+            end
+        end
+
         @testset "Reaction system with undefined species" begin
             species = [EarthSciAST.Species("A"), EarthSciAST.Species("B")]
             reactions = [

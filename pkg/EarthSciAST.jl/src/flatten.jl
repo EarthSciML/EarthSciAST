@@ -1046,42 +1046,70 @@ states and observeds. A reaction-system species ([`_flat_species`](@ref)) that
 no equation targets by a `D(X)` or bare `X` left-hand side is not counted: it
 is the inert or catalyst case of esm-libraries-spec §4.6.1, unconstrained on
 purpose. A mismatch is the `equation_count_mismatch` refusal returned, naming
-both counts and the unknowns no equation targets; `nothing` when it balances. The count is defined only for scalar unknowns: with an
-arrayed unknown (a declared shape, a lifted one, or one an equation writes an
-element or a region of) it is skipped (Q-149).
+both counts and the unknowns no equation targets; `nothing` when it balances.
+
+An ARRAYED unknown (a declared shape, a lifted one, or one an equation writes an
+element or a region of) counts as one unknown, and the equations whose
+left-hand sides write it as one equation (Q-149), provided their regions cover
+its index space exactly once ([`_region_cover_refusal`](@ref)); a gap, an
+overlap or an element written outside a declared space is refused under the
+same code. A left-hand side whose region cannot be analysed leaves that
+unknown's cover unchecked.
 """
 function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
-    isempty(flat.lifted_shapes) || return nothing
     unknown_vars = merge(flat.state_variables, flat.observed_variables)
-    any(v -> _is_array_shape(v.shape), values(unknown_vars)) && return nothing
-    any(eq -> _writes_array_part(eq.lhs), flat.equations) && return nothing
+    arrayed = Set{String}(
+        n for (n, v) in unknown_vars if _is_array_shape(v.shape) || haskey(flat.lifted_shapes, n)
+    )
+    # Per equation, the variable its LHS writes as a whole, an element or a
+    # region, or `nothing` for any other LHS.
+    writes = Union{String, Nothing}[]
     targeted = Set{String}()
     for eq in flat.equations
         union!(targeted, _equation_lhs_names(eq.lhs))
+        role, name = _lhs_role(eq.lhs)
+        target = role in (:derivative, :definition) ? name : nothing
+        target !== nothing && _lhs_writes_part(eq.lhs) && push!(arrayed, target)
+        push!(writes, target)
+    end
+    # The equations writing each arrayed unknown, in first-written order.
+    groups = OrderedDict{String, Vector{ASTExpr}}()
+    n_eqs = 0
+    for (eq, w) in zip(flat.equations, writes)
+        if w !== nothing && w in arrayed
+            haskey(groups, w) || (n_eqs += 1)
+            push!(get!(Vector{ASTExpr}, groups, w), eq.lhs)
+        else
+            n_eqs += 1
+        end
     end
     species = _flat_species(file, flat)
     unknown_list = String[n for n in keys(unknown_vars) if n in targeted || !(n in species)]
-    n_eqs, n_unknowns = length(flat.equations), length(unknown_list)
-    n_eqs == n_unknowns && return nothing
-    untargeted = sort!(String[n for n in unknown_list if !(n in targeted)])
-    # An unknown defined twice (`D(x) ~ f` beside `x ~ g`) is named with both
-    # equations, as the build's refusal of it names them.
-    twice = _first_doubly_defined_unknown(flat.equations)
-    cause = twice === nothing ?
-        (isempty(untargeted) ? "" : "; no equation targets $(join(untargeted, ", "))") :
-        "; $(_doubly_defined_refusal(twice...).detail)"
-    return FlattenRefusal(
-        ERROR_CODES.EQUATION_COUNT_MISMATCH,
-        "[equation_count_mismatch] the flattened system has $n_eqs equations for " *
-            "$n_unknowns unknowns$cause (esm-spec §4.9.4)"
-    )
-end
-
-# Whether the left-hand side `lhs` writes an element (`index`) or a region
-# (`faq`) of an arrayed unknown, under a time derivative or not.
-function _writes_array_part(lhs::ASTExpr)
-    e = lhs isa OpExpr && _is_time_derivative(lhs) && !isempty(lhs.args) ? lhs.args[1] : lhs
-    return e isa OpExpr && e.op in ("faq", "index")
+    n_unknowns = length(unknown_list)
+    if n_eqs != n_unknowns
+        untargeted = sort!(String[n for n in unknown_list if !(n in targeted)])
+        # An unknown defined twice (`D(x) ~ f` beside `x ~ g`) is named with both
+        # equations, as the build's refusal of it names them.
+        twice = _first_doubly_defined_unknown(flat.equations)
+        cause = twice === nothing ?
+            (isempty(untargeted) ? "" : "; no equation targets $(join(untargeted, ", "))") :
+            "; $(_doubly_defined_refusal(twice...).detail)"
+        arrays = isempty(groups) ? "" : " (an arrayed unknown, and the equations writing it, count as one)"
+        return FlattenRefusal(
+            ERROR_CODES.EQUATION_COUNT_MISMATCH,
+            "[equation_count_mismatch] the flattened system has $n_eqs equations for " *
+                "$n_unknowns unknowns$arrays$cause (esm-spec §4.9.4)"
+        )
+    end
+    for (name, lhss) in groups
+        msg = _region_cover_refusal(
+            name, get(unknown_vars, name, nothing), lhss, flat.index_sets, flat.lifted_shapes
+        )
+        msg === nothing || return FlattenRefusal(
+            ERROR_CODES.EQUATION_COUNT_MISMATCH, "[equation_count_mismatch] $msg"
+        )
+    end
+    return nothing
 end
 
 """
@@ -1220,11 +1248,13 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
     # at load; this refuses one built in memory.
     # §4.9.1.5: a dotted independent variable can spell a flat variable name.
     # §4.6 (Q-132): a dotted reference whose head is a local subsystem names
-    # a member below it or nothing; namespacing would emit the dangling path.
+    # a member below it or nothing, and a subsystem's bare reference names its
+    # own variable or nothing; namespacing would emit a dangling name.
     for e in vcat(
             _duplicate_component_key_errors(file.models, file.reaction_systems),
             _dotted_independent_variable_errors(_indep_var(file)),
             _local_scoped_ref_errors(file),
+            _undefined_subsystem_ref_errors(file),
         )
         throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"))
     end

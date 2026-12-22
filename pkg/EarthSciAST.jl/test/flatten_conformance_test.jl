@@ -270,6 +270,9 @@ const _FC_REFUSAL_TYPES = Dict{String, Type}(
     "ValueError" => EarthSciAST.FlattenRefusal,
     # A §10.4 transform rule; the entry's `code` says which one.
     "VariableMapTransformError" => EarthSciAST.FlattenRefusal,
+    # The flatten-time balance and an arrayed unknown's region cover (esm-spec
+    # §4.9.4 item 2), refused as `equation_count_mismatch`.
+    "EquationCountMismatchError" => EarthSciAST.FlattenRefusal,
 )
 
 _fc_skips(id) = get(_FC_DIVERGENCES, id, String[])

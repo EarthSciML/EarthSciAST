@@ -590,8 +590,9 @@ function _record_emit_expr(row, v)
             end
         )
     elseif kind === :variable_bound
-        # A number or a name is its own wire form; an expression bound (a
-        # flattened scaled replacement, esm-spec §6.3.2) is written as one.
+        # A number or a name is its own wire form; an expression bound
+        # (authored, or a flattened scaled replacement, esm-spec §6.3.2) is
+        # written as one.
         :(
             let x = $v
                 x isa ASTExpr ? serialize_expression(x) : x
