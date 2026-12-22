@@ -418,26 +418,33 @@ contracted(json) = (
             TESTUTILS_REPO_ROOT, "tests", "conformance", "const_array_gather_bounds",
             "fixtures", "branch_gather_per_cell_in_range.esm"
         )
-        for compiler in (:interpreter, :native)
-            f!, u0, p, _, _, rep = EA.Internal.build(path; compiler)
-            @test rep.products.setup_arrays["M.y"] == [30.0, 40.0, 10.0, 20.0, 30.0]
-            n = length(u0)
-            u = u0 .+ 0.1 .* (1:n)
-            du = zeros(n)
-            f!(du, u, p, 0.0)
-            function obj(uu, pp)
-                d = zeros(promote_type(eltype(uu), eltype(values(pp))), n)
-                f!(d, uu, pp, 0.0)
-                return sum((1.0 .+ 0.05 .* (1:n)) .* d)
+        # Also exercise a live term, a*s[i], alongside the materialized gather.
+        live = JSON3.read(read(path, String), Dict{String, Any})
+        model = live["models"]["M"]
+        model["variables"]["a"] = Dict("type" => "parameter", "default" => 2.0)
+        rhs = model["equations"][2]["rhs"]
+        rhs["expr"] = jop("+", rhs["expr"], jop("*", "a", jidx("s", "i")))
+
+        y = [30.0, 40.0, 10.0, 20.0, 30.0]
+        @testset "$compiler, a = $a" for compiler in (:interpreter, :native), (input, a) in ((path, 0.0), (live, 2.0))
+            f!, u0, p, _, _, rep = EA.Internal.build(input; compiler)
+            @test rep.products.setup_arrays["M.y"] == y
+            @test haskey(p, Symbol("M.a")) == (a != 0.0)
+            u = u0 .+ (1:length(u0))
+            expected = y .+ a .* u
+            function checked_rhs(uu, pp)
+                du = zeros(promote_type(eltype(uu), eltype(values(pp))), length(u))
+                f!(du, uu, pp, 0.0)
+                @test ForwardDiff.value.(du) == expected
+                return du
             end
-            gu = ForwardDiff.gradient(uu -> obj(uu, p), u)
-            gp = ForwardDiff.gradient(
-                pv -> obj(u, NamedTuple{keys(p)}(Tuple(pv))), collect(Float64, values(p))
+            checked_rhs(u, p)
+            Ju = ForwardDiff.jacobian(uu -> checked_rhs(uu, p), u)
+            Jp = ForwardDiff.jacobian(
+                pv -> checked_rhs(u, NamedTuple{keys(p)}(Tuple(pv))), collect(Float64, values(p))
             )
-            @test all(isfinite, gu) && all(isfinite, gp)
-            dd = zeros(ForwardDiff.Dual{:geo, Float64, 1}, n)
-            f!(dd, ForwardDiff.Dual{:geo}.(u, 1.0), p, 0.0)
-            @test ForwardDiff.value.(dd) == du
+            @test Ju == [i == j ? a : 0.0 for i in eachindex(u), j in eachindex(u)]
+            @test Jp == [k == Symbol("M.a") ? ui : 0.0 for ui in u, k in keys(p)]
         end
     end
 
