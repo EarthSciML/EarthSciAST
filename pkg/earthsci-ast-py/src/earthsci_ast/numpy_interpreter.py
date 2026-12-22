@@ -1790,7 +1790,13 @@ def _eval_ifelse(
     if not symbols or not all(_is_box_scalar(arg, ctx, symbols, allow_faq=False) for arg in args):
         return _apply_ifelse(cond, evaluate(1, ctx), evaluate(2, ctx))
 
-    names = [name for name in ctx.index_box if name in symbols]
+    # A nested map reshapes only the enclosing coordinates it captures.
+    # Unused coordinates can retain incompatible axes or expand the mask.
+    names = [
+        name
+        for name in ctx.index_box
+        if name in symbols and any(_frame_symbol_occurs_free(arg, {name}) for arg in args)
+    ]
     condition, *coordinates = np.broadcast_arrays(cond, *(ctx.locals[name] for name in names))
     mask = condition.astype(bool)
     if not mask.size:
