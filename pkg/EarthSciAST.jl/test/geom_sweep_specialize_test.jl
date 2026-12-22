@@ -9,6 +9,7 @@
 using Test
 include("testutils.jl")
 using EarthSciAST
+using ForwardDiff
 const EA = EarthSciAST
 
 # ---- small JSON AST builders ----
@@ -406,6 +407,38 @@ contracted(json) = (
         @test count(!iszero, fast) == 6          # each src square sits in one tgt
         @test any(iszero, fast)                  # ... and the rest are exact zero
         @test all(x -> !(x === -0.0), fast)
+    end
+
+    @testset "a setup-geometry gather is never evaluated with Dual arguments" begin
+        # `y[i] = ifelse(i <= m, tbl[i + k], tbl[i - k])` reads only parameters, so
+        # the build fills it once, through the geometry gather, whose frame is the
+        # sweep's `Vector{Float64}`. `f!` reads the filled array: differentiating it
+        # in `u` or in `p` must leave the gather alone.
+        path = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "const_array_gather_bounds",
+            "fixtures", "branch_gather_per_cell_in_range.esm"
+        )
+        for compiler in (:interpreter, :native)
+            f!, u0, p, _, _, rep = EA.Internal.build(path; compiler)
+            @test rep.products.setup_arrays["M.y"] == [30.0, 40.0, 10.0, 20.0, 30.0]
+            n = length(u0)
+            u = u0 .+ 0.1 .* (1:n)
+            du = zeros(n)
+            f!(du, u, p, 0.0)
+            function obj(uu, pp)
+                d = zeros(promote_type(eltype(uu), eltype(values(pp))), n)
+                f!(d, uu, pp, 0.0)
+                return sum((1.0 .+ 0.05 .* (1:n)) .* d)
+            end
+            gu = ForwardDiff.gradient(uu -> obj(uu, p), u)
+            gp = ForwardDiff.gradient(
+                pv -> obj(u, NamedTuple{keys(p)}(Tuple(pv))), collect(Float64, values(p))
+            )
+            @test all(isfinite, gu) && all(isfinite, gp)
+            dd = zeros(ForwardDiff.Dual{:geo, Float64, 1}, n)
+            f!(dd, ForwardDiff.Dual{:geo}.(u, 1.0), p, 0.0)
+            @test ForwardDiff.value.(dd) == du
+        end
     end
 
 end
