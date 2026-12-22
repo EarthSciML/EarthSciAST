@@ -329,17 +329,21 @@ mod tests {
         assert!(msg.contains("'x'"), "{msg}");
         assert!(msg.contains("(dif x)/(dif t) = k"), "{msg}");
         assert!(msg.contains("x = k dot 2"), "{msg}");
-        // The array runtime refuses on its flattened entry too, not just through
-        // `esm_problem`.
-        let flat = crate::flatten(&file).expect("flatten fixture");
-        let route = crate::simulate_array::ArrayCompiled::from_flattened(&flat)
+        // The flatten that feeds the array runtime refuses too, not just
+        // `esm_problem`, and reports the doubly-defined unknown rather than
+        // the count it unbalances (esm-spec §4.9.4).
+        let route = crate::flatten(&file)
             .err()
             .map(|e| e.to_string())
-            .expect("the route must refuse, not build");
+            .expect("the flatten must refuse, not build");
         assert!(
             route.contains(crate::diagnostic::codes::EQUATION_COUNT_MISMATCH),
             "{route}"
         );
+        assert!(route.contains("'M.x'"), "{route}");
+        // Both equations, in the flattened names the canonical text quotes.
+        assert!(route.contains(r#"(dif M"."x)/(dif t) = M"."k"#), "{route}");
+        assert!(route.contains(r#"M"."x = M"."k dot 2"#), "{route}");
         // …and `validate` refuses the same document, which is what makes this a
         // property of the file rather than of the evaluator.
         let report = crate::validate(&file);

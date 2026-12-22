@@ -295,6 +295,19 @@ mod tests {
         })
     }
 
+    /// [`doc`], with the named unknowns turned into parameters, so a document
+    /// that writes only some of `X`, `G` and `S` still balances (esm-spec
+    /// §4.9.4).
+    fn doc_with_parameters(equations: serde_json::Value, parameters: &[&str]) -> serde_json::Value {
+        let mut d = doc(equations);
+        let variables = &mut d["models"]["M"]["variables"];
+        for name in parameters {
+            variables[*name]["type"] = "parameter".into();
+            variables[*name]["default"] = 0.0.into();
+        }
+        d
+    }
+
     /// Each shape is recorded once, with where it came from, and only the
     /// shapes no declaration records are the build's own.
     #[test]
@@ -411,22 +424,25 @@ mod tests {
     #[test]
     fn a_restricted_system_inherits_the_shapes_its_parent_built() {
         let parent = table_of(
-            doc(serde_json::json!([
-                {"lhs": "X", "rhs": {"op": "ifelse", "args": [
-                    {"op": "<", "args": ["lev", 2.0]},
-                    {"op": "*", "args": ["F", 2.0]}, 0.0]}}
-            ])),
+            doc_with_parameters(
+                serde_json::json!([
+                    {"lhs": "X", "rhs": {"op": "ifelse", "args": [
+                        {"op": "<", "args": ["lev", 2.0]},
+                        {"op": "*", "args": ["F", 2.0]}, 0.0]}}
+                ]),
+                &["G", "S"],
+            ),
             None,
         );
-        let cut = table_of(
-            doc(serde_json::json!([{"lhs": "S", "rhs": 1.0}])),
-            Some(&parent),
-        );
+        // The cut no longer writes `X`: it reads it as an input.
+        let cut_doc =
+            || doc_with_parameters(serde_json::json!([{"lhs": "S", "rhs": 1.0}]), &["X", "G"]);
+        let cut = table_of(cut_doc(), Some(&parent));
         let cell = ["cell".to_string()];
         assert_eq!(cut.axes("M.X"), Some(&cell[..]));
         assert_eq!(cut.source("M.X"), Some(ShapeSource::Inherited));
         assert_eq!(cut.built_axes("M.X"), Some(&cell[..]));
-        let alone = table_of(doc(serde_json::json!([{"lhs": "S", "rhs": 1.0}])), None);
+        let alone = table_of(cut_doc(), None);
         assert_eq!(alone.axes("M.X"), None);
     }
 

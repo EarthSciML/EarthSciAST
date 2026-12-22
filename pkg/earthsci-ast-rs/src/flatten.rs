@@ -1189,6 +1189,26 @@ pub(crate) fn check_flattened_balance(
     flat: &FlattenedSystem,
 ) -> Result<(), FlattenError> {
     use crate::region_cover::lhs_target;
+    // An unknown defined twice (CONFORMANCE §5.52) is reported as itself, naming
+    // both equations, rather than as the count it unbalances.
+    if let Some((name, differential, algebraic)) =
+        crate::compile_error::first_doubly_defined_unknown(&flat.equations)
+    {
+        let refusal =
+            crate::compile_error::doubly_defined_unknown_refusal(&name, differential, algebraic)
+                .to_string();
+        let prefix = format!("{}: ", crate::diagnostic::codes::EQUATION_COUNT_MISMATCH);
+        return Err(balance_refusal(
+            refusal
+                .strip_prefix(&prefix)
+                .unwrap_or(&refusal)
+                .to_string(),
+            serde_json::json!({
+                "unknown": name,
+                "equations": [differential.to_string(), algebraic.to_string()],
+            }),
+        ));
+    }
     let unknowns: IndexMap<&String, &ModelVariable> = flat
         .state_variables
         .iter()

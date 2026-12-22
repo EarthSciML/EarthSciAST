@@ -1607,7 +1607,8 @@ fn couple_connector_creates_tendency_with_renamed_clock() {
 /// but a target that also carries a bare `to ~ …` equation is defined twice,
 /// so the composed system no longer balances and the flatten refuses it
 /// (the Q-134 ruling, which retired the shared
-/// `couple_multiplicative_tendency_first` corpus case).
+/// `couple_multiplicative_tendency_first` corpus case), naming the
+/// doubly-defined unknown rather than the count it unbalances.
 #[test]
 fn couple_multiplicative_onto_a_doubly_defined_target_is_refused() {
     let doc = r#"{
@@ -1641,7 +1642,8 @@ fn couple_multiplicative_onto_a_doubly_defined_target_is_refused() {
     let err = flatten(&file).expect_err("two equations for one unknown");
     assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
     assert!(
-        err.to_string().contains("2 equation(s) and 1 unknown(s)"),
+        err.to_string()
+            .contains("unknown 'Chem.x' is defined twice"),
         "{err}"
     );
 }
