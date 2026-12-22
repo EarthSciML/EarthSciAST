@@ -262,6 +262,10 @@ def check_dotted_key_before_coupling(adapter):
         expect_failure(
             adapter, write_document(path, document), "dotted_declaration_key", "Outer/subsystems/In.ner"
         )
+        document["coupling"][0]["operator_imports"] = {"Outer.In.ner": [{"ref": "./operators.esm"}]}
+        expect_failure(
+            adapter, write_document(path, document), "dotted_declaration_key", "Outer/subsystems/In.ner"
+        )
 
 
 def without_coupling_rules(flat):
