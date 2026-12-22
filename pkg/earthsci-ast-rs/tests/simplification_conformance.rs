@@ -32,18 +32,21 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn fixtures() -> (std::path::PathBuf, Vec<Value>) {
+fn fixtures(include_json_only: bool) -> (std::path::PathBuf, Vec<Value>) {
     let dir = common::category_dir("simplification");
     let manifest = common::read_json(dir.join("manifest.json"));
     assert_eq!(manifest["category"], "simplification");
-    let fixtures = manifest["fixtures"].as_array().unwrap().clone();
+    let mut fixtures = manifest["fixtures"].as_array().unwrap().clone();
+    if include_json_only {
+        fixtures.extend_from_slice(manifest["json_only_fixtures"].as_array().unwrap());
+    }
     assert!(!fixtures.is_empty(), "manifest has no fixtures");
     (dir, fixtures)
 }
 
 #[test]
 fn simplification_goldens_match_and_rewrite_is_idempotent_and_pure() {
-    let (dir, fixtures) = fixtures();
+    let (dir, fixtures) = fixtures(true);
     for fx in &fixtures {
         let id = fx["id"].as_str().unwrap();
         let input = common::read_json(dir.join("../..").join(fx["input"].as_str().unwrap()));
@@ -147,7 +150,7 @@ fn assert_exact(expr: &Value, values: &[f64]) {
 
 #[test]
 fn fixture_rewrites_are_exact() {
-    let (dir, _) = fixtures();
+    let (dir, _) = fixtures(false);
     let doc = common::read_json(dir.join("fixtures/forms.esm"));
     let mut checked = 0;
     for eq in doc["models"]["M"]["equations"].as_array().unwrap() {
@@ -252,7 +255,7 @@ fn the_value_path_keeps_a_shaped_branch() {
 #[test]
 fn simplification_is_reported_by_every_build() {
     use earthsci_ast::{PassSwitches, ProblemOptions, esm_problem};
-    let (dir, fixtures) = fixtures();
+    let (dir, fixtures) = fixtures(false);
     for fx in &fixtures {
         let id = fx["id"].as_str().unwrap();
         let path = dir.join("../..").join(fx["input"].as_str().unwrap());

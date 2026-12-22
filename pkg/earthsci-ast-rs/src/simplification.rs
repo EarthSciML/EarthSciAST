@@ -908,6 +908,16 @@ fn scan_document<'a>(
                 }
                 match k.as_str() {
                     "match" if !x.is_null() => return true,
+                    "models" | "reaction_systems" | "subsystems" => {
+                        // A mount can supply definitions for load-time rewrites.
+                        if x.as_object().is_some_and(|components| {
+                            components
+                                .values()
+                                .any(|c| c.get("ref").is_some_and(Value::is_string))
+                        }) {
+                            return true;
+                        }
+                    }
                     "operator_imports" | "expression_template_imports" => {
                         if x.as_array().is_some_and(|xs| !xs.is_empty())
                             || x.as_object().is_some_and(|xs| !xs.is_empty())
@@ -954,9 +964,9 @@ fn has_pending_call(v: &Value, callable_names: &HashSet<String>) -> bool {
 }
 
 /// Simplify resolved document JSON or a standalone expression and return the
-/// rewritten value and rule count. Documents with match rules, operator
-/// imports, or pending calls by name are returned unchanged to preserve
-/// load-time matching and substitution.
+/// rewritten value and rule count. Documents with unresolved component mounts,
+/// match rules, operator imports, or pending calls by name are returned
+/// unchanged to preserve load-time matching and substitution.
 pub fn simplify_expressions(doc: &Value) -> (Value, usize) {
     let mut roots = Vec::new();
     let mut callable_names = HashSet::new();

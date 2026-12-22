@@ -482,9 +482,9 @@ class _Simplifier:
 def simplify_expressions(doc: Any) -> tuple[Any, int]:
     """Simplify resolved document JSON or a standalone expression.
 
-    Documents with match rules, operator imports, or pending calls by name
-    are returned unchanged. Resolve those rules and calls before simplifying
-    to preserve load-time matching and substitution.
+    Documents with unresolved component mounts, match rules, operator imports,
+    or pending calls by name are returned unchanged to preserve load-time
+    matching and substitution.
     Returns the rewritten value and rule count.
     """
     if _unresolved(doc):
@@ -527,6 +527,12 @@ def _unresolved(doc: Any) -> bool:
                     k in {"operator_imports", "expression_template_imports"} and x
                 ):
                     return True
+                # A mount can supply definitions for load-time rewrites.
+                if k in {"models", "reaction_systems", "subsystems"} and isinstance(x, dict):
+                    if any(
+                        isinstance(c, dict) and isinstance(c.get("ref"), str) for c in x.values()
+                    ):
+                        return True
                 if k in _DEFINITION_MAPS and isinstance(x, dict):
                     for name, decl in x.items():
                         if isinstance(decl, dict) and not _is_reference_only(decl):

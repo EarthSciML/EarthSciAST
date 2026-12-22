@@ -1,7 +1,16 @@
 {
   "category": "simplification",
   "version": "1.0",
-  "description": "The simplification document pass (esm-libraries-spec 2.5.14, \"Simplification\"). Each fixture is an INPUT document. A fixture with a \"golden\" key is a REWRITE fixture: bindings run simplify_expressions on the parsed input, deep-compare the result to the parsed golden (numbers by value, key order free) and compare the number of rule applications to \"fired\"; they also assert that simplifying the golden again returns it unchanged with a count of 0, and that the input document is not mutated. A fixture with \"fires\": false must come back unchanged from simplify_expressions with a count of 0. Every fixture also builds with the pass on and off, and the two builds agree bit for bit on every result that is not NaN. Files are canonical JSON (sorted keys, 2-space indent).",
+  "description": "The simplification document pass (esm-libraries-spec 2.5.14, \"Simplification\"). Each fixture is an INPUT document. A fixture with a \"golden\" key is a REWRITE fixture: bindings run simplify_expressions on the parsed input, deep-compare the result to the parsed golden (numbers by value, key order free) and compare the number of rule applications to \"fired\"; they also assert that simplifying the golden again returns it unchanged with a count of 0, and that the input document is not mutated. A fixture with \"fires\": false must come back unchanged from simplify_expressions with a count of 0. Each entry in the \"fixtures\" list also builds with the pass on and off, and the two builds agree bit for bit on every result that is not NaN. Files are canonical JSON (sorted keys, 2-space indent).",
+  "json_only_fixtures": [
+    {
+      "id": "simplification/pending_mount",
+      "input": "conformance/simplification/fixtures/pending_mount.esm",
+      "golden": "conformance/simplification/fixtures/pending_mount.esm",
+      "fired": 0,
+      "tags": ["simplification", "operator_call_by_name", "mount"]
+    }
+  ],
   "fixtures": [
     {
       "id": "simplification/forms",

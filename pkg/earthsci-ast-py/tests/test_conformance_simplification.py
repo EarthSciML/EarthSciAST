@@ -32,14 +32,17 @@ _TESTS_DIR = Path(__file__).resolve().parents[3] / "tests"
 _MANIFEST = _TESTS_DIR / "conformance" / "simplification" / "manifest.json"
 
 
-def _fixtures():
+def _fixtures(*, include_json_only=False):
     manifest = json.loads(_MANIFEST.read_text())
     assert manifest["category"] == "simplification"
     assert manifest["fixtures"]
-    return [pytest.param(f, id=f["id"]) for f in manifest["fixtures"]]
+    fixtures = manifest["fixtures"]
+    if include_json_only:
+        fixtures += manifest["json_only_fixtures"]
+    return [pytest.param(f, id=f["id"]) for f in fixtures]
 
 
-@pytest.mark.parametrize("fixture", _fixtures())
+@pytest.mark.parametrize("fixture", _fixtures(include_json_only=True))
 def test_simplify_expressions_matches_golden(fixture):
     doc = json.loads((_TESTS_DIR / fixture["input"]).read_text())
     pristine = copy.deepcopy(doc)

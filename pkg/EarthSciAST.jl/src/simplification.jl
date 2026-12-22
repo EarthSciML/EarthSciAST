@@ -436,9 +436,9 @@ end
     simplify_expressions(doc) -> (rewritten, fired)
 
 Simplify resolved document JSON or a standalone expression. Documents with
-match rules, operator imports, or pending calls by name are returned unchanged
-to preserve load-time matching and substitution. Returns the rewritten value
-and rule count.
+unresolved component mounts, match rules, operator imports, or pending calls
+by name are returned unchanged to preserve load-time matching and substitution.
+Returns the rewritten value and rule count.
 """
 function simplify_expressions(doc)
     _simp_unresolved(doc) && return (doc, 0)
@@ -468,6 +468,11 @@ function _simp_scan_document!(roots, callable_names, v::AbstractDict, names)
     return any(v) do (k, x)
         !names && k in _DOCUMENT_FREE_KEYS && return false
         !names && k == "match" && x !== nothing && return true
+        # A mount can supply definitions for load-time rewrites.
+        if !names && k in ("models", "reaction_systems", "subsystems") && x isa AbstractDict
+            any(c -> c isa AbstractDict && get(c, "ref", nothing) isa AbstractString, values(x)) &&
+                return true
+        end
         if !names && k in ("operator_imports", "expression_template_imports") &&
                 x isa Union{AbstractVector, AbstractDict} && !isempty(x)
             return true

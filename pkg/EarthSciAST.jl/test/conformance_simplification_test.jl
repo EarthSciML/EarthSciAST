@@ -87,7 +87,7 @@ end
     manifest = JSON.parsefile(_MANIFEST_PATH)
     @test manifest["category"] == "simplification"
     @test !isempty(manifest["fixtures"])
-    for fixture in manifest["fixtures"]
+    for fixture in vcat(manifest["fixtures"], manifest["json_only_fixtures"])
         id = String(fixture["id"])
         path = joinpath(_TESTS_DIR, String(fixture["input"]))
         fires = get(fixture, "fires", true) !== false
@@ -107,6 +107,12 @@ end
                 @test fired == 0
                 @test _deep_eq(out, input)
             end
+        end
+    end
+    for fixture in manifest["fixtures"]
+        path = joinpath(_TESTS_DIR, String(fixture["input"]))
+        fires = get(fixture, "fires", true) !== false
+        @testset "$(fixture["id"]) build report" begin
             on = esm_problem(path, (0.0, 1.0))
             names = [r.name for r in compiler_report(on).passes]
             @test findfirst(==("power_lowering"), names) < findfirst(==("simplification"), names)

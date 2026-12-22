@@ -1,0 +1,58 @@
+{
+  "coupling": [
+    {
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "args": [
+          "Src.F",
+          {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [],
+                    "op": "const",
+                    "value": [
+                      1,
+                      2
+                    ]
+                  },
+                  1
+                ],
+                "op": "*"
+              }
+            ],
+            "op": "read_cell"
+          }
+        ],
+        "op": "+"
+      },
+      "type": "variable_map"
+    }
+  ],
+  "esm": "2.6.0",
+  "metadata": {
+    "description": "The mounted receiver resolves read_cell. Its computed argument must stay computed so the out-of-range read uses a zero ghost.",
+    "name": "PendingMount"
+  },
+  "models": {
+    "Sink": {
+      "ref": "./pending_mount_sink.esm"
+    },
+    "Src": {
+      "equations": [
+        {
+          "lhs": "F",
+          "rhs": 2
+        }
+      ],
+      "variables": {
+        "F": {
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}
