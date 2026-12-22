@@ -358,6 +358,41 @@ pub(crate) fn unknown_coupling_role(index: usize, role: &str) -> crate::validate
     }
 }
 
+/// Check the required payload before inspecting any role references (§10.9).
+pub(crate) fn empty_coupling_library_payload(
+    role_count: usize,
+    edge_count: usize,
+    ref_str: &str,
+) -> Option<crate::validate::StructuralError> {
+    use crate::validate::{StructuralError, StructuralErrorCode};
+
+    let (path, message) = if role_count == 0 {
+        (
+            "/coupling_roles",
+            format!(
+                "coupling-library '{ref_str}' declares no roles (esm-spec §10.9: `coupling_roles` \
+                 is required, non-empty)"
+            ),
+        )
+    } else if edge_count == 0 {
+        (
+            "/coupling",
+            format!(
+                "coupling-library '{ref_str}' has an empty `coupling` array (esm-spec §10.9: \
+                 required, non-empty)"
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some(StructuralError {
+        path: path.to_string(),
+        code: StructuralErrorCode::CouplingLibraryIllegalPayload,
+        message,
+        details: serde_json::Value::Null,
+    })
+}
+
 /// The role references and declarations of a standalone library (esm-spec §10.9).
 pub(crate) fn coupling_library_role_errors(
     file: &EsmFile,
@@ -367,9 +402,13 @@ pub(crate) fn coupling_library_role_errors(
     let Some(roles) = &file.coupling_roles else {
         return Vec::new();
     };
+    let edges = file.coupling.as_deref().unwrap_or_default();
+    if let Some(error) = empty_coupling_library_payload(roles.len(), edges.len(), "<root>") {
+        return vec![error];
+    }
     let mut errors = Vec::new();
     let mut used = HashSet::new();
-    for (i, entry) in file.coupling.iter().flatten().enumerate() {
+    for (i, entry) in edges.iter().enumerate() {
         let Ok(edge) = serde_json::to_value(entry) else {
             continue;
         };
@@ -452,34 +491,19 @@ fn expand_one(
         .and_then(|v| v.as_object())
         .map(|o| o.keys().cloned().collect())
         .unwrap_or_default();
-    if roles.is_empty() {
-        return Err(err(
-            codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-            format!(
-                "coupling-library '{ref_str}' declares no roles (esm-spec §10.9: `coupling_roles` \
-                 is required, non-empty)"
-            ),
-        ));
-    }
-    let edges: Vec<Value> = doc
+    let edges = doc
         .get("coupling")
         .and_then(|v| v.as_array())
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    if edges.is_empty() {
-        return Err(err(
-            codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-            format!(
-                "coupling-library '{ref_str}' has an empty `coupling` array (esm-spec §10.9: \
-                 required, non-empty)"
-            ),
-        ));
+    if let Some(error) = empty_coupling_library_payload(roles.len(), edges.len(), ref_str) {
+        return Err(err(error.code.as_str(), error.message));
     }
 
     // Edge-type + role-scope checks over the declared roles.
     let role_set: HashSet<&str> = roles.iter().map(String::as_str).collect();
     let mut used_roles: HashSet<String> = HashSet::new();
-    for edge in &edges {
+    for edge in edges {
         if !is_object(edge) {
             continue;
         }
@@ -588,7 +612,7 @@ fn expand_one(
         }
     };
     let mut expanded: Vec<CouplingEntry> = Vec::with_capacity(edges.len());
-    for edge in &edges {
+    for edge in edges {
         let mut clone = edge.clone();
         rewrite_entry_in_place(&mut clone, &rw, &rw_scoped);
         let entry: CouplingEntry = serde_json::from_value(clone).map_err(|e| {

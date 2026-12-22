@@ -5,7 +5,7 @@
     "description": "A coupling library whose operator_compose translate map is written with bare endpoints and a bare `_var` value. esm-spec 10.10.2: only the top-level segment of a SCOPED translate key or value is a role site, so neither is checked against the roles nor substituted."
   },
   "coupling_roles": {
-    "Gas": {
+    "O3": {
       "description": "chemistry"
     },
     "Sink": {
@@ -16,7 +16,7 @@
     {
       "type": "operator_compose",
       "systems": [
-        "Gas",
+        "O3",
         "Sink"
       ],
       "translate": {

@@ -285,6 +285,31 @@ fn root_library_refuses_unused_role() {
 }
 
 #[test]
+fn standalone_library_reports_empty_payload_before_role_checks() {
+    for name in ["lib_empty_roles.esm", "lib_empty_coupling.esm"] {
+        let path = coupling_corpus(name);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let file: EsmFile = serde_json::from_str(&source).unwrap();
+        for result in [
+            earthsci_ast::validate_text(&source, path.parent()),
+            earthsci_ast::validate(&file),
+        ] {
+            let [finding] = result.structural_errors.as_slice() else {
+                panic!(
+                    "{name}: expected one payload finding, got {:?}",
+                    result.structural_errors
+                );
+            };
+            assert_eq!(
+                finding.code.as_str(),
+                "coupling_library_illegal_payload",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn root_library_refuses_component_payload() {
     let error = earthsci_ast::load_path(coupling_corpus("lib_declares_models.esm")).unwrap_err();
     assert!(

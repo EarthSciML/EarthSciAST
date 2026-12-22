@@ -155,10 +155,14 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
   })
 
   it('equivalence: bare translate endpoints and `_var` pass through expansion untouched (§10.10.2)', () => {
-    // Only a SCOPED translate endpoint is a role site, so `"O3"`, `"ozone"` and
-    // `"_var"` are neither checked against the roles nor substituted. The
-    // coupling-rule descriptions name the authored ref, so they are compared
-    // apart from the rest.
+    // O3 is substituted in systems and survives as a bare translate key.
+    expect(expandFixture(cl('assembly_bare_translate.esm'))).toEqual([
+      {
+        type: 'operator_compose',
+        systems: ['Chem', 'Dep'],
+        translate: { O3: 'ozone', NO2: '_var' },
+      },
+    ])
     const imported = flatten(loadPath(cl('assembly_bare_translate.esm')), { basePath: dir })
     const inline = flatten(loadPath(cl('assembly_bare_translate_inline.esm')))
     const withoutRules = (f: typeof imported) => ({
@@ -319,6 +323,16 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
       ['coupling_role_unused', '/coupling_roles/Extra'],
     ])
   })
+
+  it.each(['lib_empty_roles.esm', 'lib_empty_coupling.esm'])(
+    'validating %s reports only the empty payload',
+    (name) => {
+      const result = validate(loadPath(cl(name)))
+      expect(result.structural_errors.map((e) => e.code)).toEqual([
+        'coupling_library_illegal_payload',
+      ])
+    },
+  )
 
   it('loading a root library refuses component payload', () => {
     expect(errCode(() => loadPath(cl('lib_declares_models.esm')))).toBe(

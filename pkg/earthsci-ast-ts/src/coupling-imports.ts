@@ -16,6 +16,7 @@
  */
 
 import type { EsmFile, CouplingEntry, CouplingImport, Expression } from './types.js'
+import type { StructuralError } from './validate/types.js'
 import { EXPRESSION_CHILD_KEYS } from './expression.js'
 import { numericValue } from './numeric-literal.js'
 import { deepClone, isObject } from './object-utils.js'
@@ -410,6 +411,31 @@ export function rejectImpureCouplingLibrary(doc: unknown, ref = '<root>'): void 
   }
 }
 
+/** Check the required payload before inspecting any role references (§10.9). */
+export function emptyCouplingLibraryPayload(
+  roleCount: number,
+  edgeCount: number,
+  ref = '<root>',
+): StructuralError | undefined {
+  if (roleCount === 0) {
+    return {
+      path: '/coupling_roles',
+      code: ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+      message: `coupling-library '${ref}' declares no roles (esm-spec §10.9: \`coupling_roles\` is required, non-empty)`,
+      details: {},
+    }
+  }
+  if (edgeCount === 0) {
+    return {
+      path: '/coupling',
+      code: ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+      message: `coupling-library '${ref}' has an empty \`coupling\` array (esm-spec §10.9: required, non-empty)`,
+      details: {},
+    }
+  }
+  return undefined
+}
+
 /**
  * Validate a resolved coupling-library document and expand one `coupling_import`
  * entry into its concrete edges, bound to `bind`. Raises the esm-spec §10.11
@@ -432,19 +458,9 @@ function expandOne(
   rejectImpureCouplingLibrary(doc, ref)
 
   const roles = isObject(doc.coupling_roles) ? Object.keys(doc.coupling_roles) : []
-  if (roles.length === 0) {
-    throw new EsmMachineryError(
-      ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-      `coupling-library '${ref}' declares no roles (esm-spec §10.9: \`coupling_roles\` is required, non-empty)`,
-    )
-  }
   const edges = Array.isArray(doc.coupling) ? (doc.coupling as unknown[]) : []
-  if (edges.length === 0) {
-    throw new EsmMachineryError(
-      ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-      `coupling-library '${ref}' has an empty \`coupling\` array (esm-spec §10.9: required, non-empty)`,
-    )
-  }
+  const payloadError = emptyCouplingLibraryPayload(roles.length, edges.length, ref)
+  if (payloadError) throw new EsmMachineryError(payloadError.code, payloadError.message)
 
   // Edge-type + role-scope checks over the declared roles.
   const roleSet = new Set(roles)
