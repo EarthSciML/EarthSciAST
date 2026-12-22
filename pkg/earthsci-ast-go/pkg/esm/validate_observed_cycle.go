@@ -350,9 +350,18 @@ func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]an
 		if _, _, isRef := extractRefWithBindings(raw); isRef {
 			continue
 		}
-		if raw, ok := raw.(map[string]any); ok {
-			if _, isRS := raw["reactions"]; isRS {
-				if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
+		switch typed := raw.(type) {
+		case ReactionSystem:
+			ix.addReactionSystem(prefix+"."+name, &typed)
+			continue
+		case *ReactionSystem:
+			if typed != nil {
+				ix.addReactionSystem(prefix+"."+name, typed)
+			}
+			continue
+		case map[string]any:
+			if isReactionSystemMap(typed) {
+				if rs, ok := decodeSubsystemAs[ReactionSystem](typed); ok {
 					ix.addReactionSystem(prefix+"."+name, &rs)
 				}
 				continue

@@ -1418,8 +1418,8 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
 		return nil, err
 	}
-	if bareScope := subsystemBareScope(file, model, fullPrefix); len(checkedSubKeys) > 0 || bareScope != nil {
-		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys, bareScope); err != nil {
+	if len(checkedSubKeys) > 0 {
+		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys); err != nil {
 			return nil, err
 		}
 	}
@@ -1478,12 +1478,11 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 // flattened system. component holds the model's flattened declarations, its
 // subsystems' merged in. A reference into an unresolved mount is deferred.
 //
-// bareScope, when not nil, is every bare name the model's equations may read
-// (subsystemBareScope); a bare name outside it is `undefined_variable`, since
-// namespacing would qualify it to `<model>.<name>`, which nothing declares.
-func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys, bareScope map[string]bool) error {
+// It covers what unresolvedReferenceError leaves to composition: the
+// subsystems of a model a coupling entry names. A bare name that resolves
+// nowhere was refused there already.
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys map[string]bool) error {
 	for i, eq := range model.Equations {
-		bound := equationBoundSymbols(eq)
 		for _, side := range []struct {
 			name string
 			expr Expression
@@ -1492,13 +1491,6 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 			collectUnboundNames(side.expr, nil, names)
 			for _, name := range sortedKeys(names) {
 				head, _, dotted := strings.Cut(name, ".")
-				if !dotted && bareScope != nil && !bareScope[name] && !bound[name] {
-					return withETPath(newETErr(ErrorUndefinedVariable, fmt.Sprintf(
-						"flatten: '%s' reads the bare name '%s', which it does not declare; a bare reference names "+
-							"a variable of the component holding the equation (esm-spec §4.6)",
-						fullPrefix, name)),
-						fmt.Sprintf("%s/equations/%d/%s", docPath, i, side.name))
-				}
 				if !dotted || !checkedSubKeys[head] {
 					continue
 				}
@@ -1515,32 +1507,6 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 		}
 	}
 	return nil
-}
-
-// subsystemBareScope is the set of bare names an inline subsystem's equations
-// may read: its own variables and subsystem keys, the independent variable,
-// the coordinates, the document's index-set names and the `_var` placeholder.
-// It is nil — no bare-name check — for a top-level model, and for a subsystem
-// of a model a coupling entry names, whose scopes composition merges (the
-// same leniency validate gives it).
-func subsystemBareScope(file *ESMFile, model *Model, fullPrefix string) map[string]bool {
-	top, _, nested := strings.Cut(fullPrefix, ".")
-	if !nested || coupledSystemNames(file)[top] {
-		return nil
-	}
-	scope := coordinateNames(file)
-	scope[fileIndepVar(file)] = true
-	scope[operatorPlaceholderVar] = true
-	for name := range file.IndexSets {
-		scope[name] = true
-	}
-	for name := range model.Variables {
-		scope[name] = true
-	}
-	for name := range model.Subsystems {
-		scope[name] = true
-	}
-	return scope
 }
 
 // collectReactionSystem collects a ReactionSystem (lowered through mass-action
@@ -3126,6 +3092,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 		return nil, err
 	}
 
+	if err := unresolvedReferenceError(file); err != nil {
+		return nil, err
+	}
 	components, order, err := collectComponents(file)
 	if err != nil {
 		return nil, err
@@ -3178,6 +3147,31 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// issue #409). See normalizeAngleArguments.
 	normalizeFlattenedAngleArguments(flat)
 	return flat, nil
+}
+
+// unresolvedReferenceError refuses the first reference that resolves nowhere
+// in a model's equations, variable `update` expressions or bounds, at any
+// depth (esm-spec §4.6, §6.3.2): namespacing would otherwise emit it as a
+// dangling name. It is validate's own reference walk (validateModelReferences,
+// validateVariableBounds), so validate and flatten refuse the same names with
+// the same codes, `undefined_variable` for a bare name or a bound and
+// `unresolved_scoped_ref` for a dotted name in an expression; a model a
+// coupling entry names keeps validate's leniency for bare names.
+func unresolvedReferenceError(file *ESMFile) error {
+	s := newStructuralScan(file)
+	for _, name := range sortedKeys(file.Models) {
+		model := file.Models[name]
+		s.validateModelReferences(name, &model, "/models/"+name)
+	}
+	s.validateVariableBounds()
+	for _, e := range s.errors {
+		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUnresolvedScopedRef {
+			return withETPath(newETErr(e.Code, fmt.Sprintf(
+				"flatten: %s; a reference names a variable of the component that carries it, or reaches another by a scoped name (esm-spec §4.6)",
+				e.Message)), e.Path)
+		}
+	}
+	return nil
 }
 
 // normalizeFlattenedAngleArguments folds the declared angle scale into every

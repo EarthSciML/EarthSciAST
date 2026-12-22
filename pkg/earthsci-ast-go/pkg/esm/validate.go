@@ -576,15 +576,20 @@ func (s *structuralScan) addWarning(code, path, message string, details map[stri
 	})
 }
 
-// collectStructuralErrors runs the unified structural traversal and returns the
-// code-bearing errors (including any warning-level entries).
-func collectStructuralErrors(file *ESMFile) []StructuralError {
-	s := &structuralScan{
+// newStructuralScan starts a structural scan of file.
+func newStructuralScan(file *ESMFile) *structuralScan {
+	return &structuralScan{
 		file:    file,
 		indep:   fileIndepVar(file),
 		coupled: coupledSystemNames(file),
 		coords:  coordinateNames(file),
 	}
+}
+
+// collectStructuralErrors runs the unified structural traversal and returns the
+// code-bearing errors (including any warning-level entries).
+func collectStructuralErrors(file *ESMFile) []StructuralError {
+	s := newStructuralScan(file)
 
 	for modelName, model := range file.Models {
 		model := model
@@ -1019,75 +1024,7 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	basePath := fmt.Sprintf("/models/%s", modelName)
 
 	isCoupled := s.coupled[modelName]
-
-	// A COUPLED model — operator-composed or a coupling target — resolves its
-	// references against the DOCUMENT-WIDE declared names plus the §6.4 `_var`
-	// placeholder: `operator_compose`/`couple` merge the participating systems'
-	// scopes, so a cross-system bare reference is legitimate, while a name declared
-	// NOWHERE in the document is still an `undefined_variable` (F-1). Only
-	// equation-unknown balance stays gated (below) — a coupled model's unknowns
-	// may be driven by equations another system contributes. Mirrors Python
-	// `global_symbols` and TS `documentDeclaredNames`.
-	allVars := make(map[string]bool)
-	if isCoupled {
-		// A `data_sources` entry contributes NO names: from esm 1.0.0 it exposes
-		// no variables at all, and the field a model consumes is one of the
-		// model's own parameters (esm-spec §8).
-		allVars = s.documentWideScope()
-		allVars[operatorPlaceholderVar] = true
-	} else {
-		for varName := range model.Variables {
-			allVars[varName] = true
-		}
-	}
-	// The document-scoped `index_sets` registry is a legitimate non-variable
-	// identifier namespace (RFC semiring-faq-unified-ir §5.2): a `faq`
-	// may name an index set as a positional operand (value-invention form
-	// `aggregate(args:["faces"], …)`). Credit
-	// those names so the full-child descent below does not mis-flag them as
-	// undefined, mirroring TS `validateReferenceIntegrity`'s `declaredIndexSets`.
-	// (Redundant but harmless for the coupled branch, which already credited them
-	// via documentWideScope.)
-	s.creditIndexSetNames(allVars)
-	s.creditIndependentVariable(allVars)
-	s.creditCoordinateNames(allVars)
-	s.creditCallbackVariables(allVars, modelName)
-
-	// Reference integrity runs for EVERY model (F-1).
-	for i, eq := range model.Equations {
-		s.withEqIndex(i, func() {
-			s.validateEquationRefs(eq, allVars, fmt.Sprintf("%s/equations/%d", basePath, i), modelName)
-		})
-	}
-
-	// An inline subsystem's equations are read in the subsystem's own scope
-	// (esm-spec §4.6), at every depth. A coupled model's subsystems share its
-	// merged-scope leniency and are not walked here.
-	if !isCoupled {
-		s.validateSubsystemEquationRefs(modelName, basePath, model.Subsystems)
-	}
-
-	// A PARAMETER's `update` carries Expression positions of its own — the
-	// trigger `when`, the new-value `expression`, and a data binding's
-	// `unit_conversion` — and each is a reference site like any other (esm-spec
-	// §4.9.5). An observed unknown's defining expression is no longer here at
-	// all: it is an ordinary equation, already checked above.
-	//
-	// Every one of them, `unit_conversion` included, is read in the scope of
-	// the component declaring the variable, by the same first-segment rule as
-	// its equations (esm-spec §4.6, Q-150): a name of another component is
-	// reached by a dotted reference, never bare.
-	for _, varName := range sortedKeys(model.Variables) {
-		variable := model.Variables[varName]
-		for _, site := range VariableExprSites(&variable) {
-			scope := allVars
-			if bound := expressionBoundSymbols(site.Expr); len(bound) > 0 {
-				scope = unionScope(scope, bound)
-			}
-			s.validateExpressionVariables(site.Expr, scope,
-				fmt.Sprintf("%s/variables/%s%s", basePath, varName, site.Path), modelName)
-		}
-	}
+	allVars := s.validateModelReferences(modelName, model, basePath)
 
 	// esm-spec §8.5: a `data` update's `source` MUST name a declared
 	// `data_sources` entry. This is the only way left to misname a source — a
@@ -1198,6 +1135,95 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	s.validateObservedCycles(modelName, model, basePath)
 }
 
+// validateModelReferences checks reference integrity at every reference
+// site of a top-level model and its inline subsystems, except the bounds
+// (validateVariableBounds) and the event, guess and test sites validateModel
+// walks with the scope returned: each equation and each variable `update`
+// expression is read in the component that carries it (esm-spec §4.6). Flatten
+// runs the same walk (unresolvedReferenceError), so the two refuse the same
+// names.
+func (s *structuralScan) validateModelReferences(modelName string, model *Model, basePath string) map[string]bool {
+	isCoupled := s.coupled[modelName]
+
+	// A COUPLED model — operator-composed or a coupling target — resolves its
+	// references against the DOCUMENT-WIDE declared names plus the §6.4 `_var`
+	// placeholder: `operator_compose`/`couple` merge the participating systems'
+	// scopes, so a cross-system bare reference is legitimate, while a name declared
+	// NOWHERE in the document is still an `undefined_variable` (F-1). Only
+	// equation-unknown balance stays gated (below) — a coupled model's unknowns
+	// may be driven by equations another system contributes. Mirrors Python
+	// `global_symbols` and TS `documentDeclaredNames`.
+	allVars := make(map[string]bool)
+	if isCoupled {
+		// A `data_sources` entry contributes NO names: from esm 1.0.0 it exposes
+		// no variables at all, and the field a model consumes is one of the
+		// model's own parameters (esm-spec §8).
+		allVars = s.documentWideScope()
+		allVars[operatorPlaceholderVar] = true
+	} else {
+		for varName := range model.Variables {
+			allVars[varName] = true
+		}
+	}
+	// The document-scoped `index_sets` registry is a legitimate non-variable
+	// identifier namespace (RFC semiring-faq-unified-ir §5.2): a `faq`
+	// may name an index set as a positional operand (value-invention form
+	// `aggregate(args:["faces"], …)`). Credit
+	// those names so the full-child descent below does not mis-flag them as
+	// undefined, mirroring TS `validateReferenceIntegrity`'s `declaredIndexSets`.
+	// (Redundant but harmless for the coupled branch, which already credited them
+	// via documentWideScope.)
+	s.creditIndexSetNames(allVars)
+	s.creditIndependentVariable(allVars)
+	s.creditCoordinateNames(allVars)
+	s.creditCallbackVariables(allVars, modelName)
+
+	// Reference integrity runs for EVERY model (F-1).
+	for i, eq := range model.Equations {
+		s.withEqIndex(i, func() {
+			s.validateEquationRefs(eq, allVars, fmt.Sprintf("%s/equations/%d", basePath, i), modelName)
+		})
+	}
+
+	// An inline subsystem's equations are read in the subsystem's own scope
+	// (esm-spec §4.6), at every depth. A coupled model's subsystems share its
+	// merged-scope leniency and are not walked here.
+	if !isCoupled {
+		s.validateSubsystemEquationRefs(modelName, basePath, model.Subsystems)
+	}
+
+	// A PARAMETER's `update` carries Expression positions of its own — the
+	// trigger `when`, the new-value `expression`, and a data binding's
+	// `unit_conversion` — and each is a reference site like any other (esm-spec
+	// §4.9.5). An observed unknown's defining expression is no longer here at
+	// all: it is an ordinary equation, already checked above.
+	//
+	// Every one of them, `unit_conversion` included, is read in the scope of
+	// the component declaring the variable, by the same first-segment rule as
+	// its equations (esm-spec §4.6, Q-150): a name of another component is
+	// reached by a dotted reference, never bare.
+	s.validateVariableUpdateRefs(model, allVars, basePath, modelName)
+
+	return allVars
+}
+
+// validateVariableUpdateRefs checks the references in every variable
+// `update` expression of model, the component whose scoped name is system,
+// against scope plus the symbols the expression binds itself.
+func (s *structuralScan) validateVariableUpdateRefs(model *Model, scope map[string]bool, basePath, system string) {
+	for _, varName := range sortedKeys(model.Variables) {
+		variable := model.Variables[varName]
+		for _, site := range VariableExprSites(&variable) {
+			siteScope := scope
+			if bound := expressionBoundSymbols(site.Expr); len(bound) > 0 {
+				siteScope = unionScope(scope, bound)
+			}
+			s.validateExpressionVariables(site.Expr, siteScope,
+				fmt.Sprintf("%s/variables/%s%s", basePath, varName, site.Path), system)
+		}
+	}
+}
+
 // validateExpressionVariables checks that every variable referenced in an
 // expression tree is declared (or resolves as a scoped reference).
 func (s *structuralScan) validateExpressionVariables(expr Expression, allVars map[string]bool, path, currentSystem string) {
@@ -1278,9 +1304,10 @@ func (s *structuralScan) validateExpressionVariables(expr Expression, allVars ma
 }
 
 // validateSubsystemEquationRefs checks reference integrity in the equations
-// of every inline model subsystem below the component prefix, at every depth:
-// a bare name must be one the subsystem declares, and a dotted name must
-// resolve by the first-segment rule read from the subsystem (esm-spec §4.6).
+// and variable `update` expressions of every inline model subsystem below the
+// component prefix, at every depth: a bare name must be one the subsystem
+// declares, and a dotted name must resolve by the first-segment rule read from
+// the subsystem (esm-spec §4.6, Q-150).
 // A reaction-system or unresolved `{"ref": …}` subsystem is not walked.
 func (s *structuralScan) validateSubsystemEquationRefs(prefix, basePath string, subsystems map[string]any) {
 	for _, name := range sortedKeys(subsystems) {
@@ -1305,31 +1332,24 @@ func (s *structuralScan) validateSubsystemEquationRefs(prefix, basePath string, 
 				s.validateEquationRefs(eq, scope, fmt.Sprintf("%s/equations/%d", subPath, i), subPrefix)
 			})
 		}
+		s.validateVariableUpdateRefs(&sub, scope, subPath, subPrefix)
 		s.validateSubsystemEquationRefs(subPrefix, subPath, sub.Subsystems)
 	}
 }
 
 // scopedReferenceResolves reports whether the dotted reference ref, written
 // in the component whose scoped name is currentSystem, resolves by the
-// first-segment rule of esm-spec §4.6. A top-level component resolves through
-// resolveScopedReference; an inline subsystem (`A.S`) through the scoped-name
-// index, which knows its subsystems at every depth.
+// first-segment rule of esm-spec §4.6. It reads the scoped-name index, built
+// once per scan, so a reference into a subsystem costs no re-decode of it.
 func (s *structuralScan) scopedReferenceResolves(ref, currentSystem string) bool {
-	if strings.Contains(currentSystem, ".") {
-		ix := s.scopedNameIndex()
-		return ix.declared[ix.resolve(currentSystem, ref)]
-	}
-	_, resolved := resolveScopedReference(ref, s.file, currentSystem)
-	return resolved
+	ix := s.scopedNameIndex()
+	return ix.declared[ix.resolve(currentSystem, ref)]
 }
 
 // localSubsystemHead reports whether head is a subsystem key of the component
 // whose scoped name is currentSystem, at any depth.
 func (s *structuralScan) localSubsystemHead(currentSystem, head string) bool {
-	if strings.Contains(currentSystem, ".") {
-		return s.scopedNameIndex().subsystems[currentSystem+"."+head]
-	}
-	return localSubsystemHead(s.file, currentSystem, head)
+	return s.scopedNameIndex().subsystems[currentSystem+"."+head]
 }
 
 // creditIndexSetNames marks every document-scoped `index_sets` registry name as

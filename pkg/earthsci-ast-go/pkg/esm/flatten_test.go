@@ -710,6 +710,48 @@ func (value countedDefault) MarshalJSON() ([]byte, error) {
 	return []byte("1"), nil
 }
 
+// A subsystem variable's `update` expression is read in the subsystem
+// (esm-spec §4.6, Q-150), so its parent's `vmax` resolves nowhere there:
+// validate and flatten both refuse it as `undefined_variable` at the same
+// pointer, rather than flatten emitting a dangling `M.Sub.vmax`.
+func TestFlatten_SubsystemUpdateReadsParentNameIsRefused(t *testing.T) {
+	const doc = `{
+  "esm": "2.7.0",
+  "metadata": {"name": "SubsystemUpdateParentName"},
+  "models": {"M": {
+    "variables": {"vmax": {"type": "parameter", "units": "1", "default": 9.0}},
+    "equations": [],
+    "subsystems": {"Sub": {
+      "variables": {
+        "v": {"type": "unknown", "units": "1", "default": 1.0},
+        "k": {"type": "parameter", "units": "1", "default": 0.0,
+              "update": {"kind": "crossing", "when": {"op": "-", "args": ["v", 0.5]},
+                         "direction": "up", "expression": "vmax"}}
+      },
+      "equations": [{"lhs": {"op": "D", "args": ["v"], "wrt": "t"},
+                     "rhs": {"op": "*", "args": [-1, "k", "v"]}}]
+    }}
+  }}
+}`
+	const pointer = "/models/M/subsystems/Sub/variables/k/update/expression"
+	file, err := LoadString(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range ValidateStructuralWithCodes(file).StructuralErrors {
+		found = found || (e.Code == ErrorUndefinedVariable && e.Path == pointer)
+	}
+	if !found {
+		t.Errorf("validate did not report undefined_variable at %s", pointer)
+	}
+	_, err = Flatten(file)
+	var refusal *ExpressionTemplateError
+	if !errors.As(err, &refusal) || refusal.Code != ErrorUndefinedVariable || refusal.Path != pointer {
+		t.Fatalf("flatten error = %v, want undefined_variable at %s", err, pointer)
+	}
+}
+
 func TestFlatten_TypedSubsystemSerializationDoesNotGrowWithReferences(t *testing.T) {
 	calls := 0
 	host := Model{

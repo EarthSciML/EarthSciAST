@@ -635,6 +635,13 @@ func refusalErrorMatches(err error, name string) bool {
 	if name == "ValueError" {
 		return true
 	}
+	// The oracle raises a structural-validation finding as one error class
+	// whatever its code; Go carries it as a DiagnosticError, and the caller
+	// pins the finding's code against the corpus.
+	if name == "StructuralValidationError" {
+		var de DiagnosticError
+		return errors.As(err, &de)
+	}
 	if strings.Contains(strings.ToLower(fmt.Sprintf("%T", err)), strings.ToLower(name)) {
 		return true
 	}
