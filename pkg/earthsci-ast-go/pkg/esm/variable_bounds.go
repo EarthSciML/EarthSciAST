@@ -364,7 +364,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 						s.addErr(StructuralError{
 							Path:    fieldPath,
 							Code:    ErrorUndefinedVariable,
-							Message: fmt.Sprintf("Variable %q referenced %s the %s of '%s' but not declared", ref, boundRole(b), which, varName),
+							Message: fmt.Sprintf("Variable %q referenced %s the %s of '%s' but not declared", full, boundRole(b), which, self),
 							Details: map[string]any{"variable": ref, "bound": which},
 						})
 						continue
@@ -378,7 +378,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 							Path: fieldPath,
 							Code: CodeVariableBoundShapeMismatch,
 							Message: fmt.Sprintf("The %s of '%s' references '%s', shaped %s; a bound must be scalar or the bounded variable's shape %s",
-								which, varName, ref, boundShapeString(shape), boundShapeString(v.Dims())),
+								which, self, full, boundShapeString(shape), boundShapeString(v.Dims())),
 							Details: details,
 						})
 					}
@@ -386,7 +386,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 						s.addErr(StructuralError{
 							Path:    fieldPath,
 							Code:    CodeVariableBoundCircular,
-							Message: fmt.Sprintf("The %s of '%s' refers to '%s' itself", which, varName, ref),
+							Message: fmt.Sprintf("The %s of '%s' refers to '%s' itself", which, self, full),
 							Details: details,
 						})
 						continue
@@ -399,7 +399,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 							Path: fieldPath,
 							Code: CodeVariableBoundCircular,
 							Message: fmt.Sprintf("The %s of '%s' refers to '%s', whose definition depends on '%s' (%s)",
-								which, varName, ref, varName, strings.Join(chain, " -> ")),
+								which, self, full, self, strings.Join(chain, " -> ")),
 							Details: details,
 						})
 					}
@@ -414,7 +414,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 				s.addErr(StructuralError{
 					Path:    varPath,
 					Code:    CodeVariableBoundsInverted,
-					Message: fmt.Sprintf("'%s' has lb %v greater than ub %v", varName, v.LB.Number, v.UB.Number),
+					Message: fmt.Sprintf("'%s' has lb %v greater than ub %v", self, v.LB.Number, v.UB.Number),
 					Details: map[string]any{"variable": varName, "lb": v.LB.Number, "ub": v.UB.Number},
 				})
 			}
@@ -447,12 +447,6 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 // walk stops at an ODE state, a parameter, an algebraic unknown and a species.
 func observedDependencyChain(reads map[string]map[string]bool, from, target string) []string {
 	visited := map[string]bool{}
-	short := func(full string) string {
-		if i := strings.LastIndex(full, "."); i >= 0 {
-			return full[i+1:]
-		}
-		return full
-	}
 	var dfs func(node string, path []string) []string
 	dfs = func(node string, path []string) []string {
 		path = append(path, node)
@@ -470,20 +464,7 @@ func observedDependencyChain(reads map[string]map[string]bool, from, target stri
 		}
 		return nil
 	}
-	chain := dfs(from, nil)
-	if chain == nil {
-		return nil
-	}
-	// The chain is reported in the names its scope uses when every step lies
-	// in one component, and in full scoped names otherwise.
-	out := make([]string, len(chain))
-	copy(out, chain)
-	if !spansScopes(chain) {
-		for i, n := range chain {
-			out[i] = short(n)
-		}
-	}
-	return out
+	return dfs(from, nil)
 }
 
 // boundShapeString renders a declared shape for a bound diagnostic:

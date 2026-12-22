@@ -104,16 +104,9 @@ type mountLiftEquation struct {
 
 type mountLiftVariables map[string][]string
 
-func liftQualified(scope, name string) string {
-	if scope == "" {
-		return name
-	}
-	return scope + "." + name
-}
-
 func (v mountLiftVariables) resolve(scope, name string) (string, bool) {
 	for {
-		key := liftQualified(scope, name)
+		key := scopedName(scope, name)
 		if _, ok := v[key]; ok {
 			return key, true
 		}
@@ -258,7 +251,7 @@ func collectMountLift(system map[string]any, scope string, shapes mountLiftVaria
 		if _, specified := decl["shape"].([]any); specified {
 			shape = liftStrings(decl["shape"])
 		}
-		shapes[liftQualified(scope, name)] = shape
+		shapes[scopedName(scope, name)] = shape
 	}
 	eqs, _ := system["equations"].([]any)
 	for _, raw := range eqs {
@@ -269,7 +262,7 @@ func collectMountLift(system map[string]any, scope string, shapes mountLiftVaria
 	subs, _ := system["subsystems"].(map[string]any)
 	for _, name := range sortedKeys(subs) {
 		sub, _ := subs[name].(map[string]any)
-		collectMountLift(sub, liftQualified(scope, name), shapes, equations)
+		collectMountLift(sub, scopedName(scope, name), shapes, equations)
 	}
 }
 
@@ -362,7 +355,7 @@ func (l mountLift) system(system map[string]any, scope string) error {
 		if !ok {
 			continue
 		}
-		key := liftQualified(scope, name)
+		key := scopedName(scope, name)
 		decl["shape"] = liftJSONStrings(append(slices.Clone(l.axes), l.shapes[key]...))
 		if value, ok := decl["default"].([]any); ok {
 			var replica any = value
@@ -392,7 +385,7 @@ func (l mountLift) system(system map[string]any, scope string) error {
 	subs, _ := system["subsystems"].(map[string]any)
 	for _, name := range sortedKeys(subs) {
 		if sub, ok := subs[name].(map[string]any); ok {
-			if err := l.system(sub, liftQualified(scope, name)); err != nil {
+			if err := l.system(sub, scopedName(scope, name)); err != nil {
 				return err
 			}
 		}
