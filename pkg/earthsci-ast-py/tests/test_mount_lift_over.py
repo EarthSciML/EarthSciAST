@@ -8,7 +8,7 @@ from itertools import product
 import pytest
 from conftest import CONFORMANCE_DIR, load_fixture
 
-from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, to_json
+from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, mount_lift, to_json
 from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.parse import SubsystemRefError
 
@@ -436,6 +436,25 @@ def test_lifted_region_values_of_both_section_4_3_2_forms_are_read_per_column(co
         for v in states:
             for k, s in cells:
                 assert lifted[f"Col.{v}[{x},{k},{s}]"].hex() == alone[f"Col.{v}[{k},{s}]"].hex()
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_lifted_single_species_region_values(compiler, monkeypatch):
+    # Count visits to each makearray root to catch a whole-RHS scan per region.
+    strings = mount_lift._strings
+    visits = []
+
+    def count_makearray(expr):
+        if isinstance(expr, dict) and expr.get("op") == "makearray":
+            visits.append(expr)
+        return strings(expr)
+
+    monkeypatch.setattr(mount_lift, "_strings", count_makearray)
+    loaded = load_path(FIXTURES / "region-forms-single-species-host.esm")
+    assert len(visits) == 2  # The whole RHS of f and the makearray nested in g.
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 12
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
 
 
 @pytest.mark.parametrize(

@@ -190,6 +190,10 @@ include("testutils.jl")
     @testset "region values of both §4.3.2 forms, $columns column(s)" for columns in (1, 3)
         dir = dirname(host_path)
         lifted = load_path(joinpath(dir, "region-forms-host-$columns.esm"))
+        equations = serialize_esm_file(lifted)["models"]["Col"]["equations"]
+        mixing = only(eq["rhs"] for eq in equations if eq["lhs"] == "m")
+        first_species, second_species = mixing["values"]
+        @test first_species["output_idx"][3] == second_species["output_idx"][3]
         inputs = JSON3.read(read(joinpath(dir, "region-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]["A"]["default"]
         for compiler in (:native, :interpreter)
             results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
@@ -210,6 +214,15 @@ include("testutils.jl")
                     @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
                 end
             end
+        end
+    end
+
+    @testset "literal output in a single-species boundary region" begin
+        lifted = load_path(joinpath(dirname(host_path), "region-forms-single-species-host.esm"))
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 12
+            @test all(r -> r.passed, results)
         end
     end
 

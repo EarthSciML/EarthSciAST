@@ -550,6 +550,20 @@ fn region_values_of_both_forms_are_read_per_column() {
     }
 }
 
+#[test]
+fn single_species_region_values() {
+    let lifted = load_path(fixture("region-forms-single-species-host.esm")).unwrap();
+    let results = earthsci_ast::run_inline_tests(
+        &lifted,
+        Some("Host"),
+        &earthsci_ast::SolveOptions::default(),
+    );
+    assert_eq!(results.len(), 12);
+    for result in &results {
+        assert!(result.passed, "{result:?}");
+    }
+}
+
 /// A region value of higher rank than its region, and one of lower rank whose
 /// dimension count is not the region's count of non-singleton axes, do not
 /// fit (§4.3.2); the lift refuses both, with the evaluator's reason.

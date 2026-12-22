@@ -475,9 +475,52 @@ describe('mount-edge lift_over', () => {
           expect(outputs.every((o) => typeof o === 'string')).toBe(true)
           expect((rhs.regions as unknown[][])[i][0]).toEqual([1, columns])
         }
+        const [first, second] = rhs.values as ExpressionNode[]
+        if (name === 'm') {
+          expect(first.output_idx![2]).toBe(second.output_idx![2])
+        }
+        if (name === 'f') {
+          expect(first.output_idx!.map((loop) => first.ranges![String(loop)])).toEqual([
+            { from: 'x' },
+            [1, 1],
+            { from: 'sp' },
+          ])
+        }
       }
     })
   }
+
+  it('preserves literal slots and gathers a nested single-species region at its offset', () => {
+    const file = loadPath(`${fixture}/region-forms-single-species-host.esm`, {
+      onUnitWarning: () => {},
+    })
+    resolveSubsystemRefsSync(file, fixture)
+    const equations = model(file, 'Col').equations
+    const f = equations.find((e) => e.lhs === 'f')!.rhs as ExpressionNode
+    const [face] = f.values as ExpressionNode[]
+    expect(face.output_idx!.map((loop) => face.ranges![String(loop)])).toEqual([
+      { from: 'x' },
+      [1, 1],
+      { from: 'sp' },
+    ])
+
+    const g = equations.find((e) => e.lhs === 'g')!.rhs as ExpressionNode
+    const [column, level, species] = g.output_idx!
+    const [, regions] = (g.expr as ExpressionNode).args as [number, ExpressionNode]
+    const [, interior, boundary] = regions.args as ExpressionNode[]
+    expect(interior).toEqual({
+      op: 'index',
+      args: ['a', column, { op: 'max', args: [1, { op: '+', args: [level, -1] }] }, 1],
+    })
+    expect(boundary).toMatchObject({
+      op: 'ifelse',
+      args: [
+        expect.anything(),
+        { op: '*', args: [3, { op: 'index', args: ['a', column, 1, species] }] },
+        0,
+      ],
+    })
+  })
 
   for (const [name, reason] of [
     ['higher-rank', 'rank 3 fills a region of rank 2'],
