@@ -6,10 +6,11 @@ version gate, run on each file's raw JSON before schema validation.
 the load-time structural pass and on the parsed :class:`~.esm_types.EsmFile` by
 ``validate``; it reads either spelling through the classification accessors.
 
-A reference bound is resolved exactly as a free variable reference in an
-expression of the owning model node: by the §4.9.7 resolution
-:func:`~.structural_checks._resolve_scoped_name` that the
-``circular_dependency`` check uses, against the same declared-name table.
+A bound's references (the reference form's string, every free reference of
+the expression form) are resolved exactly as free variable references in an
+expression of the declaring model node, by the first-segment rule of esm-spec
+§4.6 "References inside a component" (:func:`resolve_in_component`), against
+the declared-name table the ``circular_dependency`` check uses.
 """
 
 from __future__ import annotations
@@ -25,10 +26,10 @@ from .error_handling import (
     VARIABLE_BOUNDS_VERSION_TOO_OLD,
     ErrorCode,
 )
+from .expr_walk import iter_free_names
 from .solver import _declared_minor
 from .structural_checks import (
     _pointer_token,
-    _resolve_scoped_name,
     declared_scoped_members,
     observed_graph_nodes,
     observed_reads,
@@ -173,15 +174,43 @@ def _dependency_chain(
     return None
 
 
+def bound_references(bound: Any, independent: str = "t") -> list[str]:
+    """The variable references one bound makes (esm-spec §6.3.2): the string
+    of the reference form, every free reference of the expression form (the
+    independent variable aside) once each in first-occurrence order, and none
+    for a number."""
+    if isinstance(bound, str):
+        return [bound] if bound else []
+    if _is_number(bound) or bound is None:
+        return []
+    return [ref for ref in dict.fromkeys(iter_free_names(bound)) if ref != independent]
+
+
+def resolve_in_component(path: str, component: Any, ref: str) -> str:
+    """The full scoped name ``ref`` names when written in the component at
+    ``path`` (esm-spec §4.6, "References inside a component", Q-150): a bare
+    name is the component's own; a dotted name whose first segment is one of
+    its own subsystem keys is relative to it, with no fallback to the top
+    level; any other dotted name is a top-level system path."""
+    if "." not in ref:
+        return f"{path}.{ref}"
+    subsystems = _field(component, "subsystems") or {}
+    if isinstance(subsystems, Mapping) and ref.split(".", 1)[0] in subsystems:
+        return f"{path}.{ref}"
+    return ref
+
+
 def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str, Any]]]:
     """Every §6.3.2 validity finding of ``document`` as ``(code, pointer,
     message, details)``, models and inline subsystems at every depth, in
-    document order. Rules 2 and 3 are skipped for an unresolved reference, and a
-    reference into a mount not yet resolved is left to the pass over the
-    resolved tree."""
+    document order. Rules 1 to 3 apply to the one reference of the reference
+    form and to every free reference of the expression form, read in the
+    declaring component's scope (:func:`resolve_in_component`). Rules 2 and 3
+    are skipped for an unresolved reference, and a reference into a mount not
+    yet resolved is left to the pass over the resolved tree."""
     declared_members = declared_scoped_members(document)
-    declared = set(declared_members)
     unmounted = _unmounted_prefixes(document)
+    independent = _field(_field(document, "domain"), "independent_variable") or "t"
     graph: tuple | None = None
     findings: list[tuple[str, str, str, dict[str, Any]]] = []
 
@@ -194,64 +223,62 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
             target = f"{path}.{vname}"
             own_shape = _declared_shape(var)
             for bound in _BOUNDS:
-                ref = _field(var, bound)
-                if not isinstance(ref, str) or not ref:
-                    continue
                 at = f"{var_pointer}/{bound}"
-                resolved = _resolve_scoped_name(path, ref, declared)
-                if resolved not in declared:
-                    if _under(resolved, unmounted) or _under(f"{path}.{ref}", unmounted):
+                for ref in bound_references(_field(var, bound), independent):
+                    resolved = resolve_in_component(path, model, ref)
+                    if resolved not in declared_members:
+                        if _under(resolved, unmounted):
+                            continue
+                        findings.append(
+                            (
+                                ErrorCode.UNDEFINED_VARIABLE.value,
+                                at,
+                                f'Variable "{ref}" referenced as the {bound} of '
+                                f"'{vname}' but not declared",
+                                {"variable": ref, "bound": bound},
+                            )
+                        )
                         continue
-                    findings.append(
-                        (
-                            ErrorCode.UNDEFINED_VARIABLE.value,
-                            at,
-                            f'Variable "{ref}" referenced as the {bound} of '
-                            f"'{vname}' but not declared",
-                            {"variable": ref, "bound": bound},
+                    details = {"variable": vname, "bound": bound, "reference": ref}
+                    ref_shape = _declared_shape(declared_members[resolved])
+                    if ref_shape is not None and ref_shape != own_shape:
+                        findings.append(
+                            (
+                                VARIABLE_BOUND_SHAPE_MISMATCH,
+                                at,
+                                f"The {bound} of '{vname}' references '{ref}', shaped "
+                                f"{_shape_text(ref_shape)}; a bound must be scalar or the "
+                                f"bounded variable's shape {_shape_text(own_shape)}",
+                                details,
+                            )
                         )
-                    )
-                    continue
-                details = {"variable": vname, "bound": bound, "reference": ref}
-                ref_shape = _declared_shape(declared_members[resolved])
-                if ref_shape is not None and ref_shape != own_shape:
-                    findings.append(
-                        (
-                            VARIABLE_BOUND_SHAPE_MISMATCH,
-                            at,
-                            f"The {bound} of '{vname}' references '{ref}', shaped "
-                            f"{_shape_text(ref_shape)}; a bound must be scalar or the "
-                            f"bounded variable's shape {_shape_text(own_shape)}",
-                            details,
+                    if resolved == target:
+                        findings.append(
+                            (
+                                VARIABLE_BOUND_CIRCULAR,
+                                at,
+                                f"The {bound} of '{vname}' refers to '{vname}' itself",
+                                details,
+                            )
                         )
-                    )
-                if resolved == target:
-                    findings.append(
-                        (
-                            VARIABLE_BOUND_CIRCULAR,
-                            at,
-                            f"The {bound} of '{vname}' refers to '{vname}' itself",
-                            details,
+                        continue
+                    if graph is None:
+                        graph = observed_graph_nodes(document)
+                    definitions, graph_declared, nodes = graph
+                    if resolved not in nodes:
+                        continue
+                    chain = _dependency_chain(resolved, target, definitions, graph_declared, nodes)
+                    if chain is not None:
+                        findings.append(
+                            (
+                                VARIABLE_BOUND_CIRCULAR,
+                                at,
+                                f"The {bound} of '{vname}' refers to '{ref}', whose definition "
+                                f"depends on '{vname}' "
+                                f"({' -> '.join(_relative(n, path) for n in chain)})",
+                                details,
+                            )
                         )
-                    )
-                    continue
-                if graph is None:
-                    graph = observed_graph_nodes(document)
-                definitions, graph_declared, nodes = graph
-                if resolved not in nodes:
-                    continue
-                chain = _dependency_chain(resolved, target, definitions, graph_declared, nodes)
-                if chain is not None:
-                    findings.append(
-                        (
-                            VARIABLE_BOUND_CIRCULAR,
-                            at,
-                            f"The {bound} of '{vname}' refers to '{ref}', whose definition "
-                            f"depends on '{vname}' "
-                            f"({' -> '.join(_relative(n, path) for n in chain)})",
-                            details,
-                        )
-                    )
             lb, ub = _field(var, "lb"), _field(var, "ub")
             if _is_number(lb) and _is_number(ub) and lb > ub:
                 findings.append(

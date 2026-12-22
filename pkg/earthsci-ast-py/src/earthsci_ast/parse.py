@@ -544,9 +544,15 @@ def _parse_model_variable(var_data: dict[str, Any]) -> ModelVariable:
         element_type=var_data.get("element_type"),
         distribution=_parse_distribution(distribution) if distribution is not None else None,
         update=_parse_parameter_update_spec(update) if update is not None else None,
-        lb=var_data.get("lb"),
-        ub=var_data.get("ub"),
+        lb=_parse_bound(var_data.get("lb")),
+        ub=_parse_bound(var_data.get("ub")),
     )
+
+
+def _parse_bound(bound: Any) -> Any:
+    """A variable bound (esm-spec §6.3.2): a number and a reference string are
+    kept as written; an expression object is parsed as an Expression."""
+    return _parse_expression(bound) if isinstance(bound, dict) else bound
 
 
 def _parse_discrete_event_trigger(trigger_data: dict[str, Any]) -> DiscreteEventTrigger:

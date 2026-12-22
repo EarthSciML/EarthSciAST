@@ -1835,12 +1835,17 @@ def _resolve_scoped_ref(ref: str, tables: dict[str, Any]) -> tuple:
     return (system, var, "no_var")
 
 
-def _model_template_registry(data: dict[str, Any], model: dict[str, Any]) -> dict[str, Any]:
+def _model_template_registry(
+    data: dict[str, Any], model: dict[str, Any], ancestors: tuple[dict[str, Any], ...] = ()
+) -> dict[str, Any]:
     """The expression-template registry VISIBLE to a model's expressions on the
     resolved document (§9.7 machinery already folded imports in): the top-level
-    ``expression_templates`` block with the model's own block layered over it."""
+    ``expression_templates`` block, then each enclosing model's (``ancestors``,
+    outermost first, for an inline subsystem), with the model's own block
+    layered over them."""
     registry: dict[str, Any] = {}
-    for block in (data.get("operators"), model.get("operators")):
+    blocks = (data.get("operators"), *(a.get("operators") for a in ancestors))
+    for block in (*blocks, model.get("operators")):
         if isinstance(block, dict):
             registry.update({k: v for k, v in block.items() if isinstance(v, dict)})
     return registry
@@ -2018,13 +2023,20 @@ def _check_variable_references(
     """
     global_symbols = tables["global_symbols"]
     parameter_suffixes: set[str] | None = None
-    for owner, m, sites in _component_reference_sites(data):
+    # The template pass resolves a call against the component's registry, which
+    # a subsystem inherits from its parent; it stays on the top level.
+    for owner, m, sites, ancestors in _component_reference_sites(
+        data, nested=template_sites is None
+    ):
         subsystems = m.get("subsystems") or {}
+        # A component's own declarations: what a bare name in it names (§4.6).
+        # A subsystem's are not in `global_symbols`, which holds the top level.
+        own_symbols = set(m.get("variables") or {})
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
         # binding for one is an enum symbol, not a reference — strip
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
-        literal_map = _literal_param_map(_model_template_registry(data, m))
+        literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
         for location, expr, check_bare, phrase, extra in sites:
             if template_sites is not None:
                 if not _contains_template_reference(expr):
@@ -2082,11 +2094,16 @@ def _check_variable_references(
                     # `models.<mname>.subsystems.raw` — and a walk that reaches a
                     # mount the loader has not resolved yet is deferred.
                     if ref.split(".")[0] in subsystems:
-                        # Checked in an equation (a governing, constraint or
-                        # initialization one); every other site keeps deferring
-                        # it to the build, which resolves owner-relative names
-                        # on the mounted document.
-                        problem = local_scoped_ref_problem(m, owner, ref) if in_equation else None
+                        # Checked at every site the component carries: its
+                        # equations, its variables' `update` expressions, its
+                        # events and its guesses (esm-spec §4.6, Q-150). An
+                        # inline-test assertion is resolved by the build's own
+                        # owner-relative suffix rule, so it is left to it.
+                        problem = (
+                            local_scoped_ref_problem(m, owner, ref)
+                            if not (phrase or "").startswith("assertion")
+                            else None
+                        )
                         if problem is not None:
                             errors.append(
                                 (
@@ -2113,7 +2130,7 @@ def _check_variable_references(
                             f"{location}: reference '{ref}' — variable '{var}' not found "
                             f"in system '{system}'"
                         )
-                elif check_bare and ref not in global_symbols:
+                elif check_bare and ref not in global_symbols and ref not in own_symbols:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).
@@ -2691,16 +2708,38 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                     )
 
 
-def _component_reference_sites(data: dict[str, Any]):
-    """Yield ``(name, component, sites)`` for every component whose expressions the
-    reference-integrity check walks: each model's full site list, and each
-    reaction system's sites outside its reaction rates."""
+def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
+    """Yield ``(name, component, sites, ancestors)`` for every component whose
+    expressions the reference-integrity check walks: each model's full site
+    list (with its inline model subsystems' at every depth when ``nested``,
+    ``ancestors`` being the models that enclose one, outermost first), and
+    each reaction system's sites outside its reaction rates."""
     for mname, m in (data.get("models") or {}).items():
-        if isinstance(m, dict):
-            yield mname, m, _model_expression_sites(m, mname)
+        if not isinstance(m, dict):
+            continue
+        if nested:
+            yield from _model_tree_reference_sites(m, mname, mname, ())
+        else:
+            yield mname, m, _model_expression_sites(m, mname), ()
     for rsname, rs in (data.get("reaction_systems") or {}).items():
         if isinstance(rs, dict):
-            yield rsname, rs, _reaction_system_expression_sites(rs, rsname)
+            yield rsname, rs, _reaction_system_expression_sites(rs, rsname), ()
+
+
+def _model_tree_reference_sites(
+    m: dict[str, Any], owner: str, location: str, ancestors: tuple[dict[str, Any], ...]
+):
+    """A model's sites and, at every depth, those of its inline model
+    subsystems (esm-spec §4.6: a reference in a subsystem is read in the
+    subsystem's own scope), each yielded with its dotted owner name. A mount
+    the loader has not resolved, and a reaction-system subsystem, are skipped."""
+    yield owner, m, _model_expression_sites(m, location), ancestors
+    for sname, sub in (m.get("subsystems") or {}).items():
+        if not isinstance(sub, dict) or "ref" in sub or "reactions" in sub or "species" in sub:
+            continue
+        yield from _model_tree_reference_sites(
+            sub, f"{owner}.{sname}", f"{location}/subsystems/{sname}", (*ancestors, m)
+        )
 
 
 def _pointer(location: str) -> str:

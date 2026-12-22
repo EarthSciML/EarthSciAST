@@ -739,7 +739,7 @@ def _validate_equation_balance_enhanced(
         governing = [
             (prefix, eq) for prefix, m in tree for eq in m.equations if not is_initial_condition(eq)
         ]
-        num_equations = len(governing)
+        num_equations = _balance_equation_count(tree, governing, set(unknown_names))
 
         if num_equations == num_unknowns:
             continue
@@ -772,6 +772,38 @@ def _validate_equation_balance_enhanced(
                 details=details,
             )
         )
+
+
+def _balance_equation_count(tree, governing, unknown_names: set[str]) -> int:
+    """The governing equations as the per-model balance counts them (esm-spec
+    §4.9.4 item 1): every equation that writes one ARRAYED unknown (whole,
+    element or region) counts once between them, every other equation once
+    each. An unknown is arrayed when it declares a ``shape`` or an equation
+    writes it through ``index`` or ``faq`` on its left-hand side; whether the
+    regions cover it exactly once is flatten's check, where extents are known.
+    """
+    from .region_cover import writes_elementwise
+
+    arrayed = {
+        prefix + name
+        for prefix, m in tree
+        for name, var in m.variables.items()
+        if var.type == "unknown" and var.shape
+    }
+    targets = []
+    for prefix, eq in governing:
+        names = {prefix + name for name in lhs_targets(eq.lhs)}
+        targets.append(names)
+        if writes_elementwise(eq.lhs):
+            arrayed.update(names & unknown_names)
+    written = set()
+    count = 0
+    for names in targets:
+        hit = names & arrayed
+        if not hit or hit - written:
+            count += 1
+            written |= hit
+    return count
 
 
 def _inline_model_tree(model: Model, prefix: str):

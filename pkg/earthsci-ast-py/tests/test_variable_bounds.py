@@ -16,7 +16,12 @@ from earthsci_ast.validation import validate_path, validate_text
 
 _EXPECTED = json.loads((INVALID_DIR / "expected_errors.json").read_text())
 
-_VALID = ["variable_bounds.esm", "variable_bounds_shaped.esm", "variable_bounds_coupled.esm"]
+_VALID = [
+    "variable_bounds.esm",
+    "variable_bounds_shaped.esm",
+    "variable_bounds_coupled.esm",
+    "variable_bound_expression.esm",
+]
 
 
 def _authored_bounds(doc: dict) -> dict[str, dict]:
@@ -189,6 +194,86 @@ def test_a_dotted_bound_into_an_undeclared_variable_is_undefined():
     assert _errors(doc) == [
         ("undefined_variable", "/models/M/variables/y/lb", {"variable": "S.missing", "bound": "lb"})
     ]
+
+
+def test_a_dotted_bound_led_by_a_subsystem_key_never_falls_back_to_the_top_level():
+    """esm-spec §4.6 "References inside a component" (Q-150): ``S.cap`` read
+    in ``M``, which has a subsystem ``S``, is relative to ``M``. A top-level
+    model ``S`` that declares ``cap`` is not consulted."""
+    doc = _two_level(_unknown(default=1.0))
+    doc["models"]["S"] = {"variables": {"cap": _param()}, "equations": []}
+    doc["models"]["M"]["variables"]["y"]["ub"] = "S.cap"
+    assert _errors(doc) == [
+        ("undefined_variable", "/models/M/variables/y/ub", {"variable": "S.cap", "bound": "ub"})
+    ]
+
+
+# --- expression bounds (Q-151) -------------------------------------------------
+
+
+def _times(*args) -> dict:
+    return {"op": "*", "args": list(args)}
+
+
+def test_an_expression_bound_checks_every_free_reference():
+    doc = _two_level(_unknown(default=1.0, ub=_times(0.9, "xcap", "nope")))
+    assert _errors(doc) == [
+        (
+            "undefined_variable",
+            "/models/M/subsystems/S/variables/x/ub",
+            {"variable": "nope", "bound": "ub"},
+        )
+    ]
+
+
+def test_an_expression_bound_reads_the_declaring_component_scope():
+    doc = _two_level(_unknown(default=1.0))
+    doc["models"]["M"]["variables"]["y"]["lb"] = _times("ycap", "S.xcap", "N.cap", "t")
+    assert _errors(doc) == []
+    doc["models"]["M"]["subsystems"]["S"]["variables"]["x"]["lb"] = _times(2, "ycap")
+    assert [e[:2] for e in _errors(doc)] == [
+        ("undefined_variable", "/models/M/subsystems/S/variables/x/lb")
+    ]
+
+
+def test_an_expression_bound_on_itself_is_circular():
+    doc = _two_level(_unknown(default=1.0, ub={"op": "+", "args": ["xcap", "x"]}))
+    assert _errors(doc) == [
+        (
+            "variable_bound_circular",
+            "/models/M/subsystems/S/variables/x/ub",
+            {"variable": "x", "bound": "ub", "reference": "x"},
+        )
+    ]
+
+
+def test_an_expression_bound_names_the_reference_whose_shape_mismatches():
+    doc = _doc(
+        {
+            "M": {
+                "variables": {
+                    "x": _unknown(default=1.0, lb=_times("k", "w")),
+                    "k": _param(),
+                    "w": _param(shape=["i"]),
+                },
+                "equations": [_decay("x")],
+            }
+        },
+        index_sets={"i": {"kind": "interval", "size": 2}},
+    )
+    assert [(code, details) for code, _p, details in _errors(doc)] == [
+        ("variable_bound_shape_mismatch", {"variable": "x", "bound": "lb", "reference": "w"})
+    ]
+
+
+def test_flatten_renames_every_reference_in_an_expression_bound():
+    flat = flatten(load_path(VALID_DIR / "variable_bound_expression.esm"))
+    bounds = _flat_bounds(flat)
+    assert bounds["MESA.E_NaCl"] == (0, {"op": "*", "args": [0.9, "MESA.E_NaCl_max"]})
+    assert bounds["MESA.theta"] == (
+        {"op": "-", "args": ["MESA.theta_hi", {"op": "*", "args": [0.5, "MESA.theta_hi"]}]},
+        "MESA.theta_hi",
+    )
 
 
 def test_a_bound_on_a_reaction_species_reference_resolves():

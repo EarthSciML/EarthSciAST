@@ -528,12 +528,12 @@ class ModelVariable:
     # the parameter never changes after setup.
     update: ParameterUpdate | list[ParameterUpdate] | None = None
     # Lower and upper bound on the value (esm-spec §6.3.2, esm 2.1.0): a number
-    # in ``units``, or the name of another variable, resolved as a variable
-    # reference in this model's expressions. Kept exactly as authored so a
-    # number stays a number and a reference a string on emit. None means
-    # unbounded on that side.
-    lb: float | int | str | None = None
-    ub: float | int | str | None = None
+    # in ``units``, the name of another variable, or (Q-151) an expression,
+    # whose references are read in this model's scope like its equations'.
+    # Kept exactly as authored so a number stays a number, a reference a string
+    # and an expression an expression on emit. None means unbounded on that side.
+    lb: float | int | str | ExprNode | None = None
+    ub: float | int | str | ExprNode | None = None
 
 
 @dataclass

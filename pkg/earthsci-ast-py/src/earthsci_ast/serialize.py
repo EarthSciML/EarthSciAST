@@ -374,6 +374,12 @@ def _serialize_parameter_update_spec(update) -> Any:
     return _serialize_parameter_update(update)
 
 
+def _serialize_bound(bound: Any) -> Any:
+    """A variable bound as authored (esm-spec §6.3.2 "Round-trip"): a number
+    or a reference string unchanged, an expression bound as an Expression."""
+    return _serialize_expression(bound) if isinstance(bound, ExprNode) else bound
+
+
 _MODEL_VARIABLE_SPEC = (
     ("type", "type", _KEEP, None),
     ("units", "units", _OMIT_NONE, None),
@@ -385,8 +391,8 @@ _MODEL_VARIABLE_SPEC = (
     ("element_type", "element_type", _OMIT_NONE, None),
     ("distribution", "distribution", _OMIT_NONE, _serialize_distribution),
     ("update", "update", _OMIT_NONE, _serialize_parameter_update_spec),
-    ("lb", "lb", _OMIT_NONE, None),
-    ("ub", "ub", _OMIT_NONE, None),
+    ("lb", "lb", _OMIT_NONE, _serialize_bound),
+    ("ub", "ub", _OMIT_NONE, _serialize_bound),
 )
 
 

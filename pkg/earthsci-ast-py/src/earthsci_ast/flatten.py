@@ -313,40 +313,57 @@ class UnresolvedScopedRefError(FlattenError):
 
 def _check_local_scoped_refs(esm_file: EsmFile) -> None:
     """Raise :class:`UnresolvedScopedRefError` for the first equation side of a
-    top-level component that reads ``Sub.….x`` for one of its own subsystems
-    ``Sub`` that does not declare it (see :func:`local_scoped_ref_problem`)."""
+    component, top-level or a subsystem at any depth, that reads ``Sub.….x``
+    for one of its own subsystems ``Sub`` that does not declare it (see
+    :func:`local_scoped_ref_problem`)."""
     from .expression import free_variables
+
+    def check(component: Any, owner: str, pointer: str, field_name: str) -> None:
+        subsystems = getattr(component, "subsystems", None) or {}
+        if not subsystems:
+            return
+        for i, eq in enumerate(getattr(component, field_name, None) or []):
+            for side in ("lhs", "rhs"):
+                for ref in sorted(free_variables(getattr(eq, side))):
+                    if "." not in ref or ref.split(".", 1)[0] not in subsystems:
+                        continue
+                    problem = local_scoped_ref_problem(component, owner, ref)
+                    if problem is not None:
+                        raise UnresolvedScopedRefError(
+                            f"{pointer}/{field_name}/{i}/{side}",
+                            f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                        )
+        for name, sub in subsystems.items():
+            if isinstance(sub, Model):
+                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}", "equations")
+            elif isinstance(sub, ReactionSystem):
+                check(
+                    sub,
+                    f"{owner}.{name}",
+                    f"{pointer}/subsystems/{name}",
+                    "constraint_equations",
+                )
 
     for section, table, field_name in (
         ("models", esm_file.models, "equations"),
         ("reaction_systems", esm_file.reaction_systems, "constraint_equations"),
     ):
         for owner, component in (table or {}).items():
-            subsystems = getattr(component, "subsystems", None) or {}
-            if not subsystems:
-                continue
-            for i, eq in enumerate(getattr(component, field_name, None) or []):
-                for side in ("lhs", "rhs"):
-                    for ref in sorted(free_variables(getattr(eq, side))):
-                        if "." not in ref or ref.split(".", 1)[0] not in subsystems:
-                            continue
-                        problem = local_scoped_ref_problem(component, owner, ref)
-                        if problem is not None:
-                            raise UnresolvedScopedRefError(
-                                f"/{section}/{owner}/{field_name}/{i}/{side}",
-                                f"Scoped reference '{ref}' cannot be resolved: {problem}",
-                            )
+            check(component, owner, f"/{section}/{owner}", field_name)
 
 
 class EquationCountMismatchError(FlattenError):
     """The flattened system's governing equations do not match its unknowns
     (esm-spec §4.9.4, "Where the balance is checked", layer 2).
 
-    ``equations`` and ``unknowns`` are the two counts, ``untargeted`` the
+    ``equations`` and ``unknowns`` are the two counts (an arrayed unknown and
+    the equations that write it counting one each), ``untargeted`` the
     unknowns no flattened equation targets and ``overtargeted`` maps each
-    unknown more than one targets to those equations, rendered. ``detail`` is
-    the message without the code prefix, which ``esm_problem`` re-raises as
-    its own ``equation_count_mismatch`` refusal.
+    unknown more than one targets to those equations, rendered. When the counts
+    agree but an arrayed unknown's regions do not cover its index space exactly
+    once, ``cover`` says which unknown and which element. ``detail`` is the
+    message without the code prefix, which ``esm_problem`` re-raises as its own
+    ``equation_count_mismatch`` refusal.
     """
 
     code = "equation_count_mismatch"
@@ -357,21 +374,26 @@ class EquationCountMismatchError(FlattenError):
         unknowns: int,
         untargeted: list[str],
         overtargeted: dict[str, list[str]],
+        cover: str | None = None,
     ) -> None:
-        detail = (
-            f"Number of equations ({equations}) does not match number of unknowns "
-            f"({unknowns}) in the flattened system (esm-spec §4.9.4)"
-        )
-        if untargeted:
-            detail += f"; no equation targets {', '.join(untargeted)}"
-        for name, shown in overtargeted.items():
-            detail += f"; {name} is targeted by {' and by '.join(f'`{e}`' for e in shown)}"
+        if cover is not None:
+            detail = f"{cover} (esm-spec §4.9.4)"
+        else:
+            detail = (
+                f"Number of equations ({equations}) does not match number of unknowns "
+                f"({unknowns}) in the flattened system (esm-spec §4.9.4)"
+            )
+            if untargeted:
+                detail += f"; no equation targets {', '.join(untargeted)}"
+            for name, shown in overtargeted.items():
+                detail += f"; {name} is targeted by {' and by '.join(f'`{e}`' for e in shown)}"
         super().__init__(f"[{self.code}] {detail}")
         self.detail = detail
         self.equations = equations
         self.unknowns = unknowns
         self.untargeted = untargeted
         self.overtargeted = overtargeted
+        self.cover = cover
 
 
 def _check_flat_balance(flat: FlattenedSystem) -> None:
@@ -380,37 +402,89 @@ def _check_flat_balance(flat: FlattenedSystem) -> None:
     The non-``ic`` equations of ``flat`` against its unknowns (the solved-for
     states and the observed unknowns), where a reaction-system species that no
     equation targets is not counted: it is the inert or catalyst case of
-    esm-libraries-spec §4.6.1, left unconstrained on purpose. The count is
-    defined for scalar unknowns only; with any arrayed unknown it is skipped
-    (an arrayed unknown written by several region equations has no settled
-    count yet). An unknown is arrayed when it declares a ``shape``, when the
-    pointwise lift gave it one, or when an equation writes it through an array
-    op on the left-hand side (``D(u[1])``, a ``faq`` over ``u[i]``): a shape
-    inferred from its index use. Raises :class:`EquationCountMismatchError`.
+    esm-libraries-spec §4.6.1, left unconstrained on purpose.
+
+    An ARRAYED unknown (one that declares a ``shape``, that the pointwise lift
+    shaped, or that an equation writes through ``index`` or ``faq`` on its
+    left-hand side) counts as one unknown, and every equation that writes it
+    as one equation between them (Q-149). The regions those equations write
+    must then cover its index space exactly once
+    (:func:`_check_region_covers`). Raises :class:`EquationCountMismatchError`.
     """
+    from .region_cover import writes_elementwise
+
     unknowns = {**flat.state_variables, **flat.observed_variables}
-    if flat.lifted_shapes or any(var.shape for var in unknowns.values()):
-        return
     governing = [eq for eq in flat.equations if not is_initial_condition(eq)]
-    if any(_has_array_op(eq.lhs) for eq in governing):
-        return
+    arrayed = {name for name, var in unknowns.items() if var.shape or name in flat.lifted_shapes}
     targeting: dict[str, list[FlattenedEquation]] = {}
     for eq in governing:
-        for name in lhs_targets(eq.lhs):
+        targets = lhs_targets(eq.lhs)
+        for name in targets:
             targeting.setdefault(name, []).append(eq)
+        if writes_elementwise(eq.lhs):
+            arrayed.update(name for name in targets if name in unknowns)
     counted = [name for name, var in unknowns.items() if var.type != "species" or name in targeting]
-    if len(governing) != len(counted):
+    region_equations = {id(eq) for name in arrayed for eq in targeting.get(name, ())}
+    equations = (
+        len(governing) - len(region_equations) + sum(1 for name in arrayed if name in targeting)
+    )
+    if equations != len(counted):
         from ._show import show_equation
 
         raise EquationCountMismatchError(
-            len(governing),
+            equations,
             len(counted),
             sorted(n for n in counted if n not in targeting),
             {
                 n: [show_equation(eq.lhs, eq.rhs) for eq in targeting[n]]
                 for n in sorted(counted)
-                if len(targeting.get(n, ())) > 1
+                if n not in arrayed and len(targeting.get(n, ())) > 1
             },
+        )
+    _check_region_covers(flat, unknowns, sorted(arrayed), targeting, equations)
+
+
+def _check_region_covers(
+    flat: FlattenedSystem,
+    unknowns: dict[str, FlattenedVariable],
+    arrayed: list[str],
+    targeting: dict[str, list[FlattenedEquation]],
+    count: int,
+) -> None:
+    """esm-spec §4.9.4 item 2 (Q-149): the regions the equations writing each
+    arrayed unknown write must cover its index space exactly once. An unknown
+    any of whose equations has an unanalysable left-hand side is not checked."""
+    from .region_cover import cover_defect, declared_space, lhs_region, show_element, show_region
+
+    index_sets = flat.index_sets or {}
+    for name in arrayed:
+        eqs = targeting.get(name, [])
+        regions = [lhs_region(eq.lhs, index_sets) for eq in eqs]
+        if not eqs or any(region is None for region in regions):
+            continue
+        shape = unknowns[name].shape
+        lifted = flat.lifted_shapes.get(name)
+        space = (
+            tuple((1, extent) for extent in lifted) if lifted else declared_space(shape, index_sets)
+        )
+        defect = cover_defect(regions, space, len(shape) if shape else None)  # type: ignore[arg-type]
+        if defect is None:
+            continue
+        shown = [show_region(name, regions[i]) for i in defect.regions]
+        element = show_element(name, defect.element) if defect.element is not None else name
+        if defect.kind == "gap":
+            message = f"no equation writes {element}, so the equations writing {name} leave a gap"
+        elif defect.kind == "overlap":
+            message = f"{element} is written twice, by the regions {' and '.join(shown)}"
+        else:
+            message = f"{element} lies outside its index space, written by the region {shown[0]}"
+        raise EquationCountMismatchError(
+            count,
+            count,
+            [],
+            {},
+            cover=f"The regions written for the arrayed unknown {name} must cover it "
+            f"exactly once: {message}",
         )
 
 
