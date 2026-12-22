@@ -673,10 +673,10 @@ export function validateReferenceIntegrity(
   isCoupled = false,
   {
     scopeIndex = referenceScopeIndex(esmFile),
-    bareEquationsOnly = false,
+    equationsAndUpdatesOnly = false,
   }: {
     scopeIndex?: ReturnType<typeof referenceScopeIndex>
-    bareEquationsOnly?: boolean
+    equationsAndUpdatesOnly?: boolean
   } = {},
 ): StructuralError[] {
   const errors: StructuralError[] = []
@@ -696,7 +696,8 @@ export function validateReferenceIntegrity(
     for (const varRef of extractVariableReferences(expr)) {
       if (isReference && referenceNames?.has(varRef)) continue
       if (varRef.includes('.')) {
-        if (bareEquationsOnly) continue
+        // Index-set registry names can themselves be dotted.
+        if (Object.hasOwn(esmFile.index_sets ?? {}, varRef)) continue
         // Scoped reference
         // `model` is the ENCLOSING scope: a reference to this model's own mounted
         // subsystem (`Solar.solar_zenith_angle`) resolves against it.
@@ -761,20 +762,7 @@ export function validateReferenceIntegrity(
       checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
     }
   }
-  if (bareEquationsOnly) {
-    if (Array.isArray(model.equations)) {
-      for (const [index, equation] of model.equations.entries()) {
-        const path = `${modelPath}/equations/${index}`
-        checkScope([
-          { expr: equation.lhs, path: `${path}/lhs` },
-          { expr: equation.rhs, path: `${path}/rhs` },
-        ])
-        if (errors.length > 0) break
-      }
-    }
-    return errors
-  }
-  forEachExpressionScope(model, modelPath, checkScope)
+  forEachExpressionScope(model, modelPath, checkScope, equationsAndUpdatesOnly)
 
   // A variable's `update` expressions — the `condition` / `crossing` trigger
   // `when` and the value `expression` — are read in the scope of the component

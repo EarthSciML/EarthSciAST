@@ -30,11 +30,19 @@ pub(crate) fn validate_model(
     model: &crate::Model,
     system_refs: &HashMap<String, SystemInfo>,
     document_units: &HashMap<String, Unit>,
+    names: &DocumentReferenceNames,
     scope: crate::validate::ValidationScope,
     errors: &mut Vec<StructuralError>,
     warnings: &mut Vec<UnitWarning>,
 ) {
-    let ctx = ModelCtx::new(esm_file, model_name, model, system_refs, document_units);
+    let ctx = ModelCtx::new(
+        esm_file,
+        model_name,
+        model,
+        system_refs,
+        document_units,
+        names,
+    );
     // A subsystem's own expressions are read in its own scope (esm-spec §4.6,
     // the Q-150 ruling), so each inline subsystem's references are walked
     // there; the whole-model checks below count and type the model as one.
@@ -54,6 +62,7 @@ pub(crate) fn validate_model(
                 node.component,
                 system_refs,
                 document_units,
+                names,
             );
             sub.check_initialization_equation_refs(errors);
             sub.check_guess_refs(errors);
@@ -166,12 +175,37 @@ impl<S: std::hash::BuildHasher> DeclaredLookup for HashSet<String, S> {
 /// the implicitly declared (and, for a coupled model, document-declared) ones.
 struct DeclaredNames<'a> {
     vars: HashSet<&'a str, rustc_hash::FxBuildHasher>,
-    other: HashSet<String, rustc_hash::FxBuildHasher>,
+    implicit: &'a HashSet<String>,
+    shared: Option<&'a HashSet<String>>,
 }
 
 impl DeclaredLookup for DeclaredNames<'_> {
     fn declares(&self, name: &str) -> bool {
-        self.vars.contains(name) || self.other.contains(name)
+        self.vars.contains(name)
+            || self.implicit.contains(name)
+            || self.shared.is_some_and(|names| names.contains(name))
+    }
+}
+
+pub(crate) struct DocumentReferenceNames {
+    implicit: HashSet<String>,
+    shared: HashSet<String>,
+    coupled: HashSet<String>,
+}
+
+impl DocumentReferenceNames {
+    pub(crate) fn new(file: &EsmFile) -> Self {
+        let coupled = coupled_system_names(file);
+        let shared = if coupled.is_empty() {
+            HashSet::new()
+        } else {
+            document_declared_names(file)
+        };
+        Self {
+            implicit: implicitly_declared_symbols(file),
+            shared,
+            coupled,
+        }
     }
 }
 
@@ -213,6 +247,7 @@ impl<'a> ModelCtx<'a> {
         model: &'a crate::Model,
         system_refs: &'a HashMap<String, SystemInfo>,
         document_units: &'a HashMap<String, Unit>,
+        names: &'a DocumentReferenceNames,
     ) -> Self {
         Self::node(
             esm_file,
@@ -222,6 +257,7 @@ impl<'a> ModelCtx<'a> {
             model,
             system_refs,
             document_units,
+            names,
         )
     }
 
@@ -229,6 +265,7 @@ impl<'a> ModelCtx<'a> {
     /// model `top`, at the JSON pointer `model_path`: its expressions are read
     /// in its own scope (esm-spec §4.6 "References inside a component"),
     /// through its top-level model's operator registry (§9.6.4 rule 5).
+    #[allow(clippy::too_many_arguments)]
     fn node(
         esm_file: &'a EsmFile,
         top: &str,
@@ -237,37 +274,15 @@ impl<'a> ModelCtx<'a> {
         model: &'a crate::Model,
         system_refs: &'a HashMap<String, SystemInfo>,
         document_units: &'a HashMap<String, Unit>,
+        names: &'a DocumentReferenceNames,
     ) -> Self {
-        let mut defined_vars = DeclaredNames {
+        let is_coupled = names.coupled.contains(top);
+        let defined_vars = DeclaredNames {
             vars: model.variables.keys().map(String::as_str).collect(),
-            other: HashSet::default(),
+            implicit: &names.implicit,
+            shared: is_coupled.then_some(&names.shared),
         };
-
-        // esm-spec §4.9.1: three classes of symbol are in scope WITHOUT appearing in
-        // the `variables` map, and none of them is an `undefined_variable`. Adding
-        // them to the in-scope set here is what lets every reference check below —
-        // equations, observed expressions, event conditions and event affects —
-        // resolve them uniformly.
-        defined_vars
-            .other
-            .extend(implicitly_declared_symbols(esm_file));
-
         let local_scoped = LocalScope::of(model_name, model);
-
-        // A COUPLED model — operator-composed or a coupling target — does not own
-        // every name it mentions: `operator_compose`/`couple` merge the participating
-        // systems' scopes, so it legitimately references another composed system's
-        // state by bare name. Reference integrity therefore checks it against the
-        // DOCUMENT-WIDE declared names plus the §6.4 `_var` placeholder (already in
-        // `defined_vars` via `implicitly_declared_symbols`); a name declared NOWHERE
-        // is still an `undefined_variable` (F-1). Only equation-unknown BALANCE stays
-        // skipped (its unknowns may be driven by equations another system
-        // contributes). Mirrors Go `validate.go`, TS `validate/orchestrator.ts` and
-        // Python `global_symbols`.
-        let is_coupled = coupled_system_names(esm_file).contains(top);
-        if is_coupled {
-            defined_vars.other.extend(document_declared_names(esm_file));
-        }
 
         ModelCtx {
             esm_file,
@@ -5870,6 +5885,7 @@ pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<Structural
     let system_refs = crate::validate::build_system_reference_map(esm_file);
     // The reference walks read no units.
     let document_units = HashMap::new();
+    let names = DocumentReferenceNames::new(esm_file);
     let mut errors = Vec::new();
     for (name, model) in models {
         for node in component_tree(model, name, &format!("/models/{name}"), TreeOrder::Declared) {
@@ -5881,12 +5897,13 @@ pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<Structural
                 node.component,
                 &system_refs,
                 &document_units,
+                &names,
             );
             ctx.check_equation_refs(&mut errors);
             ctx.check_update_expression_refs(&mut errors);
         }
     }
-    crate::variable_bounds::validate_variable_bounds(esm_file, &system_refs, &mut errors);
+    crate::variable_bounds::validate_variable_bounds(esm_file, &system_refs, true, &mut errors);
     errors
         .into_iter()
         .find(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
@@ -6938,11 +6955,12 @@ pub(crate) fn load_reference_errors(esm_file: &EsmFile) -> Vec<StructuralError> 
         check_circular_dependencies_in_models(esm_file, models, &mut errors);
     }
     let (no_refs, no_units) = (HashMap::new(), HashMap::new());
+    let names = DocumentReferenceNames::new(esm_file);
     for (model_name, model) in models {
         if model.continuous_events.is_none() && model.discrete_events.is_none() {
             continue;
         }
-        let ctx = ModelCtx::new(esm_file, model_name, model, &no_refs, &no_units);
+        let ctx = ModelCtx::new(esm_file, model_name, model, &no_refs, &no_units, &names);
         let mut found = Vec::new();
         ctx.check_continuous_events(&mut found);
         ctx.check_discrete_events(&mut found);

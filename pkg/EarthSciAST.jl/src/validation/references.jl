@@ -426,7 +426,7 @@ function _check_component_references!(
     # The model's own variables are in scope either way: a subsystem's are not
     # among the document-wide (top-level) names.
     scope = Set{String}(keys(model.variables))
-    is_coupled && union!(scope, names.declared, (_OPERATOR_PLACEHOLDER_VAR,))
+    is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
     union!(scope, keys(file.index_sets))
     for eq in model.equations
         target = _equation_lhs_target(eq)
@@ -460,14 +460,17 @@ function _check_component_references!(
     # and each binding the body uses in an expression position. One bound to a
     # scalar field (`K_manifold => "planar"` filling a `manifold`) or to a
     # range's `from` is a literal, not a read (`_tpl_reads_binding`).
+    shared = is_coupled ? _RefScope(names.declared, nothing, String[]) : nothing
+    local_scope = _RefScope(scope, shared, String[])
     reference_scope = nothing
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
         if kind === :test_reference
-            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+            reference_scope === nothing &&
+                (reference_scope = _RefScope(_declared_parameter_suffixes(file), local_scope, String[]))
             append!(errors, validate_expression_references(file, e, at; scope = reference_scope, templates))
         else
-            append!(errors, validate_expression_references(file, e, at; scope, templates))
+            append!(errors, validate_expression_references(file, e, at; scope = local_scope, templates))
         end
         return nothing
     end
@@ -564,6 +567,23 @@ function _bound_index_symbols(op::OpExpr)::Vector{String}
     return syms
 end
 
+# The in-scope names at one node of the reference walk: the caller's set plus
+# the symbols each enclosing node binds, as a chain (no copy of the set per
+# binding node).
+struct _RefScope
+    base::Set{String}
+    parent::Union{Nothing, _RefScope}
+    bound::Vector{String}
+end
+function _in_ref_scope(name::String, sc::_RefScope)
+    s = sc
+    while s !== nothing
+        (name in s.base || name in s.bound) && return true
+        s = s.parent
+    end
+    return false
+end
+
 """
     validate_expression_references(file::EsmFile, expr::ASTExpr, path::String;
                                    scope::Union{Set{String},Nothing}=nothing) -> Vector{StructuralError}
@@ -591,7 +611,7 @@ matching Rust `for_each_child` / Go `validateExprNodeChildren`:
 """
 function validate_expression_references(
         file::EsmFile, expr::ASTExpr, path::String;
-        scope::Union{Set{String}, Nothing} = nothing, templates = nothing
+        scope::Union{Set{String}, _RefScope, Nothing} = nothing, templates = nothing
     )::Vector{StructuralError}
     errors = StructuralError[]
     # `path` is the expression-bearing FIELD's pointer (`equations[i]/rhs`, an
@@ -604,27 +624,9 @@ function validate_expression_references(
     # visits every node so nothing goes unchecked).
     _check_expression_references!(
         errors, file, expr, path, path,
-        scope === nothing ? nothing : _RefScope(scope, nothing, String[]), templates
+        scope isa Set{String} ? _RefScope(scope, nothing, String[]) : scope, templates
     )
     return errors
-end
-
-# The in-scope names at one node of the reference walk: the caller's set plus
-# the symbols each enclosing node binds, as a chain (no copy of the set per
-# binding node).
-struct _RefScope
-    base::Set{String}
-    parent::Union{Nothing, _RefScope}
-    bound::Vector{String}
-end
-function _in_ref_scope(name::String, sc::_RefScope)
-    name in sc.base && return true
-    s = sc
-    while s !== nothing
-        name in s.bound && return true
-        s = s.parent
-    end
-    return false
 end
 
 function _check_expression_references!(
@@ -755,22 +757,28 @@ A bound is not among them: [`validate_variable_bounds`](@ref) reads it by the
 same rule and reports it as `undefined_variable` (§6.3.2 rule 1). Each name is
 reported once per site in sorted order. A path through a mount still held as an
 unresolved [`SubsystemRef`](@ref) cannot be judged and is skipped. Any other
-dotted reference walks from the top level and is not checked here.
+dotted reference walks from the top level. Flatten passes `absolute = true`
+to check those references in equations and updates as well.
 """
-function _local_scoped_ref_errors(file::EsmFile)::Vector{StructuralError}
+function _local_scoped_ref_errors(file::EsmFile; absolute = false)::Vector{StructuralError}
     errors = StructuralError[]
+    resolve = if absolute
+        index = _scoped_index(file)
+        (scope, ref) -> haskey(file.index_sets, ref) || _resolve_declaration(index, scope, ref) !== nothing
+    end
     for (name, model) in _sorted_models(file)
         _foreach_component(model, _pointer("", "models", name); scope = name, sorted = true) do c, p, _, scope
-            isempty(c.subsystems) && return
+            !absolute && isempty(c.subsystems) && return
             for (i, eq) in enumerate(c.equations), (side, e) in (("lhs", eq.lhs), ("rhs", eq.rhs))
                 _report_local_scoped_refs!(
                     errors, c, scope, e, _pointer(p, "equations", i, side),
-                    Dict{String, Any}("equation_index" => i - 1)
+                    Dict{String, Any}("equation_index" => i - 1), resolve
                 )
             end
             foreach_expression(c, p; subsystems = false) do e, at, kind
                 kind in _LOCAL_SCOPE_SITES || return nothing
-                _report_local_scoped_refs!(errors, c, scope, e, at, Dict{String, Any}())
+                qualified = kind in (:update_when, :update_expression, :update_unit_conversion) ? resolve : nothing
+                _report_local_scoped_refs!(errors, c, scope, e, at, Dict{String, Any}(), qualified)
                 return nothing
             end
         end
@@ -788,10 +796,20 @@ const _LOCAL_SCOPE_SITES = (
 
 # Report every dotted reference in `e` whose head is a subsystem of `c` that
 # does not declare the rest, at `pointer`, `details` extended by the reference.
-function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer, details)
+function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer, details, resolve)
     for ref in sort!(collect(free_variables(e)))
         segs = split(ref, '.')
-        (length(segs) > 1 && haskey(c.subsystems, segs[1])) || continue
+        length(segs) > 1 || continue
+        if !haskey(c.subsystems, segs[1])
+            resolve === nothing && continue
+            resolve(scope, ref) && continue
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, pointer,
+                "Scoped reference '$ref' cannot be resolved",
+                merge(Dict{String, Any}("variable" => ref), details)
+            )
+            continue
+        end
         _local_member_declared(c, segs) === false || continue
         head, rest = segs[1], join(segs[2:end], '.')
         _report!(
@@ -837,7 +855,7 @@ function _undefined_reference_errors(file::EsmFile)::Vector{StructuralError}
             append!(found, _reaction_system_references(file, rs_name, file.reaction_systems[rs_name], names))
         end
     end
-    append!(found, validate_variable_bounds(file))
+    append!(found, validate_variable_bounds(file; resolution_only = true))
     return filter(
         e -> e.error_type == ERROR_CODES.UNDEFINED_VARIABLE && occursin(_UNDEFINED_REFUSED_SITE, e.path),
         found

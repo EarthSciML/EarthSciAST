@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { flatten } from './flatten.js'
 import { loadString } from './parse.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
@@ -15,6 +15,7 @@ import { errCode, readFixture } from './test-helpers.js'
 import type { EsmFile, Model } from './types.js'
 import { validate, validateText } from './validate.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
+import * as couplingChecks from './validate/coupling-checks.js'
 
 const VALID = [
   'variable_bounds.esm',
@@ -455,6 +456,45 @@ describe('expression bounds (esm-spec §6.3.2, Q-151)', () => {
     expect(
       validate(missing).structural_errors.filter((e) => e.path === '/models/M/variables/x/ub'),
     ).toEqual([expect.objectContaining({ code: 'undefined_variable' })])
+  })
+
+  it('reports one diagnostic per free bound reference', () => {
+    const file = doc({
+      variables: { x: { type: 'unknown', ub: { op: '+', args: ['missing', 'missing'] } } },
+      equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 }],
+    })
+    expect(
+      validate(file).structural_errors.filter((e) => e.path === '/models/M/variables/x/ub'),
+    ).toEqual([
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: { variable: 'missing', bound: 'ub' },
+      }),
+    ])
+    expect(() => flatten(file)).toThrow(expect.objectContaining({ code: 'undefined_variable' }))
+  })
+
+  it('resolves a bound during flatten without building its dependency graph', () => {
+    const file = doc({
+      variables: {
+        x: { type: 'unknown', ub: 'limit' },
+        limit: { type: 'unknown' },
+      },
+      equations: [
+        { lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 },
+        { lhs: 'limit', rhs: 'x' },
+      ],
+    })
+    const observedReads = vi.spyOn(couplingChecks, 'documentObservedReads')
+    try {
+      expect(flatten(file).stateVariables['M.x']?.ub).toBe('M.limit')
+      expect(observedReads).not.toHaveBeenCalled()
+      expect(validate(file).structural_errors).toContainEqual(
+        expect.objectContaining({ code: 'variable_bound_circular' }),
+      )
+    } finally {
+      observedReads.mockRestore()
+    }
   })
 
   it('flattens tests/valid/variable_bound_expression.esm with every reference renamed', () => {

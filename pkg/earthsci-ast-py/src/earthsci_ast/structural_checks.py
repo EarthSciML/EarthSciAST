@@ -2051,6 +2051,7 @@ def _check_variable_references(
     coupled = coupling_named_components(data)
     list_members: dict[int, set[str]] = {}
     parameter_suffixes: set[str] | None = None
+    has_mounts: bool | None = None
     # The template pass resolves a call against the component's registry, which
     # a subsystem inherits from its parent; it stays on the top level.
     for owner, m, sites, ancestors in _component_reference_sites(
@@ -2065,15 +2066,24 @@ def _check_variable_references(
         # model a coupling entry names keeps the top-level reading, since the
         # coupling may supply its names (as flatten's own check does).
         if ancestors and owner.split(".", 1)[0] not in coupled:
-            bare_scope = own_symbols | tables["document_symbols"]
+            shared_scope = tables["document_symbols"]
         else:
-            bare_scope = own_symbols | global_symbols
+            shared_scope = global_symbols
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
         # binding for one is an enum symbol, not a reference — strip
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
         for location, expr, check_bare, phrase, extra in sites:
+            if phrase == "assertion reference expression":
+                # The assertion runner binds standalone aliases in the resolved
+                # tree. A pending mount can also supply aliases in expressions.
+                if isinstance(expr, str):
+                    continue
+                if has_mounts is None:
+                    has_mounts = _has_unmounted_refs(data)
+                if has_mounts:
+                    continue
             if template_sites is not None:
                 if not _contains_template_reference(expr):
                     continue
@@ -2162,7 +2172,7 @@ def _check_variable_references(
                             f"{location}: reference '{ref}' — variable '{var}' not found "
                             f"in system '{system}'"
                         )
-                elif check_bare and ref not in bare_scope:
+                elif check_bare and ref not in own_symbols and ref not in shared_scope:
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).

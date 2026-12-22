@@ -295,23 +295,37 @@ export function checkCover(
 
 interface BoxIndex {
   readonly bounds: Box
+  readonly inner: Box
   readonly earliest: number
   readonly children?: readonly [BoxIndex, BoxIndex]
 }
 
-/** Group boxes by their lower endpoints on all axes, retaining sweep ranks. */
-function boxIndex(boxes: readonly { box: Box }[], order: readonly number[]): BoxIndex {
+/**
+ * A balanced k-d tree over lower and upper endpoints. Overlap is an orthogonal
+ * query in 2d endpoint dimensions. Only nodes cut by its boundary need descent,
+ * so queries visit O(n^(1 - 1/(2d))) nodes for fixed box rank d.
+ */
+function boxIndex(boxes: readonly { box: Box }[], order: number[], depth = 0): BoxIndex {
   if (order.length === 1) {
     const rank = order[0]!
-    return { bounds: boxes[rank]!.box, earliest: rank }
+    const bounds = boxes[rank]!.box
+    return { bounds, inner: bounds, earliest: rank }
   }
+  const rank = boxes[order[0]!]!.box.length
+  const axis = depth % rank
+  const end = Math.floor(depth / rank) % 2
+  order.sort((a, b) => boxes[a]!.box[axis]![end]! - boxes[b]!.box[axis]![end]!)
   const mid = Math.floor(order.length / 2)
-  const left = boxIndex(boxes, order.slice(0, mid))
-  const right = boxIndex(boxes, order.slice(mid))
+  const left = boxIndex(boxes, order.slice(0, mid), depth + 1)
+  const right = boxIndex(boxes, order.slice(mid), depth + 1)
   return {
     bounds: left.bounds.map(([lo, hi], d) => [
       Math.min(lo, right.bounds[d]![0]),
       Math.max(hi, right.bounds[d]![1]),
+    ]),
+    inner: left.inner.map(([lo, hi], d) => [
+      Math.max(lo, right.inner[d]![0]),
+      Math.min(hi, right.inner[d]![1]),
     ]),
     earliest: Math.min(left.earliest, right.earliest),
     children: [left, right],
@@ -325,7 +339,12 @@ function firstBefore(index: BoxIndex, box: Box, before: number): number {
   ) {
     return before
   }
-  if (index.children === undefined) return index.earliest
+  if (
+    index.children === undefined ||
+    index.inner.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
+  ) {
+    return index.earliest
+  }
   const [left, right] = index.children
   return firstBefore(right, box, firstBefore(left, box, before))
 }
@@ -339,17 +358,10 @@ function firstOverlap(
   if (!sorted.some((b, i) => i > 0 && sorted[i - 1]!.box[0]![1] >= b.box[0]![0])) {
     return undefined
   }
-  const order = sorted.map((_, i) => i)
-  order.sort((i, j) => {
-    const a = sorted[i]!.box
-    const b = sorted[j]!.box
-    for (let d = 0; d < a.length; d++) {
-      const difference = a[d]![0] - b[d]![0]
-      if (difference !== 0) return difference
-    }
-    return 0
-  })
-  const index = boxIndex(sorted, order)
+  const index = boxIndex(
+    sorted,
+    sorted.map((_, i) => i),
+  )
   for (const [i, b] of sorted.entries()) {
     const j = firstBefore(index, b.box, i)
     if (j < i) {

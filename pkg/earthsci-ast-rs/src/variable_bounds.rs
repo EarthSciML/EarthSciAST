@@ -147,6 +147,7 @@ type BoundPair = (Option<VariableBound>, Option<VariableBound>);
 pub(crate) fn validate_variable_bounds(
     esm_file: &EsmFile,
     system_refs: &HashMap<String, SystemInfo>,
+    resolution_only: bool,
     errors: &mut Vec<StructuralError>,
 ) {
     let Some(models) = &esm_file.models else {
@@ -163,7 +164,9 @@ pub(crate) fn validate_variable_bounds(
             .map(|(name, v)| (name.clone(), v.shape.clone(), (v.lb.clone(), v.ub.clone())))
             .collect();
         any_bound |= !bounds.is_empty();
-        scopes.push(ObservedScope::in_file(esm_file, path.to_string(), model));
+        if !resolution_only {
+            scopes.push(ObservedScope::in_file(esm_file, path.to_string(), model));
+        }
         nodes.push((
             path.to_string(),
             Node {
@@ -188,24 +191,32 @@ pub(crate) fn validate_variable_bounds(
     let by_path: HashMap<&str, &ObservedScope> =
         scopes.iter().map(|s| (s.path.as_str(), s)).collect();
     let node_by_path: HashMap<&str, &Node> = nodes.iter().map(|(p, n)| (p.as_str(), n)).collect();
-    let observed = document_observeds(&scopes, &by_path);
+    let observed = (!resolution_only).then(|| document_observeds(&scopes, &by_path));
     let ctx = Ctx {
         esm_file,
         system_refs,
         by_path: &by_path,
         nodes: &node_by_path,
-        observed: &observed,
+        observed: observed.as_ref(),
     };
     let implicit = implicitly_declared_symbols(esm_file);
 
     for (path, node) in &nodes {
+        let mut registry = None;
         for (name, shape, (lb, ub)) in &node.bounds {
             let var_pointer = format!("{}/variables/{name}", node.pointer);
             for (which, bound) in [("lb", lb), ("ub", ub)] {
                 let references: Vec<String> = match bound {
                     Some(VariableBound::Reference(reference)) => vec![reference.clone()],
                     Some(VariableBound::Expression(expr)) => {
-                        let operators = &ctx.by_path[path.as_str()].operators;
+                        let operators = if let Some(scope) = ctx.by_path.get(path.as_str()) {
+                            &scope.operators
+                        } else {
+                            registry.get_or_insert_with(|| {
+                                let top = path.split('.').next().unwrap_or(path);
+                                esm_file.component_operators(&format!("models.{top}"))
+                            })
+                        };
                         let mut names: Vec<String> = referenced_names(expr, operators)
                             .into_iter()
                             .filter(|n| !implicit.contains(n))
@@ -227,7 +238,8 @@ pub(crate) fn validate_variable_bounds(
                     );
                 }
             }
-            if let (Some(VariableBound::Number(l)), Some(VariableBound::Number(u))) = (lb, ub)
+            if !resolution_only
+                && let (Some(VariableBound::Number(l)), Some(VariableBound::Number(u))) = (lb, ub)
                 && let (Some(lo), Some(hi)) = (l.as_f64(), u.as_f64())
                 && lo > hi
             {
@@ -247,7 +259,7 @@ struct Ctx<'a> {
     system_refs: &'a HashMap<String, SystemInfo>,
     by_path: &'a HashMap<&'a str, &'a ObservedScope>,
     nodes: &'a HashMap<&'a str, &'a Node>,
-    observed: &'a HashSet<String>,
+    observed: Option<&'a HashSet<String>>,
 }
 
 impl Ctx<'_> {
@@ -276,6 +288,9 @@ impl Ctx<'_> {
                 ),
                 details: serde_json::json!({ "variable": reference, "bound": which }),
             });
+            return;
+        };
+        let Some(observed) = self.observed else {
             return;
         };
         let details = serde_json::json!({
@@ -320,7 +335,7 @@ impl Ctx<'_> {
             });
             return;
         }
-        if let Some(chain) = self.observed_chain_to(full, &bounded) {
+        if let Some(chain) = self.observed_chain_to(observed, full, &bounded) {
             let local = |n: &String| {
                 n.strip_prefix(from)
                     .and_then(|r| r.strip_prefix('.'))
@@ -344,23 +359,21 @@ impl Ctx<'_> {
     /// Resolve `reference`, read in the model node `from`, as a free variable
     /// reference in that node's expressions resolves (esm-spec §4.6).
     fn resolve(&self, from: &str, reference: &str) -> Option<Target> {
-        if let Some(full) = resolve_observed_ref(self.by_path, from, reference) {
-            let (system, var) = full.rsplit_once('.')?;
-            let shape = self
-                .nodes
-                .get(system)
-                .and_then(|n| n.shapes.get(var))
-                .cloned()
-                .flatten();
-            return Some(Target::Variable { full, shape });
+        let full = scoped_reading(self.nodes.get(from).map(|n| &n.heads), from, reference);
+        let (system, member) = full.rsplit_once('.')?;
+        if let Some(shape) = self.nodes.get(system).and_then(|n| n.shapes.get(member)) {
+            return Some(Target::Variable {
+                shape: shape.clone(),
+                full,
+            });
         }
         if !reference.contains('.') {
             return None;
         }
-        let full = scoped_reading(self.nodes.get(from).map(|n| &n.heads), from, reference);
         resolve_scoped_ref(&full, self.system_refs).ok()?;
-        let (system, member) = full.rsplit_once('.')?;
-        let shape = reaction_parameter_shape(self.esm_file, system, member);
+        let shape = self
+            .observed
+            .and_then(|_| reaction_parameter_shape(self.esm_file, system, member));
         Some(Target::ReactionSystemMember { shape })
     }
 
@@ -370,8 +383,13 @@ impl Ctx<'_> {
     /// each definition's references in lexicographic order, so the chain
     /// reported is deterministic; iterative, as the chain depth is bounded
     /// only by the document.
-    fn observed_chain_to(&self, start: &str, goal: &str) -> Option<Vec<String>> {
-        if !self.observed.contains(start) {
+    fn observed_chain_to(
+        &self,
+        observed: &HashSet<String>,
+        start: &str,
+        goal: &str,
+    ) -> Option<Vec<String>> {
+        if !observed.contains(start) {
             return None;
         }
         let successors = |node: &str| -> Vec<String> {
@@ -406,7 +424,7 @@ impl Ctx<'_> {
                 chain.push(next);
                 return Some(chain);
             }
-            if self.observed.contains(&next) && visited.insert(next.clone()) {
+            if observed.contains(&next) && visited.insert(next.clone()) {
                 cursors.push(successors(&next).into_iter());
                 chain.push(next);
             }

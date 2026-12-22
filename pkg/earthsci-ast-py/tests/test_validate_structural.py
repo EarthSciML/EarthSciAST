@@ -1667,6 +1667,24 @@ class TestReferencesInsideAComponent:
         result = validate_text(json.dumps(doc))
         assert (result.schema_errors, result.structural_errors) == ([], [])
 
+    def test_reference_lookup_does_not_copy_the_shared_scope(self):
+        from earthsci_ast.structural_checks import _build_symbol_tables, _check_variable_references
+
+        class LookupOnly(set):
+            def __ror__(self, other):
+                pytest.fail("a component copied the shared declaration set")
+
+        source = _scalar_model()
+        source["variables"]["forcing"] = {"type": "parameter"}
+        consumer = _scalar_model()
+        consumer["equations"][0]["rhs"] = "forcing"
+        doc = _document(models={"Source": source, "Consumer": consumer})
+        tables = _build_symbol_tables(doc)
+        tables["global_symbols"] = LookupOnly(tables["global_symbols"])
+        errors = []
+        _check_variable_references(doc, tables, errors)
+        assert errors == []
+
     def test_flatten_refuses_a_nested_local_head_in_memory(self):
         from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
 

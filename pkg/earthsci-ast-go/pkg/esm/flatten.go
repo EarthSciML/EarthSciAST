@@ -3092,7 +3092,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 		return nil, err
 	}
 
-	if err := unresolvedReferenceError(file); err != nil {
+	preflight := *file
+	preflight.Coupling = coupling
+	if err := unresolvedReferenceError(&preflight); err != nil {
 		return nil, err
 	}
 	components, order, err := collectComponents(file)
@@ -3163,7 +3165,7 @@ func unresolvedReferenceError(file *ESMFile) error {
 		model := file.Models[name]
 		s.validateModelReferences(name, &model, "/models/"+name)
 	}
-	s.validateVariableBounds()
+	s.validateVariableBounds(true)
 	for _, e := range s.errors {
 		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUnresolvedScopedRef {
 			return withETPath(newETErr(e.Code, fmt.Sprintf(

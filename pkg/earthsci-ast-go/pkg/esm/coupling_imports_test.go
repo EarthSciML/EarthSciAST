@@ -182,6 +182,38 @@ func TestFlattenEquivalence_ImportEqualsInline(t *testing.T) {
 	}
 }
 
+func TestFlattenCouplingImportBindsOperatorPlaceholder(t *testing.T) {
+	lib := couplingLibView(t, `{
+		"esm": "2.7.0", "metadata": {"name": "operator library"},
+		"coupling_roles": {"Target": {}, "Operator": {}},
+		"coupling": [{"type": "operator_compose", "systems": ["Target", "Operator"]}]
+	}`)
+	file := &ESMFile{
+		ESM:      "2.7.0",
+		Metadata: Metadata{Name: "assembly"},
+		Models: map[string]Model{
+			"M": {
+				Variables: map[string]ModelVariable{"x": {Type: VarTypeUnknown}},
+				Equations: []Equation{{LHS: mustExpr(t, `{"op":"D","args":["x"],"wrt":"t"}`), RHS: 0.0}},
+			},
+			"Op": {
+				Equations: []Equation{{LHS: mustExpr(t, `{"op":"D","args":["_var"],"wrt":"t"}`), RHS: "_var"}},
+			},
+		},
+		Coupling: []CouplingEntry{couplingImportEntry(map[string]string{"Target": "M", "Operator": "Op"})},
+	}
+	flat, err := FlattenWithOptions(file, CouplingImportOptions{
+		LoadRef: func(ref, basePath string) (map[string]any, error) { return lib, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 1 || !strings.Contains(flat.Equations[0].RHSString(), "x") ||
+		strings.Contains(flat.Equations[0].RHSString(), "_var") {
+		t.Fatalf("expected one merged equation using the target state, got %+v", flat.Equations)
+	}
+}
+
 func TestCouplingImportDiagnostics(t *testing.T) {
 	baseLib := couplingLibView(t, couplingLibJSON)
 	loadBase := func(ref, basePath string) (map[string]any, error) { return baseLib, nil }

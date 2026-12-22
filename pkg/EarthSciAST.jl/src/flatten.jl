@@ -1254,7 +1254,7 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
     for e in vcat(
             _duplicate_component_key_errors(file.models, file.reaction_systems),
             _dotted_independent_variable_errors(_indep_var(file)),
-            _local_scoped_ref_errors(file),
+            _local_scoped_ref_errors(file; absolute = true),
             _undefined_reference_errors(file),
         )
         throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"))

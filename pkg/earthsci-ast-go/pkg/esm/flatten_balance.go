@@ -47,12 +47,16 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		}
 	}
 
+	scalarWriters := map[string][]int{}
 	targeted := map[string]bool{}
 	writers := map[string][]int{}
 	equations := 0
 	for i, ts := range targets {
 		for _, t := range ts {
 			targeted[t] = true
+			if !arrayed[t] {
+				scalarWriters[t] = append(scalarWriters[t], i)
+			}
 		}
 		if len(ts) == 1 && arrayed[ts[0]] {
 			if len(writers[ts[0]]) == 0 {
@@ -98,20 +102,17 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		slices.Sort(names)
 		var overtargeted []string
 		for _, name := range names {
-			if arrayed[name] {
+			indices := scalarWriters[name]
+			if len(indices) < 2 {
 				continue
 			}
-			var shown []string
-			for i, ts := range targets {
-				if slices.Contains(ts, name) {
-					eq := flat.Equations[i]
-					shown = append(shown, fmt.Sprintf("`%s ~ %s`", eq.LHSString(), eq.RHSString()))
-				}
+			shown := make([]string, 0, len(indices))
+			for _, i := range indices {
+				eq := flat.Equations[i]
+				shown = append(shown, fmt.Sprintf("`%s ~ %s`", eq.LHSString(), eq.RHSString()))
 			}
-			if len(shown) > 1 {
-				overtargeted = append(overtargeted, name)
-				msg += fmt.Sprintf("; %s is targeted by %s", name, strings.Join(shown, " and by "))
-			}
+			overtargeted = append(overtargeted, name)
+			msg += fmt.Sprintf("; %s is targeted by %s", name, strings.Join(shown, " and by "))
 		}
 		err := newETErr(ErrorEquationCountMismatch, msg)
 		err.Details = map[string]any{"equations": equations, "unknowns": names}
@@ -249,8 +250,7 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 		for i := range order {
 			order[i] = i
 		}
-		slices.SortFunc(order, func(a, b int) int { return slices.Compare(boxes[a].lo, boxes[b].lo) })
-		index := newRegionIndex(boxes, order)
+		index := newRegionIndex(boxes, order, 0)
 		for i, b := range boxes {
 			if j := index.firstBefore(b, i); j < i {
 				a := boxes[j]
@@ -352,38 +352,55 @@ func sharesFirstAxis(boxes []regionBox) bool {
 	return false
 }
 
-// regionIndex groups spatially adjacent boxes so an overlap query can discard
-// a whole subtree on any axis. Ranks retain the diagnostic's sweep order.
+// regionIndex is a balanced k-d tree over the 2d endpoints of d-dimensional
+// boxes. An overlap is an orthogonal range query. A fully contained node gives
+// its earliest sweep rank directly, bounding visits by O(n^(1 - 1/(2d))) per
+// query for fixed d.
 type regionIndex struct {
-	bounds      regionBox
-	earliest    int
-	left, right *regionIndex
+	bounds, inner regionBox
+	earliest      int
+	left, right   *regionIndex
 }
 
-func newRegionIndex(boxes []regionBox, order []int) *regionIndex {
+func newRegionIndex(boxes []regionBox, order []int, depth int) *regionIndex {
 	if len(order) == 1 {
-		return &regionIndex{bounds: boxes[order[0]], earliest: order[0]}
+		return &regionIndex{bounds: boxes[order[0]], inner: boxes[order[0]], earliest: order[0]}
 	}
+	rank := len(boxes[order[0]].lo)
+	axis := depth % rank
+	upper := (depth/rank)%2 != 0
+	endpoint := func(i int) int64 {
+		if upper {
+			return boxes[i].hi[axis]
+		}
+		return boxes[i].lo[axis]
+	}
+	sort.Slice(order, func(i, j int) bool { return endpoint(order[i]) < endpoint(order[j]) })
 	mid := len(order) / 2
-	left, right := newRegionIndex(boxes, order[:mid]), newRegionIndex(boxes, order[mid:])
-	bounds := regionBox{lo: slices.Clone(left.bounds.lo), hi: slices.Clone(left.bounds.hi)}
-	for d := range bounds.lo {
-		bounds.lo[d] = min(bounds.lo[d], right.bounds.lo[d])
-		bounds.hi[d] = max(bounds.hi[d], right.bounds.hi[d])
+	left, right := newRegionIndex(boxes, order[:mid], depth+1), newRegionIndex(boxes, order[mid:], depth+1)
+	bounds := regionBox{lo: make([]int64, rank), hi: make([]int64, rank)}
+	inner := regionBox{lo: make([]int64, rank), hi: make([]int64, rank)}
+	for d := range rank {
+		bounds.lo[d] = min(left.bounds.lo[d], right.bounds.lo[d])
+		bounds.hi[d] = max(left.bounds.hi[d], right.bounds.hi[d])
+		inner.lo[d] = max(left.inner.lo[d], right.inner.lo[d])
+		inner.hi[d] = min(left.inner.hi[d], right.inner.hi[d])
 	}
-	return &regionIndex{bounds, min(left.earliest, right.earliest), left, right}
+	return &regionIndex{bounds, inner, min(left.earliest, right.earliest), left, right}
 }
 
 func (index *regionIndex) firstBefore(box regionBox, before int) int {
 	if index.earliest >= before {
 		return before
 	}
+	contained := true
 	for d := range box.lo {
 		if box.lo[d] > index.bounds.hi[d] || index.bounds.lo[d] > box.hi[d] {
 			return before
 		}
+		contained = contained && box.lo[d] <= index.inner.hi[d] && index.inner.lo[d] <= box.hi[d]
 	}
-	if index.left == nil {
+	if contained {
 		return index.earliest
 	}
 	return index.right.firstBefore(box, index.left.firstBefore(box, before))

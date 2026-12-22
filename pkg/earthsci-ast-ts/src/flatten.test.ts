@@ -12,12 +12,14 @@
  * strings — so these assertions read `Object.keys(...)` and compare ASTs in
  * canonical JSON.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { flatten, CoupleMultiplicativeNoTendencyError, FlattenError } from './flatten.js'
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
 import { loadDocument, loadPath } from './parse.js'
 import { printMath } from './document/index.js'
 import type { EsmFile } from './types.js'
+import * as inlineTestChecks from './validate/inline-test-checks.js'
+import * as expressionChecks from './validate/expr-utils.js'
 
 it('renders negated summands and compound call arguments in Typst', () => {
   const negated = ['b', 'c', 'd'].map((name) => ({ op: '-', args: [name] }))
@@ -362,6 +364,17 @@ describe('flatten', () => {
   })
 })
 
+it('does not enter inline assertion reference scopes during flatten', () => {
+  const file = loadPath(fixturesDir('valid', 'inline_test_reference_unique_parameter_suffix.esm'))
+  const suffixes = vi.spyOn(inlineTestChecks, 'declaredParameterSuffixes')
+  try {
+    expect(flatten(file).equations).toHaveLength(1)
+    expect(suffixes).not.toHaveBeenCalled()
+  } finally {
+    suffixes.mockRestore()
+  }
+})
+
 /**
  * A name a variable's `update` rule reads must resolve in the component that
  * declares the variable, as its equations' names do (esm-spec §4.6, Q-150);
@@ -688,6 +701,33 @@ describe("the merged-away rename reaches a `join`'s plain STRINGS", () => {
     expect(clause.on).toEqual([['Chem.ozone', 'Consumer.col']])
     expect(clause.overlap).toEqual({ src_env: ['Chem.ozone'], tgt_env: ['Consumer.col'] })
   })
+})
+
+it('indexes scalar writers once when reporting a missing equation', () => {
+  const names = Array.from({ length: 128 }, (_, i) => `x${i}`)
+  const equations = names.slice(1).map((name) => ({ lhs: D(name), rhs: 0 }))
+  const file = loadDocument({
+    esm: '2.7.0',
+    metadata: { name: 'missing scalar equation' },
+    models: {
+      M: {
+        variables: Object.fromEntries(names.map((name) => [name, { type: 'unknown' }])),
+        equations,
+      },
+    },
+  })
+  const derivatives = vi.spyOn(expressionChecks, 'countDerivatives')
+  try {
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'equation_count_mismatch',
+        details: expect.objectContaining({ missing_equations_for: ['M.x0'] }),
+      }),
+    )
+    expect(derivatives).toHaveBeenCalledTimes(equations.length)
+  } finally {
+    derivatives.mockRestore()
+  }
 })
 
 // An unknown defined twice — `D(x) ~ k` beside `x ~ k*3` — is reported as such,

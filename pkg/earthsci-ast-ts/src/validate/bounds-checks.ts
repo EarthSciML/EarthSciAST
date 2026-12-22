@@ -26,11 +26,7 @@ import { numericValue } from '../numeric-literal.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from '../types.js'
 import type { StructuralError } from './types.js'
 import { forEachUnboundName, isExprNode } from '../expression.js'
-import {
-  indexSymbolsAt,
-  isInlineModel,
-  scopedNameFrom,
-} from './expr-utils.js'
+import { indexSymbolsAt, isInlineModel, scopedNameFrom } from './expr-utils.js'
 import { implicitNames } from './model-checks.js'
 import { documentObservedReads, type ObservedReads } from './coupling-checks.js'
 
@@ -50,11 +46,11 @@ function sameShape(a: string[], b: string[]): boolean {
  * free reference of an expression bound (binder symbols excluded), and none for
  * a number.
  */
-function boundReferences(bound: unknown): string[] {
+function boundReferences(bound: unknown): Iterable<string> {
   if (typeof bound === 'string') return bound === '' ? [] : [bound]
   if (!isExprNode(bound)) return []
-  const references: string[] = []
-  forEachUnboundName(bound, (name) => references.push(name), indexSymbolsAt)
+  const references = new Set<string>()
+  forEachUnboundName(bound, (name) => references.add(name), indexSymbolsAt)
   return references
 }
 
@@ -133,9 +129,13 @@ function dependenceChain(
 
 /**
  * Check the bounds of every variable of the inline models and subsystems of
- * `esmFile`, at any depth (esm-spec §6.3.2).
+ * `esmFile`, at any depth (esm-spec §6.3.2). Flatten uses resolution-only
+ * mode because a bound travels through namespacing as reference metadata.
  */
-export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
+export function validateVariableBounds(
+  esmFile: EsmFile,
+  { resolutionOnly = false } = {},
+): StructuralError[] {
   const errors: StructuralError[] = []
   let shapes: Map<string, string[]> | undefined
   let reads: Map<string, ObservedReads> | undefined
@@ -156,7 +156,6 @@ export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
         const expression = typeof bound !== 'string'
         for (const reference of boundReferences(bound)) {
           shapes ??= declaredShapes(esmFile)
-          reads ??= documentObservedReads(esmFile).reads
           implicit ??= implicitNames(esmFile)
           const at = `${varPath}/${side}`
           // In an expression bound, `reference` is one name inside it.
@@ -177,6 +176,8 @@ export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
             continue
           }
 
+          if (resolutionOnly) continue
+
           const ownShape = declaredShape(variable.shape)
           if (targetShape.length > 0 && !sameShape(targetShape, ownShape)) {
             errors.push({
@@ -189,6 +190,7 @@ export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
             })
           }
 
+          reads ??= documentObservedReads(esmFile).reads
           const chain = target === self ? [self] : dependenceChain(target, self, reads, esmFile)
           if (chain !== undefined) {
             errors.push({
@@ -205,6 +207,7 @@ export function validateVariableBounds(esmFile: EsmFile): StructuralError[] {
         }
       }
 
+      if (resolutionOnly) continue
       const lb = numericValue(variable.lb)
       const ub = numericValue(variable.ub)
       if (lb !== undefined && ub !== undefined && lb > ub) {

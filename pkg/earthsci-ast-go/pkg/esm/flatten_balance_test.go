@@ -92,7 +92,7 @@ func TestLargeRegionCoverQueries(t *testing.T) {
 		boxes[i] = regionBox{lo: []int64{1, int64(i + 1)}, hi: []int64{2, int64(i + 1)}}
 		order[i] = i
 	}
-	index := newRegionIndex(boxes, order)
+	index := newRegionIndex(boxes, order, 0)
 	for i, box := range boxes {
 		if first := index.firstBefore(box, i); first != i {
 			t.Fatalf("disjoint strip %d overlaps strip %d", i, first)
@@ -456,19 +456,32 @@ func TestSubsystemEquationScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: load: %v", name, err)
 		}
-		found := false
-		for _, e := range Validate(file).StructuralErrors {
-			if e.Code == want.code && e.Path == "/models/A/subsystems/S/equations/0/rhs" && e.Details["variable"] == want.variable {
-				found = true
+		parent := file.Models["A"]
+		if want.code == ErrorUndefinedVariable {
+			parent.Variables[want.variable] = ModelVariable{Type: VarTypeParameter}
+		}
+		raw := parent.Subsystems["S"]
+		typed, ok := decodeSubsystemAs[Model](raw)
+		if !ok {
+			t.Fatalf("%s: decode subsystem", name)
+		}
+		for _, child := range []any{raw, typed, &typed} {
+			parent.Subsystems["S"] = child
+			file.Models["A"] = parent
+			found := false
+			for _, e := range Validate(file).StructuralErrors {
+				if e.Code == want.code && e.Path == "/models/A/subsystems/S/equations/0/rhs" && e.Details["variable"] == want.variable {
+					found = true
+				}
 			}
-		}
-		if !found {
-			t.Errorf("%s: validate did not report %s for %s at the subsystem equation", name, want.code, want.variable)
-		}
-		_, err = Flatten(file)
-		var de DiagnosticError
-		if err == nil || !errors.As(err, &de) || de.DiagnosticCode() != want.code {
-			t.Errorf("%s: flatten = %v, want a %s refusal", name, err, want.code)
+			if !found {
+				t.Errorf("%s (%T): validate did not report %s for %s at the subsystem equation", name, child, want.code, want.variable)
+			}
+			_, err := Flatten(file)
+			var de DiagnosticError
+			if err == nil || !errors.As(err, &de) || de.DiagnosticCode() != want.code {
+				t.Errorf("%s (%T): flatten = %v, want a %s refusal", name, child, err, want.code)
+			}
 		}
 	}
 }

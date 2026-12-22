@@ -600,6 +600,19 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     )
   })
 
+  it('refuses a missing top-level scoped reference in an equation', () => {
+    const doc = load('invalid/undefined_variable_in_rhs.esm')
+    const model = Object.values(doc.models ?? {})[0]!
+    if ('ref' in model) throw new Error('expected an inline model')
+    model.equations[0]!.rhs = 'Missing.k'
+    expect(() => flatten(doc)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: expect.objectContaining({ variable: 'Missing.k', equation_index: 0 }),
+      }),
+    )
+  })
+
   describe('equation balance of the flattened system (esm-spec §4.9.4, Q-134)', () => {
     const state = { type: 'unknown', units: '1', default: 0 }
     const D = (name: string, rhs: unknown = 0) => ({

@@ -255,6 +255,7 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
 
     // Validate models
     if let Some(ref models) = esm_file.models {
+        let names = crate::structural::DocumentReferenceNames::new(esm_file);
         for (model_name, model) in models {
             crate::structural::validate_model(
                 esm_file,
@@ -262,6 +263,7 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
                 model,
                 &system_refs,
                 &document_units,
+                &names,
                 scope,
                 &mut structural_errors,
                 &mut unit_warnings,
@@ -279,12 +281,12 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
                 models,
                 &mut structural_errors,
             );
-            // Variable bounds, models and subsystems at every depth (esm-spec
-            // §6.3.2). A bound prescribes no solver behaviour, so a build does
-            // not refuse on one: the check is `validate`'s only.
+            // Full bound validation at every depth (esm-spec §6.3.2).
+            // Flatten only checks that bound references resolve.
             crate::variable_bounds::validate_variable_bounds(
                 esm_file,
                 &system_refs,
+                false,
                 &mut structural_errors,
             );
         }

@@ -333,7 +333,7 @@ func raiseVariableBoundsEsmFloor(jsonStr string) string {
 // rule of §4.6. An expression bound (Q-151) is checked reference by reference,
 // in sorted order. A reference that does not resolve is reported once, and the
 // shape and circularity rules are not applied to it.
-func (s *structuralScan) validateVariableBounds() {
+func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 	if s.file == nil {
 		return
 	}
@@ -369,6 +369,9 @@ func (s *structuralScan) validateVariableBounds() {
 						})
 						continue
 					}
+					if resolutionOnly {
+						continue
+					}
 					details := map[string]any{"variable": varName, "bound": which, "reference": ref}
 					if shape, found := declaredShapeOf(s.file, full); found && len(shape) > 0 && !slices.Equal(shape, v.Dims()) {
 						s.addErr(StructuralError{
@@ -401,6 +404,9 @@ func (s *structuralScan) validateVariableBounds() {
 						})
 					}
 				}
+			}
+			if resolutionOnly {
+				continue
 			}
 			lo, okLo := v.LB.numberValue()
 			hi, okHi := v.UB.numberValue()

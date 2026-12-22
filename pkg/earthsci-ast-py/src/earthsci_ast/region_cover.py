@@ -234,27 +234,42 @@ def _intersects(a: Box, b: Box) -> bool:
 
 @dataclass
 class _BoxIndex:
+    """Balanced k-d tree over both endpoints of each box axis.
+
+    An overlap is an orthogonal query in 2d endpoint dimensions. Nodes
+    wholly inside it contribute their minimum sweep rank without descent,
+    bounding visits by O(n^(1 - 1/(2d))) for fixed box rank d.
+    """
+
     bounds: Box
+    inner: Box
     earliest: int
     children: tuple[_BoxIndex, ...] = ()
 
     @classmethod
-    def build(cls, boxes: list[tuple[int, Box]]) -> _BoxIndex:
+    def build(cls, boxes: list[tuple[int, Box]], depth: int = 0) -> _BoxIndex:
         if len(boxes) == 1:
             rank, box = boxes[0]
-            return cls(box, rank)
+            return cls(box, box, rank)
+        rank = len(boxes[0][1])
+        axis, end = depth % rank, (depth // rank) % 2
+        boxes.sort(key=lambda rb: rb[1][axis][end])
         mid = len(boxes) // 2
-        left, right = cls.build(boxes[:mid]), cls.build(boxes[mid:])
+        left, right = cls.build(boxes[:mid], depth + 1), cls.build(boxes[mid:], depth + 1)
         bounds = tuple(
             (min(lo, olo), max(hi, ohi))
             for (lo, hi), (olo, ohi) in zip(left.bounds, right.bounds, strict=True)
         )
-        return cls(bounds, min(left.earliest, right.earliest), (left, right))
+        inner = tuple(
+            (max(lo, olo), min(hi, ohi))
+            for (lo, hi), (olo, ohi) in zip(left.inner, right.inner, strict=True)
+        )
+        return cls(bounds, inner, min(left.earliest, right.earliest), (left, right))
 
     def first_before(self, box: Box, before: int) -> int:
         if self.earliest >= before or not _intersects(self.bounds, box):
             return before
-        if not self.children:
+        if _intersects(self.inner, box):
             return self.earliest
         for child in self.children:
             before = child.first_before(box, before)
@@ -262,16 +277,11 @@ class _BoxIndex:
 
 
 def _first_overlap(boxes: list[tuple[int, Box]]) -> CoverDefect | None:
-    """Query a tree of bounding boxes, preserving the first-axis sweep order
-    for the diagnostic. Sorting the tree on all lower endpoints separates boxes
-    that share an extent on the first axis."""
+    """Find the first intersecting pair in first-axis sweep order."""
     ordered = sorted(boxes, key=lambda ib: ib[1][0][0])
     if all(a[0][1] < b[0][0] for (_, a), (_, b) in pairwise(ordered)):
         return None
-    index = _BoxIndex.build(
-        sorted(((rank, box) for rank, (_, box) in enumerate(ordered)),
-               key=lambda rb: tuple(lo for lo, _ in rb[1]))
-    )
+    index = _BoxIndex.build([(rank, box) for rank, (_, box) in enumerate(ordered)])
     for rank, (i, box) in enumerate(ordered):
         other_rank = index.first_before(box, rank)
         if other_rank < rank:

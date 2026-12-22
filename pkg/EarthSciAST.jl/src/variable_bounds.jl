@@ -80,19 +80,22 @@ two walks cannot disagree about what a name means or where a definition stops.
 An unresolved reference is not checked against rules 2 and 3.
 """
 function validate_variable_bounds(
-        file::EsmFile; toplevel = nothing, index = nothing
+        file::EsmFile; toplevel = nothing, index = nothing, resolution_only = false
     )::Vector{StructuralError}
     errors = StructuralError[]
     file.models === nothing && return errors
     _any_bound(file) || return errors
     index === nothing && (index = _scoped_index(file))
-    g = _scoped_observed_graph(file; toplevel = toplevel, index = index)
+    g = resolution_only ? nothing : _scoped_observed_graph(file; toplevel, index)
+    resolve = g === nothing ? _scoped_resolver(
+        toplevel === nothing ? index.members : toplevel, index.components
+    ) : g.resolve
     indep = _indep_var(file)
     for name in sort!(collect(keys(file.models)))
         _foreach_component(
             file.models[name], _pointer("", "models", name); scope = name, sorted = true
         ) do m, p, _, s
-            _check_variable_bounds!(errors, index, g, m, s, p, indep)
+            _check_variable_bounds!(errors, index, g, resolve, m, s, p, indep)
         end
     end
     return errors
@@ -115,7 +118,7 @@ _bound_references(b::ASTExpr, indep::String) =
 
 # The bounds of one component's own variables (not its subsystems').
 function _check_variable_bounds!(
-        errors::Vector{StructuralError}, index::_ScopedIndex, g,
+        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve,
         model::Model, scoped_path::String, pointer::String, indep::String
     )
     for vname in sort!(collect(keys(model.variables)))
@@ -123,10 +126,10 @@ function _check_variable_bounds!(
         vpointer = _pointer(pointer, "variables", vname)
         for (field, bound) in (("lb", var.lb), ("ub", var.ub)), ref in _bound_references(bound, indep)
             _check_bound_reference!(
-                errors, index, g, var, vname, scoped_path, field, ref, _pointer(vpointer, field)
+                errors, index, g, resolve, var, vname, scoped_path, field, ref, _pointer(vpointer, field)
             )
         end
-        if var.lb isa Real && var.ub isa Real && var.lb > var.ub
+        if g !== nothing && var.lb isa Real && var.ub isa Real && var.lb > var.ub
             _report!(
                 errors, ERROR_CODES.VARIABLE_BOUNDS_INVERTED,
                 vpointer,
@@ -139,11 +142,11 @@ function _check_variable_bounds!(
 end
 
 function _check_bound_reference!(
-        errors::Vector{StructuralError}, index::_ScopedIndex, g, var::ModelVariable,
+        errors::Vector{StructuralError}, index::_ScopedIndex, g, resolve, var::ModelVariable,
         vname::String, scoped_path::String, field::String, ref::String, pointer::String
     )
     # Rule 1: the reference resolves as an expression's free variable would.
-    target = g.resolve(scoped_path, ref)
+    target = resolve(scoped_path, ref)
     if target === nothing
         _report!(
             errors, ERROR_CODES.UNDEFINED_VARIABLE,
@@ -153,6 +156,7 @@ function _check_bound_reference!(
         )
         return
     end
+    g === nothing && return
     details = Dict{String, Any}("variable" => vname, "bound" => field, "reference" => ref)
 
     # Rule 2: declared shapes, compared by index-set name. A reaction-system

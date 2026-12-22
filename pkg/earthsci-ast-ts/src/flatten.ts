@@ -1329,28 +1329,32 @@ function flattenedVariableOf(
  * component's variables, index sets, the implicit coordinates, binder symbols,
  * callback-injected names, and in a coupled model the document-wide names and
  * `_var`; a bound and a `unit_conversion` are read strictly in the declaring
- * component. In an equation only an undeclared bare name is refused here (a
- * dotted one is {@link checkLocalHeadReferences}'s); elsewhere a dotted name
- * that resolves nowhere is refused too, with the code `validate` gives it.
+ * component. Bare and dotted names that resolve nowhere are refused with
+ * the code `validate` gives them.
  */
 function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
   // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
   const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
   const equationSite = /\/equations\/(\d+)\/(lhs|rhs)$/
-  const updateSite = /\/variables\/[^/]+\/update(\/\d+)?\/(when|expression)$/
   const findings: StructuralError[] = []
   const scopeIndex = referenceScopeIndex(file)
   const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
     for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled, {
       scopeIndex,
+      equationsAndUpdatesOnly: true,
     })) {
-      const isEquation = equationSite.test(e.path)
+      // The collector already reports local-head equation failures with the
+      // component and equation index used by the flatten diagnostic.
+      const reference = (e.details as { reference?: string }).reference
       if (
-        (isEquation && e.code === ERROR_CODES.UNDEFINED_VARIABLE) ||
-        (updateSite.test(e.path) && UNRESOLVED.has(e.code))
+        e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
+        equationSite.test(e.path) &&
+        reference !== undefined &&
+        Object.hasOwn(model.subsystems ?? {}, reference.split('.')[0]!)
       ) {
-        findings.push(e)
+        continue
       }
+      findings.push(e)
     }
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
       if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
@@ -1359,7 +1363,10 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
   }
-  for (const e of [...validateDataSourceExpressions(file), ...validateVariableBounds(file)]) {
+  for (const e of [
+    ...validateDataSourceExpressions(file),
+    ...validateVariableBounds(file, { resolutionOnly: true }),
+  ]) {
     if (UNRESOLVED.has(e.code)) findings.push(e)
   }
   const finding = findings[0]
@@ -4008,18 +4015,24 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
   for (const group of [flat.stateVariables, flat.observedVariables]) {
     for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
   }
-  const targeted = new Set<string>()
+  const writers = new Map<string, number[]>()
   const writes = flat.equations.map((eq) => lhsWrite(eq.lhs, flat.indexSets))
   const arrayed = new Set<string>()
   for (const [name, v] of unknowns) {
     if (v.shape !== undefined && v.shape.length > 0) arrayed.add(name)
   }
   flat.equations.forEach((eq, i) => {
-    for (const name of Object.keys(countDerivatives(eq.lhs))) targeted.add(name)
+    const targets = new Set(Object.keys(countDerivatives(eq.lhs)))
     const target = writes[i]?.target
-    if (target === undefined) return
-    targeted.add(target)
-    if (writesArrayPart(eq.lhs)) arrayed.add(target)
+    if (target !== undefined) {
+      targets.add(target)
+      if (writesArrayPart(eq.lhs)) arrayed.add(target)
+    }
+    for (const name of targets) {
+      const indices = writers.get(name)
+      if (indices === undefined) writers.set(name, [i])
+      else indices.push(i)
+    }
   })
   // Every equation writing one arrayed variable counts once between them.
   const arrayedWritten = new Set<string>()
@@ -4032,10 +4045,10 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
     }
   })
   const counted = [...unknowns.values()]
-    .filter((v) => v.type !== 'species' || targeted.has(v.name))
+    .filter((v) => v.type !== 'species' || writers.has(v.name))
     .map((v) => v.name)
   if (counted.length !== equationCount) {
-    const untargeted = counted.filter((name) => !targeted.has(name)).sort()
+    const untargeted = counted.filter((name) => !writers.has(name)).sort()
     // A scalar unknown more than one equation targets — the doubly-defined
     // unknown of CONFORMANCE_SPEC §5.52, `D(x) ~ f` beside `x ~ g` — is the
     // cause the count is only the symptom of, so it is named with its
@@ -4044,10 +4057,12 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
     let doubly = ''
     for (const name of [...counted].sort()) {
       if (arrayed.has(name)) continue
-      const shown = flat.equations
-        .filter((eq, i) => writes[i]?.target === name || name in countDerivatives(eq.lhs))
-        .map((eq) => `\`${showMath(eq.lhs)} ~ ${showMath(eq.rhs)}\``)
-      if (shown.length < 2) continue
+      const indices = writers.get(name)
+      if (indices === undefined || indices.length < 2) continue
+      const shown = indices.map((i) => {
+        const eq = flat.equations[i]!
+        return `\`${showMath(eq.lhs)} ~ ${showMath(eq.rhs)}\``
+      })
       overtargeted.push(name)
       doubly += `; ${name} is targeted by ${shown.join(' and by ')}`
     }

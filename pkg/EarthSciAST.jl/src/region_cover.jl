@@ -200,8 +200,7 @@ function _region_cover_refusal(
     # Retain the first-axis sweep order for overlap diagnostics.
     ordered = sort(filled; by = b -> first(b[1]))
     if any(k -> last(ordered[k - 1][1]) >= first(ordered[k][1]), 2:length(ordered))
-        spatial = sortperm(ordered; by = b -> Tuple(first(r) for r in b))
-        index = _cover_box_index(ordered, spatial)
+        index = _cover_box_index(ordered, collect(eachindex(ordered)))
         for (k, b) in enumerate(ordered)
             j = _cover_first_before(index, b, k)
             j < k || continue
@@ -218,26 +217,37 @@ function _region_cover_refusal(
         "exactly once (esm-spec §4.9.4)"
 end
 
-# Spatially adjacent boxes share a bounding box, so a query can discard a
-# whole group on any axis. The ranks preserve the witness order.
+# A balanced k-d tree over the lower and upper endpoints of each box axis.
+# An overlap is an orthogonal query in 2d dimensions. Nodes wholly inside it
+# contribute their earliest sweep rank without descent, for O(n^(1 - 1/(2d)))
+# visits per query at fixed box rank d.
 struct _CoverBoxIndex
     bounds::Vector{UnitRange{Int}}
+    inner::Vector{Tuple{Int, Int}}
     earliest::Int
     children::Union{Nothing, Vector{_CoverBoxIndex}}
 end
 
-function _cover_box_index(boxes, order)
+function _cover_box_index(boxes, order, depth = 0)
     if length(order) == 1
         k = only(order)
-        return _CoverBoxIndex(boxes[k], k, nothing)
+        box = boxes[k]
+        return _CoverBoxIndex(box, [(first(r), last(r)) for r in box], k, nothing)
     end
+    rank = length(boxes[first(order)])
+    axis = mod(depth, rank) + 1
+    endpoint = iseven(depth ÷ rank) ? first : last
+    sort!(order; by = k -> endpoint(boxes[k][axis]))
     mid = length(order) ÷ 2
-    left = _cover_box_index(boxes, view(order, 1:mid))
-    right = _cover_box_index(boxes, view(order, (mid + 1):length(order)))
+    left = _cover_box_index(boxes, view(order, 1:mid), depth + 1)
+    right = _cover_box_index(boxes, view(order, (mid + 1):length(order)), depth + 1)
     bounds = UnitRange{Int}[
         min(first(a), first(b)):max(last(a), last(b)) for (a, b) in zip(left.bounds, right.bounds)
     ]
-    return _CoverBoxIndex(bounds, min(left.earliest, right.earliest), [left, right])
+    inner = [
+        (max(a[1], b[1]), min(a[2], b[2])) for (a, b) in zip(left.inner, right.inner)
+    ]
+    return _CoverBoxIndex(bounds, inner, min(left.earliest, right.earliest), [left, right])
 end
 
 function _cover_first_before(index::_CoverBoxIndex, box, before::Int)
@@ -245,7 +255,8 @@ function _cover_first_before(index::_CoverBoxIndex, box, before::Int)
     for (a, b) in zip(index.bounds, box)
         (first(a) > last(b) || first(b) > last(a)) && return before
     end
-    index.children === nothing && return index.earliest
+    all(lo <= last(b) && first(b) <= hi for ((lo, hi), b) in zip(index.inner, box)) &&
+        return index.earliest
     left, right = index.children
     return _cover_first_before(right, box, _cover_first_before(left, box, before))
 end

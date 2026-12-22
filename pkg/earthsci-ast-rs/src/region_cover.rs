@@ -242,14 +242,7 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
         .any(|pair| pair[0].1[0][1] >= pair[1].1[0][0])
     {
         let mut order: Vec<_> = (0..boxes.len()).collect();
-        order.sort_unstable_by(|&a, &b| {
-            boxes[a]
-                .1
-                .iter()
-                .map(|r| r[0])
-                .cmp(boxes[b].1.iter().map(|r| r[0]))
-        });
-        let index = BoxIndex::build(&boxes, &order);
+        let index = BoxIndex::build(&boxes, &mut order, 0);
         for (rank, &(i, b)) in boxes.iter().enumerate() {
             let other = index.first_before(b, rank);
             if other < rank {
@@ -287,40 +280,60 @@ fn volume(b: &[[i64; 2]]) -> u128 {
     })
 }
 
-/// The bounding boxes of spatially adjacent groups of regions. Earliest ranks
-/// let a query ignore groups that cannot precede it in diagnostic order.
+/// A balanced k-d tree of the 2d endpoint coordinates of d-dimensional boxes.
+/// An overlap query is an orthogonal range query: each lower endpoint must be
+/// at most the query's upper endpoint, and each upper endpoint at least the
+/// query's lower endpoint. Only nodes cut by a query boundary need descent,
+/// giving O(n^(1 - 1/(2d))) visits per query for fixed d. Each fully contained
+/// node returns its earliest sweep rank directly.
 struct BoxIndex {
     bounds: Vec<[i64; 2]>,
+    inner: Vec<[i64; 2]>,
     earliest: usize,
     children: Option<Box<[Self; 2]>>,
 }
 
 impl BoxIndex {
-    fn build(boxes: &[(usize, &[[i64; 2]])], order: &[usize]) -> Self {
+    fn build(boxes: &[(usize, &[[i64; 2]])], order: &mut [usize], depth: usize) -> Self {
         if let [rank] = *order {
             return Self {
                 bounds: boxes[rank].1.to_vec(),
+                inner: boxes[rank].1.to_vec(),
                 earliest: rank,
                 children: None,
             };
         }
-        let (left, right) = order.split_at(order.len() / 2);
-        let left = Self::build(boxes, left);
-        let right = Self::build(boxes, right);
+        let rank = boxes[order[0]].1.len();
+        let axis = depth % rank;
+        let end = (depth / rank) % 2;
+        let mid = order.len() / 2;
+        order.select_nth_unstable_by_key(mid, |&i| boxes[i].1[axis][end]);
+        let (left, right) = order.split_at_mut(mid);
+        let left = Self::build(boxes, left, depth + 1);
+        let right = Self::build(boxes, right, depth + 1);
         let bounds = left
             .bounds
             .iter()
             .zip(&right.bounds)
             .map(|(a, b)| [a[0].min(b[0]), a[1].max(b[1])])
             .collect();
+        let inner = left
+            .inner
+            .iter()
+            .zip(&right.inner)
+            .map(|(a, b)| [a[0].max(b[0]), a[1].min(b[1])])
+            .collect();
         Self {
             bounds,
+            inner,
             earliest: left.earliest.min(right.earliest),
             children: Some(Box::new([left, right])),
         }
     }
 
     fn first_before(&self, b: &[[i64; 2]], before: usize) -> usize {
+        #[cfg(test)]
+        tests::VISITS.with(|visits| visits.set(visits.get() + 1));
         if self.earliest >= before
             || !self
                 .bounds
@@ -330,10 +343,16 @@ impl BoxIndex {
         {
             return before;
         }
-        match &self.children {
-            Some(children) => children[1].first_before(b, children[0].first_before(b, before)),
-            None => self.earliest,
+        if self
+            .inner
+            .iter()
+            .zip(b)
+            .all(|(x, y)| x[0] <= y[1] && y[0] <= x[1])
+        {
+            return self.earliest;
         }
+        let [left, right] = self.children.as_deref().expect("leaf already matched");
+        right.first_before(b, left.first_before(b, before))
     }
 }
 
@@ -443,6 +462,32 @@ mod tests {
                 element: vec![size]
             })
         );
+    }
+
+    thread_local! {
+        pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn staggered_exact_cover_prunes_overlap_queries() {
+        let m = 100;
+        let width = 3 * m + 1;
+        let mut regions = Vec::new();
+        for row in 1..=m {
+            for (y, cut) in [(row, 2 * row), (2 * m + row, 2 * row + 1)] {
+                regions.push(b(&[[1, cut - 1], [y, y]]));
+                regions.push(b(&[[cut, width], [y, y]]));
+            }
+            let y = m + row;
+            regions.push(b(&[[1, 2 * m + 1], [y, y]]));
+            for x in (2 * m + 2)..=width {
+                regions.push(b(&[[x, x], [y, y]]));
+            }
+        }
+        VISITS.with(|visits| visits.set(0));
+        assert_eq!(check_cover(&regions, Some(&[width, 3 * m])), None);
+        let visits = VISITS.with(std::cell::Cell::get);
+        assert!(visits < 80 * regions.len(), "{visits} node visits");
     }
 
     #[test]
