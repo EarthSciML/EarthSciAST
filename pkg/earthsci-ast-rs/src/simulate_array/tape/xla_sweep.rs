@@ -962,8 +962,13 @@ impl Emitter<'_> {
             let ctx = sub.lane.take().expect("set above");
             (best_ord, best_site, best_subs) =
                 sub.first_hit(&ctx, &ctx.hits, n_subs, (best_ord, best_site, best_subs))?;
-            for (&site, best) in ordered_sites.iter().zip(&mut site_hits) {
-                if let Some(hit) = ctx.hits.iter().find(|h| h.site == site) {
+            // The first hit of each site, found in one pass over the hits.
+            let mut hit_of = HashMap::with_capacity(ctx.hits.len());
+            for hit in &ctx.hits {
+                hit_of.entry(hit.site).or_insert(hit);
+            }
+            for (site, best) in ordered_sites.iter().zip(&mut site_hits) {
+                if let Some(&hit) = hit_of.get(site) {
                     *best = sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
                 }
             }
