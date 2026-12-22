@@ -511,7 +511,8 @@ fn flatten_matches_the_shared_corpus() {
 /// `ConflictingDerivativeError` refusal must be `FlattenError::ConflictingDerivative`,
 /// a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`,
 /// and an `EquationCountMismatchError` one carrying `equation_count_mismatch`.
-/// An entry that names a `code` must be refused with that diagnostic code.
+/// An entry that names a `code` must be refused with that diagnostic code, at
+/// load or at flatten.
 #[test]
 fn corpus_refusals_are_refused() {
     let corpus = corpus();
@@ -520,7 +521,20 @@ fn corpus_refusals_are_refused() {
         let rel = entry["fixture"].as_str().unwrap();
         let path = tests_dir().join(rel);
         match load_path(&path) {
-            Err(_) => {} // refused at load — never reaches step 4
+            // Refused at load — never reaches step 4. A pinned code must be
+            // the load refusal's own or one of the findings it located.
+            Err(e) => {
+                if let Some(code) = entry["code"].as_str()
+                    && e.code() != Some(code)
+                    && !e.findings().iter().any(|f| f.code.to_string() == code)
+                {
+                    failures.push(format!(
+                        "{rel}: the corpus pins the code {code}, Rust refuses at load with \
+                         {:?}: {e}",
+                        e.code()
+                    ));
+                }
+            }
             Ok(file) => match flatten(&file) {
                 Ok(_) => failures.push(format!(
                     "{rel}: flattened, but the oracle refuses it with {}",

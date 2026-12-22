@@ -5856,62 +5856,40 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
     None
 }
 
-/// The first bare reference in a subsystem's equation, at any depth, that the
-/// subsystem does not declare (esm-spec §4.6: a bare reference names a
-/// variable of the component holding the equation, and nothing else is
-/// consulted). Flattening would prefix it into a name no declaration carries,
-/// so the flatten refuses it ([`crate::flatten::check_component_keys`]);
-/// `validate` reports it through its walk of each subsystem's references.
-/// The subsystems of a coupled model are skipped, as `validate` widens a
-/// coupled model's names to the document's.
-pub(crate) fn undefined_subsystem_reference(esm_file: &EsmFile) -> Option<StructuralError> {
-    let coupled = coupled_system_names(esm_file);
-    let implicit = implicitly_declared_symbols(esm_file);
-    for (name, model) in esm_file.models.iter().flatten() {
-        if coupled.contains(name) {
-            continue;
-        }
-        let operators = esm_file.component_operators(&format!("models.{name}"));
-        let pointer = format!("/models/{name}");
-        for node in subsystem_tree(model, name, &pointer, TreeOrder::Declared) {
-            for (i, eq) in node.component.equations.iter().enumerate() {
-                let mut bound = HashSet::new();
-                collect_bound_symbols(&eq.lhs, &mut bound);
-                collect_bound_symbols(&eq.rhs, &mut bound);
-                if crate::initialization::is_initialization_equation(eq) {
-                    bound.extend(CONVENTIONAL_COORDINATE_NAMES.map(str::to_string));
-                }
-                for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
-                    let mut names: Vec<String> = referenced_names(expr, &operators)
-                        .into_iter()
-                        .filter(|n| {
-                            !n.contains('.')
-                                && !n.starts_with("d(")
-                                && !bound.contains(n)
-                                && !implicit.contains(n)
-                                && !node.component.variables.contains_key(n)
-                        })
-                        .collect();
-                    names.sort();
-                    if let Some(var) = names.into_iter().next() {
-                        return Some(StructuralError {
-                            path: format!("{}/equations/{i}/{side}", node.pointer),
-                            code: StructuralErrorCode::UndefinedVariable,
-                            message: format!(
-                                "Variable '{var}' referenced in equation is not declared"
-                            ),
-                            details: serde_json::json!({
-                                "variable": var,
-                                "equation_index": i,
-                                "expected_in": "variables"
-                            }),
-                        });
-                    }
-                }
-            }
+/// The first reference that resolves nowhere (`undefined_variable`, esm-spec
+/// §4.6, §6.3.2 rule 1) in a model's or an inline subsystem's equations, the
+/// expressions of its variables' `update` rules (`when`, `expression`,
+/// `unit_conversion`) or its variables' bounds, at any depth. Each is read as
+/// `validate` reads it, by the same walks: a bare name in the component that
+/// carries it, a dotted one by its first segment. Flattening would carry the
+/// name into the flat system as a dangling reference, so the flatten refuses
+/// it ([`crate::flatten::check_component_keys`]). A coupled model's names are
+/// widened to the document's, as `validate` widens them.
+pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<StructuralError> {
+    let models = esm_file.models.as_ref()?;
+    let system_refs = crate::validate::build_system_reference_map(esm_file);
+    // The reference walks read no units.
+    let document_units = HashMap::new();
+    let mut errors = Vec::new();
+    for (name, model) in models {
+        for node in component_tree(model, name, &format!("/models/{name}"), TreeOrder::Declared) {
+            let ctx = ModelCtx::node(
+                esm_file,
+                name,
+                &node.path,
+                node.pointer.clone(),
+                node.component,
+                &system_refs,
+                &document_units,
+            );
+            ctx.check_equation_refs(&mut errors);
+            ctx.check_update_expression_refs(&mut errors);
         }
     }
-    None
+    crate::variable_bounds::validate_variable_bounds(esm_file, &system_refs, &mut errors);
+    errors
+        .into_iter()
+        .find(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
 }
 
 /// `<System>.<member>` → declared unit string for every member of the

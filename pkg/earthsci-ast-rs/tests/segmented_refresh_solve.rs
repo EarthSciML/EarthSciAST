@@ -83,7 +83,7 @@ use std::rc::Rc;
 // ===========================================================================
 
 /// The `ArrayCompiled` (simulate) view of the coupled forced model. `scale` and
-/// `src` are undeclared forcing names (they namespace to `Box.scale`/`Box.src`
+/// `src` are data-fed parameters (they namespace to `Box.scale`/`Box.src`
 /// post-flatten and resolve through the forcing buffer); `Box.c` is the dotted
 /// cross-system reference Sink reads.
 const COUPLED_FORCED_JSON: &str = r#"
@@ -92,9 +92,37 @@ const COUPLED_FORCED_JSON: &str = r#"
       "metadata": {
         "name": "segmented_refresh_coupled"
       },
+      "data_sources": {
+        "met": {
+          "kind": "grid",
+          "source": {
+            "url_template": "file:///m.nc"
+          }
+        }
+      },
       "models": {
         "Box": {
           "variables": {
+            "scale": {
+              "type": "parameter",
+              "update": {
+                "kind": "data",
+                "source": "met",
+                "from": {
+                  "file_variable": "scale"
+                }
+              }
+            },
+            "src": {
+              "type": "parameter",
+              "update": {
+                "kind": "data",
+                "source": "met",
+                "from": {
+                  "file_variable": "src"
+                }
+              }
+            },
             "c": {
               "type": "unknown",
               "shape": [
@@ -234,9 +262,9 @@ const COUPLED_FORCED_JSON: &str = r#"
 /// The cadence-classification view (raw JSON for [`RefreshExecutor`]). Declares
 /// `src` DISCRETE (loader `emis` has a `temporal` block) and `scale` CONST
 /// (loader `factors` has none). This is the §2.B sidestep of a `Discrete`
-/// `VariableType`: the typed `ArrayCompiled` never sees these declarations (it
-/// resolves `Box.src`/`Box.scale` as forcing names); only the executor's
-/// raw-JSON classifier does. `classify_loader_bindings` reads raw JSON and
+/// `VariableType`: the typed `ArrayCompiled` sees `Box.src`/`Box.scale` as
+/// data-fed parameters of one stand-in source; only the executor's raw-JSON
+/// classifier sees the two loaders. `classify_loader_bindings` reads raw JSON and
 /// never typed-parses, so the two views coexist on one model.
 fn classification_doc() -> Value {
     json!({

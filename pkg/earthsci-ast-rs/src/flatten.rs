@@ -1081,11 +1081,10 @@ pub fn flatten_with_options(
 /// ([`crate::structural::declaration_name_errors`], esm-spec §4.9.1.3,
 /// §4.9.1.5, §4.9.1.6), a model and a reaction system sharing a key
 /// (§4.9.1.4), a reference relative to its component that is not declared
-/// below it, or a bare reference in a subsystem's equation the subsystem does
-/// not declare (§4.6; namespacing would prefix either into an undeclared
-/// name). A
-/// loaded document is refused at load for the first two already, so those
-/// cover one built in code.
+/// below it, or a reference in an equation, an `update` rule or a bound that
+/// resolves nowhere (§4.6, §6.3.2; namespacing would prefix either into an
+/// undeclared name). A loaded document is refused at load for the first two
+/// already, so those cover one built in code.
 pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
     if let Some(finding) = crate::structural::declaration_name_errors(file)
         .into_iter()
@@ -1103,7 +1102,7 @@ pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
         });
     }
     match crate::structural::unresolved_local_reference(file)
-        .or_else(|| crate::structural::undefined_subsystem_reference(file))
+        .or_else(|| crate::structural::undefined_model_reference(file))
     {
         Some(finding) => Err(FlattenError::Structural(Box::new(finding))),
         None => Ok(()),

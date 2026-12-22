@@ -691,6 +691,32 @@ fn test_inline_test_static_checks() {
     }
 }
 
+/// A bare name in a subsystem's equation names a variable of that subsystem
+/// only (esm-spec §4.6): the parent's `vmax` is not in scope, so validate
+/// reports exactly the finding tests/invalid/expected_errors.json pins, and
+/// flatten refuses the document with the same code.
+#[test]
+fn test_undefined_variable_parent_name_in_subsystem() {
+    let esm_file = load_string(include_str!(
+        "../../../tests/invalid/undefined_variable_parent_name_in_subsystem.esm"
+    ))
+    .expect("the fixture loads");
+    let found: Vec<(String, String)> = validate(&esm_file)
+        .structural_errors
+        .iter()
+        .map(|e| (e.code.to_string(), e.path.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![(
+            "undefined_variable".to_string(),
+            "/models/M/subsystems/Sub/equations/0/rhs".to_string()
+        )]
+    );
+    let refused = earthsci_ast::flatten(&esm_file).expect_err("flatten refuses it");
+    assert_eq!(refused.code(), Some("undefined_variable"), "{refused}");
+}
+
 /// The load-time halves of four spec rulings, each fixture reporting exactly
 /// the (code, pointer) pairs tests/invalid/expected_errors.json pins for it:
 /// `inline_array_shape_mismatch` in each value position (esm-spec §6.3,
