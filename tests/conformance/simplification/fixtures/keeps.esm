@@ -1,0 +1,248 @@
+{
+  "esm": "2.6.0",
+  "index_sets": {
+    "k": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "metadata": {
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "Rewrites the simplification pass does not make because they change a value at some input, regroup a fold, or need a shape (esm-libraries-spec \u00a72.5.14, \"Simplification\"). The document comes back unchanged.",
+    "license": "MIT",
+    "name": "SimplificationKeeps",
+    "tags": [
+      "conformance",
+      "simplification"
+    ]
+  },
+  "models": {
+    "M": {
+      "equations": [
+        {
+          "lhs": "plus_zero",
+          "rhs": {
+            "args": [
+              "a",
+              0
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "times_zero",
+          "rhs": {
+            "args": [
+              "a",
+              0
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "minus_self",
+          "rhs": {
+            "args": [
+              "a",
+              "a"
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "neg_sum",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              "b"
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "growing_chain",
+          "rhs": {
+            "args": [
+              "a",
+              "b",
+              {
+                "args": [
+                  "c"
+                ],
+                "op": "-"
+              },
+              "b"
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "common_factor",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a",
+                  "b"
+                ],
+                "op": "*"
+              },
+              {
+                "args": [
+                  "a",
+                  "c"
+                ],
+                "op": "*"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "power_of_power",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a",
+                  2
+                ],
+                "op": "^"
+              },
+              2
+            ],
+            "op": "^"
+          }
+        },
+        {
+          "lhs": "elementary_literal",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  0
+                ],
+                "op": "exp"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "nested_first",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a",
+                  "b"
+                ],
+                "op": "*"
+              },
+              "c"
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "value_path",
+          "rhs": {
+            "args": [
+              1,
+              "a",
+              "b"
+            ],
+            "op": "ifelse"
+          }
+        }
+      ],
+      "variables": {
+        "a": {
+          "default": 1.5,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "b": {
+          "default": -0.25,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "c": {
+          "default": 2.0,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "common_factor": {
+          "description": "a*b + a*c is not regrouped.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "elementary_literal": {
+          "description": "exp(0) is not folded.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "growing_chain": {
+          "description": "a - b + c - d written with a negation: absorbing it would add nodes.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "minus_self": {
+          "description": "x - x is NaN at an infinite x.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_sum": {
+          "description": "(-a) - b is +0 where -(a + b) is -0.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "nested_first": {
+          "description": "(a * b) * c is not flattened.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "plus_zero": {
+          "description": "x + 0 is +0 at x = -0.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "power_of_power": {
+          "description": "(a^2)^2 is not a^4.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "s": {
+          "default": 3.0,
+          "description": "An array; a read of it can fault.",
+          "shape": [
+            "k"
+          ],
+          "type": "parameter",
+          "units": "1"
+        },
+        "times_zero": {
+          "description": "x * 0 is NaN at an infinite x.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "value_path": {
+          "description": "ifelse(1, a, b) on the value path.",
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

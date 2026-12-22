@@ -1,0 +1,1404 @@
+{
+  "esm": "2.6.0",
+  "index_sets": {
+    "k": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "metadata": {
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "Every rule of the simplification pass, the forms it keeps, and the places an expression can sit (esm-libraries-spec \u00a72.5.14, \"Simplification\").",
+    "license": "MIT",
+    "name": "SimplificationForms",
+    "tags": [
+      "conformance",
+      "simplification"
+    ]
+  },
+  "models": {
+    "M": {
+      "equations": [
+        {
+          "lhs": "neg_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "neg_neg_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "neg_literal",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  3
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "neg_zero",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  0
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "plus_neg",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "neg_plus",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              "b",
+              "c"
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "minus_neg",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              },
+              "c"
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "neg_minus_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "minus_zero",
+          "rhs": {
+            "args": [
+              "a",
+              0
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "plus_neg_zero",
+          "rhs": {
+            "args": [
+              "a",
+              -0.0
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "plus_zero_kept",
+          "rhs": {
+            "args": [
+              "a",
+              0
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "fold_leading",
+          "rhs": {
+            "args": [
+              7,
+              1,
+              "a"
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "fold_float",
+          "rhs": {
+            "args": [
+              0.5,
+              0.25,
+              "a"
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "fold_inexact_kept",
+          "rhs": {
+            "args": [
+              0.1,
+              0.2,
+              "a"
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "fold_not_leading_kept",
+          "rhs": {
+            "args": [
+              "a",
+              1,
+              2
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "literal_minus_neg",
+          "rhs": {
+            "args": [
+              1,
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "runs",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "c"
+                ],
+                "op": "-"
+              },
+              "a"
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "unary_plus",
+          "rhs": {
+            "args": [
+              "a"
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "unary_times",
+          "rhs": {
+            "args": [
+              "a"
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              "b"
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_neg_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_minus_one",
+          "rhs": {
+            "args": [
+              "a",
+              "b",
+              -1
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_one",
+          "rhs": {
+            "args": [
+              1,
+              "a",
+              1
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_fold",
+          "rhs": {
+            "args": [
+              2,
+              3,
+              "a"
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_fold_neg",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  2,
+                  -1
+                ],
+                "op": "*"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "times_neg_one_operand",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              1
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "times_inexact_kept",
+          "rhs": {
+            "args": [
+              1e-300,
+              1e-300,
+              "a"
+            ],
+            "op": "*"
+          }
+        },
+        {
+          "lhs": "div_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              "b"
+            ],
+            "op": "/"
+          }
+        },
+        {
+          "lhs": "div_by_neg",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "/"
+          }
+        },
+        {
+          "lhs": "div_neg_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "/"
+          }
+        },
+        {
+          "lhs": "div_one",
+          "rhs": {
+            "args": [
+              "a",
+              1
+            ],
+            "op": "/"
+          }
+        },
+        {
+          "lhs": "div_fold",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  6,
+                  4
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "div_inexact_kept",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  1,
+                  3
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "div_zero_kept",
+          "rhs": {
+            "args": [
+              "a",
+              {
+                "args": [
+                  1,
+                  0
+                ],
+                "op": "/"
+              }
+            ],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "cmp_neg_zero",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  },
+                  0
+                ],
+                "op": "=="
+              },
+              "b",
+              "c"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "cmp_neg_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  },
+                  {
+                    "args": [
+                      "b"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "<"
+              },
+              "b",
+              "c"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "cmp_literal_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  2,
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": ">="
+              },
+              "b",
+              "c"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "abs_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "abs"
+          }
+        },
+        {
+          "lhs": "ifelse_not",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "c",
+                      0
+                    ],
+                    "op": ">"
+                  }
+                ],
+                "op": "not"
+              },
+              "a",
+              "b"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "value_path_literal_kept",
+          "rhs": {
+            "args": [
+              1,
+              "a",
+              "b"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "value_path_nested_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "c",
+                  0
+                ],
+                "op": ">"
+              },
+              {
+                "args": [
+                  {
+                    "args": [
+                      "c",
+                      0
+                    ],
+                    "op": ">"
+                  },
+                  "a",
+                  "b"
+                ],
+                "op": "ifelse"
+              },
+              "c"
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "literal_condition",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                1,
+                "a",
+                "b"
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "literal_zero_condition",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                0.0,
+                "a",
+                "b"
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "true_condition",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [],
+                  "op": "true"
+                },
+                "a",
+                "b"
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "literal_comparison",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [
+                    2,
+                    1
+                  ],
+                  "op": "<"
+                },
+                "a",
+                "b"
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "literal_condition_id_kept",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                1,
+                "a",
+                {
+                  "args": [
+                    "a",
+                    "b"
+                  ],
+                  "id": "kept_node",
+                  "op": "+"
+                }
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "repeated_condition",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [
+                    "c",
+                    0
+                  ],
+                  "op": ">"
+                },
+                {
+                  "args": [
+                    {
+                      "args": [
+                        "c",
+                        0
+                      ],
+                      "op": ">"
+                    },
+                    "a",
+                    "b"
+                  ],
+                  "op": "ifelse"
+                },
+                {
+                  "args": [
+                    {
+                      "args": [
+                        "c",
+                        0
+                      ],
+                      "op": ">"
+                    },
+                    "b",
+                    "c"
+                  ],
+                  "op": "ifelse"
+                }
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "same_branches",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [
+                    "c",
+                    0
+                  ],
+                  "op": ">"
+                },
+                {
+                  "args": [
+                    "a",
+                    "b"
+                  ],
+                  "op": "+"
+                },
+                {
+                  "args": [
+                    "a",
+                    "b"
+                  ],
+                  "op": "+"
+                }
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "same_branches_fault_kept",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                {
+                  "args": [
+                    {
+                      "args": [
+                        "s",
+                        "i"
+                      ],
+                      "op": "index"
+                    },
+                    0
+                  ],
+                  "op": ">"
+                },
+                "a",
+                "a"
+              ],
+              "op": "ifelse"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "ifelse_neg",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "c",
+                  0
+                ],
+                "op": ">"
+              },
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "b"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "guard",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      {
+                        "args": [
+                          {
+                            "args": [
+                              "a",
+                              "b"
+                            ],
+                            "op": "*"
+                          }
+                        ],
+                        "op": "-"
+                      }
+                    ],
+                    "op": "-"
+                  },
+                  0.0
+                ],
+                "op": "=="
+              },
+              0.0,
+              {
+                "args": [
+                  {
+                    "args": [
+                      {
+                        "args": [
+                          {
+                            "args": [
+                              "a",
+                              "b"
+                            ],
+                            "op": "*"
+                          }
+                        ],
+                        "op": "-"
+                      }
+                    ],
+                    "op": "-"
+                  },
+                  "c"
+                ],
+                "op": "*"
+              }
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "signs",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "a",
+                      {
+                        "args": [
+                          "b"
+                        ],
+                        "op": "-"
+                      }
+                    ],
+                    "op": "*"
+                  }
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  "c"
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "/"
+          }
+        },
+        {
+          "lhs": "id_kept",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "id": "named_negation",
+                "op": "-"
+              }
+            ],
+            "op": "-"
+          }
+        },
+        {
+          "lhs": "in_call",
+          "rhs": {
+            "args": [],
+            "bindings": {
+              "p": {
+                "args": [
+                  {
+                    "args": [
+                      "a"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "-"
+              }
+            },
+            "name": "twice_neg",
+            "op": "apply_operator"
+          }
+        }
+      ],
+      "operators": {
+        "match_kept": {
+          "body": {
+            "args": [
+              "F",
+              1
+            ],
+            "op": "*"
+          },
+          "match": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      "F"
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "double_negate"
+          },
+          "params": [
+            "F"
+          ]
+        },
+        "twice_neg": {
+          "body": {
+            "args": [
+              {
+                "args": [
+                  "p"
+                ],
+                "op": "-"
+              },
+              {
+                "args": [
+                  {
+                    "args": [
+                      "p",
+                      1
+                    ],
+                    "op": "+"
+                  }
+                ],
+                "op": "-"
+              }
+            ],
+            "op": "*"
+          },
+          "params": [
+            "p"
+          ]
+        }
+      },
+      "variables": {
+        "a": {
+          "default": 1.5,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "abs_neg": {
+          "description": "abs(-(a)): abs(a).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "b": {
+          "default": -0.25,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "c": {
+          "default": 2.0,
+          "description": "An input.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "cmp_literal_neg": {
+          "description": "2 >= -(a): -2 <= a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "cmp_neg_neg": {
+          "description": "-(a) < -(b): a > b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "cmp_neg_zero": {
+          "description": "-(a) == 0: a == 0.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_by_neg": {
+          "description": "a / (-b): -(a / b).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_fold": {
+          "description": "6 / 4: 1.5.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_inexact_kept": {
+          "description": "1 / 3 rounds: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_neg": {
+          "description": "(-a) / b: -(a / b).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_neg_neg": {
+          "description": "(-a) / (-b): a / b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_one": {
+          "description": "a / 1: a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "div_zero_kept": {
+          "description": "1 / 0 is not finite: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "fold_float": {
+          "description": "0.5 + 0.25 + a: 0.75 + a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "fold_inexact_kept": {
+          "description": "0.1 is not a binary32 value: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "fold_leading": {
+          "description": "7 - 1 - a: 6 - a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "fold_not_leading_kept": {
+          "description": "a + 1 + 2 is not folded: the fold adds 1 to a first.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "guard": {
+          "description": "The derivative guard ifelse(-(-(x)) == 0, 0, -(-(x)) * y): ifelse(x == 0, 0, x * y).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "id_kept": {
+          "description": "A negation carrying an id is not taken apart.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "ifelse_neg": {
+          "description": "ifelse(c > 0, -(a), -(b)): -(ifelse(c > 0, a, b)).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "ifelse_not": {
+          "description": "ifelse(not(c > 0), a, b): ifelse(c > 0, b, a).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "in_call": {
+          "description": "An operator call stays a call; its bindings are simplified, and so is the definition's body.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "literal_comparison": {
+          "description": "ifelse(2 < 1, a, b) is b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "literal_condition": {
+          "description": "In a contraction: ifelse(1, a, b) is a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "literal_condition_id_kept": {
+          "description": "The dropped branch holds an id: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "literal_minus_neg": {
+          "description": "1 + (-a): 1 - a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "literal_zero_condition": {
+          "description": "ifelse(0.0, a, b) is b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "minus_neg": {
+          "description": "a - (-b) - c: (a + b) - c.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "minus_zero": {
+          "description": "a - 0: a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_literal": {
+          "description": "-(3): the literal -3.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_minus_neg": {
+          "description": "(-a) + (-b): (-a) - b; the negation of the first term stays.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_neg": {
+          "description": "-(-(a)): a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_neg_neg": {
+          "description": "-(-(-(a))): -(a).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_plus": {
+          "description": "(-a) + b + c: (b - a) + c.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "neg_zero": {
+          "description": "-(0) is -0, which no literal writes: it stays a negation, which the product moves out.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "plus_neg": {
+          "description": "a + (-b): a - b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "plus_neg_zero": {
+          "description": "a + (-0.0): a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "plus_zero_kept": {
+          "description": "a + 0 is +0 at a = -0: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "repeated_condition": {
+          "description": "ifelse(c > 0, ifelse(c > 0, a, b), ifelse(c > 0, b, c)): ifelse(c > 0, a, c).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "runs": {
+          "description": "a + (-b) + (-c) + a: (a - b - c) + a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "s": {
+          "default": 3.0,
+          "description": "An array; a read of it can fault.",
+          "shape": [
+            "k"
+          ],
+          "type": "parameter",
+          "units": "1"
+        },
+        "same_branches": {
+          "description": "ifelse(c > 0, a + b, a + b): a + b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "same_branches_fault_kept": {
+          "description": "The condition reads an array, which can fault: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "signs": {
+          "description": "-(a * -(b)) / -(c): -((a * b) / c).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_fold": {
+          "description": "2 * 3 * a: 6 * a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_fold_neg": {
+          "description": "2 * -1: -2.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_inexact_kept": {
+          "description": "1e-300 * 1e-300 underflows: not a binary32 value, kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_minus_one": {
+          "description": "a * b * -1: -(a * b).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_neg": {
+          "description": "(-a) * b: -(a * b).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_neg_neg": {
+          "description": "(-a) * (-b): a * b.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_neg_one_operand": {
+          "description": "(-a) * 1: -(a).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "times_one": {
+          "description": "1 * a * 1: a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "true_condition": {
+          "description": "ifelse(true, a, b) is a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "unary_plus": {
+          "description": "+(a): a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "unary_times": {
+          "description": "*(a): a.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "value_path_literal_kept": {
+          "description": "On the value path an ifelse keeps both branches (shape).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "value_path_nested_kept": {
+          "description": "On the value path a repeated condition is kept.",
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

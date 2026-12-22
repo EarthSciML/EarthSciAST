@@ -1176,6 +1176,14 @@ corpus `tests/conformance/power_lowering/` pins it), and
 `lowers_exponent(c) -> bool` says whether the pass rewrites a power whose
 exponent is the literal `c`.
 
+The document pass `simplification` (esm-libraries-spec §2.5.14,
+"Simplification") likewise has `simplify_expressions(doc) -> (rewritten,
+fired)` in the same three bindings: the pass's exact rewrites over a
+document's JSON (a new document and the number of rule applications; the
+conformance corpus `tests/conformance/simplification/` pins it). It is not
+`simplify` (§5.4), which folds constants and applies identities such as
+`x * 0 → 0` that change a value at some inputs, and which no build runs.
+
 #### `observed_field` on a document with no state variables
 
 A document that declares no differential equations — `system_kind: nonlinear`,
@@ -2663,6 +2671,7 @@ reading that as a gap.
 | `sampled_parameters` | function | `sampled_parameters` | `sampledParameters` | `sampled_parameters` | `sampled_parameters` | `SampledParameters` |
 | `schema_version` | constant | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SchemaVersion` |
 | `simplify` | function | `simplify` | `simplify` | `simplify` | `simplify` | `Simplify` |
+| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
 | `solver_external_location` | function | `solver_external_location` | `solverExternalLocation` | `solver_external_location` | `solver_external_location` | `SolverExternalLocation` |
 | `stoichiometric_matrix` | function | `stoichiometric_matrix` | `stoichiometricMatrix` | `stoichiometric_matrix` | `stoichiometric_matrix` | `StoichiometricMatrix` |
 | `substitute` | function | `substitute` | `substitute` | `substitute` | `substitute` | `Substitute` |

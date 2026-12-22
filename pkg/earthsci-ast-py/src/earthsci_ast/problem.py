@@ -98,6 +98,7 @@ from .pushdown_rewrite import (
     desugar_pushdown,
 )
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
+from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
     _build_numpy_rhs,
@@ -645,6 +646,7 @@ def esm_problem(
     switches = pass_switches(passes)
     pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
     power_lowering = switches.get("power_lowering", True)
+    simplification = switches.get("simplification", True)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -696,6 +698,7 @@ def esm_problem(
             inspect=inspect,
             pushdown_rewrite=pushdown_rewrite,
             power_lowering=power_lowering,
+            simplification=simplification,
         )
 
 
@@ -790,6 +793,7 @@ def _esm_problem_under(
     inspect: BuildInspection | None = None,
     pushdown_rewrite: bool = False,
     power_lowering: bool = True,
+    simplification: bool = True,
 ) -> EsmProblem:
     """The body of :func:`esm_problem`, with the compiler already resolved and
     its policy already installed. Split out so that every ``return`` and every
@@ -935,14 +939,17 @@ def _esm_problem_under(
 
     # Lift first so both the expansion provenance and the sharing of any
     # repeated base survive into the evaluator.
-    if power_lowering:
+    if power_lowering or simplification:
         if compile_cache_owner is not None:
             # The caller can edit its flat system between builds. Copy the
             # current fields without carrying over cached compilation products.
             flat = copy.deepcopy(replace(flat, _infer_shapes_cache=None))
-        fired = lower_flattened(flat)
         counts = {r.name: r.fired for r in policy.report.passes if r.ran}
-        counts["power_lowering"] = fired
+        # The document passes in registry order (esm-libraries-spec §2.5.14).
+        if power_lowering:
+            counts["power_lowering"] = lower_flattened(flat)
+        if simplification:
+            counts["simplification"] = simplify_flattened(flat)
         policy.report.passes = document_pass_records(counts)
 
     # esm-spec §9.6.6 `unsupported_construct`: neither evaluator runs a discrete

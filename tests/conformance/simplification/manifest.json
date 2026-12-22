@@ -1,0 +1,20 @@
+{
+  "category": "simplification",
+  "version": "1.0",
+  "description": "The simplification document pass (esm-libraries-spec 2.5.14, \"Simplification\"). Each fixture is an INPUT document. A fixture with a \"golden\" key is a REWRITE fixture: bindings run simplify_expressions on the parsed input, deep-compare the result to the parsed golden (numbers by value, key order free) and compare the number of rule applications to \"fired\"; they also assert that simplifying the golden again returns it unchanged with a count of 0, and that the input document is not mutated. A fixture with \"fires\": false must come back unchanged from simplify_expressions with a count of 0. Every fixture also builds with the pass on and off, and the two builds agree bit for bit on every result that is not NaN. Files are canonical JSON (sorted keys, 2-space indent).",
+  "fixtures": [
+    {
+      "id": "simplification/forms",
+      "input": "conformance/simplification/fixtures/forms.esm",
+      "golden": "conformance/simplification/golden/forms.simplified.json",
+      "fired": 50,
+      "tags": ["core", "simplification", "every_rule", "value_path", "operator_body", "template_match", "faq", "ifelse", "id"]
+    },
+    {
+      "id": "simplification/keeps",
+      "input": "conformance/simplification/fixtures/keeps.esm",
+      "fires": false,
+      "tags": ["core", "simplification", "not_rewritten"]
+    }
+  ]
+}

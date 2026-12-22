@@ -1,0 +1,208 @@
+"""Conformance harness adapter: the simplification corpus.
+
+Contract (tests/conformance/simplification/README.md): run
+``simplify_expressions`` on each manifest input and deep-compare the result to
+the committed golden as parsed JSON (key order free, numbers by value) and the
+count to ``fired``; assert idempotency on the golden and input purity. Also
+checks that ``esm_problem`` runs the pass by default and reports it, and that
+every rewrite is exact: the rewritten expression evaluates to the bits the
+original does at signed zeros, infinities, NaN and subnormal inputs (a NaN
+result may differ only in sign and payload).
+"""
+
+from __future__ import annotations
+
+import copy
+import itertools
+import json
+import math
+import random
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import earthsci_ast as esm
+from earthsci_ast import simplify_expressions
+from earthsci_ast.parse import _parse_expression
+from earthsci_ast.problem import _rhs_of
+
+_TESTS_DIR = Path(__file__).resolve().parents[3] / "tests"
+_MANIFEST = _TESTS_DIR / "conformance" / "simplification" / "manifest.json"
+
+
+def _fixtures():
+    manifest = json.loads(_MANIFEST.read_text())
+    assert manifest["category"] == "simplification"
+    assert manifest["fixtures"]
+    return [pytest.param(f, id=f["id"]) for f in manifest["fixtures"]]
+
+
+@pytest.mark.parametrize("fixture", _fixtures())
+def test_simplify_expressions_matches_golden(fixture):
+    doc = json.loads((_TESTS_DIR / fixture["input"]).read_text())
+    pristine = copy.deepcopy(doc)
+    rewritten, fired = simplify_expressions(doc)
+    assert doc == pristine, "simplify_expressions mutated its input"
+    if fixture.get("fires", True) is False:
+        assert fired == 0
+        assert rewritten == doc
+        return
+    golden = json.loads((_TESTS_DIR / fixture["golden"]).read_text())
+    assert fired == fixture["fired"]
+    assert rewritten == golden
+    again, refired = simplify_expressions(golden)
+    assert refired == 0
+    assert again == golden
+
+
+@pytest.mark.parametrize("fixture", _fixtures())
+def test_esm_problem_reports_the_pass(fixture):
+    path = str(_TESTS_DIR / fixture["input"])
+    on = esm.esm_problem(path, (0.0, 1.0))
+    names = [r.name for r in on.compiler_report.passes]
+    assert names.index("power_lowering") < names.index("simplification")
+    (record,) = [r for r in on.compiler_report.passes if r.name == "simplification"]
+    assert record.ran
+    assert (record.fired > 0) == (fixture.get("fires", True) is not False)
+    off = esm.esm_problem(path, (0.0, 1.0), passes="simplification=off")
+    (record,) = [r for r in off.compiler_report.passes if r.name == "simplification"]
+    assert not record.ran and record.fired == 0
+
+
+_SPECIAL = [
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    2.5,
+    -3.0,
+    0.1,
+    math.inf,
+    -math.inf,
+    math.nan,
+    5e-324,
+    -5e-324,
+    1e308,
+    -1e308,
+]
+
+
+def _bits(x: float) -> int:
+    return struct.unpack("<q", struct.pack("<d", x))[0]
+
+
+def _same(x: float, y: float) -> bool:
+    """The pass's promise: the same bits, except a NaN's sign and payload."""
+    x, y = float(x), float(y)
+    if math.isnan(x) or math.isnan(y):
+        return math.isnan(x) and math.isnan(y)
+    return _bits(x) == _bits(y)
+
+
+def _evaluable(e) -> bool:
+    if isinstance(e, dict):
+        if e.get("op") in ("faq", "index", "apply_operator", "true", "false"):
+            return False
+        return all(_evaluable(a) for a in e.get("args", []))
+    return True
+
+
+def _assert_exact(expr, names=("a", "b", "c"), values=_SPECIAL):
+    simplified, _ = simplify_expressions(expr)
+    original = _parse_expression(expr)
+    rewritten = _parse_expression(simplified)
+    with np.errstate(all="ignore"):
+        for point in itertools.product(values, repeat=len(names)):
+            bindings = dict(zip(names, point))
+            want = esm.evaluate(original, bindings)
+            got = esm.evaluate(rewritten, bindings)
+            assert _same(want, got), (expr, simplified, bindings, want, got)
+
+
+def test_fixture_rewrites_are_exact():
+    doc = json.loads((_TESTS_DIR / "conformance/simplification/fixtures/forms.esm").read_text())
+    checked = 0
+    for eq in doc["models"]["M"]["equations"]:
+        if _evaluable(eq["rhs"]):
+            _assert_exact(eq["rhs"])
+            checked += 1
+    assert checked > 30
+
+
+def _random_expr(rng: random.Random, depth: int):
+    leaves = ["a", "b", "c", 0, -0.0, 1, -1, 2, 0.5, 3.0]
+    if depth == 0 or rng.random() < 0.25:
+        return rng.choice(leaves)
+    kind = rng.choice(["neg", "neg", "+", "-", "*", "*", "/", "cmp", "abs", "ifelse", "not"])
+    sub = lambda: _random_expr(rng, depth - 1)  # noqa: E731
+    if kind == "neg":
+        return {"op": "-", "args": [sub()]}
+    if kind in ("+", "-", "*"):
+        return {"op": kind, "args": [sub() for _ in range(rng.randint(1 if kind != "-" else 2, 4))]}
+    if kind == "/":
+        return {"op": "/", "args": [sub(), sub()]}
+    if kind == "abs":
+        return {"op": "abs", "args": [sub()]}
+    cmp = {"op": rng.choice(["==", "!=", "<", "<=", ">", ">="]), "args": [sub(), sub()]}
+    if kind == "cmp":
+        return {"op": "ifelse", "args": [cmp, sub(), sub()]}
+    if kind == "not":
+        return {"op": "ifelse", "args": [{"op": "not", "args": [cmp]}, sub(), sub()]}
+    return {"op": "ifelse", "args": [cmp, sub(), sub()]}
+
+
+def test_random_rewrites_are_exact():
+    rng = random.Random(20261222)
+    values = [0.0, -0.0, 1.0, -2.0, math.inf, -math.inf, math.nan, 5e-324]
+    fired = 0
+    for _ in range(400):
+        expr = _random_expr(rng, 4)
+        fired += simplify_expressions(expr)[1]
+        _assert_exact(expr, values=values)
+    assert fired > 400
+
+
+def test_value_path_keeps_a_shaped_branch():
+    # ifelse(true, scalar, array) on the value path keeps the array branch,
+    # whose shape the variable takes (esm-spec §4.3.4).
+    expr = {"op": "ifelse", "args": [1, "a", "field"]}
+    assert simplify_expressions(expr) == (expr, 0)
+    inside = {"op": "faq", "args": [], "expr": expr, "output_idx": [], "ranges": {"i": [1, 1]}}
+    assert simplify_expressions(inside)[0]["expr"] == "a"
+
+
+def test_build_agrees_bit_for_bit_with_the_pass_off():
+    rhs = {
+        "op": "+",
+        "args": [
+            {"op": "*", "args": [{"op": "-", "args": ["x"]}, {"op": "-", "args": ["k"]}]},
+            {"op": "-", "args": [{"op": "-", "args": [{"op": "/", "args": ["x", 1]}]}]},
+            {"op": "-", "args": ["x"]},
+        ],
+    }
+    doc = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Simplified"},
+        "models": {
+            "M": {
+                "variables": {
+                    "x": {"type": "unknown", "units": "1", "default": 1.0},
+                    "k": {"type": "parameter", "units": "1", "default": 2.0},
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": rhs}],
+            }
+        },
+    }
+    on = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+    off = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes="simplification=off")
+    assert next(r for r in on.compiler_report.passes if r.name == "simplification").fired >= 3
+    on_rhs, state, _ = _rhs_of(on)
+    off_rhs, _, _ = _rhs_of(off)
+    # The right-hand side refuses a non-finite derivative, so the state stays
+    # where every derivative is finite.
+    for x in (0.0, -0.0, 1.0, -2.5, 0.1, 5e-324, -5e-324, 3e100):
+        state[0] = x
+        with np.errstate(all="ignore"):
+            assert _same(on_rhs(0.0, state)[0], off_rhs(0.0, state)[0]), x
