@@ -1416,12 +1416,17 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			return nil
 		}, sources)...)
 
+	checkedSubKeys := map[string]bool{}
 	for _, subName := range orderedKeys(model.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := model.Subsystems[subName]
+		subObject := subsystemObject(raw)
+		if subObject != nil && subObject["ref"] == nil {
+			checkedSubKeys[subName] = true
+		}
 		prefix, path := fullPrefix+"."+subName, docPath+"/subsystems/"+subName
 		var subComponent *componentSystem
 		var err error
-		if isReactionSystemMap(subsystemObject(raw)) {
+		if isReactionSystemMap(subObject) {
 			sub, ok := decodeSubsystemAs[ReactionSystem](raw)
 			if !ok {
 				continue
@@ -1439,8 +1444,10 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 		component.merge(subComponent)
 	}
-	if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component); err != nil {
-		return nil, err
+	if len(checkedSubKeys) > 0 {
+		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys); err != nil {
+			return nil, err
+		}
 	}
 
 	return component, nil
@@ -1453,7 +1460,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 // `<model>.<ref>`, and with nothing declared there it would dangle in the
 // flattened system. component holds the model's flattened declarations, its
 // subsystems' merged in. A reference into an unresolved mount is deferred.
-func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem) error {
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys map[string]bool) error {
 	for i, eq := range model.Equations {
 		for _, side := range []struct {
 			name string
@@ -1463,11 +1470,7 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 			collectUnboundNames(side.expr, nil, names)
 			for _, name := range sortedKeys(names) {
 				head, _, dotted := strings.Cut(name, ".")
-				raw, local := model.Subsystems[head]
-				if !dotted || !local {
-					continue
-				}
-				if sub := subsystemObject(raw); sub == nil || sub["ref"] != nil {
+				if !dotted || !checkedSubKeys[head] {
 					continue
 				}
 				flat := fullPrefix + "." + name
@@ -1497,6 +1500,10 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
+	subKeys := map[string]bool{}
+	for name := range rs.Subsystems {
+		subKeys[name] = true
+	}
 
 	speciesOrder := orderedKeys(rs.Species, file.declarationOrder(docPath+"/species"))
 	for _, name := range speciesOrder {
@@ -1544,7 +1551,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 			Shape: append([]string(nil), p.Dims()...),
 			// The `when` / `expression` slots are references in this system's
 			// scope; see collectModel.
-			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, nil, locals),
+			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, subKeys, locals),
 			Distribution: p.Distribution,
 		})
 	}
@@ -1559,8 +1566,8 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	if err != nil {
 		return nil, err
 	}
-	component.namespaceEquations(derived, fullPrefix, leaveAlone, nil, locals)
-	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, nil, locals)
+	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
 
 	for _, subName := range orderedKeys(rs.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		sub, ok := decodeSubsystemAs[ReactionSystem](rs.Subsystems[subName])

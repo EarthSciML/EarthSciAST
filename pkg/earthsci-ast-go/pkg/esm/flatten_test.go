@@ -702,3 +702,81 @@ func TestFlatten_ModelWithReactionSubsystem(t *testing.T) {
 		t.Fatalf("flatten error = %v, want unresolved_scoped_ref at the equation RHS", err)
 	}
 }
+
+type countedDefault struct{ calls *int }
+
+func (value countedDefault) MarshalJSON() ([]byte, error) {
+	(*value.calls)++
+	return []byte("1"), nil
+}
+
+func TestFlatten_TypedSubsystemSerializationDoesNotGrowWithReferences(t *testing.T) {
+	calls := 0
+	host := Model{
+		Variables: map[string]ModelVariable{"x": {Type: VarTypeUnknown}},
+		Equations: []Equation{{LHS: timeDerivative("x"), RHS: "Child.k"}},
+		Subsystems: map[string]any{"Child": Model{Variables: map[string]ModelVariable{
+			"k": {Type: VarTypeParameter, Default: countedDefault{calls: &calls}},
+			"m": {Type: VarTypeParameter, Default: 2.0},
+		}}},
+	}
+	file := &ESMFile{Models: map[string]Model{"Host": host}}
+	if _, err := Flatten(file); err != nil {
+		t.Fatal(err)
+	}
+	first := calls
+
+	host.Variables["y"] = ModelVariable{Type: VarTypeUnknown}
+	host.Equations = append(host.Equations, Equation{LHS: timeDerivative("y"), RHS: "Child.m"})
+	file.Models["Host"] = host
+	calls = 0
+	if _, err := Flatten(file); err != nil {
+		t.Fatal(err)
+	}
+	if calls != first {
+		t.Errorf("typed child serialized %d times with one reference and %d with two", first, calls)
+	}
+}
+
+func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
+	file := &ESMFile{Models: map[string]Model{
+		"Host": {Subsystems: map[string]any{"Chem": ReactionSystem{
+			Species: map[string]Species{"X": {}, "Y": {}},
+			Reactions: []Reaction{{
+				ID: "source", Products: []SubstrateProduct{{Species: "X", Stoichiometry: 1}},
+				Rate: "Rates.k",
+			}},
+			ConstraintEquations: []Equation{{LHS: "Y", RHS: "Rates.k"}},
+			Parameters: map[string]Parameter{"p": {Update: ParameterUpdate{
+				Kind: "condition", When: ExprNode{Op: ">", Args: []any{"Rates.k", 0.0}}, Expression: "Rates.k",
+			}}},
+			Subsystems: map[string]any{"Rates": ReactionSystem{
+				Parameters: map[string]Parameter{"k": {Default: 2.0}},
+			}},
+		}}},
+		"Rates": {Variables: map[string]ModelVariable{"k": {Type: VarTypeParameter, Default: 9.0}}},
+	}}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const local = "Host.Chem.Rates.k"
+	for _, lhs := range []Expression{timeDerivative("Host.Chem.X"), "Host.Chem.Y"} {
+		i := slices.IndexFunc(flat.Equations, func(eq FlattenedEquation) bool { return sameExpression(eq.LHS, lhs) })
+		if i < 0 {
+			t.Fatalf("missing equation for %v", lhs)
+		}
+		if rhs := flat.Equations[i].RHS; rhs != local {
+			t.Errorf("equation RHS for %v = %v, want %s", lhs, rhs, local)
+		}
+	}
+	i := slices.IndexFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == "Host.Chem.p" })
+	if i < 0 {
+		t.Fatal("missing Host.Chem.p")
+	}
+	rules := flat.Parameters[i].UpdateRules()
+	if len(rules) != 1 || rules[0].Expression != local ||
+		!sameExpression(rules[0].When, ExprNode{Op: ">", Args: []any{local, 0.0}}) {
+		t.Errorf("update rules = %+v, want trigger and value to use %s", rules, local)
+	}
+}

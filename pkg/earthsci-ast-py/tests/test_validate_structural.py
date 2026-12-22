@@ -1640,15 +1640,32 @@ class TestReferencesInsideAComponent:
         assert exc.value.pointer == "/models/A/equations/0/rhs"
 
     def test_flatten_refuses_a_nested_local_reference_without_fallback(self):
+        from earthsci_ast.esm_types import ExprNode
         from earthsci_ast.flatten import UnresolvedScopedRefError, flatten
 
         doc = json.loads((FIXTURES_ROOT / "invalid" / self.FIXTURE).read_text())
         inner = doc["models"]["A"]
         doc["models"]["A"] = {"variables": {}, "equations": [], "subsystems": {"Inner": inner}}
         esm_file = load_string(json.dumps(doc))
+
+        class CountedArgs(list):
+            visits = 0
+
+            def __iter__(self):
+                self.visits += 1
+                return super().__iter__()
+
+        eq = esm_file.models["A"].subsystems["Inner"].equations[0]
+        args = CountedArgs([eq.rhs, 1.0])
+        rhs = ExprNode(op="+", args=args)
+        for _ in range(8):
+            rhs = ExprNode(op="+", args=[rhs, rhs])
+        eq.rhs = rhs
+
         with pytest.raises(UnresolvedScopedRefError, match="subsystem of 'A.Inner'") as exc:
             flatten(esm_file)
         assert exc.value.pointer == "/models/A/subsystems/Inner/equations/0/rhs"
+        assert args.visits == 1
 
     def test_local_lookup_reuses_list_index_and_does_not_scan_declaration_maps(self):
         from earthsci_ast.esm_types import Parameter, ReactionSystem

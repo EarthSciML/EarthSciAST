@@ -314,9 +314,20 @@ class UnresolvedScopedRefError(FlattenError):
 
 def _check_local_scoped_refs(esm_file: EsmFile) -> None:
     """Refuse the first unresolved local reference in a component's equations."""
-    from .expression import free_variables
-
     list_members: dict[int, set[str]] = {}
+
+    def dotted_refs(expr: Expr) -> set[str]:
+        refs: set[str] = set()
+        seen: set[int] = set()
+        pending = [expr]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, str) and "." in node:
+                refs.add(node)
+            elif isinstance(node, ExprNode) and id(node) not in seen:
+                seen.add(id(node))
+                pending.extend(iter_children(node))
+        return refs
 
     def walk(component: Model | ReactionSystem, owner: str, pointer: str) -> None:
         subsystems = component.subsystems
@@ -325,8 +336,8 @@ def _check_local_scoped_refs(esm_file: EsmFile) -> None:
         field_name = "equations" if isinstance(component, Model) else "constraint_equations"
         for i, eq in enumerate(getattr(component, field_name)):
             for side in ("lhs", "rhs"):
-                for ref in sorted(free_variables(getattr(eq, side))):
-                    if "." not in ref or ref.split(".", 1)[0] not in subsystems:
+                for ref in sorted(dotted_refs(getattr(eq, side))):
+                    if ref.split(".", 1)[0] not in subsystems:
                         continue
                     problem = local_scoped_ref_problem(component, owner, ref, list_members)
                     if problem is not None:
