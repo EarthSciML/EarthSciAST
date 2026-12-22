@@ -838,14 +838,15 @@ function _dotted_free_reads(expr::ASTExpr)::Set{String}
             if wrt !== nothing && occursin('.', wrt) && !_in_ref_scope(wrt, scope)
                 push!(reads, wrt)
             end
-            bound = filter!(name -> occursin('.', name), _bound_symbols(node))
-            if !isempty(bound)
-                scope = _RefScope(scope.base, scope, bound)
-                # Shared nodes reached with different binders can read different names.
-                seen = Base.IdSet{OpExpr}()
+            bound = filter!(name -> occursin('.', name) && !_in_ref_scope(name, scope), _bound_symbols(node))
+            child_scope, child_seen = if isempty(bound)
+                scope, seen
+            else
+                # Shared nodes can read different names only when the bound names change.
+                _RefScope(scope.base, scope, bound), Base.IdSet{OpExpr}()
             end
             foreach_child(node) do child
-                push!(pending, (child, scope, seen))
+                push!(pending, (child, child_scope, child_seen))
             end
         end
     end

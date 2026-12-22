@@ -6,7 +6,7 @@
 
 import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { isExprNode, forEachChild } from '../expression.js'
-import { isInitializationEquation } from '../initialization.js'
+import { icNodes, isInitializationEquation } from '../initialization.js'
 import { isFloatLit, numericValue } from '../numeric-literal.js'
 import { ERROR_CODES, EsmDiagnosticError } from '../errors.js'
 import { parseUnit, tryParseUnit, dimsEqual, type ParsedUnit } from '../units.js'
@@ -694,6 +694,7 @@ export function validateReferenceIntegrity(
     const at = equation === null ? {} : { equation_index: Number(equation[1]) }
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     const indexSets = esmFile.index_sets ?? undefined
+    let icArguments: Set<string> | undefined
     for (const varRef of extractVariableReferences(expr, indexSets)) {
       // Inline reference solutions may read index-set names as coordinates (§6.6.5).
       if (
@@ -712,6 +713,19 @@ export function validateReferenceIntegrity(
         if (!resolveScopedReference(varRef, esmFile, model)) {
           const head = varRef.slice(0, varRef.indexOf('.'))
           const local = model.subsystems !== undefined && Object.hasOwn(model.subsystems, head)
+          // Initialization equations may read registered axes as coordinates,
+          // while `ic` itself still requires a variable (§4.2, §11.4.2).
+          if (
+            !local &&
+            coordinatesInScope &&
+            indexSets !== undefined &&
+            Object.hasOwn(indexSets, varRef)
+          ) {
+            icArguments ??= new Set(
+              icNodes(expr).flatMap((node) => extractVariableReferences(node)),
+            )
+            if (!icArguments.has(varRef)) continue
+          }
           errors.push({
             path: sitePath,
             code: ERROR_CODES.UNRESOLVED_SCOPED_REF,

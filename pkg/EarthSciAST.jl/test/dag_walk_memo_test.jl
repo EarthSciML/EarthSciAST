@@ -158,6 +158,18 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         @test Set(ESM._observed_dependencies(_op("+", folded_i, folded_j), obs)) == Set(["i", "j"])
     end
 
+    @testset "dotted reference scan reuses the scope of a repeated axis binder" begin
+        integral(expr) = _op("integral", expr; int_var = "mesh.x", lower = _n(0), upper = _n(1))
+        expr = _op("+", _v("mesh.x"), _v("source.k"))
+        for _ in 1:16
+            expr = _op("+", expr, integral(expr))
+        end
+        @test ESM._dotted_free_reads(expr) == Set(["mesh.x", "source.k"])
+        bound = integral(expr)
+        @test ESM._dotted_free_reads(bound) == Set(["source.k"])
+        @test (@allocated ESM._dotted_free_reads(bound)) < 2^20
+    end
+
     @testset "wide expressions do not retain subtree name sets" begin
         body = _op("+", (_v("x$i") for i in 1:4096)...)
         for _ in 1:40

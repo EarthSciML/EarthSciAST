@@ -17,6 +17,7 @@ import { flatten, CoupleMultiplicativeNoTendencyError, FlattenError } from './fl
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
 import { loadDocument, loadPath } from './parse.js'
 import { printMath } from './document/index.js'
+import { validate } from './validate.js'
 import type { EsmFile } from './types.js'
 import * as inlineTestChecks from './validate/inline-test-checks.js'
 import * as expressionChecks from './validate/expr-utils.js'
@@ -460,6 +461,35 @@ describe('flatten refuses an update rule that reads an unresolved name', () => {
     const update = { kind: 'schedule', interval: 1, expression: { op: '*', args: [2, 'x'] } }
     expect(() => flatten(doc(update))).not.toThrow()
   })
+})
+
+it('accepts a dotted index-set name as an initialization coordinate', () => {
+  const file = {
+    esm: '2.6.0',
+    metadata: { name: 'dotted initialization coordinate' },
+    index_sets: { 'mesh.x': { kind: 'interval', size: 2 } },
+    models: {
+      M: {
+        variables: { u: { type: 'unknown', shape: ['mesh.x'] } },
+        equations: [
+          { lhs: D('u'), rhs: 0 },
+          { lhs: { op: 'ic', args: ['u'] }, rhs: 'mesh.x' },
+        ],
+      },
+    },
+  } satisfies EsmFile
+
+  expect(validate(file).structural_errors).toEqual([])
+  expect(flatten(file).fieldIcs).toEqual([{ state: 'M.u', expr: 'mesh.x' }])
+
+  file.models.M.equations[1]!.lhs.args = ['mesh.x']
+  expect(validate(file).structural_errors).toEqual([
+    expect.objectContaining({
+      code: 'unresolved_scoped_ref',
+      path: '/models/M/equations/1/lhs',
+    }),
+  ])
+  expect(() => flatten(file)).toThrow(expect.objectContaining({ code: 'unresolved_scoped_ref' }))
 })
 
 /**
