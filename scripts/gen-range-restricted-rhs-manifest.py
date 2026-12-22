@@ -65,6 +65,11 @@ DOCS = {
     "lanes_scalar_model": {"document": "fixtures/lanes_scalar_model.esm"},
     "lanes_select": {"document": "fixtures/lanes_select.esm"},
     "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
+    "lanes_makearray_one_cell_set": {"document": "fixtures/lanes_makearray_one_cell_set.esm"},
+    "lanes_makearray_one_level_region": {
+        "document": "fixtures/lanes_makearray_one_level_region.esm"
+    },
+    "lanes_refuse_fixed_cell": {"document": "fixtures/lanes_refuse_fixed_cell.esm"},
     "lanes_recurrence_other_axis": {"document": "fixtures/lanes_recurrence_other_axis.esm"},
     "global_horizontal_sum": {"document": "fixtures/global_horizontal_sum.esm"},
     "global_scalar_state": {"document": "fixtures/global_scalar_state.esm"},
@@ -862,6 +867,55 @@ def lane_cases():
                 "covers": ["lanes", cover],
             }
         )
+    # A makearray region value that leaves out its region's axes of one cell
+    # (esm-spec 4.3.2), the form EarthSciASTDiff writes for a Jacobian band
+    # over an index set of one cell: the axis of one cell inside each lane
+    # (lanes over lev), the same axis as a lane set of one cell (lanes over
+    # lev and it), and a region one level thick inside lanes that run over
+    # every level, which must read the value at that level alone.
+    for case_id, doc, sets, batches in (
+        (
+            "lanes_makearray_one_cell_axis",
+            "lanes_makearray_one_cell_set",
+            ["lev"],
+            [
+                {"id": "levels", "cells": [[4], [1], [5], [2]], "n": 4},
+                {"id": "levels_padded", "cells": [[3], [5], [3], [3]], "n": 2},
+            ],
+        ),
+        (
+            "lanes_makearray_one_cell_lane_set",
+            "lanes_makearray_one_cell_set",
+            ["lev", "one"],
+            [
+                {"id": "levels", "cells": [[4, 1], [1, 1], [5, 1], [2, 1]], "n": 4},
+                {"id": "levels_padded", "cells": [[3, 1], [5, 1], [3, 1], [3, 1]], "n": 2},
+            ],
+        ),
+        (
+            "lanes_makearray_one_level_region",
+            "lanes_makearray_one_level_region",
+            ["bin"],
+            [
+                {"id": "bins", "cells": [[3], [1], [2], [1]], "n": 4},
+                {"id": "bins_padded", "cells": [[2], [3], [2], [2]], "n": 2},
+            ],
+        ),
+    ):
+        out.append(
+            {
+                "id": case_id,
+                "kind": "lanes",
+                **doc_ref(doc),
+                "selection": SELECT_ALL,
+                "lane_kind": "columns",
+                "lane_sets": sets,
+                "capacity": 4,
+                "batches": batches,
+                "negative_control": {"batch": batches[0]["id"], "swap_lanes": [1, 2]},
+                "covers": ["lanes", "makearray_region_value_without_one_cell_axes"],
+            }
+        )
     # A lane program over an operator that reads a neighbour is refused.
     out.append(
         {
@@ -874,6 +928,20 @@ def lane_cases():
             "capacity": 4,
             "expect_error": err("compiler_refused_rule"),
             "covers": ["lanes"],
+        }
+    )
+    # So is one that reads a fixed cell of a lane set of more than one cell.
+    out.append(
+        {
+            "id": "lanes_refuse_fixed_cell",
+            "kind": "lanes_error",
+            **doc_ref("lanes_refuse_fixed_cell"),
+            "selection": SELECT_ALL,
+            "lane_kind": "columns",
+            "lane_sets": ["lev", "two"],
+            "capacity": 4,
+            "expect_error": err("compiler_refused_rule"),
+            "covers": ["lanes", "makearray_region_value_without_one_cell_axes"],
         }
     )
     return out

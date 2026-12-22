@@ -1,0 +1,101 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "lanes_refuse_fixed_cell",
+    "description": "A right-hand side on a 5 x 2 x 3 (lev, two, bin) grid that reads z at the literal two = 1 in every cell. With `two` a lane set of two cells the read leaves the lane's own cell, so a lane program over (lev, two) is refused; only along a lane set of one cell is a literal 1 every lane's own cell (lanes_makearray_one_cell_set).",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-22T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "two": {
+      "kind": "interval",
+      "size": 2
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "two",
+            "bin"
+          ],
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "o",
+              "b"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "o": {
+                "from": "two"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "z",
+                    "i",
+                    1,
+                    "b"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

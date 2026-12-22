@@ -1229,7 +1229,11 @@ impl Rewriter<'_> {
                         .filter(|set| self.sets.iter().any(|x| x == set))
                     {
                         Some(set) => {
-                            let own = self.own_set(s, sc).as_deref() == Some(set);
+                            // Along a lane set of one cell, that cell is
+                            // every lane's own: a read at it is local too.
+                            let own = self.own_set(s, sc).as_deref() == Some(set)
+                                || (self.sizes.get(set) == Some(&1)
+                                    && matches!(s, Expr::Integer(1)));
                             if !own {
                                 (self.off_cell)(&root, d);
                                 return self.refuse(format_args!(
@@ -1458,12 +1462,13 @@ impl Rewriter<'_> {
     /// An array `faq` region value of a makearray read at `subs`, at one
     /// cell of its region. The value must fit the region exactly — each
     /// output axis over the region's own bounds, along a lane set the whole
-    /// set (`from` it or `[1, n]`); then, positions being absolute
-    /// (§4.3.2), the region's element at the read is the
-    /// value's element at the same coordinate, so an output index along a
-    /// lane set is bound to the lane's cell and one along another axis to
-    /// that axis's subscript. Anything else is refused (the Julia binding
-    /// refuses the same documents).
+    /// set (`from` it or `[1, n]`), the region's singleton axes either
+    /// carried or left out (§4.3.2); then, positions being absolute, the
+    /// region's element at the read is the value's element at the same
+    /// coordinate, so an output index along a lane set is bound to the
+    /// lane's cell and one along another axis to that axis's subscript, and
+    /// a left-out axis is read only at its one cell. Anything else is
+    /// refused (the Julia binding refuses the same documents).
     fn region_faq(
         &mut self,
         f: &ExpressionNode,
@@ -1473,16 +1478,48 @@ impl Rewriter<'_> {
         sc: &LScope,
     ) -> RResult<Expr> {
         let outs = f.output_idx.as_deref().unwrap_or_default();
-        if outs.len() != region.len() {
+        let mut bounds = Vec::with_capacity(region.len());
+        for b in region {
+            let Some(lohi) = crate::types::region_bounds(b) else {
+                return self.refuse("holds a makearray with a symbolic region bound");
+            };
+            bounds.push(lohi);
+        }
+        // An array value has its region's shape, or that shape with the
+        // region's singleton axes left out (§4.3.2): a value over a region
+        // one cell wide along an axis need not carry that axis.
+        let dims: Vec<usize> = if outs.len() == region.len() {
+            (0..region.len()).collect()
+        } else {
+            (0..region.len())
+                .filter(|&d| bounds[d][0] != bounds[d][1])
+                .collect()
+        };
+        if dims.len() != outs.len() {
             return self.refuse("holds a faq region value that does not fit its region");
         }
         let ranges = f.ranges.clone().unwrap_or_default();
         let mut binds = Vec::with_capacity(outs.len());
         let mut guards = Vec::new();
-        for (d, o) in outs.iter().enumerate() {
-            let Some([lo, hi]) = crate::types::region_bounds(&region[d]) else {
-                return self.refuse("holds a makearray with a symbolic region bound");
+        // A left-out axis is one cell of the region. Along a lane set the
+        // caller has checked that the region is the whole set; along another
+        // axis the read is in the region only at that cell.
+        for d in (0..region.len()).filter(|d| !dims.contains(d)) {
+            if lane_axes[d].is_some() {
+                continue;
+            }
+            let [lo, _] = bounds[d];
+            let Expr::Variable(x) = &subs[d] else {
+                return self.refuse("subscripts a makearray at a computed position");
             };
+            let sub = sc.alias(x).cloned().unwrap_or_else(|| subs[d].clone());
+            match sc.inner_extent(x).map(|(_, extent)| extent) {
+                Some((start, stop)) if start == lo && stop == lo => {}
+                _ => guards.push(op_node("==", vec![sub, Expr::Integer(lo)])),
+            }
+        }
+        for (o, &d) in outs.iter().zip(&dims) {
+            let [lo, hi] = bounds[d];
             let range = ranges.get(o);
             let b = match &lane_axes[d] {
                 Some(set) => {

@@ -795,7 +795,10 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         for d in eachindex(subs)
             s = subs[d]
             if sh[d] in spec.sets
-                ok = _lane_own_set(spec, s, sc) == sh[d]
+                # Along a lane set of one cell, that cell is every lane's
+                # own: a read at it is local too.
+                ok = _lane_own_set(spec, s, sc) == sh[d] ||
+                    (get(spec.ext, sh[d], -1) == 1 && _lane_int(s) == 1)
                 ok || _lane_refuse(
                     rule, "it reads '$n' at `$(s)` " *
                         "along the lane set '$(sh[d])', which leaves the " *
@@ -1052,6 +1055,17 @@ function _lane_faq_read(
         region = nothing
     )
     outs = _output_idx_strings(F)
+    # A region value has its region's shape, or that shape with the region's
+    # axes of one cell left out (esm-spec §4.3.2): the makearray picks the
+    # value only inside its region, so a left-out axis is read at its one
+    # cell and the value is read at the other subscripts.
+    if region !== nothing && length(outs) != length(subs)
+        dims = [d for d in eachindex(region) if !(region[d] !== nothing && region[d][1] == region[d][2])]
+        length(dims) == length(outs) ||
+            _lane_refuse(rule, "a makearray region value does not fit its region")
+        subs = subs[dims]
+        region = region[dims]
+    end
     length(outs) == length(subs) || _lane_refuse(rule, "an array faq is read at the wrong rank")
     _lane_faq_fields_ok(F) ||
         _lane_refuse(rule, "an array faq read inside the lane scope " * _LANE_FAQ_FIELDS_REFUSAL)

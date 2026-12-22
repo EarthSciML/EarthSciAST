@@ -1,0 +1,192 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "lanes_makearray_one_cell_set",
+    "description": "A makearray right-hand side on a 5 x 1 x 3 (lev, one, bin) grid, the form EarthSciASTDiff writes for a Jacobian band whose row runs over an index set of one cell: the first region (all cells) holds -k * z, and a later region over the whole grid holds an array faq over (lev, bin) only, leaving out the axis `one` of one cell (esm-spec 4.3.2: a value matches its region's shape excluding singleton dimensions), reading z at the literal one = 1. Lanes over lev (with `one` an axis of one cell inside each lane) and over (lev, one) (with `one` a lane set of one cell) read the value at their own cells.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-22T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "one": {
+      "kind": "interval",
+      "size": 1
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "one",
+            "bin"
+          ],
+          "default": 1.0
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.3
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  5
+                ],
+                [
+                  1,
+                  1
+                ],
+                [
+                  1,
+                  3
+                ]
+              ],
+              [
+                [
+                  1,
+                  5
+                ],
+                [
+                  1,
+                  1
+                ],
+                [
+                  1,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i",
+                  "o",
+                  "b"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    5
+                  ],
+                  "o": [
+                    1,
+                    1
+                  ],
+                  "b": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "-",
+                      "args": [
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "z",
+                        "i",
+                        "o",
+                        "b"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i",
+                  "b"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    5
+                  ],
+                  "b": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "z",
+                        "i",
+                        1,
+                        "b"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
