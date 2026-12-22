@@ -1,5 +1,6 @@
 import Esm.Scoping.Paths
 import Mathlib.Data.List.Forall2
+import Std.Data.HashSet.Lemmas
 
 /-! Flattening's namespacing step (esm-libraries-spec §4.7.5 step 2, esm-spec
 §10.7) and what it preserves.
@@ -11,7 +12,7 @@ every declaration by its dotted path (`qualifiedNames`) and rewrites each
 reference of a component's equations and declarations into a flat name
 (`qualifyName`). The flatten adapter (`Adapter/Flatten.lean`) reads the
 document into a `Tree` and uses these three functions for its name list and
-its name resolution.
+its name resolution, with the flat names indexed in a hash set.
 
 The hierarchical system the flat one must agree with resolves each reference
 in the scope of the component that owns it (§4.6, esm-libraries-spec §4.7.5
@@ -458,18 +459,30 @@ def isLocal (components : List (List String)) (owner : List String) (name : Stri
   | head :: _ :: _ => components.contains (owner ++ [head])
   | _ => true
 
-/-- The flat name of a reference `name` read in the component at `owner`: the
-independent variable stays itself; a local reference (`isLocal`) is the
-owner-relative name, a non-local one the name as written, when that name is in
-the flat name list. -/
-def qualifyName (components : List (List String)) (names : List String) (time : String)
+/-- The flat name of a reference `name` read in the component at `owner`,
+given a membership test for the flat name index: the independent variable
+stays itself; a local reference (`isLocal`) is the owner-relative name, a
+non-local one the name as written, when that name is in the index. -/
+def qualifyNameWith (contains : String → Bool) (components : List (List String)) (time : String)
     (owner : List String) (name : String) : Option String :=
   if isTime time name then some name
   else if isLocal components owner name then
-    if names.contains (scopedName (dotted owner) name) then some (scopedName (dotted owner) name)
+    if contains (scopedName (dotted owner) name) then some (scopedName (dotted owner) name)
     else none
-  else if names.contains name then some name
+  else if contains name then some name
   else none
+
+/-- Resolve a reference with the model's flat name list. -/
+def qualifyName (components : List (List String)) (names : List String) (time : String)
+    (owner : List String) (name : String) : Option String :=
+  qualifyNameWith names.contains components time owner name
+
+/-- The adapter's hash index gives the same resolution as the model's list. -/
+theorem qualifyNameWith_ofList (components : List (List String)) (names : List String)
+    (time : String) (owner : List String) (name : String) :
+    qualifyNameWith (Std.HashSet.ofList names).contains components time owner name =
+      qualifyName components names time owner name := by
+  simp [qualifyNameWith, qualifyName]
 
 /-- Flatten: name every declaration by its dotted path and rewrite every
 reference of each component in that component's scope. -/
@@ -621,7 +634,7 @@ theorem qualifyName_read {time : String} {models reactionSystems : List (String 
   have timeAvoids : '.' ∉ time.toList := valid.timeNoDot
   have ownerSegments : segments (dotted c.path) = c.path :=
     segments_dotted c.path pathAvoids nonempty
-  unfold qualifyName resolveAt
+  unfold qualifyName qualifyNameWith resolveAt
   rw [components_eq_componentPaths time]
   by_cases timeName : isTime time name = true
   · simp [timeName, readName]

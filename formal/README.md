@@ -27,6 +27,11 @@ It serves two purposes:
 | `Esm/Reactions/LoweringProofs.lean` | The lowering, with exact decimal coefficients and expression trees, evaluates to each species' tendency, which equals the stoichiometric product |
 | `Esm/Scoping/Paths.lean` | Scoped references (§4.6, §4.9.2): the segment walk finds exactly the declared paths and agrees with the dotted-name lookup |
 | `Esm/Flatten/Namespacing.lean` | Flattening's namespacing step: the flat name list is the document's dotted variable paths, the flat system read back is the hierarchical one (each reference resolved in its owner's scope, first segment deciding), and the flat balance counts are the components' sums; the flatten adapter uses its component list, name list and name resolution |
+| `Esm/Coupling/Couple.lean` | `couple` connectors (§10.3): a multiplicative connector scales the last `D(to)` and is refused exactly when there is none; an additive one adds a term to it |
+| `Esm/Coupling/Compose.lean` | `operator_compose` matching (§4.7.1, §10.2): the inverted translate map, the direct / translated / bare-name match and the `require_match` report; `_var` values and bare endpoints change no matching decision |
+| `Esm/Coupling/Import.lean` | Coupling libraries and `coupling_import` (§10.9, §10.10): the purity and bind checks accept exactly what the spec allows, the bind path walk, role substitution |
+| `Esm/Events/Affects.lean` | Event affect targets (§5.3): only unknowns, `event_affects_parameter` / `event_var_undeclared`, `_var` never faulted |
+| `Esm/Initialization/Start.lean` | Start of run (§11.4.2, §11.4.3): the `ic_reads_state` chain search and forward substitution over a triangular initialization system |
 | `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
 | `Esm/Simulation/PeriodicHeat.lean` | Exact real trajectory for the four-cell periodic heat stencil, checked for every initial field and diffusion coefficient |
 | `Esm/Simulation/PeriodicHeatEight.lean` | Exact real trajectory for the eight-cell periodic heat stencil, including the two modes with square-root eigenvalues |
@@ -327,7 +332,9 @@ into `outer(p)` can capture that name when `outer` is later instantiated.
 ## Scalar flattening conformance
 
 `esm-lean flatten <document.esm>` expands operator references and flattens
-scalar models, reaction systems, and `variable_map` couplings. The JSON output
+scalar models and reaction systems with `variable_map`, `operator_compose`,
+and additive or multiplicative `couple` edges. It also expands
+`coupling_import` entries. The JSON output
 carries declaration-ordered maps, qualified references, per-equation provenance,
 and parameter updates with their loader fields. Local mounts use the same loader
 as the whole-document rewrite. Data updates resolve against the merged source
@@ -350,14 +357,16 @@ The reaction lowering, the reading of JSON into terms, rules and equation
 kinds, and the JSON expression walk that applies the resolution are not
 proved. The adapter refuses a dotted independent variable and an empty walked
 key, and checks the equation balance of the whole flattened system, leaving
-out a reaction-system species no equation targets (esm-spec §4.9.4).
+out a reaction-system species no equation targets (esm-spec §4.9.4). The
+adapter looks names up in a hash index whose lookup is proved equivalent to
+the model's list lookup (`qualifyNameWith_ofList`).
 
 Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
 the scalar pilot against the shared fixtures. The pilot covers a mounted
 reaction system and its inline twin, the reaction lowering form corpus, and
-the data-fed parameter declarations in `reaction_system_only.esm`. Pointwise
-lifting, operator composition, events, and general initialization constraints
-remain open.
+the data-fed parameter declarations in `reaction_system_only.esm`. It also
+checks coupling behavior and event affect-target diagnostics. Pointwise
+lifting, event execution, and general initialization constraints remain open.
 
 ## Flux and reaction conservation
 

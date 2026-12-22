@@ -590,7 +590,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       expect(flat.equations).toHaveLength(2)
     })
 
-    it('skips the count when an equation writes part of an array (open question Q-142)', () => {
+    it('skips the count when an equation writes part of an array (open question Q-149)', () => {
       const file = doc({
         models: {
           A: {

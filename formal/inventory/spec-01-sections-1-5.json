@@ -1215,7 +1215,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Editorial rule decided for the PR #1121 review (Q-145). The flatten adapter's walked-key check refuses an empty key at every depth with empty_declaration_key; tests/invalid/empty_declaration_key.esm."
+      "note": "Editorial rule decided for the PR #1121 review (Q-152). The flatten adapter's walked-key check refuses an empty key at every depth with empty_declaration_key; tests/invalid/empty_declaration_key.esm."
     },
     {
       "id": "spec.4.9.1.6.walked-key-nonempty",
@@ -1333,7 +1333,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Q-142 is open. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before counting, so the rule is vacuous there."
+      "note": "Q-149 is open. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before counting, so the rule is vacuous there."
     },
     {
       "id": "spec.4.6.local-head-no-top-level-fallback",

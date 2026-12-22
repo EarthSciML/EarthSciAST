@@ -70,6 +70,8 @@ on:
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/mount_element_type/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
+      - 'tests/conformance/operator_compose_merge/**'
+      - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
@@ -131,6 +133,8 @@ on:
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/mount_element_type/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
+      - 'tests/conformance/operator_compose_merge/**'
+      - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
@@ -358,6 +362,16 @@ jobs:
 
     - name: Check scalar flattening conformance
       run: python3 scripts/run-lean-flatten-conformance.py
+
+    - name: Score the flattener on operator_compose merge outcomes
+      run: python3 formal/scripts/test_operator_compose_merge.py
+
+    - name: Check initialization reachability on shared dependencies
+      working-directory: formal
+      run: lake env lean scripts/test_initialization_reachability.lean
+
+    - name: Score the flattener on coupling libraries and coupling_import
+      run: python3 formal/scripts/test_coupling_libraries.py
 
     - uses: julia-actions/setup-julia@v3
       id: setup-julia

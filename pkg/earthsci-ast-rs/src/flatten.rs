@@ -1158,7 +1158,7 @@ pub(crate) fn note_deferred_balance(file: &EsmFile, flat: &FlattenedSystem) {
 /// on purpose. The count is defined only over scalar unknowns; with any
 /// arrayed unknown (a declared or lifted shape, or one written element by
 /// element) it is skipped (how a region-written arrayed unknown counts is
-/// open, Q-142).
+/// open, Q-149).
 pub(crate) fn check_flattened_balance(
     file: &EsmFile,
     flat: &FlattenedSystem,

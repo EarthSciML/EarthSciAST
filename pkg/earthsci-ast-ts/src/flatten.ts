@@ -3906,7 +3906,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  * left-hand side) is not counted: it is the inert or catalyst case of
  * esm-libraries-spec §4.6.1, left unconstrained on purpose. The count is only
  * defined when every unknown is a scalar; with an arrayed unknown it is skipped
- * (open question Q-142).
+ * (open question Q-149).
  */
 function checkFlattenedBalance(flat: FlattenedSystem): void {
   const unknowns = new Map<string, FlattenedVariable>()

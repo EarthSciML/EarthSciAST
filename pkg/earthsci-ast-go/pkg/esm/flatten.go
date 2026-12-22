@@ -3693,7 +3693,7 @@ func classifyFlattened(flat *FlattenedSystem) {
 // left-hand side) is not counted: it is an inert species or a catalyst, for
 // which esm-libraries-spec §4.6.1 derives no equation on purpose. The count is
 // defined for a system whose unknowns are all scalars; with any arrayed
-// unknown it is skipped (Q-142), since how one written by several region
+// unknown it is skipped (Q-149), since how one written by several region
 // equations counts is not settled. An unknown is arrayed when it declares a
 // shape or when an equation writes it element-wise (an `index` or `faq` on a
 // left-hand side): a shape may be inferred from use.

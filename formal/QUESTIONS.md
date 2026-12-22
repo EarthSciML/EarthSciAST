@@ -733,9 +733,27 @@ with a pending question among its own clauses.
 - What the bindings do: Python (`validation._validate_equation_balance_enhanced`) counts each top-level model's own unknowns and own non-`ic` equations, skips every model of a document that has a `coupling` section and every model whose equations mention `_var`, and never counts reaction systems; it says Go does the same. The Lean flattener has no balance check.
 - Readings: (a) per top-level model, its own declarations and equations only, with the coupled-document and operator exemptions written into §4.9.4 (Python); (b) per component at every depth, its own declarations and equations, no exemptions; (c) once, over the flattened system, counting the unknowns models declare (reaction-system species excluded, as §4.6.1 leaves them to the backend) against all non-`ic` equations; (d) (a) at validate and (c) at flatten.
 - Recommendation: (d). Validation cannot judge a coupled document before composition, and the flattened system is the one place every contributed equation is visible; §4.9.4 should name both layers and their exemptions.
-- Ruling: Ruled 2026-12-21, reading (d): the balance is checked per model at validate time and over the whole flattened system at flatten time. DONE in PR #1121: esm-spec §4.9.4 names both layers. At validate each top-level model is counted together with its inline subsystems, skipping a model a coupling entry names and an operator (`_var`) model; Python's whole-document skip for coupled documents became that per-model skip. At flatten the whole composed system is counted once, leaving out a reaction-system species no equation targets, which esm-libraries-spec §4.6.1 already leaves to the backend (so `conservation_laws.esm` and `performance_benchmarks.esm` still flatten). Counting arrayed unknowns at flatten is Q-142. The Lean property `P-flatten-balance-is-per-model-sum` shows the two layers agree on coupling-free documents.
+- Ruling: Ruled 2026-12-21, reading (d): the balance is checked per model at validate time and over the whole flattened system at flatten time. DONE in PR #1121: esm-spec §4.9.4 names both layers. At validate each top-level model is counted together with its inline subsystems, skipping a model a coupling entry names and an operator (`_var`) model; Python's whole-document skip for coupled documents became that per-model skip. At flatten the whole composed system is counted once, leaving out a reaction-system species no equation targets, which esm-libraries-spec §4.6.1 already leaves to the backend (so `conservation_laws.esm` and `performance_benchmarks.esm` still flatten). Counting arrayed unknowns at flatten is Q-149. The Lean property `P-flatten-balance-is-per-model-sum` shows the two layers agree on coupling-free documents.
 
-## Q-142 esm-spec.md §4.9.4: counting an arrayed unknown in the flatten-time balance
+## Q-140 esm-spec.md §10.3, esm-libraries-spec §4.7.2: an `additive` connector whose target has no tendency
+- Clauses: `spec.10.3.multiplicative-needs-tendency-table`, `spec.10.3.multiplicative-no-tendency`
+- Phase: 5
+- Found by: implementing `couple` in the Lean flatten adapter (phase 5, coupling track)
+- Problem: §10.3's table says an `additive` connector adds its expression to the target's tendency and "If `to` has no tendency, the expression becomes it"; §4.7.2 says the same (`D(to) ~ expression`). Read literally that covers every target without a `D(to)` equation: an unknown with no defining equation, but also an observed `to ~ g` (which would then be defined twice, CONFORMANCE §5.52), a parameter (`D(p) ~ e` defines a parameter, `equation_defines_parameter`), and a name nothing declares. §10.3 explains why `multiplicative` must refuse instead of dropping a connector ("the flattened system carries no trace of it"), but says nothing about these `additive` cases.
+- What the bindings do: Python (`_apply_couple`) creates `D(to) ~ e` only for a state with no equation; it adds the term to the LAST equation that defines `to`, `D(to)` or bare, so an observed's definition `to ~ g` becomes `to ~ g + e`, and an algebraic `to ~ g` after a `D(to)` takes the term instead of the tendency; and it SILENTLY SKIPS a parameter target and an undeclared target. The shared flatten case `term_provenance_couple_additive` (`tests/conformance/term_provenance/fixtures/couple_additive.esm`, connector onto the parameter `Atm.flux`) pins the silent skip for a parameter. Julia, Rust, Go and TypeScript pass that case, so they skip a parameter too; their handling of an observed or undeclared target was not probed. The Lean adapter skips a parameter (to match the shared case), creates `D(to) ~ e` for an unknown with no defining equation, adds to the last `D(to)` equation otherwise, refuses an unknown that has a defining equation but no tendency with `unsupported_construct` naming this question, and refuses an undeclared `to` or `from` with `unresolved_scoped_ref`.
+- Readings: (a) as the bindings do: skip a parameter or undeclared target, add to an observed's definition; (b) mirror `multiplicative`: an `additive` target must be a state or an unknown with no defining equation, and any other target is refused (a new code such as `couple_additive_target_not_unknown`, or `couple_multiplicative_no_tendency` generalized), and an undeclared `to` is `unresolved_scoped_ref`; (c) literal: always write `D(to) ~ e`, so a parameter target is `equation_defines_parameter` and an observed target `equation_count_mismatch`. Separately, whichever reading: does `additive` add to the last `D(to)` equation (as `multiplicative` scales it, §4.7.2) or to the last equation that defines `to` (Python)?
+- Recommendation: (b), and the last `D(to)` equation for both transforms. A dropped connector is the silent failure §10.3 forbids for `multiplicative`, and adding a source term to an observed's definition changes what the observed means rather than adding a tendency. The shared case's `Atm.flux` connector would move to a refusal fixture.
+
+## Q-141 esm-spec.md §10.3, esm-libraries-spec §4.7.2: what a `replacement` connector replaces
+- Clauses: `spec.10.3.multiplicative-needs-tendency-table`
+- Phase: 5
+- Found by: implementing `couple` in the Lean flatten adapter (phase 5, coupling track)
+- Problem: §10.3 says `replacement` "Replace[s] the variable value entirely", and §4.7.2 says it replaces "the target variable's value with the `expression` (used for algebraic constraints)". It does not say which equation changes: the tendency `D(to) ~ f` (making it `D(to) ~ e`, which changes the dynamics, not the value), an algebraic definition `to ~ g` (making it `to ~ e`), or a new algebraic equation `to ~ e` when `to` has none. Nor does it say what happens when `to` has no equation, or is a parameter.
+- What the bindings do: Python replaces the contribution list of the LAST equation whose dependent variable is `to` (a `D(to)` or a bare `to ~ …` equation, whichever comes last) with the expression, and silently skips a target with no equation. No shared flatten case uses `replacement`. The Lean adapter refuses `replacement` with `unsupported_construct` naming this question.
+- Readings: (a) as Python: the right-hand side of the last equation defining `to`, of either kind, skipped when there is none; (b) the value: `to`'s algebraic definition becomes `to ~ e`, created when `to` is an unknown with no defining equation, and a `to` that has a tendency is refused (its value is the integrator's, not an expression's); (c) the tendency: like `multiplicative`, the last `D(to)` equation, `couple_multiplicative_no_tendency`-style refusal without one.
+- Recommendation: (b), which matches "used for algebraic constraints", with a refusal (not a skip) for a target that has a tendency or is not an unknown, and a shared fixture.
+
+## Q-149 esm-spec.md §4.9.4: counting an arrayed unknown in the flatten-time balance
 - Clauses: `spec.4.9.4.init-equations-separate-balance`
 - Phase: 5
 - Found by: the Q-134 work, counting the validate-time rule over the corpus
@@ -743,7 +761,7 @@ with a pending question among its own clauses.
 - Readings: (a) per element: each equation counts the elements its left-hand side covers and each unknown its extent, which needs shapes at validate; (b) per unknown: an arrayed unknown balances when its equations' regions cover it exactly once; (c) leave arrays out of the count.
 - Recommendation: (b), checked at flatten where shapes are known. Until ruled, the flatten-time count applies only to systems whose unknowns are all scalars (esm-spec §4.9.4 says so), and the validate-time count is unchanged. The Go and TypeScript work found that the `tests/fixtures/faq/*` documents write their arrays element by element without declaring a `shape`, so §4.9.4 counts an unknown as arrayed when it has a shape, was lifted, or is written by an `index` or `faq` left-hand side.
 
-## Q-143 esm-spec.md §4.6, §6.3.2: in which scope are update expressions and bounds read?
+## Q-150 esm-spec.md §4.6, §6.3.2: in which scope are update expressions and bounds read?
 - Clauses: `spec.4.6.scoped-ref-walk-every-segment`
 - Phase: 5
 - Found by: the hollow-proof review of PR #1121
@@ -751,7 +769,7 @@ with a pending question among its own clauses.
 - Readings: (a) in the declaring component's scope, like its equations (what the model does); (b) from the top level.
 - Recommendation: (a), and extend the §4.6 paragraph to every expression a component carries. Not decided here.
 
-## Q-144 esm-spec.md §6.3.2: is a reference-form bound an expression?
+## Q-151 esm-spec.md §6.3.2: is a reference-form bound an expression?
 - Clauses: `spec.4.6.scoped-ref-walk-every-segment`
 - Phase: 5
 - Found by: the hollow-proof review of PR #1121
@@ -759,14 +777,14 @@ with a pending question among its own clauses.
 - Readings: (a) a bound is a number or a single name, and the model should restrict it; (b) a bound may be an expression.
 - Recommendation: (a). The flatten properties hold for the wider model, so restricting it changes no proof; the question is what the model claims to cover. Not decided here.
 
-## Q-145 esm-spec.md §4.9.1: may a walked key be empty?
+## Q-152 esm-spec.md §4.9.1: may a walked key be empty?
 - Clauses: `spec.4.9.1.3.walked-maps`
 - Phase: 5
 - Found by: the hollow-proof review of PR #1121 (the flatten adapter's error code branched on an empty owner)
 - Problem: `$defs/ComponentKey` allowed the empty string and nothing in §4.9.1 forbade it, yet an empty segment cannot be written in a scoped reference that starts or ends with it.
 - Ruling: Editorial (2026-12-21, for the PR #1121 review): such a key MUST NOT be empty. DONE in PR #1121: esm-spec §4.9.1.6 and the code `empty_declaration_key`, `minLength: 1` on `$defs/ComponentKey`, all five bindings and the Lean adapter, `tests/invalid/empty_declaration_key.esm`.
 
-## Q-146 esm-spec.md §4.9.4: coupled fixtures the flatten-time balance now refuses, and which coupling entries exempt a model at validate
+## Q-153 esm-spec.md §4.9.4: coupled fixtures the flatten-time balance now refuses, and which coupling entries exempt a model at validate
 - Clauses: `spec.4.9.4.flatten-refuses-imbalance`
 - Phase: 5
 - Found by: the five bindings' corpus sweeps after the Q-134 ruling

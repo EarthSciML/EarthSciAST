@@ -1048,7 +1048,7 @@ is the inert or catalyst case of esm-libraries-spec §4.6.1, unconstrained on
 purpose. A mismatch is the `equation_count_mismatch` refusal returned, naming
 both counts and the unknowns no equation targets; `nothing` when it balances. The count is defined only for scalar unknowns: with an
 arrayed unknown (a declared shape, a lifted one, or one an equation writes an
-element or a region of) it is skipped (Q-142).
+element or a region of) it is skipped (Q-149).
 """
 function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
     isempty(flat.lifted_shapes) || return nothing
