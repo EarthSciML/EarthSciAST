@@ -972,9 +972,9 @@ reference as a call.
 """
 function flatten(
         file::EsmFile; base_path::AbstractString = ".",
-        load_ref = nothing, _check_balance::Bool = true
+        load_ref = nothing, _check_balance::Bool = true, _supplied_names = ()
     )::FlattenedSystem
-    file, records = _flatten_preflight(file; base_path = base_path, load_ref = load_ref)
+    file, records = _flatten_preflight(file; base_path, load_ref, supplied_names = _supplied_names)
     st = _collect_components(file, records)
     _apply_coupling!(st)
     pointwise = _apply_pointwise_lift!(st)
@@ -997,7 +997,7 @@ function flatten(
 end
 
 """
-    _flatten_for_build(file::EsmFile; base_path, count = true) -> FlattenedSystem
+    _flatten_for_build(file::EsmFile; base_path, count = true, supplied_names = ()) -> FlattenedSystem
 
 `flatten` as a build calls it (esm-spec §4.9.4 layer 2): the composed system's
 balance is counted after the build's more specific refusals of the same
@@ -1005,10 +1005,12 @@ system, so a system that reads a state in an initialization equation
 (`ic_reads_state`, §11.4.2) or defines an unknown twice (CONFORMANCE §5.52)
 reports that reason, of which the count's mismatch is only the symptom. With
 `count = false` (a document `strip` made, counted before stripping) the count
-is not made.
+is not made. Bare names in `supplied_names` are bound by the build caller.
 """
-function _flatten_for_build(file::EsmFile; base_path::AbstractString = ".", count::Bool = true)
-    flat = flatten(file; base_path, _check_balance = false)
+function _flatten_for_build(
+        file::EsmFile; base_path::AbstractString = ".", count::Bool = true, supplied_names = ()
+    )
+    flat = flatten(file; base_path, _check_balance = false, _supplied_names = supplied_names)
     count || return flat
     refusal = _flat_balance_refusal(flat, file)
     refusal === nothing && return flat
@@ -1225,7 +1227,7 @@ end
 # 2 and 3 are checked"); refuse a document with nothing to flatten, a species
 # with two derivations (§4.7.5 item E), or a `variable_map` whose units do not
 # agree. Returns the expanded file and each data-fed parameter's record count.
-function _flatten_preflight(file::EsmFile; base_path, load_ref)
+function _flatten_preflight(file::EsmFile; base_path, load_ref, supplied_names)
     expanded = expand_coupling_imports(file; base_path = base_path, load_ref = load_ref)
     expanded === file.coupling || (file = reconstruct(file; coupling = expanded))
     records = _check_flattened_record_shapes(file)
@@ -1257,6 +1259,7 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
             _local_scoped_ref_errors(file; absolute = true),
             _undefined_reference_errors(file),
         )
+        _caller_supplies_reference(e, supplied_names) && continue
         throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"))
     end
     conflicting = _find_conflicting_derivatives(file)

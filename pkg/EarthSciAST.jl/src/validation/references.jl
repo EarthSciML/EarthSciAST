@@ -931,6 +931,13 @@ end
 const _UNDEFINED_REFUSED_SITE =
     r"/(equations|constraint_equations)/\d+/(lhs|rhs)$|/update(/\d+)?/(when|expression|from/unit_conversion)$|/(lb|ub)$"
 
+# A caller's array or provider key may bind a bare name for a build.
+function _caller_supplies_reference(e::StructuralError, supplied_names)
+    e.error_type == ERROR_CODES.UNDEFINED_VARIABLE || return false
+    name = get(e.details, "variable", nothing)
+    return name isa String && !occursin('.', name) && name in supplied_names
+end
+
 # Whether the subsystem path `segs[1:end-1]` below `c` declares the member
 # `segs[end]`; `nothing` when the walk meets an unresolved mount.
 function _local_member_declared(c::Model, segs)

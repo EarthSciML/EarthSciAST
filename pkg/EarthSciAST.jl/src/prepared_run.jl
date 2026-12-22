@@ -134,7 +134,7 @@ function _prepare_run(
         # A document `strip` made was counted before stripping (esm-spec
         # §4.9.4): it holds the unknowns of the algebraic equations it lost.
         flat = _select_flat_hook(
-            select_flat, _flatten_for_build(input; base_path, count = isempty(strip_taken))
+            select_flat, _flatten_for_build(input; base_path, count = isempty(strip_taken), supplied_names)
         )
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun

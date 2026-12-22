@@ -206,10 +206,7 @@ function _refuse_reference_integrity_errors(file::EsmFile; supplied_names = ())
         # An inline test's references are the test runner's to report (§6.6);
         # the build does not evaluate them.
         occursin("/tests/", e.path) && continue
-        # A bare name the caller binds at construction — a `const_arrays`,
-        # `param_arrays` or `providers` key — is in scope for this build.
-        e.error_type == ERROR_CODES.UNDEFINED_VARIABLE &&
-            get(e.details, "variable", nothing) in supplied_names && continue
+        _caller_supplies_reference(e, supplied_names) && continue
         throw(
             ParseError(
                 "[$(e.error_type)] $(e.path): $(e.message) (esm-libraries-spec §2.5.2)";
@@ -1550,6 +1547,13 @@ function _refuse_program_build_request(req::_ProblemRequest)
     return nothing
 end
 
+function _supplied_reference_names(req::_ProblemRequest)
+    return Set{String}(
+        string(k) for d in (req.const_arrays, req.param_arrays, req.providers)
+            if d !== nothing for k in keys(d)
+    )
+end
+
 # `esm_problem(…; strip)`: the document with the constructs of `classes`
 # removed (`_strip_document`), built as any other, with what was removed on the
 # Problem. A coupling-level event the stripped document keeps is not refused
@@ -1580,7 +1584,7 @@ function _stripped_problem(input, req::_ProblemRequest, classes::Vector{String})
     if req.model_name !== nothing && req.model_name != _RUN_MODEL
         file = _select_problem_component(file, req.model_name)
     end
-    sfile, sobj, flat = _strip_document(file, classes)
+    sfile, sobj, flat = _strip_document(file, classes; supplied_names = _supplied_reference_names(req))
     # A `u0` entry of an algebraic unknown the strip moved to `z` is that
     # unknown's warm start, never a state element (esm-spec §11.4.3
     # "Precedence"): a full `u0` is not refused for naming it.
@@ -1733,10 +1737,7 @@ function _esm_problem(
             pd_coupling = _pushdown_coupling_pairs(rewritten)
         end
     end
-    supplied = Set{String}(
-        string(k) for d in (req.const_arrays, req.param_arrays, providers)
-            if d !== nothing for k in keys(d)
-    )
+    supplied = _supplied_reference_names(req)
     select_flat = req.select_flat
     if select_flat !== nothing && any(t -> t.gate !== nothing, values(traits))
         select_flat = function (flat)
