@@ -1,6 +1,7 @@
 import Mathlib.Algebra.BigOperators.Group.List.Basic
 import Mathlib.Algebra.Ring.Defs
 import Std.Data.HashMap.Lemmas
+import Std.Data.HashSet.Lemmas
 
 /-! A `couple` connector equation applied to a flattened equation list
 (esm-spec §10.3, esm-libraries-spec §4.7.2), generic in the equation head and
@@ -66,10 +67,9 @@ structure Ops (H T : Type) where
   newDefinition : String → H
   /-- Where a new equation goes. -/
   place : Equation H T → List (Equation H T) → List (Equation H T)
-  /-- Whether an equation is implicit (its left-hand side is not a bare name,
-  `D(…)`, `ic(…)`, an `index(…)` element or a `faq` definition) and mentions
-  the name on either side (§10.3, Q-148). -/
-  implicitMention : Equation H T → String → Bool
+  /-- Names mentioned on either side of an implicit equation (§10.3, Q-148).
+  Tendencies and bare definitions are filtered by `Ops.implicitNames`. -/
+  implicitReads : Equation H T → List String
   /-- A definition head is never a tendency head. -/
   definition_not_tendency : ∀ h x, definitionOf h = some x → tendencyOf h = none
   /-- A new definition defines its target. -/
@@ -77,6 +77,15 @@ structure Ops (H T : Type) where
   place_inserts : Inserts place
 
 variable {H T : Type}
+
+/-- Only implicit equations contribute reads to the replacement check. -/
+def Ops.implicitNames (ops : Ops H T) (e : Equation H T) : List String :=
+  if (ops.tendencyOf e.head).isSome || (ops.definitionOf e.head).isSome then []
+  else ops.implicitReads e
+
+/-- Whether the name occurs on either side of an implicit equation. -/
+def Ops.implicitMention (ops : Ops H T) (e : Equation H T) (name : String) : Bool :=
+  (ops.implicitNames e).contains name
 
 /-- The position of the last equation whose head `select` maps to `target`. -/
 def lastHead (select : H → Option String) : List (Equation H T) → String → Option Nat
@@ -491,15 +500,16 @@ private theorem lastHead_snoc (select : H → Option String) (eqs : List (Equati
     | nil => simp [lastHead, here]
     | cons a rest ih => simp only [List.cons_append, lastHead, ih]
 
-/-- The equation pool and its last positions. The invariants are erased at
-runtime. Changing terms keeps both tables valid, and appending adds an entry
-for the new head. -/
+/-- The equation pool, its last positions, and the names its implicit equations
+read. The invariants are erased at runtime. Appending indexes the new equation. -/
 structure Pool (ops : Ops H T) where
   equations : Array (Equation H T)
   tendencies : Std.HashMap String Nat
   definitions : Std.HashMap String Nat
+  implicitReads : Std.HashSet String
   tendency_eq : ∀ x, tendencies[x]? = lastHead ops.tendencyOf equations.toList x
   definition_eq : ∀ x, definitions[x]? = lastHead ops.definitionOf equations.toList x
+  implicit_eq : ∀ x, implicitReads.contains x = equations.toList.any (ops.implicitMention · x)
 
 private def indexHead (table : Std.HashMap String Nat) (key : Option String) (i : Nat) :
     Std.HashMap String Nat :=
@@ -519,18 +529,20 @@ private theorem indexHead_lookup (table : Std.HashMap String Nat) (key : Option 
     · simp [indexHead, Std.HashMap.getElem?_insert, h]
 
 private def Pool.push {ops : Ops H T} (pool : Pool ops) (e : Equation H T) : Pool ops :=
-  let ⟨equations, tendencies, definitions, tendency_eq, definition_eq⟩ := pool
+  let ⟨equations, tendencies, definitions, implicitReads, tendency_eq, definition_eq, implicit_eq⟩ := pool
   let i := equations.size
   let tendencies' := indexHead tendencies (ops.tendencyOf e.head) i
   let definitions' := indexHead definitions (ops.definitionOf e.head) i
   { equations := equations.push e
     tendencies := tendencies'
     definitions := definitions'
+    implicitReads := implicitReads.insertMany (ops.implicitNames e)
+    implicit_eq := fun x => by simp [implicit_eq, Ops.implicitMention]
     tendency_eq := fun x => by simp [tendencies', i, indexHead_lookup, lastHead_snoc, tendency_eq]
     definition_eq := fun x => by simp [definitions', i, indexHead_lookup, lastHead_snoc, definition_eq] }
 
 private def Pool.empty (ops : Ops H T) : Pool ops :=
-  ⟨#[], {}, {}, by simp [lastHead], by simp [lastHead]⟩
+  ⟨#[], {}, {}, ∅, by simp [lastHead], by simp [lastHead], by simp⟩
 
 def Pool.ofList (ops : Ops H T) (eqs : List (Equation H T)) : Pool ops :=
   eqs.foldl Pool.push (Pool.empty ops)
@@ -544,33 +556,69 @@ def Pool.ofList (ops : Ops H T) (eqs : List (Equation H T)) : Pool ops :=
     | cons e rest ih => simp [ih, Pool.push, List.append_assoc]
   simp [Pool.ofList, go, Pool.empty]
 
+private theorem any_modify_at (p : Equation H T → Bool) (f : Equation H T → Equation H T)
+    (eqs : List (Equation H T)) (i : Nat)
+    (keep : ∀ e, eqs[i]? = some e → p (f e) = p e) :
+    (eqs.modify i f).any p = eqs.any p := by
+  induction eqs generalizing i with
+  | nil => simp
+  | cons e rest ih =>
+    cases i with
+    | zero => simp [keep e rfl]
+    | succ i =>
+      simp only [List.modify_succ_cons, List.any_cons]
+      rw [ih i (fun e h => keep e (by simpa using h))]
+
 private def Pool.modify {ops : Ops H T} (pool : Pool ops) (i : Nat)
-    (f : Equation H T → Equation H T) (keep : ∀ e, (f e).head = e.head) : Pool ops :=
-  let ⟨equations, tendencies, definitions, tendency_eq, definition_eq⟩ := pool
-  { equations := equations.modify i f
-    tendencies
-    definitions
-    tendency_eq := fun x => by simp [lastHead_modify, keep, tendency_eq]
-    definition_eq := fun x => by simp [lastHead_modify, keep, definition_eq] }
+    (f : Equation H T → Equation H T) (keep : ∀ e, (f e).head = e.head)
+    (explicit : ∀ e, pool.equations.toList[i]? = some e →
+      (ops.tendencyOf e.head).isSome || (ops.definitionOf e.head).isSome) : Pool ops :=
+  { equations := pool.equations.modify i f
+    tendencies := pool.tendencies
+    definitions := pool.definitions
+    implicitReads := pool.implicitReads
+    tendency_eq := fun x => by simp [lastHead_modify, keep, pool.tendency_eq]
+    definition_eq := fun x => by simp [lastHead_modify, keep, pool.definition_eq]
+    implicit_eq := fun x => by
+      rw [Array.toList_modify, pool.implicit_eq, any_modify_at]
+      intro e atIndex
+      simp [Ops.implicitMention, Ops.implicitNames, keep, explicit e atIndex] }
+
+private theorem explicit_of_lastHead (ops : Ops H T) (eqs : List (Equation H T))
+    (target : String) (i : Nat)
+    (found : lastHead ops.tendencyOf eqs target = some i ∨
+      lastHead ops.definitionOf eqs target = some i)
+    (e : Equation H T) (atIndex : eqs[i]? = some e) :
+    ((ops.tendencyOf e.head).isSome || (ops.definitionOf e.head).isSome) = true := by
+  rcases found with h | h
+  · obtain ⟨_, atIndex', selected, _⟩ := lastHead_spec _ _ _ _ h
+    rw [atIndex] at atIndex'
+    cases Option.some.inj atIndex'
+    simp [selected]
+  · obtain ⟨_, atIndex', selected, _⟩ := lastHead_spec _ _ _ _ h
+    rw [atIndex] at atIndex'
+    cases Option.some.inj atIndex'
+    simp [selected]
 
 /-- Apply a connector using the indexed pool. New definitions are appended. -/
 def Pool.apply {ops : Ops H T} (pool : Pool ops) (target : String) (transform : Transform)
     (term : T) : Except Failure (Pool ops) :=
   match transform with
-  | .additive => match pool.tendencies[target]? with
-    | some i => .ok (pool.modify i (fun e => { e with terms := e.terms ++ [term] }) (fun _ => rfl))
+  | .additive => match h : pool.tendencies[target]? with
+    | some i => .ok (pool.modify i (fun e => { e with terms := e.terms ++ [term] }) (fun _ => rfl)
+        (explicit_of_lastHead ops _ target i (Or.inl ((pool.tendency_eq target).symm.trans h))))
     | none => .error .additiveNoTendency
-  | .multiplicative => match pool.tendencies[target]? with
-    | some i => .ok (pool.modify i (fun e => { e with terms := [ops.scale e.terms term] }) (fun _ => rfl))
+  | .multiplicative => match h : pool.tendencies[target]? with
+    | some i => .ok (pool.modify i (fun e => { e with terms := [ops.scale e.terms term] }) (fun _ => rfl)
+        (explicit_of_lastHead ops _ target i (Or.inl ((pool.tendency_eq target).symm.trans h))))
     | none => .error .multiplicativeNoTendency
   | .replacement =>
-    -- The implicit-equation scan is linear, as the specification's is; it runs
-    -- only for a `replacement`.
     if pool.tendencies[target]?.isSome || !ops.isUnknown target ||
-        pool.equations.toList.any (ops.implicitMention · target) then
+        pool.implicitReads.contains target then
       .error .replacementNotAlgebraic
-    else match pool.definitions[target]? with
-      | some i => .ok (pool.modify i (fun e => { e with terms := [term] }) (fun _ => rfl))
+    else match h : pool.definitions[target]? with
+      | some i => .ok (pool.modify i (fun e => { e with terms := [term] }) (fun _ => rfl)
+          (explicit_of_lastHead ops _ target i (Or.inr ((pool.definition_eq target).symm.trans h))))
       | none => .ok (pool.push ⟨ops.newDefinition target, [term]⟩)
 
 /-- Every indexed step agrees with the full-pool specification for append
@@ -582,13 +630,14 @@ theorem Pool.apply_eq_apply {ops : Ops H T} (pool : Pool ops)
     (pool.apply target transform term).map (·.equations.toList) =
       Esm.Coupling.Couple.apply ops pool.equations.toList target transform term := by
   cases transform <;>
-    simp only [Pool.apply, Esm.Coupling.Couple.apply, pool.tendency_eq, pool.definition_eq]
+    simp only [Pool.apply, Esm.Coupling.Couple.apply, pool.implicit_eq]
+  -- Keep the indexed scrutinees in the dependent matches and align the specification with them.
+  all_goals simp only [← pool.tendency_eq, ← pool.definition_eq]
   case additive | multiplicative =>
-    cases lastHead ops.tendencyOf pool.equations.toList target <;> simp [Pool.modify, Except.map]
+    split <;> simp_all [Pool.modify, Except.map]
   case replacement =>
     split
     · rfl
-    · cases lastHead ops.definitionOf pool.equations.toList target <;>
-        simp [Pool.modify, Pool.push, Except.map, append]
+    · split <;> simp_all [Pool.modify, Pool.push, Except.map]
 
 end Esm.Coupling.Couple

@@ -5612,17 +5612,26 @@ fn apply_couple(
         if eq_val.get("lhs").is_some() || eq_val.get("rhs").is_some() {
             let lhs = parse_connector_side(eq_val, "lhs", systems)?;
             let rhs = parse_connector_side(eq_val, "rhs", systems)?;
+            let eq = Equation {
+                comment: None,
+                lhs,
+                rhs,
+            };
+            if let Some(targets) = &mut targets {
+                ConnectorTargets::index_implicit_reads(targets, &eq);
+            }
             new_equations.push(FlatEq::authored(
-                Equation {
-                    comment: None,
-                    lhs,
-                    rhs,
-                },
+                eq,
                 TermOrigin::Coupling { coupling: index },
             ));
         } else if eq_val.get("to").is_some() {
-            let targets =
-                targets.get_or_insert_with(|| ConnectorTargets::new(per_system, eqs_json));
+            let targets = targets.get_or_insert_with(|| {
+                let mut targets = ConnectorTargets::new(per_system, eqs_json);
+                for fe in &new_equations {
+                    targets.index_implicit_reads(&fe.eq);
+                }
+                targets
+            });
             inject_connector_term(eq_val, expression, systems, index, per_system, targets)?;
         } else {
             return Err(FlattenError::MalformedConnectorEquation {
@@ -5663,6 +5672,8 @@ struct ConnectorTargets<'a> {
     definitions: HashMap<&'a str, (usize, usize)>,
     owners: HashMap<&'a str, usize>,
     promoted: HashMap<usize, HashSet<&'a str>>,
+    replacement_targets: HashSet<&'a str>,
+    implicit_reads: HashSet<&'a str>,
 }
 
 impl<'a> ConnectorTargets<'a> {
@@ -5675,13 +5686,26 @@ impl<'a> ConnectorTargets<'a> {
             .iter()
             .filter_map(|eq| eq.get("to")?.as_str())
             .collect();
-        let mut targets = Self::default();
+        let mut targets = Self {
+            replacement_targets: connectors
+                .iter()
+                .filter_map(|eq| {
+                    (eq.get("transform")?.as_str()? == "replacement")
+                        .then(|| eq.get("to")?.as_str())
+                        .flatten()
+                })
+                .collect(),
+            ..Self::default()
+        };
         for (b, block) in per_system.iter().enumerate() {
             for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
                 let (name, index) = match lhs_form_ref(&eq.lhs) {
                     LhsFormRef::Derivative(name) => (name, &mut targets.tendencies),
                     LhsFormRef::Bare(name) => (name, &mut targets.definitions),
-                    LhsFormRef::Expression => continue,
+                    LhsFormRef::Expression => {
+                        targets.index_implicit_reads(eq);
+                        continue;
+                    }
                 };
                 if let Some(&target) = wanted.get(name) {
                     index.insert(target, (b, i));
@@ -5694,6 +5718,24 @@ impl<'a> ConnectorTargets<'a> {
             }
         }
         targets
+    }
+
+    fn index_implicit_reads(&mut self, eq: &Equation) {
+        let explicit = match &eq.lhs {
+            Expr::Variable(_) => true,
+            Expr::Operator(node) => matches!(node.op.as_str(), "D" | "ic" | "index" | "faq"),
+            Expr::Number(_) | Expr::Integer(_) => false,
+        };
+        if self.replacement_targets.is_empty() || explicit {
+            return;
+        }
+        for expr in [&eq.lhs, &eq.rhs] {
+            for name in crate::dependency::Reads::of(expr).all() {
+                if let Some(&target) = self.replacement_targets.get(name.as_str()) {
+                    self.implicit_reads.insert(target);
+                }
+            }
+        }
     }
 }
 
@@ -5740,9 +5782,7 @@ fn inject_connector_term<'a>(
     let owner = targets.owners.get(target).copied();
     let refusal = match transform {
         Some("replacement")
-            if tendency.is_some()
-                || owner.is_none()
-                || mentioned_by_implicit_equation(per_system, target) =>
+            if tendency.is_some() || owner.is_none() || targets.implicit_reads.contains(target) =>
         {
             Some(FlattenError::CoupleReplacementNotAlgebraic {
                 target: target.to_string(),
@@ -5837,27 +5877,6 @@ fn inject_connector_term<'a>(
     };
     fe.set_contributions(contributions);
     Ok(())
-}
-
-/// Whether `target` occurs on either side of an IMPLICIT equation of the pool
-/// as it stands (esm-spec §10.3, esm-libraries-spec §4.7.2).
-///
-/// An equation is implicit when its left-hand side is none of the explicit
-/// forms: a bare variable, a `D(…)`, an `ic(…)`, an `index(…)` or a `faq`.
-/// The syntax cannot tell which unknown an implicit equation determines, so a
-/// `replacement` onto any unknown it mentions is refused: adding `to ~ term`
-/// beside it would define `to` twice and leave the system one equation over.
-fn mentioned_by_implicit_equation(per_system: &[SystemBlock], target: &str) -> bool {
-    let implicit = |lhs: &Expr| match lhs {
-        Expr::Variable(_) => false,
-        Expr::Operator(node) => !matches!(node.op.as_str(), "D" | "ic" | "index" | "faq"),
-        Expr::Number(_) | Expr::Integer(_) => true,
-    };
-    per_system.iter().flat_map(|b| &b.equations).any(|fe| {
-        implicit(&fe.eq.lhs)
-            && (crate::expression::contains(&fe.eq.lhs, target)
-                || crate::expression::contains(&fe.eq.rhs, target))
-    })
 }
 
 /// Deserialize one side (`lhs` / `rhs`) of a `couple` connector equation as an

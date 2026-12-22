@@ -39,7 +39,12 @@ from earthsci_ast import (
 )
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.expression import free_variables
-from earthsci_ast.flatten import FlattenMetadata, _apply_couplings, _collect_components
+from earthsci_ast.flatten import (
+    FlattenMetadata,
+    _apply_couple,
+    _apply_couplings,
+    _collect_components,
+)
 from earthsci_ast.numpy_interpreter import EvalContext, eval_expr
 from earthsci_ast.serialize import _serialize_expression
 
@@ -448,3 +453,22 @@ def test_an_emptied_contribution_list_reads_as_the_rhs():
     eq.contributions = []
     (only,) = _authoritative_contributions(eq)
     assert only.expr is eq.rhs and only.origins == []
+
+
+def test_replacements_index_the_equation_pool_once_per_batch():
+    class CountedEquations(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    doc = json.loads((TP_DIR / "couple_replacement.esm").read_text())
+    file = load_string(json.dumps(doc))
+    components, _ = _collect_components(file)
+    equations = CountedEquations(components["Atm"].equations)
+    components["Atm"].equations = equations
+    _apply_couple(components, file.coupling[0], 0, "t", set())
+
+    assert equations.scans == 1
+    assert components["Atm"].observed["Atm.mix"].type == "observed"

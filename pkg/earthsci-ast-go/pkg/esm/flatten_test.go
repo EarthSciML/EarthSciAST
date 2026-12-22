@@ -429,12 +429,18 @@ func TestOperatorCompose_UnresolvedTranslateEndpointIsRefused(t *testing.T) {
 	}{
 		{"misspelled bare key", map[string]any{"xx": "y"}, "A.xx"},
 		{"misspelled bare value", map[string]any{"x": "yy"}, "B.yy"},
+		{"empty bare value", map[string]any{"x": ""}, ""},
+		{"empty object var", map[string]any{"x": map[string]any{"var": ""}}, ""},
 		{"misspelled object var", map[string]any{"A.x": map[string]any{"var": "B.nope", "factor": 2.0}}, "B.nope"},
 		{"other system's placeholder", map[string]any{"A.x": "A._var"}, "A._var"},
 		{"bare _var key", map[string]any{"_var": "B.y"}, "_var"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := twoSystemComposeFile(tc.translate)
+			entry := file.Coupling[0].(OperatorComposeCoupling)
+			requireMatch := false
+			entry.RequireMatch = &requireMatch
+			file.Coupling[0] = entry
 			_, err := Flatten(file)
 			var de DiagnosticError
 			if !errors.As(err, &de) || de.DiagnosticCode() != ErrorUnresolvedScopedRef ||
@@ -933,5 +939,36 @@ func TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic(t *test
 	if !sawTendency || !sawAlgebraic {
 		t.Fatalf("expected both D(A.x) and A.x equations, tendency=%v algebraic=%v",
 			sawTendency, sawAlgebraic)
+	}
+}
+
+type countedTranslateSubsystem struct {
+	model   Model
+	encodes *int
+}
+
+func (sub countedTranslateSubsystem) MarshalJSON() ([]byte, error) {
+	*sub.encodes++
+	return json.Marshal(sub.model)
+}
+
+func TestOperatorCompose_TranslateIndexesInlineSubsystemOnce(t *testing.T) {
+	file := twoSystemComposeFile(map[string]any{"x": "B.Column.y", "k": "B.Column.d"})
+	file.ReactionSystems = map[string]ReactionSystem{"Chem": {
+		Subsystems: map[string]any{"Child": ReactionSystem{Species: map[string]Species{"O": {}}}},
+	}}
+	b := file.Models["B"]
+	encodes := 0
+	b.Subsystems = map[string]any{"Column": countedTranslateSubsystem{model: b, encodes: &encodes}}
+	b.Variables, b.Equations = nil, nil
+	file.Models["B"] = b
+
+	scan := structuralScan{file: file}
+	scan.validateTranslateEndpoints(file.Coupling[0].(OperatorComposeCoupling), "/coupling/0", 0)
+	scan.validateTranslateEndpoints(OperatorComposeCoupling{
+		Systems: [2]string{"A", "Chem"}, Translate: map[string]any{"k": "Chem.Child.O"},
+	}, "/coupling/1", 1)
+	if len(scan.errors) != 0 || encodes != 1 {
+		t.Fatalf("expected one subsystem decode and no errors, got %d decodes and %+v", encodes, scan.errors)
 	}
 }

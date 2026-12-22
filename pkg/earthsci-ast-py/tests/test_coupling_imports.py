@@ -4,6 +4,7 @@ Python counterpart of ``pkg/earthsci-ast-ts/src/coupling-imports.test.ts``:
 detection, expansion, import-vs-inline flatten equivalence, multiple
 instantiation, the §4.2 substitution surface, and each §10.11 diagnostic code.
 """
+from __future__ import annotations
 
 import json
 import os
@@ -27,9 +28,11 @@ from earthsci_ast.coupling_imports import (
     expand_coupling_imports,
 )
 from earthsci_ast.esm_types import CouplingImport, VariableMapCoupling
-from earthsci_ast.flatten import VariableMapUnresolvedEndpointError
+from earthsci_ast.flatten import (
+    OperatorComposeUnresolvedTranslateError,
+    VariableMapUnresolvedEndpointError,
+)
 from earthsci_ast.lower_expression_templates import ExpressionTemplateError
-
 
 # A coupling-library file: roles + role-scoped edges, no models/data sources.
 LIB = {
@@ -91,7 +94,7 @@ def _err_code(fn):
     try:
         fn()
         return "NO_ERROR"
-    except ExpressionTemplateError as e:
+    except (ExpressionTemplateError, OperatorComposeUnresolvedTranslateError) as e:
         return e.code
     except Exception:  # noqa: BLE001
         return "NON_CODE_ERROR"
@@ -791,3 +794,17 @@ def test_coupling_library_corpus_validates_standalone():
         assert "not a declared role" in str(exc)
     else:
         raise AssertionError("lib_unknown_role_edge.esm must be rejected standalone")
+
+
+def test_validate_reports_dangling_imported_translate_at_the_import():
+    esm = load_path(os.path.join(_CORPUS, "import_misbind_translate.esm"))
+    result = validate(esm)
+    (error,) = [
+        e
+        for e in result.structural_errors
+        if e.code == "unresolved_scoped_ref" and (e.details or {}).get("location") == "translate"
+    ]
+    assert not result.is_valid
+    assert error.path == "/coupling/0"
+    assert error.details["reference"] == "Dep.ozone"
+    assert error.details["role"] == "Sink"

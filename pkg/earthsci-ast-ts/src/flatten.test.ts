@@ -13,7 +13,7 @@
  * canonical JSON.
  */
 import { readFileSync } from 'node:fs'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   flatten,
   CoupleAdditiveNoTendencyError,
@@ -485,6 +485,19 @@ describe('operator_compose translate direction (§10.2 / §4.7.1 step 2)', () =>
     expect(errors.map((e) => [e.code, (e.details as { reference: string }).reference])).toEqual([
       ['unresolved_scoped_ref', endpoint],
     ])
+  })
+
+  it('checks a nested translate endpoint only in its root component', () => {
+    const file = differentlyNamed({ x: 'B.Column.y' })
+    const b = file.models!.B
+    file.models!.B = { variables: {}, equations: [], subsystems: { Column: b } }
+    const hasOwn = vi.spyOn(Object, 'hasOwn')
+    try {
+      flatten(file)
+      expect(hasOwn.mock.calls.filter(([, name]) => name === 'B.Column.y')).toHaveLength(1)
+    } finally {
+      hasOwn.mockRestore()
+    }
   })
 
   it('accepts bare endpoints and the `_var` / `B._var` placeholder values (§10.2)', () => {

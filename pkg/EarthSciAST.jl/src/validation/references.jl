@@ -71,7 +71,8 @@ function validate_reference_integrity(
     # Validate coupling references
     if file.coupling_roles === nothing
         for (i, coupling_entry) in enumerate(file.coupling)
-            if index === nothing && coupling_entry isa CouplingCouple
+            if index === nothing && (coupling_entry isa CouplingCouple ||
+                    (coupling_entry isa CouplingOperatorCompose && coupling_entry.translate !== nothing))
                 index = _scoped_index(file)
             end
             append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i); index))
@@ -82,7 +83,7 @@ function validate_reference_integrity(
 
     # esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
     # scoped-reference check MUST see the expanded edges.
-    append!(errors, _validate_imported_coupling_edges(file))
+    append!(errors, _validate_imported_coupling_edges(file; index))
 
     return errors
 end
@@ -140,7 +141,7 @@ library, the role and the bound component. An import that cannot be expanded at
 all (a missing library, an unbound role, ...) is left to flatten, which owns those
 §10.11 diagnostics.
 """
-function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralError}
+function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vector{StructuralError}
     errors = StructuralError[]
     # Expanding reads the library from disk; without the base the loader recorded
     # for the document, the ref would resolve against the working directory, so a
@@ -162,6 +163,24 @@ function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralErro
             continue
         end
         for edge in edges
+            if edge isa CouplingOperatorCompose
+                edge.translate === nothing && continue
+                index === nothing && (index = _scoped_index(file))
+                for (ref, cause) in _unresolved_translate_endpoints(file, edge; members = index.members)
+                    component, roles = _bound_component_for(entry.bind, ref)
+                    _report!(
+                        errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer("", "coupling", i),
+                        "coupling_import '$(entry.ref)' binds role '$roles' to '$component', " *
+                            "which does not provide translate endpoint '$ref': $cause",
+                        Dict{String, Any}(
+                            "reference" => ref, "coupling_type" => "operator_compose",
+                            "location" => "translate", "coupling_import" => entry.ref,
+                            "role" => roles, "bound_component" => component,
+                        )
+                    )
+                end
+                continue
+            end
             edge isa CouplingVariableMap || continue
             for (side, ref) in (("from", edge.from), ("to", edge.to))
                 occursin('.', ref) || continue

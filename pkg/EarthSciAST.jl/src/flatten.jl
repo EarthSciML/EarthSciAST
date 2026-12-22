@@ -1097,9 +1097,12 @@ end
 # esm-spec §10.2: every `operator_compose` `translate` endpoint names a declared
 # variable, imported entries included once their roles are substituted.
 function _refuse_unresolved_translate_endpoints(file::EsmFile)
+    members = nothing
     for (i, entry) in enumerate(file.coupling)
         entry isa CouplingOperatorCompose || continue
-        for (ref, cause) in _unresolved_translate_endpoints(file, entry)
+        (entry.translate === nothing || isempty(entry.translate)) && continue
+        members === nothing && (members = _scoped_index(file).members)
+        for (ref, cause) in _unresolved_translate_endpoints(file, entry; members)
             throw(
                 FlattenRefusal(
                     ERROR_CODES.UNRESOLVED_SCOPED_REF,

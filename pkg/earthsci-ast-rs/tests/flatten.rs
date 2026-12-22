@@ -2064,3 +2064,55 @@ fn operator_compose_merge_rekeys_the_guesses() {
     let g = serde_json::to_value(&flat.guesses["Chem.ozone"]).unwrap();
     assert_eq!(g.as_f64(), Some(7.0), "the guess: {g}");
 }
+
+#[test]
+fn couple_replacement_refuses_a_target_read_only_by_an_implicit_join() {
+    let join = json!({
+        "op": "faq", "args": [], "output_idx": [], "semiring": "sum_product",
+        "ranges": {"i": {"from": "rows"}, "j": {"from": "rows"}},
+        "reduce": "+", "join": [{"on": [["A.key", "A.other"]]}], "expr": 1
+    });
+    for site in ["model", "connector"] {
+        let mut doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Replacement of a join key"},
+            "index_sets": {"rows": {"kind": "interval", "size": 2}},
+            "models": {
+                "A": {"variables": {
+                    "key": {"type": "unknown", "shape": ["rows"]},
+                    "other": {"type": "parameter", "shape": ["rows"]},
+                    "x": {"type": "unknown"}
+                }, "equations": []},
+                "B": {"variables": {"source": {"type": "parameter", "shape": ["rows"]}},
+                      "equations": []}
+            },
+            "coupling": [{"type": "couple", "systems": ["A", "B"], "connector": {
+                "equations": [
+                    {"from": "B.source", "to": "A.x", "transform": "replacement", "expression": 1},
+                    {"from": "B.source", "to": "A.key", "transform": "replacement"}
+                ]
+            }}]
+        });
+        let implicit = json!({"lhs": 0, "rhs": join});
+        if site == "model" {
+            doc["models"]["A"]["equations"] = json!([implicit.clone()]);
+        }
+        let mut file = earthsci_ast::load_string(&doc.to_string()).expect("document loads");
+        if site == "connector" {
+            // The in-memory Rust connector API also accepts explicit equations.
+            let CouplingEntry::Couple { connector, .. } = &mut file.coupling.as_mut().unwrap()[0]
+            else {
+                panic!("expected a couple entry");
+            };
+            connector["equations"]
+                .as_array_mut()
+                .unwrap()
+                .insert(1, implicit);
+        }
+        let result = flatten(&file);
+        assert!(
+            matches!(result, Err(FlattenError::CoupleReplacementNotAlgebraic { ref target }) if target == "A.key"),
+            "{site}: {result:?}"
+        );
+    }
+}

@@ -890,6 +890,7 @@ struct _ConnectorTargets
     definitions::Dict{String, Tuple{Vector{_FlatEq}, Int}}
     staged::Vector{_FlatEq}
     components::Set{String}
+    implicit_reads::Union{Nothing, Set{String}}
 end
 
 function _index_connector_equation!(targets::_ConnectorTargets, pool::Vector{_FlatEq}, i::Int)
@@ -898,13 +899,16 @@ function _index_connector_equation!(targets::_ConnectorTargets, pool::Vector{_Fl
         targets.tendencies[lhs.name] = i
     elseif lhs.bare
         targets.definitions[lhs.name] = (pool, i)
+    elseif targets.implicit_reads !== nothing && _implicit_lhs(pool[i].eq.lhs)
+        union!(targets.implicit_reads, free_variables(pool[i].eq.lhs), free_variables(pool[i].eq.rhs))
     end
     return
 end
 
-function _ConnectorTargets(pool::Vector{_FlatEq}, components::Vector{String})
+function _ConnectorTargets(pool::Vector{_FlatEq}, components::Vector{String}, track_implicit::Bool)
     targets = _ConnectorTargets(
-        Dict{String, Int}(), Dict{String, Tuple{Vector{_FlatEq}, Int}}(), _FlatEq[], Set(components)
+        Dict{String, Int}(), Dict{String, Tuple{Vector{_FlatEq}, Int}}(), _FlatEq[], Set(components),
+        track_implicit ? Set{String}() : nothing
     )
     for i in eachindex(pool)
         _index_connector_equation!(targets, pool, i)
@@ -960,7 +964,10 @@ function _apply_couple!(
         # (esm-spec §10.3) is discriminated by its `transform` key, which the
         # plain `{lhs, rhs}` form never carries.
         if _raw_haskey(item, "transform")
-            targets === nothing && (targets = _ConnectorTargets(pool, components))
+            if targets === nothing
+                track_implicit = any(x -> x isa AbstractDict && isequal(_raw_get(x, "transform", nothing), "replacement"), raw)
+                targets = _ConnectorTargets(pool, components, track_implicit)
+            end
             _apply_connector_transform!(
                 pool, targets, item, entry, opaque_refs;
                 origin = origin, states = states, params = params, observeds = observeds,
@@ -1075,7 +1082,7 @@ function _apply_connector_transform!(
         _combine_tendency_term!(pool, tendency, expression, multiply, origin)
     elseif transform == "replacement"
         _replace_definition!(
-            pool, targets, to, expression, origin; states = states, observeds = observeds
+            targets, to, expression, origin; states = states, observeds = observeds
         )
     else
         throw(
@@ -1167,16 +1174,15 @@ _implicit_lhs(lhs::ASTExpr)::Bool =
     !(lhs isa VarExpr || (lhs isa OpExpr && lhs.op in ("D", "ic", "index", "faq")))
 
 """
-    _replace_definition!(pool, targets, to, expression, origin; states, observeds)
+    _replace_definition!(targets, to, expression, origin; states, observeds)
 
 The `replacement` connector transform (esm-spec §10.3, esm-libraries-spec
 §4.7.2): replace the ALGEBRAIC value of `to`. `to` must be an unknown (a state
 or an observed) of a component, have no tendency `D(to)`, and occur in no
-implicit equation of `pool` ([`_implicit_lhs`](@ref)) — which unknown an
+implicit equation of the pool ([`_implicit_lhs`](@ref)) — which unknown an
 implicit equation determines cannot be read from its syntax, so `to ~ expression`
 could define `to` twice. Otherwise raise
-[`CoupleReplacementNotAlgebraicError`](@ref). Equations staged by earlier
-replacements are bare definitions, never implicit, so only `pool` is scanned.
+[`CoupleReplacementNotAlgebraicError`](@ref).
 
 If `to` has a definition — the LAST bare `to ~ …` equation of the pool — its
 contribution list becomes `[expression]`, authored by `origin`, and its
@@ -1187,7 +1193,6 @@ arrayed, as an authored arrayed observed would (esm-libraries-spec §4.7.5
 step 4).
 """
 function _replace_definition!(
-        pool::Vector{_FlatEq},
         targets::_ConnectorTargets,
         to::String, expression::ASTExpr, origin::TermOrigin;
         states::AbstractDict,
@@ -1195,11 +1200,7 @@ function _replace_definition!(
     )
     root = _component_root(to)
     declared = (haskey(states, to) || haskey(observeds, to)) && root in targets.components
-    if !declared || haskey(targets.tendencies, to) || any(
-            fe -> _implicit_lhs(fe.eq.lhs) &&
-                (to in free_variables(fe.eq.lhs) || to in free_variables(fe.eq.rhs)),
-            pool
-        )
+    if !declared || haskey(targets.tendencies, to) || to in (targets.implicit_reads::Set{String})
         throw(CoupleReplacementNotAlgebraicError(to))
     end
     authored = _authored(expression, origin)

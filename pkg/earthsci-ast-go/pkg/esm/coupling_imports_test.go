@@ -86,9 +86,9 @@ func couplingErrCode(t *testing.T, err error) string {
 	if err == nil {
 		return "NO_ERROR"
 	}
-	var et *ExpressionTemplateError
+	var et DiagnosticError
 	if errors.As(err, &et) {
-		return et.Code
+		return et.DiagnosticCode()
 	}
 	return fmt.Sprintf("<%T: %v>", err, err)
 }
@@ -839,4 +839,21 @@ func TestCouplingLibraryManifest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateReportsDanglingImportedTranslateAtTheImport(t *testing.T) {
+	file, err := LoadPath(filepath.Join(repoTestsDir(t), "coupling_libraries", "import_misbind_translate.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := Validate(file)
+	for _, e := range result.StructuralErrors {
+		if e.Code == ErrorUnresolvedScopedRef && e.Details["location"] == "translate" {
+			if result.IsValid || e.Path != "/coupling/0" || e.Details["reference"] != "Dep.ozone" || e.Details["role"] != "Sink" {
+				t.Fatalf("unexpected translate diagnostic: %+v", e)
+			}
+			return
+		}
+	}
+	t.Fatalf("no unresolved imported translate endpoint in %+v", result.StructuralErrors)
 }

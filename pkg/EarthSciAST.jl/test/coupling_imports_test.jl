@@ -81,6 +81,7 @@ function errcode(f)
         return "NO_ERROR"
     catch e
         e isa EarthSciAST.ExpressionTemplateError && return e.code
+        e isa EarthSciAST.FlattenRefusal && return e.code
         return "NON_CODE_ERROR: $(typeof(e))"
     end
 end
@@ -760,4 +761,36 @@ end
             end
         end
     end
+end
+
+@testset "validate reports a dangling imported translate at the import" begin
+    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries", "import_misbind_translate.esm")
+    result = EarthSciAST.validate(load_path(path))
+    found = only(
+        e for e in result.structural_errors
+            if e.error_type == "unresolved_scoped_ref" && get(e.details, "location", nothing) == "translate"
+    )
+    @test !result.is_valid
+    @test found.path == "/coupling/0"
+    @test found.details["reference"] == "Dep.ozone"
+    @test found.details["role"] == "Sink"
+end
+
+@testset "translate preflight resolves declared reaction species" begin
+    doc = load_string(
+        """
+        {"esm": "2.6.0", "metadata": {"name": "TranslateSpecies"},
+         "models": {"A": {"variables": {"x": {"type": "unknown"}, "y": {"type": "unknown"}},
+                          "equations": []}},
+         "reaction_systems": {"Chem": {"species": {"O": {}, "O2": {}}, "parameters": {},
+           "reactions": [{"id": "R1", "rate": 1,
+                          "substrates": [{"species": "O", "stoichiometry": 2}],
+                          "products": [{"species": "O2", "stoichiometry": 1}]}]}},
+         "coupling": [{"type": "operator_compose", "systems": ["A", "Chem"],
+                       "translate": {"x": "O", "y": "Chem.O2"}}]}
+        """
+    )
+    @test EarthSciAST._refuse_unresolved_translate_endpoints(doc) === nothing
+    doc.coupling[1].translate["y"] = "missing"
+    @test_throws EarthSciAST.FlattenRefusal EarthSciAST._refuse_unresolved_translate_endpoints(doc)
 end

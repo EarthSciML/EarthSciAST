@@ -3200,12 +3200,16 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 		}
 		sub := &structuralScan{file: s.file, indep: s.indep, coupled: s.coupled, coords: s.coords}
 		for _, edge := range edges {
-			vm, ok := edge.(VariableMapCoupling)
-			if !ok {
-				continue
+			switch edge := edge.(type) {
+			case VariableMapCoupling:
+				sub.validateCouplingEndpoint(edge.From, allSystems, "", "from", i)
+				sub.validateCouplingEndpoint(edge.To, allSystems, "", "to", i)
+			case OperatorComposeCoupling:
+				if len(edge.Translate) != 0 {
+					sub.scopedNames = s.scopedNameIndex()
+					sub.validateTranslateEndpoints(edge, "", i)
+				}
 			}
-			sub.validateCouplingEndpoint(vm.From, allSystems, "", "from", i)
-			sub.validateCouplingEndpoint(vm.To, allSystems, "", "to", i)
 		}
 		for _, se := range sub.errors {
 			if se.Code != ErrorUnresolvedScopedRef {
@@ -3357,16 +3361,13 @@ func (s *structuralScan) validateCouplingEndpoint(ref string, allSystems map[str
 // `operator_compose` `translate` endpoint that names no declared variable
 // (esm-spec §10.2 "Every endpoint names a variable"). Endpoints are qualified
 // and the `_var` placeholder value exempted as in flatten
-// (unresolvedTranslateEndpoints); resolution is the scoped-reference walk the
-// other coupling endpoints use.
+// (unresolvedTranslateEndpoints).
 func (s *structuralScan) validateTranslateEndpoints(c OperatorComposeCoupling, basePath string, couplingIndex int) {
 	if s.file == nil || len(c.Translate) == 0 {
 		return
 	}
-	resolves := func(name string) bool {
-		_, ok := resolveScopedReference(name, s.file, "")
-		return ok
-	}
+	declared := s.scopedNameIndex().declared
+	resolves := func(name string) bool { return declared[name] }
 	for _, ref := range unresolvedTranslateEndpoints(c, s.file.declarationOrder(basePath+"/translate"), resolves) {
 		root, _, _ := strings.Cut(ref, ".")
 		s.addErr(StructuralError{

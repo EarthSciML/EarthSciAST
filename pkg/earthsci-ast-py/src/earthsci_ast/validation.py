@@ -360,12 +360,7 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         # statically from this one document and mirrored into validate().
         _validate_coupling_units(esm_file, structural_errors)
 
-        _validate_variable_map_targets(esm_file, structural_errors)
-
-        # 4c. The edges each `coupling_import` expands to (esm-spec §10.10.3) —
-        # a mis-bound import is a bad edge, and the scoped-reference check MUST
-        # see the expanded edges, not the opaque import entry.
-        _validate_imported_coupling_edges(esm_file, structural_errors)
+        _validate_coupling_endpoints(esm_file, structural_errors)
 
         _validate_ambiguous_assertion_parameters(esm_file, structural_errors)
 
@@ -1348,11 +1343,10 @@ def _validate_ambiguous_assertion_parameters(
                         )
 
 
-def _validate_variable_map_targets(
+def _validate_coupling_endpoints(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
-    """Resolve inline variable_map targets and operator_compose ``translate``
-    endpoints (esm-spec §10.2) against the loaded component tree. A coupling
+    """Resolve inline and imported coupling endpoints against the loaded component tree. A coupling
     library validated on its own names roles, so resolution is suspended
     (§10.9)."""
     from .esm_types import OperatorComposeCoupling, VariableMapCoupling
@@ -1405,9 +1399,14 @@ def _validate_variable_map_targets(
             )
         )
 
+    _validate_imported_coupling_edges(esm_file, structural_errors, declared, mounts)
+
 
 def _validate_imported_coupling_edges(
-    esm_file: EsmFile, structural_errors: list[ValidationError]
+    esm_file: EsmFile,
+    structural_errors: list[ValidationError],
+    declared: dict[str, Any],
+    mounts: set[str],
 ) -> None:
     """Validate the edges each ``coupling_import`` expands to (esm-spec §10.10.3).
 
@@ -1425,13 +1424,14 @@ def _validate_imported_coupling_edges(
     §10.11 diagnostics.
 
     Both endpoints are checked after expansion. Inline targets are checked by
-    :func:`_validate_variable_map_targets` against the same loaded document.
+    :func:`_validate_coupling_endpoints` against the same loaded document.
     """
     import copy
     import json as _json
 
     from .coupling_imports import expand_coupling_imports
-    from .esm_types import CouplingImport, VariableMapCoupling
+    from .esm_types import CouplingImport, OperatorComposeCoupling, VariableMapCoupling
+    from .flatten import unresolved_translate_endpoints
     from .serialize import to_json
     from .structural_checks import _build_symbol_tables, _resolve_scoped_ref
 
@@ -1455,6 +1455,35 @@ def _validate_imported_coupling_edges(
             continue
         bind = {k: v for k, v in (entry.bind or {}).items() if isinstance(v, str)}
         for edge in edges:
+            if isinstance(edge, OperatorComposeCoupling):
+                for ref in unresolved_translate_endpoints(
+                    edge.systems, edge.translate, declared, mounts
+                ):
+                    system = max(
+                        (bound for bound in bind.values() if ref.startswith(bound + ".")),
+                        key=len,
+                        default=ref.partition(".")[0],
+                    )
+                    roles = ", ".join(sorted(r for r, bound in bind.items() if bound == system))
+                    structural_errors.append(
+                        ValidationError(
+                            path=f"/coupling/{i}",
+                            message=(
+                                f"coupling_import {entry.ref!r} binds role {roles!r} to "
+                                f"{system!r}, which does not provide translate endpoint {ref!r}"
+                            ),
+                            code=ErrorCode.UNRESOLVED_SCOPED_REF.value,
+                            details={
+                                "reference": ref,
+                                "coupling_type": "operator_compose",
+                                "location": "translate",
+                                "coupling_import": entry.ref,
+                                "role": roles,
+                                "bound_component": system,
+                            },
+                        )
+                    )
+                continue
             if not isinstance(edge, VariableMapCoupling):
                 continue
             for side, ref in (("from", edge.from_var), ("to", edge.to_var)):
