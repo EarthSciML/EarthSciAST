@@ -88,8 +88,8 @@ function validate_variable_bounds(
     index === nothing && (index = _scoped_index(file))
     g = resolution_only ? nothing : _scoped_observed_graph(file; toplevel, index)
     resolve = g === nothing ? _scoped_resolver(
-        toplevel === nothing ? index.members : toplevel, index.components
-    ) : g.resolve
+            toplevel === nothing ? index.members : toplevel, index.components
+        ) : g.resolve
     indep = _indep_var(file)
     for name in sort!(collect(keys(file.models)))
         _foreach_component(

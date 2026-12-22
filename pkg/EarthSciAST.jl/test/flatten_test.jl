@@ -1651,12 +1651,14 @@ end
 end
 
 @testset "flatten refuses a missing top-level scoped equation reference" begin
-    file = EarthSciAST.load_string("""
+    file = EarthSciAST.load_string(
+        """
         {"esm":"2.7.0","metadata":{"name":"Missing qualified member"},"models":{
           "A":{"variables":{"x":{"type":"unknown","units":"1"}},
                "equations":[{"lhs":{"op":"D","args":["x"],"wrt":"t"},"rhs":"Missing.k"}]}
         }}
-        """)
+        """
+    )
     err = _cover_refusal(file)
     @test err isa EarthSciAST.FlattenRefusal && err.code == "unresolved_scoped_ref"
     @test occursin("/models/A/equations/0/rhs", err.message)
