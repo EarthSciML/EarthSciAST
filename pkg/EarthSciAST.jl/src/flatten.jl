@@ -1001,7 +1001,7 @@ end
 
 `flatten` as a build calls it (esm-spec §4.9.4 layer 2): the composed system's
 balance is counted after the build's more specific refusals of the same
-system, so a system that reads a state in an initialization equation
+system, so a system that defines a parameter, reads a state in an initialization equation
 (`ic_reads_state`, §11.4.2) or defines an unknown twice (CONFORMANCE §5.52)
 reports that reason, of which the count's mismatch is only the symptom. With
 `count = false` (a document `strip` made, counted before stripping) the count
@@ -1016,6 +1016,15 @@ function _flatten_for_build(
     refusal === nothing && return flat
     _refuse_doubly_defined_unknown(flat.equations)
     _refuse_flat_ic_trajectory_reads(flat)
+    _refuse_parameter_definitions(flat.equations, flat.parameters)
+    # The compiler diagnoses a full-field indexed definition with incompatible
+    # extents before it rewrites that definition. Preserve that diagnostic if
+    # the same definition also fails the region cover check.
+    for eq in flat.equations
+        _rewrite_indexed_observed_lhs(
+            eq, flat.observed_variables, keys(flat.observed_variables), flat.index_sets
+        )
+    end
     throw(refusal)
 end
 

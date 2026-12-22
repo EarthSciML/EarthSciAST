@@ -345,7 +345,11 @@ _OP.sink_observed_names(s::_OPSink) = s.names
         # budgets its scalar equation would be left on the scalar walker, which
         # native refuses at build.
         doc = _op_doc(3)
-        doc["models"]["M"]["equations"] = doc["models"]["M"]["equations"][[1, 3, 4]]
+        model = doc["models"]["M"]
+        model["equations"] = model["equations"][[1, 3, 4]]
+        for name in ("u", "w", "tot", "q")
+            delete!(model["variables"], name)
+        end
         pn = esm_problem(doc, (0.0, 1.0))
         refused = withenv(
             "ESS_CODEGEN_NODE_BUDGET" => "0"

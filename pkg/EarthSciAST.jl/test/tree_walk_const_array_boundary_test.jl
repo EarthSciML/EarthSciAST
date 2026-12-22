@@ -78,7 +78,7 @@ const ESM = EarthSciAST
         )
         lhs = _faq1d(_D_idx("y", _v("i")), "i", 1, N)
         rhs = _faq1d(_idx("u", _idx("conn", _op("+", _v("i"), _i(1)))), "i", 1, N)
-        model = ESM.Model(vars, [ESM.Equation(lhs, rhs)])
+        model = ESM.Model(vars, [ESM.Equation(lhs, rhs), _held_1d("u", N)])
         ics = Dict{String, Float64}()
         for k in 1:N
             ics["M.y[$k]"] = 0.0
@@ -94,6 +94,7 @@ const ESM = EarthSciAST
             const_array_boundaries = Dict("conn" => [:clamp])
         )
         @test rep.stats.n_acc_kernels >= 1
+        @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.y)[")] == [:affine]
         du = similar(u0); f!(du, u0, p, 0.0)
         @test isapprox(du[vmap["M.y[1]"]], 30.0; rtol = 1.0e-12)   # conn[2]=3 -> u[3]
         @test isapprox(du[vmap["M.y[2]"]], 40.0; rtol = 1.0e-12)   # conn[3]=4 -> u[4]

@@ -124,6 +124,7 @@ const _SR_REPO_ROOT = TESTUTILS_REPO_ROOT
         eqs = [
             ESM.Equation(_op("D", _v("z"); wrt = "t"), agg_min),
             ESM.Equation(_op("D", _v("w"); wrt = "t"), agg_max),
+            _held_1d("x", 5),
         ]
         model = ESM.Model(vars, eqs)
         ics = Dict("M.x[1]" => 3.0, "M.x[2]" => 1.0, "M.x[3]" => 5.0, "M.x[4]" => 2.0, "M.x[5]" => 4.0)
@@ -324,11 +325,12 @@ const _SR_REPO_ROOT = TESTUTILS_REPO_ROOT
                 ranges = Dict("i" => ESM.IndexSetRef("not_declared"))
             )
         )
+        eqs = [eq, ESM.Equation(_op("D", _v("u"); wrt = "t"), _n(0))]
         # No registry at all.
-        model0 = ESM.Model(vars, [eq])
+        model0 = ESM.Model(vars, eqs)
         @test_throws ESM.TreeWalkError EarthSciAST.Internal.build(model0)
         # Registry present but missing the referenced name.
-        model1 = ESM.Model(vars, [eq])
+        model1 = ESM.Model(vars, eqs)
         err = try
             EarthSciAST.Internal.build(
                 model1;

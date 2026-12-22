@@ -36,7 +36,8 @@ function _eval1(
     # `Equation` export shadows ESM's at the Main namespace level under MTK 11.
     vars["_probe"] = ModelVariable(UnknownVariable; default = 0.0)
     eq = ESM.Equation(_D("_probe"), expr)
-    model = ESM.Model(vars, [eq])
+    held = [ESM.Equation(_D(name), _n(0)) for name in keys(u_vals) if haskey(vars, name)]
+    model = ESM.Model(vars, [eq; held])
     f!, u0, p, _tspan, var_map = EarthSciAST.Internal.build(
         model
     )
@@ -109,11 +110,13 @@ end
             );
             u_vals = Dict("x" => 1.0)
         )
-        # D in RHS is an error (LHS-only marker).
+        # Flatten substitutes a known tendency. A time derivative it cannot
+        # lower must still be refused by the build.
+        @test _eval1(_D("x"); u_vals = Dict("x" => 1.0)) == 0.0
         @test_throws ESM.TreeWalkError _eval1(
             _op(
                 "*", _n(1.0),
-                _op("D", _v("x"); wrt = "t")
+                _op("D", _op("sin", _v("x")); wrt = "t")
             );
             u_vals = Dict("x" => 1.0)
         )

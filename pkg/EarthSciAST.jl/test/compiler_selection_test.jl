@@ -390,12 +390,10 @@ end
         @test insp.compiler_report.compiler === :native
         @test !isempty(insp.compiler_report.rules)
         # …and it is filled even when the build THREW, which is the case a
-        # caller most wants the partial record for. The document below files one
-        # rule on the contraction tier and then hands the tier the SAME output
-        # cells a second time, which `covered` refuses.
+        # caller needs the report. The contraction compiles, then problem
+        # construction refuses the output state with no initial values.
         doc, ics = _csel_contraction_doc()
-        eqs = doc["models"]["R"]["equations"]
-        push!(eqs, eqs[2])
+        filter!(pair -> !startswith(first(pair), "R.conc["), ics)
         insp2 = BuildInspection()
         @test_throws TreeWalkError withenv("ESS_ARRAY_CONTRACTION_MIN" => "8") do
             esm_problem(doc, (0.0, 1.0); u0 = ics, inspect = insp2, compiler = :native)

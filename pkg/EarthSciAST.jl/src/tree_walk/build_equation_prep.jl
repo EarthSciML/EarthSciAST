@@ -162,7 +162,7 @@ function _normalize_indexed_observed_lhs(
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"
             _rewrite_bare_index_observed_lhs(eq, model, observed_here, vi_vars, index_sets)
         else
-            _rewrite_indexed_observed_lhs(eq, model, observed_here, index_sets)
+            _rewrite_indexed_observed_lhs(eq, model.variables, observed_here, index_sets)
         end
         if rewritten === nothing
             out === nothing || push!(out, eq)
@@ -208,10 +208,7 @@ end
 
 # One equation of the above: the rewritten `V ~ …` equation, or `nothing` when
 # this LHS is not the indexed-observed spelling (leave it exactly as authored).
-function _rewrite_indexed_observed_lhs(
-        eq::Equation, model::Model,
-        observed_here::Set{String}, index_sets
-    )
+function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, index_sets)
     lhs = eq.lhs
     lhs isa OpExpr || return nothing
     shell = lhs::OpExpr
@@ -232,7 +229,7 @@ function _rewrite_indexed_observed_lhs(
     head isa VarExpr || return nothing
     name = (head::VarExpr).name
     name in observed_here || return nothing
-    var = get(model.variables, name, nothing)
+    var = get(variables, name, nothing)
     var === nothing && return nothing
     # An observed whose `shape` was never declared takes its rank and extent
     # from this frame (it is anonymous, esm-spec §4.3.4); a declared shape must
