@@ -220,9 +220,8 @@ def check_couple_refusals(adapter):
         flatten(adapter, write_document(path, document))
 
 
-def check_dotted_key_before_import(adapter):
-    """§4.9.1.3: a dotted subsystem key is `dotted_declaration_key` even when a
-    `coupling_import` would otherwise walk it as a bind path first."""
+def check_dotted_key_before_coupling(adapter):
+    """§4.9.1.3: diagnose a dotted subsystem key before walking a coupling path."""
     library = {
         "esm": "2.6.0",
         "metadata": {"name": "Wiring"},
@@ -252,6 +251,17 @@ def check_dotted_key_before_import(adapter):
         expect_failure(adapter, path, "dotted_declaration_key", "In.ner")
         del document["coupling"]
         expect_failure(adapter, write_document(path, document), "dotted_declaration_key", "In.ner")
+        document["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "Outer.x",
+                "to": "Outer.In.ner.y",
+                "transform": {"op": "*", "args": [2, "Outer.x"]},
+            }
+        ]
+        expect_failure(
+            adapter, write_document(path, document), "dotted_declaration_key", "Outer/subsystems/In.ner"
+        )
 
 
 def without_coupling_rules(flat):
@@ -823,7 +833,7 @@ def main():
     check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
     check_couple_refusals(args.adapter)
-    check_dotted_key_before_import(args.adapter)
+    check_dotted_key_before_coupling(args.adapter)
     check_indexed_connectors(args.adapter)
     check_nested_transform_order(args.adapter)
     check_last_cell_transform_order(args.adapter)

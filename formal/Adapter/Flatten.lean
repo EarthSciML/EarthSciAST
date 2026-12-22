@@ -125,8 +125,6 @@ private def checkEventAffects (path : String) (node : Json) : Except Failure Uni
 
 private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
     Except Failure (Esm.Flatten.Tree Json Payload) := do
-  for field in ["variables", "species", "parameters", "subsystems"] do
-    checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
   checkEventAffects path node
   if ["continuous_events", "discrete_events", "guesses"].any (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
@@ -881,16 +879,10 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     ("initialization_equations", .arr (initialization.map Equation.encode)),
     ("system_kind", .str kind)]
 
-/-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
-scoped parameter updates and provenance, with the warnings flattening reports
-(`operator_compose_partial_merge`). The scalar subset has no spatial promotion. -/
-def flattenReporting (document authored : Json) : Except Failure (Json × List Json) := do
+/-- Flatten a resolved document after its declaration keys have been checked. -/
+private def flattenChecked (document authored : Json) : Except Failure (Json × List Json) := do
   let models ← readEntries document "models"
   let reactions ← readEntries document "reaction_systems"
-  checkWalkedKeys "" "/models" (models.map Prod.fst)
-  checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
-  checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
-  SubsystemMounts.checkComponentKeys document
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
   let modelTrees ← models.mapM fun (name, node) => return (name, ← readComponent document name false node)
@@ -940,24 +932,35 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
       throw (unsupported s!"{equation.owner}: the _var placeholder outside an operator_compose")
   return (← encode document roots flat, flat.warnings)
 
-def flatten (document authored : Json) : Except Failure Json :=
-  (flattenReporting document authored).map Prod.fst
-
 /-- §4.9.1.3: no top-level component key, and no declaration or subsystem key
-at any depth, contains `.`. Run before `coupling_import` expansion, whose
-`bind` walk assumes it (`Import.walk_component_iff`). -/
+at any depth, contains `.`. Coupling binds and transform targets walk these
+keys by splitting paths on `.`. -/
 private partial def checkDottedKeysIn (path : String) (node : Json) : Except Failure Unit := do
-  for field in ["variables", "species", "parameters", "subsystems"] do
+  for field in ["variables", "species", "parameters"] do
     checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
-  for (name, child) in ← readEntries node "subsystems" do
+  let subsystems ← readEntries node "subsystems"
+  checkWalkedKeys path "/subsystems" (subsystems.map Prod.fst)
+  for (name, child) in subsystems do
     checkDottedKeysIn (scopedName path name) child
 
-private def checkDottedKeys (document : Json) : Except Failure Unit := do
+private def checkDeclarationKeys (document : Json) : Except Failure Unit := do
   let models ← readEntries document "models"
   let reactions ← readEntries document "reaction_systems"
   checkWalkedKeys "" "/models" (models.map Prod.fst)
   checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
+  checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
+  SubsystemMounts.checkComponentKeys document
   for (name, node) in models ++ reactions do checkDottedKeysIn name node
+
+/-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
+scoped parameter updates and provenance, with the warnings flattening reports
+(`operator_compose_partial_merge`). The scalar subset has no spatial promotion. -/
+def flattenReporting (document authored : Json) : Except Failure (Json × List Json) := do
+  checkDeclarationKeys document
+  flattenChecked document authored
+
+def flatten (document authored : Json) : Except Failure Json :=
+  (flattenReporting document authored).map Prod.fst
 
 /-- Load a document for flattening: a coupling library on its own is checked
 (§10.9) and has nothing to flatten; a document's `coupling_import` entries are
@@ -977,8 +980,8 @@ private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) :
   let resolved ← match ← Rewrite.resolveSource file authored (keepMountedDefinitions := hasImports) with
     | .error error => return .error error
     | .ok resolved => pure resolved
-  if hasImports then
-    if let .error error := checkDottedKeys resolved then return .error error
+  -- Coupling expansion and operator rewriting preserve these keys.
+  if let .error error := checkDeclarationKeys resolved then return .error error
   pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored, deferred) => do
     return (← Rewrite.expandedProjection document authored deferred, authored))
 
@@ -986,7 +989,7 @@ def main (args : List String) : IO UInt32 := do
   let [file] := args | IO.eprintln "usage: esm-lean flatten <document.esm>"; return 2
   let result : Except Failure (Json × List Json) ← try
       pure ((← load (System.FilePath.mk file)) >>= fun (document, authored) =>
-        flattenReporting document authored)
+        flattenChecked document authored)
     catch error => pure (.error (invalid error.toString))
   match result with
   | .ok (output, warnings) =>
