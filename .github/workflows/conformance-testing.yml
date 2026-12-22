@@ -719,16 +719,16 @@ jobs:
         shell: bash
         env:
           WORKFLOW_HASH: ${{ hashFiles('.github/workflows/conformance-testing.yml') }}
-          LOCK_HASH: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
         run: |
           rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
-          build_id=$(git ls-files --stage -z -- .cargo pkg/.cargo \
-            pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml,build.rs,src} \
+          cargo_inputs=(.cargo pkg/.cargo pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml})
+          cargo_id=$(git ls-files --stage -z -- "${cargo_inputs[@]}" | sha256sum | cut -d ' ' -f 1)
+          build_id=$(git ls-files --stage -z -- "${cargo_inputs[@]}" pkg/earthsci-ast-rs/{build.rs,src} \
             | sha256sum | cut -d ' ' -f 1)
           platform="$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id"
           echo "key=rust-scaling-v1-$platform-$build_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
           echo "compiler-prefix=rust-scaling-sccache-v1-$platform-" >> "$GITHUB_OUTPUT"
-          echo "compiler-key=rust-scaling-sccache-v1-$platform-$LOCK_HASH-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
+          echo "compiler-key=rust-scaling-sccache-v1-$platform-$cargo_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust scaling adapter
         if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' }}

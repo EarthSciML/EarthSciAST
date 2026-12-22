@@ -187,29 +187,32 @@ class RustWorkflows(unittest.TestCase):
     def test_rust_scaling_cache_key_tracks_build_inputs(self):
         steps = job_steps("conformance-testing", "rust-tests")
         key_step = self.step(steps, "Rust scaling adapter cache key")
+        rust = "pkg/earthsci-ast-rs"
+        # Whether each input invalidates the executable and compiler caches.
         cases = {
-            "Cargo.toml": True,
-            "cli/Cargo.toml": True,
-            "Cargo.lock": True,
-            ".cargo/config.toml": True,
-            "build.rs": True,
-            "src/bin/earthsci-scaling-adapter-rust/main.rs": True,
-            "src/esm-schema.json": True,
-            "src/stdlib/example.esm": True,
-            "tests/public_rhs_program.rs": False,
-            "benches/benchmarks.rs": False,
-            "README.md": False,
+            ".cargo/config.toml": (True, True),
+            "pkg/.cargo/config": (True, True),
+            f"{rust}/Cargo.toml": (True, True),
+            f"{rust}/cli/Cargo.toml": (True, True),
+            f"{rust}/Cargo.lock": (True, True),
+            f"{rust}/.cargo/config.toml": (True, True),
+            f"{rust}/build.rs": (True, False),
+            f"{rust}/src/bin/earthsci-scaling-adapter-rust/main.rs": (True, False),
+            f"{rust}/src/esm-schema.json": (True, False),
+            f"{rust}/src/stdlib/example.esm": (True, False),
+            f"{rust}/tests/public_rhs_program.rs": (False, False),
+            f"{rust}/benches/benchmarks.rs": (False, False),
+            f"{rust}/README.md": (False, False),
         }
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory)
-            crate = checkout / "pkg" / "earthsci-ast-rs"
             output = checkout / "output"
             subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
             for relative_path in cases:
-                path = crate / relative_path
+                path = checkout / relative_path
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("original\n")
-            subprocess.run(["git", "add", "pkg"], cwd=checkout, check=True)
+            subprocess.run(["git", "add", ".cargo", "pkg"], cwd=checkout, check=True)
 
             def cache_key():
                 output.write_text("")
@@ -228,7 +231,6 @@ class RustWorkflows(unittest.TestCase):
                         RUNNER_ARCH="X64",
                         ImageOS="ubuntu",
                         WORKFLOW_HASH="workflow",
-                        LOCK_HASH=hashlib.sha256((crate / "Cargo.lock").read_bytes()).hexdigest(),
                         GITHUB_OUTPUT=str(output),
                     ),
                     check=True,
@@ -236,18 +238,18 @@ class RustWorkflows(unittest.TestCase):
                 return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
             original_key = cache_key()
-            for relative_path, invalidates in cases.items():
+            for relative_path, (executable, compiler) in cases.items():
                 with self.subTest(path=relative_path):
-                    path = crate / relative_path
+                    path = checkout / relative_path
                     path.write_text("changed\n")
                     subprocess.run(["git", "add", "--", path], cwd=checkout, check=True)
                     changed_key = cache_key()
                     path.write_text("original\n")
                     subprocess.run(["git", "add", "--", path], cwd=checkout, check=True)
-                    self.assertEqual(changed_key["key"] != original_key["key"], invalidates)
+                    self.assertEqual(changed_key["key"] != original_key["key"], executable)
                     self.assertEqual(
                         changed_key["compiler-key"] != original_key["compiler-key"],
-                        relative_path == "Cargo.lock",
+                        compiler,
                     )
                     self.assertEqual(
                         changed_key["compiler-prefix"], original_key["compiler-prefix"]
