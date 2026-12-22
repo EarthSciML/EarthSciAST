@@ -521,6 +521,16 @@ private def definitionTarget (equation : Equation) : Option String :=
 private theorem scalarTarget_str (name head : String) : scalarTarget (.str name) head = none := by
   simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields]
 
+private theorem opName_of_scalarTarget {node : Json} {head v : String}
+    (h : scalarTarget node head = some v) : opName node = some head := by
+  unfold scalarTarget at h
+  split at h
+  · rename_i name _ hop _
+    split at h
+    · simp_all
+    · simp at h
+  · simp at h
+
 /-- The adapter's instance of the generic connector application over JSON
 terms. `applyCouple` runs it on the whole equation pool; a new definition goes
 last and is filed in its owner's slot afterwards (`appendInSlots`). The laws
@@ -584,7 +594,18 @@ theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
         (opName equation.head.2.2).getD "" ∉ ["D", "ic", "index", "faq"]) ∧
       (references x equation.head.2.2 = true ∨ ∃ t ∈ equation.terms, references x t.1 = true) := by
   obtain ⟨⟨owner, slot, lhs⟩, terms⟩ := equation
-  cases lhs <;> simp [coupleOps, List.any_eq_true]
+  simp only [Esm.Coupling.Couple.Ops.implicitMention, Esm.Coupling.Couple.Ops.implicitNames,
+    coupleOps, references]
+  cases lhs with
+  | str name => simp [scalarTarget_str]
+  | obj fields =>
+    by_cases hD : (scalarTarget (.obj fields) "D").isSome
+    · have hop : opName (.obj fields) = some "D" := opName_of_scalarTarget (Option.get_mem hD)
+      simp [hD, hop]
+    · simp only [Bool.not_eq_true] at hD
+      simp [hD, List.mem_flatMap]
+  | _ => simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields,
+      List.mem_flatMap]
 
 /-- What `applyCouple` runs is the specification: one indexed step of the pool
 equals `apply (coupleOps decls)` on the pool's equation list, since `coupleOps`
