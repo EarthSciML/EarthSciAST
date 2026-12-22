@@ -1034,22 +1034,21 @@ fn scan_document<'a>(
                 }
                 match k.as_str() {
                     "match" if !x.is_null() => return true,
-                    "models" | "reaction_systems" | "subsystems" => {
-                        // A mount can supply definitions for load-time rewrites.
+                    // A mount can supply definitions for load-time rewrites.
+                    "models" | "reaction_systems" | "subsystems"
                         if x.as_object().is_some_and(|components| {
                             components
                                 .values()
                                 .any(|c| c.get("ref").is_some_and(Value::is_string))
-                        }) {
-                            return true;
-                        }
+                        }) =>
+                    {
+                        return true;
                     }
-                    "operator_imports" | "expression_template_imports" => {
+                    "operator_imports" | "expression_template_imports"
                         if x.as_array().is_some_and(|xs| !xs.is_empty())
-                            || x.as_object().is_some_and(|xs| !xs.is_empty())
-                        {
-                            return true;
-                        }
+                            || x.as_object().is_some_and(|xs| !xs.is_empty()) =>
+                    {
+                        return true;
                     }
                     "operators" | "expression_templates" => {
                         if let Some(defs) = x.as_object() {
