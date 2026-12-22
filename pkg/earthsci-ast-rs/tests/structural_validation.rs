@@ -3084,3 +3084,61 @@ fn warns_when_default_relative_tolerance_can_loosen_an_authored_absolute_bound()
         ["/models/M/tests/0/assertions/0/tolerance"]
     );
 }
+
+/// esm-spec §4.9.4 item 1 (Q-149): every equation writing one arrayed unknown
+/// counts as one equation at validate, so an interior stencil and its two
+/// boundary equations are one equation for `u`, and a dangling scalar is
+/// still reported.
+#[test]
+fn validate_counts_the_region_equations_of_an_arrayed_unknown_as_one() {
+    let path =
+        common::repo_tests_dir().join("conformance/array_region_cover/fixtures/cover_exact.esm");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    doc["models"]["Rod"]["variables"]["w"] =
+        serde_json::json!({"type": "unknown", "units": "1", "default": 0.0});
+    let file = load_string(&doc.to_string()).expect("loads");
+    let found: Vec<_> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| e.code.to_string() == "equation_count_mismatch")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].details,
+        serde_json::json!({
+            "unknowns": ["u", "w"],
+            "equations": 1,
+            "missing_equations_for": ["w"],
+        })
+    );
+}
+
+/// esm-spec §4.6 one level down (the Q-150 ruling): validate walks each
+/// subsystem's references in its own scope, so a bare name the subsystem does
+/// not declare and a dotted one headed by its own subsystem key but not
+/// declared below it are reported at the subsystem's pointer, with the
+/// details tests/invalid/expected_errors.json pins.
+#[test]
+fn a_subsystem_reads_its_references_in_its_own_scope() {
+    let expected =
+        common::read_json(common::repo_root().join("tests/invalid/expected_errors.json"));
+    for name in [
+        "undefined_variable_in_subsystem.esm",
+        "scoped_ref_local_head_no_fallback_nested.esm",
+        "scoped_ref_local_head_no_fallback.esm",
+    ] {
+        let file = load_path(common::repo_root().join("tests/invalid").join(name))
+            .unwrap_or_else(|e| panic!("{name} must load: {e}"));
+        let found = validate(&file).structural_errors;
+        let want = expected[name]["structural_errors"].as_array().unwrap();
+        assert_eq!(found.len(), want.len(), "{name}: {found:?}");
+        for (got, want) in found.iter().zip(want) {
+            assert_eq!(got.code.to_string(), want["code"], "{name}");
+            assert_eq!(got.path, want["path"], "{name}");
+            for (key, value) in want["details"].as_object().unwrap() {
+                assert_eq!(&got.details[key], value, "{name}: details.{key}");
+            }
+        }
+    }
+}

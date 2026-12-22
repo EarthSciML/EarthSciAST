@@ -509,7 +509,8 @@ fn flatten_matches_the_shared_corpus() {
 /// is the corpus's own stated reason for recording it, and never reaches step 4.
 /// Where the two taxonomies share a name the variant is pinned too: a
 /// `ConflictingDerivativeError` refusal must be `FlattenError::ConflictingDerivative`,
-/// and a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`.
+/// a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`,
+/// and an `EquationCountMismatchError` one carrying `equation_count_mismatch`.
 /// An entry that names a `code` must be refused with that diagnostic code.
 #[test]
 fn corpus_refusals_are_refused() {
@@ -532,6 +533,9 @@ fn corpus_refusals_are_refused() {
                         }
                         Some("VariableMapShapeConflictError") => {
                             matches!(e, FlattenError::VariableMapShapeConflict { .. })
+                        }
+                        Some("EquationCountMismatchError") => {
+                            e.code() == Some("equation_count_mismatch")
                         }
                         _ => true,
                     };

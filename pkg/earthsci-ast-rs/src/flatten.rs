@@ -441,7 +441,9 @@ pub enum FlattenError {
     /// `dotted_independent_variable`, esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6), a
     /// model and a reaction system sharing a key (`duplicate_component_key`,
     /// §4.9.1.4), a reference relative to a component that does not resolve
-    /// below it (`unresolved_scoped_ref`, §4.6), or a composed system whose
+    /// below it (`unresolved_scoped_ref`, §4.6), a bare name a subsystem's
+    /// equation reads but the subsystem does not declare (`undefined_variable`,
+    /// §4.6), or a composed system whose
     /// equations and unknowns do not balance (`equation_count_mismatch`,
     /// §4.9.4). Carries the finding, whose code it reports, boxed to keep
     /// the error small.
@@ -1074,14 +1076,17 @@ pub fn flatten_with_options(
 /// or independent variable no scoped path can carry
 /// ([`crate::structural::declaration_name_errors`], esm-spec §4.9.1.3,
 /// §4.9.1.5, §4.9.1.6), a model and a reaction system sharing a key
-/// (§4.9.1.4), or a reference relative to its component that is not declared
-/// below it (§4.6, which namespacing would prefix into an undeclared name). A
+/// (§4.9.1.4), a reference relative to its component that is not declared
+/// below it, or a bare reference in a subsystem's equation the subsystem does
+/// not declare (§4.6; namespacing would prefix either into an undeclared
+/// name). A
 /// loaded document is refused at load for the first two already, so those
 /// cover one built in code.
 pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
     let mut findings = crate::structural::declaration_name_errors(file);
     findings.extend(crate::structural::duplicate_component_key_errors(file));
     findings.extend(crate::structural::unresolved_local_reference(file));
+    findings.extend(crate::structural::undefined_subsystem_reference(file));
     match findings.into_iter().next() {
         Some(finding) => Err(FlattenError::Structural(Box::new(finding))),
         None => Ok(()),
@@ -1155,14 +1160,19 @@ pub(crate) fn note_deferred_balance(file: &EsmFile, flat: &FlattenedSystem) {
 /// A reaction-system species that no equation targets by a `D(X)` or bare `X`
 /// left-hand side is not counted: it is the inert or catalyst species of
 /// esm-libraries-spec §4.6.1, which the flattened system leaves unconstrained
-/// on purpose. The count is defined only over scalar unknowns; with any
-/// arrayed unknown (a declared or lifted shape, or one written element by
-/// element) it is skipped (how a region-written arrayed unknown counts is
-/// open, Q-149).
+/// on purpose.
+///
+/// An arrayed unknown (a declared or lifted shape, or one written element by
+/// element) counts as one unknown, and the equations that write it as one
+/// equation (Q-149). Once the counts agree, the regions those equations'
+/// left-hand sides write must cover its index space exactly once
+/// ([`crate::region_cover`]); an unknown with an unanalysable region is not
+/// checked.
 pub(crate) fn check_flattened_balance(
     file: &EsmFile,
     flat: &FlattenedSystem,
 ) -> Result<(), FlattenError> {
+    use crate::region_cover::{lhs_target, writes_elements};
     let unknowns: IndexMap<&String, &ModelVariable> = flat
         .state_variables
         .iter()
@@ -1173,37 +1183,43 @@ pub(crate) fn check_flattened_balance(
         .iter()
         .filter(|eq| !crate::initialization::is_initialization_equation(eq))
         .collect();
-    // The count is defined over scalar unknowns only: skip it when an
-    // unknown declares a shape (a lifted one included, which carries its
-    // lifted shape) or is written element by element (a left-hand side
-    // holding an `index` or a `faq`).
-    fn writes_elements(expr: &Expr) -> bool {
-        let Expr::Operator(node) = expr else {
-            return false;
-        };
-        node.op == "index"
-            || crate::faq::is_faq_op(&node.op)
-            || node.any_child(&mut writes_elements)
-    }
-    if unknowns
-        .values()
-        .any(|v| v.shape.as_ref().is_some_and(|s| !s.is_empty()))
-        || equations.iter().any(|eq| writes_elements(&eq.lhs))
+    // What each left-hand side writes. An element-writing left-hand side
+    // that names no variable (an `index` inside an implicit expression)
+    // cannot be attributed to an unknown, so the count is not defined.
+    let written: Vec<Option<(&str, bool)>> =
+        equations.iter().map(|eq| lhs_target(&eq.lhs)).collect();
+    if equations
+        .iter()
+        .zip(&written)
+        .any(|(eq, w)| w.is_none() && writes_elements(&eq.lhs))
     {
         return Ok(());
     }
-    // What a `D(X)` or bare `X` left-hand side targets.
-    let defined: HashSet<&str> = equations
+    let arrayed: HashSet<&str> = unknowns
         .iter()
-        .filter_map(|eq| match &eq.lhs {
-            Expr::Variable(name) => Some(name.as_str()),
-            Expr::Operator(op) if op.op == "D" => match op.args.first() {
-                Some(Expr::Variable(name)) => Some(name.as_str()),
-                _ => None,
-            },
-            _ => None,
-        })
+        .filter(|(_, v)| v.shape.as_ref().is_some_and(|s| !s.is_empty()))
+        .map(|(name, _)| name.as_str())
+        .chain(
+            written
+                .iter()
+                .flatten()
+                .filter(|(_, e)| *e)
+                .map(|(n, _)| *n),
+        )
         .collect();
+    // The equations writing each arrayed unknown, by position in `equations`.
+    let mut writers: IndexMap<&str, Vec<usize>> = IndexMap::new();
+    let mut scalar_equations = 0usize;
+    for (i, w) in written.iter().enumerate() {
+        match w {
+            Some((name, _)) if arrayed.contains(name) => writers.entry(name).or_default().push(i),
+            _ => scalar_equations += 1,
+        }
+    }
+    let equation_count = scalar_equations + writers.len();
+    // What a `D(X)` or bare `X` left-hand side targets, and what an
+    // element-writing one targets.
+    let defined: HashSet<&str> = written.iter().flatten().map(|(n, _)| *n).collect();
     let mut species: HashSet<String> = HashSet::new();
     for (name, rs) in file.reaction_systems.iter().flatten() {
         for node in crate::types::component_tree(rs, name, "", crate::types::TreeOrder::Declared) {
@@ -1220,40 +1236,122 @@ pub(crate) fn check_flattened_balance(
         .copied()
         .filter(|u| defined.contains(u.as_str()) || !species.contains(*u))
         .collect();
-    if counted.len() == equations.len() {
-        return Ok(());
-    }
-    // An expression left-hand side targets every unknown it mentions.
-    let targets: HashSet<String> = equations
-        .iter()
-        .flat_map(|eq| crate::structural::equation_targets(std::slice::from_ref(*eq)))
-        .collect();
-    let mut untargeted: Vec<&str> = counted
-        .iter()
-        .filter(|u| !targets.contains(u.as_str()))
-        .map(|u| u.as_str())
-        .collect();
-    untargeted.sort_unstable();
-    let mut unknown_names: Vec<&str> = counted.iter().map(|u| u.as_str()).collect();
-    unknown_names.sort_unstable();
-    Err(FlattenError::Structural(Box::new(
-        crate::validate::StructuralError {
-            path: String::new(),
-            code: crate::validate::StructuralErrorCode::EquationCountMismatch,
-            message: format!(
-                "the flattened system has {} equation(s) and {} unknown(s); \
-             unknowns no equation targets: [{}] (esm-spec §4.9.4)",
-                equations.len(),
+    if counted.len() != equation_count {
+        // An expression left-hand side targets every unknown it mentions.
+        let targets: HashSet<String> = equations
+            .iter()
+            .flat_map(|eq| crate::structural::equation_targets(std::slice::from_ref(*eq)))
+            .chain(defined.iter().map(|n| n.to_string()))
+            .collect();
+        let mut untargeted: Vec<&str> = counted
+            .iter()
+            .filter(|u| !targets.contains(u.as_str()))
+            .map(|u| u.as_str())
+            .collect();
+        untargeted.sort_unstable();
+        let mut unknown_names: Vec<&str> = counted.iter().map(|u| u.as_str()).collect();
+        unknown_names.sort_unstable();
+        return Err(balance_refusal(
+            format!(
+                "the flattened system has {equation_count} equation(s) and {} unknown(s); \
+                 unknowns no equation targets: [{}] (esm-spec §4.9.4)",
                 counted.len(),
                 untargeted.join(", ")
             ),
-            details: serde_json::json!({
+            serde_json::json!({
                 "unknowns": unknown_names,
-                "equations": equations.len(),
+                "equations": equation_count,
                 "missing_equations_for": untargeted,
             }),
-        },
-    )))
+        ));
+    }
+    for (name, eqs) in &writers {
+        check_region_cover(flat, name, eqs.iter().map(|&i| equations[i]))?;
+    }
+    Ok(())
+}
+
+/// An `equation_count_mismatch` refusal of the whole flattened system.
+fn balance_refusal(message: String, details: serde_json::Value) -> FlattenError {
+    FlattenError::Structural(Box::new(crate::validate::StructuralError {
+        path: String::new(),
+        code: crate::validate::StructuralErrorCode::EquationCountMismatch,
+        message,
+        details,
+    }))
+}
+
+/// Refuse a gap or an overlap in the regions the equations writing the
+/// arrayed unknown `name` cover (esm-spec §4.9.4 item 2, Q-149), and an
+/// element written outside its declared index space.
+fn check_region_cover<'e>(
+    flat: &FlattenedSystem,
+    name: &str,
+    equations: impl Iterator<Item = &'e Equation>,
+) -> Result<(), FlattenError> {
+    use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
+    let interval_size = |set: &str| {
+        flat.index_sets
+            .get(set)
+            .filter(|s| s.kind == "interval")
+            .and_then(|s| s.size)
+    };
+    let regions: Vec<_> = equations
+        .map(|eq| lhs_region(&eq.lhs, &interval_size))
+        .collect();
+    let declared: Option<Vec<i64>> = flat
+        .state_variables
+        .get(name)
+        .or_else(|| flat.observed_variables.get(name))
+        .and_then(|v| v.shape.as_ref())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.iter().map(|set| interval_size(set)).collect());
+    let Some(defect) = check_cover(&regions, declared.as_deref()) else {
+        return Ok(());
+    };
+    let (kind, element, message) = match &defect {
+        CoverDefect::Gap { element } => (
+            "gap",
+            element,
+            format!(
+                "no equation writes {} (esm-spec §4.9.4)",
+                element_label(name, element)
+            ),
+        ),
+        CoverDefect::Overlap {
+            element,
+            first,
+            second,
+        } => (
+            "overlap",
+            element,
+            format!(
+                "{} is written twice, by the regions {} and {} (esm-spec §4.9.4)",
+                element_label(name, element),
+                region_label(&regions[*first]),
+                region_label(&regions[*second])
+            ),
+        ),
+        CoverDefect::Outside { element, equation } => (
+            "outside",
+            element,
+            format!(
+                "the region {} writes {}, outside its index space (esm-spec §4.9.4)",
+                region_label(&regions[*equation]),
+                element_label(name, element)
+            ),
+        ),
+    };
+    Err(balance_refusal(
+        format!(
+            "the equations writing the arrayed unknown {name} do not cover it exactly once: {message}"
+        ),
+        serde_json::json!({
+            "unknown": name,
+            "element": element,
+            "defect": kind,
+        }),
+    ))
 }
 
 /// The core flattening algorithm, operating over an already-`coupling_import`-
@@ -7727,7 +7825,15 @@ mod tests {
             let mut doc = data_fed_param_to_var_chain_document();
             doc["data_sources"]["met_source"]["temporal"] = serde_json::Value::Null;
             doc["models"][model]["variables"][variable]["type"] = "unknown".into();
-            doc["models"]["Box"]["equations"] = serde_json::json!([]);
+            // Each unknown has its one equation, so the system balances
+            // (esm-spec §4.9.4) and only the alias is under test.
+            doc["models"]["Box"]["equations"] = serde_json::json!([
+                {"lhs": {"op": "D", "args": ["c"], "wrt": "t"}, "rhs": 0}
+            ]);
+            doc["models"][model]["equations"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"lhs": variable, "rhs": 0}));
             let mut file: EsmFile = serde_json::from_value(doc).unwrap();
             file.coupling = Some(vec![
                 param_to_var("Host.h", "Box.F_k"),

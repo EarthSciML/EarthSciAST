@@ -1,15 +1,16 @@
 //! Variable bounds, `lb` and `ub` on a model variable (esm-spec §6.3.2): the
 //! load-time version gate and the four `validate` rules.
 //!
-//! A bound is a number or a reference to another variable. What it means to a
-//! solver is the consumer's decision; this module only checks that a bound is
-//! well-formed. Flattening rewrites a reference bound with the renaming it
-//! applies to equations ([`crate::flatten`], esm-libraries-spec §4.7.5).
+//! A bound is a number, a reference to another variable, or (Q-151) any
+//! expression. What it means to a solver is the consumer's decision; this
+//! module only checks that a bound is well-formed. Flattening rewrites every
+//! reference a bound carries with the renaming it applies to equations
+//! ([`crate::flatten`], esm-libraries-spec §4.7.5).
 
 use crate::EsmFile;
 use crate::structural::{
-    ObservedScope, document_observeds, for_each_model_node, referenced_names, resolve_observed_ref,
-    resolve_scoped_ref,
+    ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
+    referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
 };
 use crate::types::{HasSubsystems, VariableBound};
 use crate::validate::{StructuralError, StructuralErrorCode, SystemInfo};
@@ -94,6 +95,8 @@ enum Target {
 /// The model-node data the bound checks read, keyed by full scoped name.
 struct Node {
     pointer: String,
+    /// The keys of the node's own `subsystems` map (esm-spec §4.6).
+    heads: HashSet<String>,
     shapes: HashMap<String, Option<Vec<String>>>,
     bounds: Vec<(String, Option<Vec<String>>, BoundPair)>,
 }
@@ -103,12 +106,15 @@ type BoundPair = (Option<VariableBound>, Option<VariableBound>);
 /// Report every malformed variable bound in the document's models and their
 /// subsystems at every depth (esm-spec §6.3.2 "Validity", rules 1–4).
 ///
-/// A reference is resolved by [`resolve_observed_ref`], the §4.9.7 resolver
-/// the `circular_dependency` check uses: the owning node's own names, then a
-/// dotted path relative to its own subsystems, then a top-level system path.
-/// A dotted reference no model node declares may still name a reaction-system
-/// species or parameter, resolved against `system_refs` by
-/// [`resolve_scoped_ref`] along the same two paths. The circularity walk
+/// A reference, and every free reference of an expression bound, is read in
+/// the scope of the node that declares the bounded variable by its first
+/// segment (esm-spec §4.6 "References inside a component", Q-150), through
+/// [`resolve_observed_ref`], the resolver the `circular_dependency` check
+/// uses. A dotted reference no model node declares may still name a
+/// reaction-system species or parameter, read the same way and resolved
+/// against `system_refs` by [`resolve_scoped_ref`]. The independent variable,
+/// the index-set coordinates and the other implicitly declared symbols of
+/// esm-spec §4.9.1 resolve in an expression bound as in an equation. The circularity walk
 /// follows observed definitions only ([`document_observeds`]), so it stops at
 /// a state, a parameter, an algebraic unknown and a species.
 pub(crate) fn validate_variable_bounds(
@@ -122,23 +128,25 @@ pub(crate) fn validate_variable_bounds(
     let mut scopes: Vec<ObservedScope> = Vec::new();
     let mut nodes: Vec<(String, Node)> = Vec::new();
     let mut any_bound = false;
-    for_each_model_node(models, &mut |path, pointer, variables, equations| {
+    for_each_model_node(models, &mut |path, pointer, model| {
+        let variables = &model.variables;
         let bounds: Vec<_> = variables
             .iter()
             .filter(|(_, v)| v.lb.is_some() || v.ub.is_some())
             .map(|(name, v)| (name.clone(), v.shape.clone(), (v.lb.clone(), v.ub.clone())))
             .collect();
         any_bound |= !bounds.is_empty();
-        scopes.push(ObservedScope::in_file(
-            esm_file,
-            path.to_string(),
-            variables,
-            equations,
-        ));
+        scopes.push(ObservedScope::in_file(esm_file, path.to_string(), model));
         nodes.push((
             path.to_string(),
             Node {
                 pointer: pointer.to_string(),
+                heads: model
+                    .subsystems
+                    .iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .collect(),
                 shapes: variables
                     .iter()
                     .map(|(name, v)| (name.clone(), v.shape.clone()))
@@ -161,12 +169,26 @@ pub(crate) fn validate_variable_bounds(
         nodes: &node_by_path,
         observed: &observed,
     };
+    let implicit = implicitly_declared_symbols(esm_file);
 
     for (path, node) in &nodes {
         for (name, shape, (lb, ub)) in &node.bounds {
             let var_pointer = format!("{}/variables/{name}", node.pointer);
             for (which, bound) in [("lb", lb), ("ub", ub)] {
-                if let Some(VariableBound::Reference(reference)) = bound {
+                let references: Vec<String> = match bound {
+                    Some(VariableBound::Reference(reference)) => vec![reference.clone()],
+                    Some(VariableBound::Expression(expr)) => {
+                        let operators = &ctx.by_path[path.as_str()].operators;
+                        let mut names: Vec<String> = referenced_names(expr, operators)
+                            .into_iter()
+                            .filter(|n| !implicit.contains(n))
+                            .collect();
+                        names.sort();
+                        names
+                    }
+                    Some(VariableBound::Number(_)) | None => Vec::new(),
+                };
+                for reference in &references {
                     ctx.check_reference(
                         path,
                         name,
@@ -202,8 +224,9 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Rules 1–3 for one reference bound of the variable `name` declared in
-    /// the model node `from`.
+    /// Rules 1–3 for one reference of a bound of the variable `name` declared
+    /// in the model node `from`: the bound itself in the reference form, one
+    /// free reference of it in the expression form.
     #[allow(clippy::too_many_arguments)]
     fn check_reference(
         &self,
@@ -292,7 +315,7 @@ impl Ctx<'_> {
     }
 
     /// Resolve `reference`, read in the model node `from`, as a free variable
-    /// reference in that node's expressions resolves (esm-spec §4.9.7).
+    /// reference in that node's expressions resolves (esm-spec §4.6).
     fn resolve(&self, from: &str, reference: &str) -> Option<Target> {
         if let Some(full) = resolve_observed_ref(self.by_path, from, reference) {
             let (system, var) = full.rsplit_once('.')?;
@@ -307,10 +330,8 @@ impl Ctx<'_> {
         if !reference.contains('.') {
             return None;
         }
-        let relative = format!("{from}.{reference}");
-        let full = [relative.as_str(), reference]
-            .into_iter()
-            .find(|candidate| resolve_scoped_ref(candidate, self.system_refs).is_ok())?;
+        let full = scoped_reading(self.nodes.get(from).map(|n| &n.heads), from, reference);
+        resolve_scoped_ref(&full, self.system_refs).ok()?;
         let (system, member) = full.rsplit_once('.')?;
         let shape = reaction_parameter_shape(self.esm_file, system, member);
         Some(Target::ReactionSystemMember { shape })
