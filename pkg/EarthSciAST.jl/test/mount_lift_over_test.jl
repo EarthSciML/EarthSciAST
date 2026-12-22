@@ -282,9 +282,28 @@ include("testutils.jl")
         tmp = mktempdir()
         column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
         rhs = column["models"]["Col"]["equations"][1]["rhs"]
+        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
+        @testset "a full scalar lookup preserves the zero ghost" begin
+            lookup_column = deepcopy(column)
+            model = lookup_column["models"]["Col"]
+            model["variables"]["b"] = Dict("type" => "parameter", "shape" => ["lev"], "default" => [10, 20, 30])
+            operands = model["equations"][1]["rhs"]["expr"]["args"][1]["args"]
+            operands[2] = Dict("op" => "index", "args" => ["b", "k"])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            @test rhs_of(lifted)["op"] == "ifelse"
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 22.0, 34.0]
+            end
+            operands[2] = Dict("op" => "index", "args" => ["b", 0])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
+            @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == "index"
+        end
         rhs["expr"]["args"][2] = "k"
         write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
-        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
         direct = rhs_of(load_path(joinpath(tmp, "host.esm")))
         @test direct["op"] == "+"
         @test direct["args"][1]["op"] == "index" && direct["args"][1]["args"][1] == "a"
@@ -316,15 +335,24 @@ include("testutils.jl")
         rhs = model["equations"][1]["rhs"]
         rhs["output_idx"] = ["i", "j"]
         rhs["ranges"] = Dict("i" => Dict("from" => "row"), "j" => Dict("from" => "col"))
-        rhs["expr"] = Dict("op" => "index", "args" => Any[Dict("op" => "+", "args" => ["a", "b"]), "i", "j"])
-        write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
         cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
-        lifted = load_path(joinpath(tmp, "host.esm"))
-        for compiler in (:native, :interpreter)
-            prob = esm_problem(lifted, (0.0, 1.0); compiler)
-            du = similar(prob.u0)
-            prob.f!(du, prob.u0, prob.p, 0.0)
-            @test [du[prob.var_map["Col.y[1,$i,$j]"]] for i in 1:2, j in 1:2] == [11.0 32.0; 23.0 44.0]
+        # The lookup is scalar even when its loop is over a different named axis.
+        model["variables"]["c"] = Dict("type" => "parameter", "shape" => ["col"], "default" => [100, 200])
+        lookup = Dict("op" => "index", "args" => ["c", "i"])
+        cases = (
+            (["a", "b"], [11.0 32.0; 23.0 44.0]),
+            (Any["a", "b", lookup], [111.0 132.0; 223.0 244.0]),
+        )
+        for (operands, expected) in cases
+            rhs["expr"] = Dict("op" => "index", "args" => Any[Dict("op" => "+", "args" => operands), "i", "j"])
+            write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+            lifted = load_path(joinpath(tmp, "host.esm"))
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(lifted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test [du[prob.var_map["Col.y[1,$i,$j]"]] for i in 1:2, j in 1:2] == expected
+            end
         end
     end
 

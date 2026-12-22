@@ -61,6 +61,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     refs = isempty(registry) ? nothing : _LiftRefs(registry, OrderedDict{String, Any}(), Dict{Any, Any}(), length(axes), where, axes)
     sizes = Dict{String, Any}()
     axis_size(axis) = get!(() -> _mount_lift_axis_size(host_sets, axis, env), sizes, axis)
+    fixed_parameters = Set{String}()
 
     _mount_lift_systems(lifted) do system, path
         for key in ("discrete_events", "continuous_events", "events", "reactions")
@@ -73,6 +74,8 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
         delete!(system, "examples")
         for (name, decl) in pairs(get(system, "variables", OrderedDict()))
             key = _mount_lift_key(path, name)
+            get(decl, "type", nothing) == "parameter" && !haskey(decl, "update") &&
+                push!(fixed_parameters, key)
             decl["shape"] = vcat(axes, shapes[key])
             default = get(decl, "default", nothing)
             default isa AbstractVector || continue
@@ -88,7 +91,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
 
     task_local_storage(_LIFT_REFS_KEY, refs) do
         for ((path, eq), (_, expanded_eq)) in zip(equations, expanded_equations)
-            _mount_lift_equation!(eq, expanded_eq["rhs"], path, shapes, leaf_sets, axes, axis_size, where; refs)
+            _mount_lift_equation!(eq, expanded_eq["rhs"], path, shapes, leaf_sets, axes, axis_size, where; refs, fixed_parameters)
         end
     end
     if refs !== nothing && !isempty(refs.added)
@@ -241,15 +244,17 @@ struct _MountLiftCell
     params::Set{String}         # inside a lifted twin's body: its array parameters read at the cell
     value_params::Set{String}   # scalar formals are distinct from caller loops
     ctx::Any                    # inside a lifted twin's body: its `_LiftBodyCtx`; nothing in an equation
+    fixed_parameters::Set{String}
 end
 
 function _mount_lift_cell(
         shapes, path, lift_loops, own_loops, own_axes, where, index_sets, output_faq = nothing;
-        refs = nothing, params = Set{String}(), value_params = Set{String}(), ctx = nothing
+        refs = nothing, params = Set{String}(), value_params = Set{String}(), ctx = nothing,
+        fixed_parameters = Set{String}()
     )
     return _MountLiftCell(
         shapes, path, lift_loops, own_loops, Dict{String, String}(zip(own_axes, own_loops)),
-        where, index_sets, output_faq, refs, params, value_params, ctx
+        where, index_sets, output_faq, refs, params, value_params, ctx, fixed_parameters
     )
 end
 
@@ -387,6 +392,7 @@ mutable struct _LiftPointwiseFrame
     axes::Union{Nothing, Vector{String}}
     reordered::Bool
     opaque_operand::Bool
+    may_fault_operand::Bool
 end
 
 # Read an elementwise combination of component arrays over the same named
@@ -397,12 +403,11 @@ function _lift_distribute_index(cell, base, subscripts, bound)
     op = _lift_op(base)
     (op isa AbstractString && _is_scalar_op(op)) || return nothing
     _lift_reads_component(cell, base, bound) || return nothing
-    frame = _LiftPointwiseFrame(nothing, false, false)
+    frame = _LiftPointwiseFrame(nothing, false, false, false)
     _lift_pointwise_frame(cell, base, bound, frame) || return nothing
     axes = frame.axes
     (axes !== nothing && length(axes) == length(subscripts)) || return nothing
-    # An operand of unknown shape may affect alignment. Evaluating it under a
-    # new guard could also skip a gather that the original expression reads.
+    # An operand of unknown shape may affect alignment.
     frame.opaque_operand && frame.reordered && return nothing
     checks = Any[]
     for (axis, s) in zip(axes, subscripts)
@@ -411,7 +416,8 @@ function _lift_distribute_index(cell, base, subscripts, bound)
         kind == "interval" || return nothing
         size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
         _lift_subscript_on_axis(cell, axis, s, size) && continue
-        size isa Integer && !frame.opaque_operand || return nothing
+        # The result guard can skip an otherwise evaluated scalar lookup.
+        size isa Integer && !frame.opaque_operand && !frame.may_fault_operand || return nothing
         # Runtime gathers round the coordinate to nearest, ties away from zero.
         push!(checks, _lift_expr(">=", s, 0.5), _lift_expr("<", s, size + 0.5))
     end
@@ -451,10 +457,34 @@ function _lift_pointwise_frame(cell, e, bound, frame)
     _is_object(e) || return false
     op = _lift_op(e)
     if !(op isa AbstractString && _is_scalar_op(op))
+        if op == "index" && _lift_scalar_lookup!(cell, e, bound, frame)
+            return true
+        end
         frame.opaque_operand |= !(op == "const" && _raw_get(e, "value", nothing) isa Real)
         return _lift_array_rank(cell, e, bound) === nothing
     end
     return all(a -> _lift_pointwise_frame(cell, a, bound, frame), _raw_get(e, "args", Any[]))
+end
+
+function _lift_scalar_lookup!(cell, e, bound, frame)
+    args = _raw_get(e, "args", Any[])
+    length(args) > 1 || return false
+    key = _lift_var(cell, first(args), bound)
+    (key === nothing || key in cell.params) && return false
+    shape = get(cell.shapes, key, nothing)
+    indices = @view args[2:end]
+    shape !== nothing && length(shape) == length(indices) || return false
+    all(s -> s isa Real || (s isa AbstractString && s in bound), indices) || return false
+    # A full lookup contributes no axes. Only skip reads proven in bounds on
+    # fixed data, since an observed can depend on an unfinished recurrence.
+    skippable = key in cell.fixed_parameters && all(zip(shape, indices)) do (axis, s)
+        set = _raw_get(cell.index_sets, axis, nothing)
+        kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
+        size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
+        return kind == "interval" && _lift_subscript_on_axis(cell, axis, s, size)
+    end
+    frame.may_fault_operand |= !skippable
+    return true
 end
 
 # `e` read operand by operand at the subscripts (`_lift_distribute_index`).
@@ -900,7 +930,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
             outputs = _lift_outputs(filling)
             region_cell = _mount_lift_cell(
                 cell.shapes, cell.path, cell.lift_loops, outputs, own_axes, cell.where, cell.index_sets, filling;
-                refs = cell.refs, params = cell.params, ctx = cell.ctx
+                refs = cell.refs, params = cell.params, ctx = cell.ctx, fixed_parameters = cell.fixed_parameters
             )
             return _lift_prepend_faq(region_cell, filling, lifted_ranges)
         end
@@ -908,7 +938,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
             _mount_lift_fail(cell.where, "a scalar `makearray` region value requires a single cell along each original axis")
         scalar_cell = _mount_lift_cell(
             cell.shapes, cell.path, cell.lift_loops, String[], String[], cell.where, cell.index_sets;
-            refs = cell.refs, params = cell.params, ctx = cell.ctx
+            refs = cell.refs, params = cell.params, ctx = cell.ctx, fixed_parameters = cell.fixed_parameters
         )
         ranges = merge(lifted_ranges, OrderedDict{String, Any}(zip(cell.own_loops, region)))
         return _lift_faq(
@@ -918,7 +948,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
     return out
 end
 
-function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes, axis_size, mount_noun; refs = nothing)
+function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes, axis_size, mount_noun; refs = nothing, fixed_parameters)
     lhs, rhs = eq["lhs"], eq["rhs"]
     target, kind = _mount_lift_target(lhs, expanded_rhs)
     where = "$mount_noun, equation for $(repr(lhs))"
@@ -949,7 +979,7 @@ function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes,
         length(own_loops) == length(own_axes) ||
             _mount_lift_fail(where, "right-hand-side FAQ output rank differs from the result rank")
         read_axes = String[something(_lift_from(faq, l), a) for (l, a) in zip(own_loops, own_axes)]
-        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, read_axes, where, index_sets, faq; refs)
+        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, read_axes, where, index_sets, faq; refs, fixed_parameters)
         if _lift_op(rhs) == "faq" || !allunique(read_axes)
             _lift_prepend_faq(cell, faq, lifted_ranges)
         else
@@ -961,7 +991,7 @@ function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes,
         end
     else
         allunique(own_axes) || _mount_lift_fail(where, "cannot gather a result shaped over the same axis twice")
-        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where, index_sets; refs)
+        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where, index_sets; refs, fixed_parameters)
         if _lift_op(rhs) == "makearray"
             _lift_whole_makearray(cell, rhs, own_axes, lifted_ranges, axis_size, used)
         else
