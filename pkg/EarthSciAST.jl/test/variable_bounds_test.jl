@@ -139,6 +139,20 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         @test err.path == "/models/M/variables/x/ub"
         @test occursin("expression form requires esm >= 2.7.0; file declares 2.6.0", sprint(showerror, err))
 
+        escaped = _vb_doc(
+            Dict("NO/NO2" => _vb_unknown(ub = Dict("op" => "+", "args" => [1, 2])));
+            esm = "2.6.0"
+        )
+        escaped["models"]["M/~"] = pop!(escaped["models"], "M")
+        escaped_err = try
+            EarthSciAST.reject_variable_bounds_pre_v21(escaped)
+            nothing
+        catch e
+            e
+        end
+        @test escaped_err isa EarthSciAST.ExpressionTemplateError
+        @test escaped_err.path == "/models/M~1~0/variables/NO~1NO2/ub"
+
         # At 2.6.0 the number and reference forms load; the expression form
         # loads from 2.7.0.
         times(a, b) = Dict("op" => "*", "args" => [a, b])

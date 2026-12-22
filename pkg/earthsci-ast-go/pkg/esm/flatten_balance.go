@@ -142,9 +142,8 @@ type regionBox struct {
 // The index space is the declared shape when every index set in it is an
 // interval of known size, and otherwise the smallest box holding every
 // element written: on each axis from the smallest index written to the
-// largest, so an undeclared array may start at any origin. No element is enumerated: an overlap is found by
-// comparing only boxes whose first-axis ranges meet, after sorting on the
-// first axis, and a gap by comparing the boxes' total volume with the space's.
+// largest, so an undeclared array may start at any origin. A bounding-box tree
+// prunes overlap queries on all axes, and covered volumes locate a gap.
 func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []int, sizes map[string]int64) error {
 	var boxes []regionBox
 	var wholes []regionBox
@@ -211,28 +210,26 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 	}
 
 	sort.SliceStable(boxes, func(a, b int) bool { return boxes[a].lo[0] < boxes[b].lo[0] })
-	var active []regionBox
-	for _, b := range boxes {
-		kept := active[:0]
-		for _, a := range active {
-			if a.hi[0] >= b.lo[0] {
-				kept = append(kept, a)
-			}
+	if sharesFirstAxis(boxes) {
+		order := make([]int, len(boxes))
+		for i := range order {
+			order[i] = i
 		}
-		active = kept
-		for _, a := range active {
-			if el, meet := boxIntersection(a, b); meet {
-				first, second := a, b
-				if second.eq < first.eq {
-					first, second = second, first
+		slices.SortFunc(order, func(a, b int) int { return slices.Compare(boxes[a].lo, boxes[b].lo) })
+		index := newRegionIndex(boxes, order)
+		for i, b := range boxes {
+			if j := index.firstBefore(b, i); j < i {
+				a := boxes[j]
+				el, _ := boxIntersection(a, b)
+				if b.eq < a.eq {
+					a, b = b, a
 				}
 				return newETErr(ErrorEquationCountMismatch, fmt.Sprintf(
 					"flatten: element %s of the arrayed unknown '%s' is written twice, by equation %d (%s) and equation %d (%s); "+
 						"the regions its equations write must cover it exactly once (esm-spec §4.9.4)",
-					elementName(v.Name, el), v.Name, first.eq, regionName(v.Name, first), second.eq, regionName(v.Name, second)))
+					elementName(v.Name, el), v.Name, a.eq, regionName(v.Name, a), b.eq, regionName(v.Name, b)))
 			}
 		}
-		active = append(active, b)
 	}
 
 	var covered int64
@@ -311,6 +308,53 @@ func boxIntersection(a, b regionBox) ([]int64, bool) {
 	return el, true
 }
 
+// Sorted boxes with disjoint first-axis ranges need no spatial index.
+func sharesFirstAxis(boxes []regionBox) bool {
+	for i := 1; i < len(boxes); i++ {
+		if boxes[i-1].hi[0] >= boxes[i].lo[0] {
+			return true
+		}
+	}
+	return false
+}
+
+// regionIndex groups spatially adjacent boxes so an overlap query can discard
+// a whole subtree on any axis. Ranks retain the diagnostic's sweep order.
+type regionIndex struct {
+	bounds      regionBox
+	earliest    int
+	left, right *regionIndex
+}
+
+func newRegionIndex(boxes []regionBox, order []int) *regionIndex {
+	if len(order) == 1 {
+		return &regionIndex{bounds: boxes[order[0]], earliest: order[0]}
+	}
+	mid := len(order) / 2
+	left, right := newRegionIndex(boxes, order[:mid]), newRegionIndex(boxes, order[mid:])
+	bounds := regionBox{lo: slices.Clone(left.bounds.lo), hi: slices.Clone(left.bounds.hi)}
+	for d := range bounds.lo {
+		bounds.lo[d] = min(bounds.lo[d], right.bounds.lo[d])
+		bounds.hi[d] = max(bounds.hi[d], right.bounds.hi[d])
+	}
+	return &regionIndex{bounds, min(left.earliest, right.earliest), left, right}
+}
+
+func (index *regionIndex) firstBefore(box regionBox, before int) int {
+	if index.earliest >= before {
+		return before
+	}
+	for d := range box.lo {
+		if box.lo[d] > index.bounds.hi[d] || index.bounds.lo[d] > box.hi[d] {
+			return before
+		}
+	}
+	if index.left == nil {
+		return index.earliest
+	}
+	return index.right.firstBefore(box, index.left.firstBefore(box, before))
+}
+
 // uncoveredElement finds an element of space no box writes, given pairwise
 // disjoint boxes inside space whose total volume falls short of it; prefix is
 // the coordinates already fixed on the axes before space's. It cuts space
@@ -319,31 +363,38 @@ func boxIntersection(a, b regionBox) ([]int64, bool) {
 // slab whose projected volume falls short holds the gap. Only the refusal path
 // runs it.
 func uncoveredElement(space regionBox, boxes []regionBox, prefix []int64) []int64 {
-	cuts := []int64{space.lo[0]}
+	rest := regionBox{lo: space.lo[1:], hi: space.hi[1:]}
+	events := map[int64]int64{space.lo[0]: 0}
 	for _, b := range boxes {
-		cuts = append(cuts, b.lo[0], b.hi[0]+1)
+		volume := (regionBox{lo: b.lo[1:], hi: b.hi[1:]}).volume()
+		events[b.lo[0]] += volume
+		if b.hi[0] < space.hi[0] {
+			events[b.hi[0]+1] -= volume
+		}
+	}
+	var covered int64
+	target := rest.volume()
+	cuts := make([]int64, 0, len(events))
+	for at := range events {
+		cuts = append(cuts, at)
 	}
 	slices.Sort(cuts)
-	cuts = slices.Compact(cuts)
-	rest := regionBox{lo: space.lo[1:], hi: space.hi[1:]}
 	for _, at := range cuts {
-		if at > space.hi[0] {
-			break
-		}
-		var crossing []regionBox
-		var vol int64
-		for _, b := range boxes {
-			if b.lo[0] <= at && at <= b.hi[0] {
-				projected := regionBox{lo: b.lo[1:], hi: b.hi[1:]}
-				crossing = append(crossing, projected)
-				vol += projected.volume()
-			}
-		}
-		if vol == rest.volume() {
+		covered += events[at]
+		if covered == target {
 			continue
 		}
 		point := append(slices.Clone(prefix), at)
-		if len(crossing) == 0 || len(space.lo) == 1 {
+		if len(rest.lo) == 0 {
+			return point
+		}
+		var crossing []regionBox
+		for _, b := range boxes {
+			if b.lo[0] <= at && at <= b.hi[0] {
+				crossing = append(crossing, regionBox{lo: b.lo[1:], hi: b.hi[1:]})
+			}
+		}
+		if len(crossing) == 0 {
 			return append(point, rest.lo...)
 		}
 		return uncoveredElement(rest, crossing, point)

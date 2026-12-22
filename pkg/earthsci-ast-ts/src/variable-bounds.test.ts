@@ -83,6 +83,44 @@ describe('round-trip (esm-spec §6.3.2)', () => {
     expect(result.is_valid).toBe(true)
   })
 
+  it('keeps the authored version for a canonical numeric bound', () => {
+    const file = doc(
+      {
+        variables: {
+          i: { type: 'unknown', default: 1, lb: 0 },
+          k: { type: 'parameter', default: 1 },
+        },
+        equations: [decay('i')],
+      },
+      '2.6.0',
+    )
+    const parsed = loadString(JSON.stringify(file), { canonical: true })
+    const emitted = JSON.parse(toJson(parsed, { canonical: true }))
+    expect(emitted.esm).toBe('2.6.0')
+    expect(emitted.models.M.variables.i.lb).toBe(0)
+  })
+
+  it('escapes model, subsystem, and variable keys in a version finding', () => {
+    const file = {
+      esm: '2.6.0',
+      metadata: { name: 'escaped version finding' },
+      models: {
+        'M/~': {
+          subsystems: {
+            'S/~': {
+              variables: {
+                'NO/NO2': { ub: { op: '+', args: [1, 2] } },
+              },
+            },
+          },
+        },
+      },
+    }
+    expect(() => loadString(JSON.stringify(file))).toThrow(
+      '/models/M~1~0/subsystems/S~1~0/variables/NO~1NO2/ub',
+    )
+  })
+
   it('writes no bound a variable does not declare', () => {
     const emitted = JSON.parse(toJson(loadString(readFixture('valid', 'variable_bounds.esm'))))
     const ions = emitted.models.Salts.subsystems.Ions.variables
@@ -128,6 +166,25 @@ describe('the shared invalid fixtures', () => {
 describe('validation edge cases', () => {
   const codesAt = (file: EsmFile) =>
     validate(file).structural_errors.map((e) => [e.code, e.path] as const)
+
+  it('finds a circular free reference beside a FAQ that shadows it', () => {
+    const sum = {
+      op: 'faq',
+      args: [],
+      expr: 'i',
+      output_idx: [],
+      ranges: { i: [1, 2] },
+      reduce: '+',
+    }
+    const file = doc({
+      variables: {
+        i: { type: 'unknown', default: 1, ub: { op: '+', args: ['i', sum] } },
+        k: { type: 'parameter', default: 1 },
+      },
+      equations: [decay('i')],
+    })
+    expect(codesAt(file)).toContainEqual(['variable_bound_circular', '/models/M/variables/i/ub'])
+  })
 
   it('pins a finding inside a subsystem at the subsystem variable', () => {
     const file = doc({

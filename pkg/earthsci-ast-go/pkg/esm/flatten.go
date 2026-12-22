@@ -1320,7 +1320,7 @@ func dataSourceFields(fullPrefix string, names []string, rulesOf func(string) []
 // alone; and an ARRAYED definition (`y[i] ~ f(i)`) lands in BOTH — §6.3.1 makes
 // it observed, and it materializes into a buffer its consumers index rather than
 // being inlined, so the solver must allocate it.
-func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func (scope *flattenReferenceScope) collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	inlined := inlinedUnknownSet(model)
 	observed := map[string]bool{}
@@ -1415,10 +1415,10 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+	if err := component.collectSubsystems(scope, file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
 		return nil, err
 	}
-	if bareScope := subsystemBareScope(file, model, fullPrefix); len(checkedSubKeys) > 0 || bareScope != nil {
+	if bareScope := scope.forSubsystem(file, fullPrefix); len(checkedSubKeys) > 0 || bareScope != nil {
 		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys, bareScope); err != nil {
 			return nil, err
 		}
@@ -1429,7 +1429,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 
 // collectSubsystems collects either kind of child under either kind of parent.
 // A model parent supplies checkedSubKeys to record children for equation reference checks.
-func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+func (c *componentSystem) collectSubsystems(scope *flattenReferenceScope, file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
 	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := subsystems[subName]
 		isReaction := false
@@ -1454,13 +1454,13 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 			if !ok {
 				continue
 			}
-			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+			subComponent, err = scope.collectReactionSystem(file, &sub, prefix, path, sources)
 		} else {
 			sub, ok := decodeSubsystemAs[Model](raw)
 			if !ok {
 				continue
 			}
-			subComponent, err = collectModel(file, &sub, prefix, path, sources)
+			subComponent, err = scope.collectModel(file, &sub, prefix, path, sources)
 		}
 		if err != nil {
 			return err
@@ -1479,7 +1479,7 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 // subsystems' merged in. A reference into an unresolved mount is deferred.
 //
 // bareScope, when not nil, is every bare name the model's equations may read
-// (subsystemBareScope); a bare name outside it is `undefined_variable`, since
+// beyond its local declarations; a name outside both is `undefined_variable`, since
 // namespacing would qualify it to `<model>.<name>`, which nothing declares.
 func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys, bareScope map[string]bool) error {
 	for i, eq := range model.Equations {
@@ -1493,6 +1493,11 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 			for _, name := range sortedKeys(names) {
 				head, _, dotted := strings.Cut(name, ".")
 				if !dotted && bareScope != nil && !bareScope[name] && !bound[name] {
+					_, variable := model.Variables[name]
+					_, subsystem := model.Subsystems[name]
+					if variable || subsystem {
+						continue
+					}
 					return withETPath(newETErr(ErrorUndefinedVariable, fmt.Sprintf(
 						"flatten: '%s' reads the bare name '%s', which it does not declare; a bare reference names "+
 							"a variable of the component holding the equation (esm-spec §4.6)",
@@ -1517,30 +1522,34 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 	return nil
 }
 
-// subsystemBareScope is the set of bare names an inline subsystem's equations
-// may read: its own variables and subsystem keys, the independent variable,
-// the coordinates, the document's index-set names and the `_var` placeholder.
-// It is nil — no bare-name check — for a top-level model, and for a subsystem
-// of a model a coupling entry names, whose scopes composition merges (the
-// same leniency validate gives it).
-func subsystemBareScope(file *ESMFile, model *Model, fullPrefix string) map[string]bool {
+// flattenReferenceScope holds document-wide names shared by subsystem checks.
+type flattenReferenceScope struct {
+	coupled  map[string]bool
+	implicit map[string]bool
+}
+
+// A top-level model and a subsystem of a coupled model are exempt from the
+// bare-name check. A subsystem otherwise reads local and implicit names.
+func (scope *flattenReferenceScope) forSubsystem(file *ESMFile, fullPrefix string) map[string]bool {
 	top, _, nested := strings.Cut(fullPrefix, ".")
-	if !nested || coupledSystemNames(file)[top] {
+	if !nested {
 		return nil
 	}
-	scope := coordinateNames(file)
-	scope[fileIndepVar(file)] = true
-	scope[operatorPlaceholderVar] = true
-	for name := range file.IndexSets {
-		scope[name] = true
+	if scope.coupled == nil {
+		scope.coupled = coupledSystemNames(file)
 	}
-	for name := range model.Variables {
-		scope[name] = true
+	if scope.coupled[top] {
+		return nil
 	}
-	for name := range model.Subsystems {
-		scope[name] = true
+	if scope.implicit == nil {
+		scope.implicit = coordinateNames(file)
+		scope.implicit[fileIndepVar(file)] = true
+		scope.implicit[operatorPlaceholderVar] = true
+		for name := range file.IndexSets {
+			scope.implicit[name] = true
+		}
 	}
-	return scope
+	return scope.implicit
 }
 
 // collectReactionSystem collects a ReactionSystem (lowered through mass-action
@@ -1552,7 +1561,7 @@ func subsystemBareScope(file *ESMFile, model *Model, fullPrefix string) map[stri
 // PARAMETER: the spec holds its concentration fixed and emits no ODE for it, so
 // it is not a state. Its `default` carries over as the parameter's fixed value,
 // so it still reads as a concentration in every rate law.
-func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func (scope *flattenReferenceScope) collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
 	subKeys := map[string]bool{}
@@ -1624,7 +1633,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
 	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
 
-	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+	if err := component.collectSubsystems(scope, file, rs.Subsystems, docPath, sources, nil); err != nil {
 		return nil, err
 	}
 
@@ -3330,6 +3339,7 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 		return nil, nil, err
 	}
 	components := map[string]*componentSystem{}
+	var scope flattenReferenceScope
 	var order []string
 	sources := file.DataSources
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
@@ -3337,7 +3347,7 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 		if model.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("models", name, model.unresolvedMountRef)
 		}
-		comp, err := collectModel(file, &model, name, "/models/"+name, sources)
+		comp, err := scope.collectModel(file, &model, name, "/models/"+name, sources)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3349,7 +3359,7 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 		if rs.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("reaction_systems", name, rs.unresolvedMountRef)
 		}
-		comp, err := collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources)
+		comp, err := scope.collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources)
 		if err != nil {
 			return nil, nil, err
 		}

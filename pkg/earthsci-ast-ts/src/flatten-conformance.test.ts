@@ -25,6 +25,7 @@
  * value with every number in its canonical kind (§5.5.3.1): see
  * {@link canonicalJson}.
  */
+import { checkCover, type WrittenRegion } from './region-cover.js'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   ConflictingDerivativeError,
@@ -620,6 +621,28 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       )
     })
 
+    it('reuses the declaration scope across coupled models', () => {
+      let enumerations = 0
+      const variables = new Proxy(
+        { shared: { type: 'parameter', default: 1 } },
+        {
+          ownKeys(target) {
+            enumerations++
+            return Reflect.ownKeys(target)
+          },
+        },
+      )
+      const models: Record<string, unknown> = { Source: { variables, equations: [] } }
+      const coupling = []
+      for (let i = 0; i < 64; i++) {
+        const name = `Cell${i}`
+        models[name] = { variables: { u: state }, equations: [D('u', 'shared')] }
+        coupling.push({ type: 'couple', systems: ['Source', name], connector: { equations: [] } })
+      }
+      expect(flatten(doc({ models, coupling })).equations).toHaveLength(64)
+      expect(enumerations).toBeLessThan(32)
+    })
+
     it('names the unknowns no equation targets', () => {
       const file = doc({
         models: { A: { variables: { x: state, z: state }, equations: [D('x')] } },
@@ -810,6 +833,21 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
           details: { unknowns: ['A.u', 'A.v'], equations: 1, missing_equations_for: ['A.u'] },
         }),
       )
+    })
+
+    it('covers many disjoint strips that share their first-axis extent', () => {
+      const size = 16_000
+      const strips = Array.from({ length: size }, (_, i): WrittenRegion => ({
+        equation: i,
+        region: {
+          kind: 'box',
+          box: [
+            [1, 2],
+            [i + 1, i + 1],
+          ],
+        },
+      }))
+      expect(checkCover(strips, 2, [2, size])).toBeUndefined()
     })
 
     it.each([

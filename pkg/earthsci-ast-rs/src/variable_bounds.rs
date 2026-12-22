@@ -8,6 +8,7 @@
 //! ([`crate::flatten`], esm-libraries-spec §4.7.5).
 
 use crate::EsmFile;
+use crate::inline_test_checks::pointer_token;
 use crate::structural::{
     ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
     referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
@@ -54,19 +55,23 @@ fn first_bound_pointer_where(doc: &Value, wanted: fn(&Value) -> bool) -> Option<
                     .find(|(k, v)| (*k == "lb" || *k == "ub") && wanted(v))
                     .map(|(k, _)| k)
                 {
-                    return Some(format!("{pointer}/variables/{name}/{key}"));
+                    return Some(format!("{pointer}/variables/{}/{key}", pointer_token(name)));
                 }
             }
         }
         let subs = component.get("subsystems").and_then(Value::as_object)?;
         subs.iter().find_map(|(name, sub)| {
-            in_component(sub, &format!("{pointer}/subsystems/{name}"), wanted)
+            in_component(
+                sub,
+                &format!("{pointer}/subsystems/{}", pointer_token(name)),
+                wanted,
+            )
         })
     }
     let models = doc.get("models").and_then(Value::as_object)?;
-    models
-        .iter()
-        .find_map(|(name, model)| in_component(model, &format!("/models/{name}"), wanted))
+    models.iter().find_map(|(name, model)| {
+        in_component(model, &format!("/models/{}", pointer_token(name)), wanted)
+    })
 }
 
 /// A bounded variable's declared shape, for comparison: `None` is scalar

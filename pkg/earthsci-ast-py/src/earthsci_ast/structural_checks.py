@@ -2054,13 +2054,9 @@ def _check_variable_references(
             )
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
-            # An equation side that is a bare name is itself the one reference.
-            # (A bare-name expression at the other sites is still left to the
-            # build, as it always was.)
-            in_equation = "equation_index" in extra or phrase == "initialization equation"
             refs = (
                 [expr]
-                if isinstance(expr, str) and (in_equation or template_sites is not None)
+                if isinstance(expr, str)
                 else _walk_expression_strings(expr, set() if template_sites is not None else None)
             )
             for ref in refs:

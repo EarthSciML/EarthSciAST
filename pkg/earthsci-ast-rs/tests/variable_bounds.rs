@@ -212,6 +212,19 @@ fn version_gate_rejects_expression_bounds_below_2_7_0() {
     assert!(msg.contains("/models/M/variables/x/ub"), "{msg}");
     assert!(msg.contains("2.7.0"), "{msg}");
 
+    let escaped = doc(
+        "2.6.0",
+        json!({"M/~":{"subsystems":{"S/~":{"variables":{
+            "NO/NO2":{"ub":{"op":"+","args":[1,2]}}
+        }}}}}),
+    );
+    let err = load_string(&escaped).expect_err("old version with escaped variable path");
+    assert!(
+        err.to_string()
+            .contains("/models/M~1~0/subsystems/S~1~0/variables/NO~1NO2/ub"),
+        "{err}"
+    );
+
     let models = |ub: Value| {
         json!({"M": {
             "variables": {
@@ -263,6 +276,17 @@ fn expression_bound_gate_reads_each_files_own_version_and_floors_the_save() {
     let reloaded = load_string(&emitted).expect("the emitted resolved document reloads");
     assert_eq!(reloaded.esm, "2.7.0");
     assert_eq!(loaded.esm, "2.1.0", "emit does not change the loaded file");
+
+    let mut raw = serde_json::from_str(&root.replace("\"2.1.0\"", "\"2.6.0\"")).unwrap();
+    earthsci_ast::resolve_subsystem_refs_raw(&mut raw, &dir).unwrap();
+    assert_eq!(raw["esm"], "2.6.0");
+    let emitted =
+        earthsci_ast::extension::lower_expression_templates::emit_document(&raw, &dir).unwrap();
+    let reloaded = load_string(
+        &earthsci_ast::extension::lower_expression_templates::emit_esm_string(&emitted),
+    )
+    .expect("the reference-preserving emission reloads");
+    assert_eq!(reloaded.esm, "2.7.0");
 
     std::fs::write(dir.join("leaf.esm"), leaf.replace("\"2.7.0\"", "\"2.6.0\"")).unwrap();
     let root_new = root.replace("\"2.1.0\"", "\"2.7.0\"");

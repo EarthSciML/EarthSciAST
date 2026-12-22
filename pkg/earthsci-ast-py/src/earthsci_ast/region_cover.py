@@ -5,8 +5,8 @@ one equation, when the regions their left-hand sides write cover its index
 space exactly once. This module reads the region one left-hand side writes
 (:func:`lhs_region`), the index space a declared shape gives
 (:func:`declared_space`), and checks a set of regions against a space
-(:func:`cover_defect`) without enumerating elements: boxes are swept on their
-first axis for overlaps, and the volumes summed for a gap.
+(:func:`cover_defect`) without enumerating elements: a bounding-box tree prunes overlap queries,
+and slab volumes locate a gap.
 
 A region is :data:`WHOLE` (the whole variable), a box (one inclusive
 ``(start, stop)`` pair per axis), or ``None`` when the left-hand side is of a
@@ -16,6 +16,7 @@ form the spec does not analyse, in which case the cover is not checked.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 from .classification import _args, _field, _is_time_derivative, _op, _slot
@@ -227,41 +228,83 @@ def _volume(box: Box) -> int:
     return volume
 
 
+def _intersects(a: Box, b: Box) -> bool:
+    return all(lo <= ohi and olo <= hi for (lo, hi), (olo, ohi) in zip(a, b, strict=True))
+
+
+@dataclass
+class _BoxIndex:
+    bounds: Box
+    earliest: int
+    children: tuple[_BoxIndex, ...] = ()
+
+    @classmethod
+    def build(cls, boxes: list[tuple[int, Box]]) -> _BoxIndex:
+        if len(boxes) == 1:
+            rank, box = boxes[0]
+            return cls(box, rank)
+        mid = len(boxes) // 2
+        left, right = cls.build(boxes[:mid]), cls.build(boxes[mid:])
+        bounds = tuple(
+            (min(lo, olo), max(hi, ohi))
+            for (lo, hi), (olo, ohi) in zip(left.bounds, right.bounds, strict=True)
+        )
+        return cls(bounds, min(left.earliest, right.earliest), (left, right))
+
+    def first_before(self, box: Box, before: int) -> int:
+        if self.earliest >= before or not _intersects(self.bounds, box):
+            return before
+        if not self.children:
+            return self.earliest
+        for child in self.children:
+            before = child.first_before(box, before)
+        return before
+
+
 def _first_overlap(boxes: list[tuple[int, Box]]) -> CoverDefect | None:
-    """Sweep the boxes on their first axis; only boxes whose first-axis ranges
-    meet are compared on the rest."""
-    active: list[tuple[int, Box]] = []
-    for i, box in sorted(boxes, key=lambda ib: ib[1][0][0]):
-        start = box[0][0]
-        active = [(j, other) for j, other in active if other[0][1] >= start]
-        for j, other in active:
-            if all(
-                lo <= ohi and olo <= hi for (lo, hi), (olo, ohi) in zip(box, other, strict=True)
-            ):
-                element = tuple(max(lo, olo) for (lo, _), (olo, _) in zip(box, other, strict=True))
-                return CoverDefect("overlap", element, tuple(sorted((j, i))))
-        active.append((i, box))
+    """Query a tree of bounding boxes, preserving the first-axis sweep order
+    for the diagnostic. Sorting the tree on all lower endpoints separates boxes
+    that share an extent on the first axis."""
+    ordered = sorted(boxes, key=lambda ib: ib[1][0][0])
+    if all(a[0][1] < b[0][0] for (_, a), (_, b) in pairwise(ordered)):
+        return None
+    index = _BoxIndex.build(
+        sorted(((rank, box) for rank, (_, box) in enumerate(ordered)),
+               key=lambda rb: tuple(lo for lo, _ in rb[1]))
+    )
+    for rank, (i, box) in enumerate(ordered):
+        other_rank = index.first_before(box, rank)
+        if other_rank < rank:
+            j, other = ordered[other_rank]
+            element = tuple(max(lo, olo) for (lo, _), (olo, _) in zip(box, other, strict=True))
+            return CoverDefect("overlap", element, tuple(sorted((j, i))))
     return None
 
 
 def _uncovered_element(boxes: list[Box], space: Box) -> tuple[int, ...] | None:
-    """One element of ``space`` no box covers, for boxes known not to overlap
-    and to cover less than ``space``. Each axis is searched only at 1 and just
-    past each box's end, where an uncovered stretch can begin."""
+    """Find the first deficient slab by tracking projected volumes at its
+    boundaries, then search only that slab on the remaining axes."""
     if not space:
         return None
     (lo, hi), rest = space[0], space[1:]
-    candidates = sorted({lo} | {b[0][1] + 1 for b in boxes if lo <= b[0][1] + 1 <= hi})
-    for c in candidates:
-        slab = [b[1:] for b in boxes if b[0][0] <= c <= b[0][1]]
-        if not rest:
-            if not slab:
-                return (c,)
-            continue
-        if sum(_volume(b) for b in slab) < _volume(rest):
+    events = {lo: 0}
+    for box in boxes:
+        start, end = box[0]
+        volume = _volume(box[1:])
+        events[start] = events.get(start, 0) + volume
+        if end < hi:
+            events[end + 1] = events.get(end + 1, 0) - volume
+    target = _volume(rest)
+    covered = 0
+    for at, delta in sorted(events.items()):
+        covered += delta
+        if covered < target:
+            if not rest:
+                return (at,)
+            slab = [box[1:] for box in boxes if box[0][0] <= at <= box[0][1]]
             inner = _uncovered_element(slab, rest)
             if inner is not None:
-                return (c, *inner)
+                return (at, *inner)
     return None
 
 

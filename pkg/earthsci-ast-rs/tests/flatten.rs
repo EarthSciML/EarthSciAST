@@ -1873,6 +1873,29 @@ fn a_region_gap_is_refused_naming_the_uncovered_element() {
 }
 
 #[test]
+fn an_implicit_constraint_reading_an_index_does_not_hide_a_region_gap() {
+    let mut file = region_cover_fixture("cover_gap");
+    let rod = &mut file.models.as_mut().unwrap()["Rod"];
+    rod.variables.insert(
+        "z".into(),
+        serde_json::from_value(json!({"type":"unknown","units":"1","default":0})).unwrap(),
+    );
+    rod.equations.push(
+        serde_json::from_value(json!({
+            "lhs": {"op":"+","args":["z", {"op":"index","args":["u",1]}]},
+            "rhs": 0
+        }))
+        .unwrap(),
+    );
+    let err = flatten(&file).expect_err("nothing writes u[9]");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(
+        err.to_string().contains("no equation writes Rod.u[9]"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_region_overlap_is_refused_naming_the_element_written_twice() {
     let file = region_cover_fixture("cover_overlap");
     assert!(earthsci_ast::validate(&file).structural_errors.is_empty());

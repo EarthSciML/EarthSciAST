@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,29 @@ func TestRegionCoverExact(t *testing.T) {
 	file = regionDoc(t, true, faqLHS(`"i"`, `{"from": "x"}`))
 	if _, err := Flatten(file); err != nil {
 		t.Errorf("flatten refused a faq over the whole index set: %v", err)
+	}
+}
+
+func TestLargeRegionCoverQueries(t *testing.T) {
+	const size = 12000
+	boxes := make([]regionBox, size)
+	order := make([]int, size)
+	for i := range boxes {
+		boxes[i] = regionBox{lo: []int64{1, int64(i + 1)}, hi: []int64{2, int64(i + 1)}}
+		order[i] = i
+	}
+	index := newRegionIndex(boxes, order)
+	for i, box := range boxes {
+		if first := index.firstBefore(box, i); first != i {
+			t.Fatalf("disjoint strip %d overlaps strip %d", i, first)
+		}
+	}
+	for i := range boxes {
+		boxes[i] = regionBox{lo: []int64{int64(i + 1)}, hi: []int64{int64(i + 1)}}
+	}
+	gap := uncoveredElement(regionBox{lo: []int64{1}, hi: []int64{size}}, boxes[:size-1], nil)
+	if len(gap) != 1 || gap[0] != size {
+		t.Fatalf("gap = %v, want [%d]", gap, size)
 	}
 }
 
@@ -349,6 +373,7 @@ func TestVariableBoundExpressionRules(t *testing.T) {
 		{`{"op": "*", "args": [2, "nope"]}`, ErrorUndefinedVariable, ""},
 		{`{"op": "+", "args": ["k", "arr"]}`, CodeVariableBoundShapeMismatch, "arr"},
 		{`{"op": "+", "args": ["k", "x"]}`, CodeVariableBoundCircular, "x"},
+		{`{"op":"+","args":["x",{"op":"faq","args":[],"expr":"x","output_idx":[],"ranges":{"x":[1,2]},"reduce":"+"}]}`, CodeVariableBoundCircular, "x"},
 		{`{"op": "+", "args": ["k", "y"]}`, CodeVariableBoundCircular, "y"},
 	}
 	for _, c := range cases {
@@ -445,5 +470,29 @@ func TestSubsystemEquationScope(t *testing.T) {
 		if err == nil || !errors.As(err, &de) || de.DiagnosticCode() != want.code {
 			t.Errorf("%s: flatten = %v, want a %s refusal", name, err, want.code)
 		}
+	}
+}
+
+func TestSubsystemsShareImplicitFlattenNames(t *testing.T) {
+	file, err := LoadString(`{"esm":"2.7.0","metadata":{"name":"scope"},
+		"models":{"M":{"variables":{},"equations":[]}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := file.Models["M"]
+	model.Subsystems = map[string]any{}
+	for i := range 128 {
+		model.Subsystems[fmt.Sprintf("Cell%d", i)] = Model{
+			Variables: map[string]ModelVariable{"u": {Type: VarTypeUnknown}},
+			Equations: []Equation{{LHS: "u", RHS: "t"}},
+		}
+	}
+	file.Models["M"] = model
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 128 {
+		t.Fatalf("flatten emitted %d equations, want 128", len(flat.Equations))
 	}
 }

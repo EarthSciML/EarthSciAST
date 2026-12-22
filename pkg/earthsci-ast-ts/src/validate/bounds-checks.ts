@@ -25,10 +25,9 @@ import { ERROR_CODES } from '../errors.js'
 import { numericValue } from '../numeric-literal.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from '../types.js'
 import type { StructuralError } from './types.js'
-import { isExprNode } from '../expression.js'
+import { forEachUnboundName, isExprNode } from '../expression.js'
 import {
-  collectIndexSymbols,
-  extractVariableReferences,
+  indexSymbolsAt,
   isInlineModel,
   scopedNameFrom,
 } from './expr-utils.js'
@@ -54,8 +53,9 @@ function sameShape(a: string[], b: string[]): boolean {
 function boundReferences(bound: unknown): string[] {
   if (typeof bound === 'string') return bound === '' ? [] : [bound]
   if (!isExprNode(bound)) return []
-  const binders = collectIndexSymbols(bound)
-  return extractVariableReferences(bound).filter((name) => !binders.has(name))
+  const references: string[] = []
+  forEachUnboundName(bound, (name) => references.push(name), indexSymbolsAt)
+  return references
 }
 
 function showShape(shape: string[]): string {

@@ -5,8 +5,8 @@
 //! An arrayed unknown counts as one unknown and the equations that write it
 //! as one equation. At flatten, where the extents are known, the regions
 //! their left-hand sides write must also cover the index space with no gap
-//! and no overlap. The check sorts the boxes on their first axis and compares
-//! only boxes whose first-axis ranges meet, so it never enumerates elements.
+//! and no overlap. A bounding-box tree prunes overlap queries on all axes,
+//! and the volume check never enumerates elements.
 
 use crate::Expr;
 use crate::types::{ExpressionNode, RangeSpec};
@@ -29,14 +29,6 @@ pub(crate) fn lhs_target(lhs: &Expr) -> Option<(&str, bool)> {
         },
         Expr::Integer(_) | Expr::Number(_) => None,
     }
-}
-
-/// Whether `lhs` holds an `index` or a `faq` anywhere.
-pub(crate) fn writes_elements(lhs: &Expr) -> bool {
-    let Expr::Operator(node) = lhs else {
-        return false;
-    };
-    node.op == "index" || crate::faq::is_faq_op(&node.op) || node.any_child(&mut writes_elements)
 }
 
 /// The region of an arrayed unknown one left-hand side writes.
@@ -243,14 +235,25 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
         return None; // no region at all: the count reports the missing equation
     }
 
-    // Overlaps: sorted on the first axis, each box is compared only with the
-    // earlier boxes whose first-axis range reaches it.
+    // Preserve the first-axis sweep order for overlap diagnostics.
     boxes.sort_by_key(|(i, b)| (b[0][0], *i));
-    let mut active: Vec<(usize, &[[i64; 2]])> = Vec::new();
-    for &(i, b) in &boxes {
-        active.retain(|(_, a)| a[0][1] >= b[0][0]);
-        for &(j, a) in &active {
-            if a.iter().zip(b).all(|(x, y)| x[0] <= y[1] && y[0] <= x[1]) {
+    if boxes
+        .windows(2)
+        .any(|pair| pair[0].1[0][1] >= pair[1].1[0][0])
+    {
+        let mut order: Vec<_> = (0..boxes.len()).collect();
+        order.sort_unstable_by(|&a, &b| {
+            boxes[a]
+                .1
+                .iter()
+                .map(|r| r[0])
+                .cmp(boxes[b].1.iter().map(|r| r[0]))
+        });
+        let index = BoxIndex::build(&boxes, &order);
+        for (rank, &(i, b)) in boxes.iter().enumerate() {
+            let other = index.first_before(b, rank);
+            if other < rank {
+                let (j, a) = boxes[other];
                 return Some(CoverDefect::Overlap {
                     element: a.iter().zip(b).map(|(x, y)| x[0].max(y[0])).collect(),
                     first: i.min(j),
@@ -258,74 +261,121 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
                 });
             }
         }
-        active.push((i, b));
     }
 
     // Disjoint boxes inside the space cover it exactly when their volumes
     // add up to its volume.
-    let volume = |extents: &mut dyn Iterator<Item = i64>| -> u128 {
-        extents.fold(1u128, |v, n| v.saturating_mul(n.max(0) as u128))
-    };
-    let written: u128 = boxes
+    let written = boxes
         .iter()
-        .map(|(_, b)| volume(&mut b.iter().map(|[lo, hi]| hi - lo + 1)))
+        .map(|(_, b)| volume(b))
         .fold(0, u128::saturating_add);
-    if written == volume(&mut space.iter().map(|[first, last]| last - first + 1)) {
+    if written == volume(&space) {
         return None;
     }
     Some(CoverDefect::Gap {
-        element: first_gap(&boxes, &space),
+        element: first_gap(
+            &boxes.iter().map(|(_, b)| *b).collect::<Vec<_>>(),
+            &space,
+            0,
+        ),
     })
 }
 
-/// The lexicographically smallest element of the space no box covers. Each
-/// of its coordinates is the space's first index or one past some box's
-/// upper end on that axis
-/// (the element one below it on that axis is covered, by a box that stops
-/// there), so only those candidates are tried. Reached only on a refusal.
-fn first_gap(boxes: &[(usize, &[[i64; 2]])], space: &[[i64; 2]]) -> Vec<i64> {
-    let candidates: Vec<Vec<i64>> = space
-        .iter()
-        .enumerate()
-        .map(|(d, &[first, last])| {
-            let mut c: Vec<i64> = std::iter::once(first)
-                .chain(boxes.iter().map(|(_, b)| b[d][1] + 1))
-                .filter(|&k| first <= k && k <= last)
-                .collect();
-            c.sort_unstable();
-            c.dedup();
-            c
-        })
-        .collect();
-    let covered = |p: &[i64]| {
-        boxes
-            .iter()
-            .any(|(_, b)| b.iter().zip(p).all(|([lo, hi], k)| lo <= k && k <= hi))
-    };
-    let mut cursor = vec![0usize; space.len()];
-    loop {
-        let point: Vec<i64> = cursor
-            .iter()
-            .enumerate()
-            .map(|(d, &c)| candidates[d][c])
-            .collect();
-        if !covered(&point) {
-            return point;
+fn volume(b: &[[i64; 2]]) -> u128 {
+    b.iter().fold(1, |v, &[lo, hi]| {
+        v.saturating_mul((i128::from(hi) - i128::from(lo) + 1).max(0) as u128)
+    })
+}
+
+/// The bounding boxes of spatially adjacent groups of regions. Earliest ranks
+/// let a query ignore groups that cannot precede it in diagnostic order.
+struct BoxIndex {
+    bounds: Vec<[i64; 2]>,
+    earliest: usize,
+    children: Option<Box<[Self; 2]>>,
+}
+
+impl BoxIndex {
+    fn build(boxes: &[(usize, &[[i64; 2]])], order: &[usize]) -> Self {
+        if let [rank] = *order {
+            return Self {
+                bounds: boxes[rank].1.to_vec(),
+                earliest: rank,
+                children: None,
+            };
         }
-        // Advance the odometer, last axis fastest.
-        let mut d = space.len();
-        loop {
-            if d == 0 {
-                return space.iter().map(|[first, _]| *first).collect(); // unreachable
-            }
-            d -= 1;
-            cursor[d] += 1;
-            if cursor[d] < candidates[d].len() {
-                break;
-            }
-            cursor[d] = 0;
+        let (left, right) = order.split_at(order.len() / 2);
+        let left = Self::build(boxes, left);
+        let right = Self::build(boxes, right);
+        let bounds = left
+            .bounds
+            .iter()
+            .zip(&right.bounds)
+            .map(|(a, b)| [a[0].min(b[0]), a[1].max(b[1])])
+            .collect();
+        Self {
+            bounds,
+            earliest: left.earliest.min(right.earliest),
+            children: Some(Box::new([left, right])),
         }
     }
+
+    fn first_before(&self, b: &[[i64; 2]], before: usize) -> usize {
+        if self.earliest >= before
+            || !self
+                .bounds
+                .iter()
+                .zip(b)
+                .all(|(x, y)| x[0] <= y[1] && y[0] <= x[1])
+        {
+            return before;
+        }
+        match &self.children {
+            Some(children) => children[1].first_before(b, children[0].first_before(b, before)),
+            None => self.earliest,
+        }
+    }
+}
+
+/// Track projected volumes at slab boundaries, then recurse only into the
+/// first deficient slab. Axes are visited in order for a lexicographic witness.
+fn first_gap(boxes: &[&[[i64; 2]]], space: &[[i64; 2]], axis: usize) -> Vec<i64> {
+    let [lo, hi] = space[axis];
+    let mut events = vec![(lo, true, 0)];
+    for b in boxes {
+        let [start, end] = b[axis];
+        let projected = volume(&b[axis + 1..]);
+        events.push((start, true, projected));
+        if end < hi {
+            events.push((end + 1, false, projected));
+        }
+    }
+    events.sort_unstable_by_key(|event| event.0);
+    let target = volume(&space[axis + 1..]);
+    let mut covered = 0;
+    for group in events.chunk_by(|a, b| a.0 == b.0) {
+        let at = group[0].0;
+        for &(_, entering, projected) in group {
+            if entering {
+                covered += projected;
+            } else {
+                covered -= projected;
+            }
+        }
+        if covered < target {
+            let mut point = vec![at];
+            if axis + 1 < space.len() {
+                let slab: Vec<_> = boxes
+                    .iter()
+                    .copied()
+                    .filter(|b| b[axis][0] <= at && at <= b[axis][1])
+                    .collect();
+                point.extend(first_gap(&slab, space, axis + 1));
+            }
+            return point;
+        }
+    }
+    unreachable!("a gap search starts with a deficient volume");
 }
 
 /// `u[9]`, `u[2, 3]`, or `u` for an element of unknown rank.
@@ -377,6 +427,20 @@ mod tests {
             check_cover(&r, Some(&[3, 3])),
             Some(CoverDefect::Gap {
                 element: vec![3, 3]
+            })
+        );
+    }
+
+    #[test]
+    fn large_partitions_cover_strips_and_find_a_late_gap() {
+        let size = 16_000;
+        let strips: Vec<_> = (1..=size).map(|j| b(&[[1, 2], [j, j]])).collect();
+        assert_eq!(check_cover(&strips, Some(&[2, size])), None);
+        let cells: Vec<_> = (1..size).map(|i| b(&[[i, i]])).collect();
+        assert_eq!(
+            check_cover(&cells, Some(&[size])),
+            Some(CoverDefect::Gap {
+                element: vec![size]
             })
         );
     }

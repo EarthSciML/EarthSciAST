@@ -33,7 +33,7 @@ import {
 import { isAffineTempUnit } from './unit-format.js'
 import { pointerToken } from '../json-pointer.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
-import { forEachExpressionScope } from '../traverse.js'
+import { forEachExpressionScope, type ExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
 import { observedDefinitions, updateRules } from '../classification.js'
 import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
@@ -612,46 +612,37 @@ export function validateArrayDefaults(
  * checked like everything else, and the names coupling gives it are simply
  * DECLARED.
  */
-export function declaredNamesFor(
-  model: Model,
-  modelName: string,
-  esmFile: EsmFile,
-  isCoupled: boolean,
-): Set<string> {
-  const names = new Set<string>(Object.keys(model.variables || {}))
+export function referenceScopeIndex(esmFile: EsmFile) {
+  const implicit = implicitNames(esmFile)
+  for (const name of Object.keys(esmFile.index_sets ?? {})) implicit.add(name)
 
-  // (2) document-scoped index sets
-  for (const indexSet of Object.keys(esmFile.index_sets || {})) names.add(indexSet)
-
-  // (4) implicit independent coordinates
-  for (const implicit of implicitNames(esmFile)) names.add(implicit)
-
-  // (5) A coupled model — operator-composed or a coupling target — is checked
-  // against the DOCUMENT-WIDE declared names, not just its own. Composition
-  // merges the participating systems' scopes, so such a model legitimately
-  // references another composed system's state by bare name (the end-to-end
-  // atmosphere/land fixtures do exactly this). Its one reserved implicit name is
-  // the §6.4 placeholder `_var`. A name declared NOWHERE in the document is still
-  // an `undefined_variable` — that residue is the F-1 false negative the former
-  // blanket exemption let through.
-  if (isCoupled) {
-    names.add(OPERATOR_VAR_PLACEHOLDER)
-    for (const n of documentDeclaredNames(esmFile)) names.add(n)
-  }
-
-  // (6) names a `callback` coupling entry injects into this component
+  // Coupled models share the document-wide declaration scope.
+  let coupledNames: Set<string> | undefined
+  const callbacks = new Map<string, Set<string>>()
   for (const entry of esmFile.coupling ?? []) {
-    const config = (
-      entry as { config?: { target_system?: string; callback_variables?: unknown[] } }
-    ).config
-    if (!config || config.target_system !== modelName) continue
-    for (const callbackVariable of config.callback_variables ?? []) {
-      const name = (callbackVariable as { name?: unknown }).name
-      if (typeof name === 'string') names.add(name)
+    const { config } = entry as {
+      config?: { target_system?: string; callback_variables?: { name?: unknown }[] }
+    }
+    const target = config?.target_system
+    if (config === undefined || target === undefined) continue
+    for (const variable of config.callback_variables ?? []) {
+      if (typeof variable.name !== 'string') continue
+      let names = callbacks.get(target)
+      if (names === undefined) callbacks.set(target, (names = new Set()))
+      names.add(variable.name)
     }
   }
-
-  return names
+  return (model: Model, modelName: string, isCoupled: boolean) => {
+    const shared = isCoupled ? (coupledNames ??= documentDeclaredNames(esmFile)) : undefined
+    const injected = callbacks.get(modelName)
+    return (name: string) =>
+      (model.variables !== undefined &&
+        model.variables !== null &&
+        Object.hasOwn(model.variables, name)) ||
+      implicit.has(name) ||
+      injected?.has(name) ||
+      (isCoupled && (name === OPERATOR_VAR_PLACEHOLDER || shared?.has(name)))
+  }
 }
 
 /**
@@ -660,7 +651,7 @@ export function declaredNamesFor(
  * entry `"A.B"` couples the top-level model `A`; esm-spec §4.9.4, Q-153). A
  * coupled model may read another composed system's variables by bare name, so
  * reference integrity checks it against the document-wide names
- * ({@link declaredNamesFor}), and equation balance skips it.
+ * ({@link referenceScopeIndex}), and equation balance skips it.
  */
 export function coupledTopLevelSystems(esmFile: EsmFile): Set<string> {
   const coupled = new Set<string>()
@@ -680,9 +671,16 @@ export function validateReferenceIntegrity(
   esmFile: EsmFile,
   modelName = modelPath.split('/').pop() ?? '',
   isCoupled = false,
+  {
+    scopeIndex = referenceScopeIndex(esmFile),
+    bareEquationsOnly = false,
+  }: {
+    scopeIndex?: ReturnType<typeof referenceScopeIndex>
+    bareEquationsOnly?: boolean
+  } = {},
 ): StructuralError[] {
   const errors: StructuralError[] = []
-  const declaredVariables = declaredNamesFor(model, modelName, esmFile, isCoupled)
+  const isDeclared = scopeIndex(model, modelName, isCoupled)
   let referenceNames: ReadonlySet<string> | undefined
   const checkExpression = (
     expr: Expression,
@@ -698,6 +696,7 @@ export function validateReferenceIntegrity(
     for (const varRef of extractVariableReferences(expr)) {
       if (isReference && referenceNames?.has(varRef)) continue
       if (varRef.includes('.')) {
+        if (bareEquationsOnly) continue
         // Scoped reference
         // `model` is the ENCLOSING scope: a reference to this model's own mounted
         // subsystem (`Solar.solar_zenith_angle`) resolves against it.
@@ -716,10 +715,10 @@ export function validateReferenceIntegrity(
             details: { reference: varRef, ...at },
           })
         }
-        // `declaredVariables` is the COMPLETE declaration-site union (see
-        // `declaredNamesFor`); `boundSymbols` adds the binders in scope HERE.
+        // `isDeclared` checks the COMPLETE declaration-site union (see
+        // `referenceScopeIndex`); `boundSymbols` adds the binders in scope HERE.
       } else if (
-        !declaredVariables.has(varRef) &&
+        !isDeclared(varRef) &&
         !boundSymbols.has(varRef) &&
         !(coordinatesInScope && INITIALIZATION_COORDINATE_NAMES.has(varRef))
       ) {
@@ -739,7 +738,7 @@ export function validateReferenceIntegrity(
   // event conditions, and affect RHSs — each tagged with the JSON Pointer of
   // the field it lives in, so the error names the SIDECAR at fault and not just
   // the enclosing model.
-  forEachExpressionScope(model, modelPath, (scope) => {
+  const checkScope = (scope: ExpressionScope): void => {
     // Binder-introduced index / contraction symbols (aggregate ranges and
     // output indices, `index` element positions, template binding names) are
     // iteration positions, not declared variables — collect them so they are not
@@ -761,7 +760,21 @@ export function validateReferenceIntegrity(
     for (const site of scope) {
       checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
     }
-  })
+  }
+  if (bareEquationsOnly) {
+    if (Array.isArray(model.equations)) {
+      for (const [index, equation] of model.equations.entries()) {
+        const path = `${modelPath}/equations/${index}`
+        checkScope([
+          { expr: equation.lhs, path: `${path}/lhs` },
+          { expr: equation.rhs, path: `${path}/rhs` },
+        ])
+        if (errors.length > 0) break
+      }
+    }
+    return errors
+  }
+  forEachExpressionScope(model, modelPath, checkScope)
 
   // A variable's `update` expressions — the `condition` / `crossing` trigger
   // `when` and the value `expression` — are read in the scope of the component

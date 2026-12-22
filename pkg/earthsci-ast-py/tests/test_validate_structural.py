@@ -1668,7 +1668,8 @@ class TestReferencesInsideAComponent:
         assert exc.value.pointer == "/models/A/subsystems/S/equations/0/rhs"
 
     @pytest.mark.parametrize(("ref", "valid"), [("B.C.m", True), ("B.C.k", False)])
-    def test_an_update_expression_reads_the_declaring_component_scope(self, ref, valid):
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_an_update_expression_reads_the_declaring_component_scope(self, ref, valid, wrapped):
         """Q-150: a variable's ``update`` expression is read in the scope of
         the component that declares it, like its equations, so a local head
         that misses is ``unresolved_scoped_ref`` at the update's pointer."""
@@ -1676,7 +1677,7 @@ class TestReferencesInsideAComponent:
         doc["models"]["A"]["variables"]["k"]["update"] = {
             "kind": "condition",
             "when": {"op": ">", "args": ["x", 2]},
-            "expression": {"op": "*", "args": [ref, "k"]},
+            "expression": {"op": "*", "args": [ref, "k"]} if wrapped else ref,
         }
         result = validate_text(json.dumps(doc))
         found = [(e.code, e.path) for e in result.structural_errors]
@@ -1972,6 +1973,17 @@ class TestArrayRegionCover:
     and its equations as one equation; flatten checks that their left-hand
     regions cover its index space exactly once, and validate counts them as
     one."""
+
+    def test_large_region_covers_with_shared_first_axis_or_a_late_gap(self):
+        from earthsci_ast.region_cover import cover_defect
+
+        size = 12_000
+        strips = [((1, 2), (j, j)) for j in range(1, size + 1)]
+        assert cover_defect(strips, ((1, 2), (1, size))) is None
+        cells = [((i, i),) for i in range(1, size)]
+        gap = cover_defect(cells, ((1, size),))
+        assert gap is not None
+        assert (gap.kind, gap.element) == ("gap", (size,))
 
     @staticmethod
     def _flatten(doc):

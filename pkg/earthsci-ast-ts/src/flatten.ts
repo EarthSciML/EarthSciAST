@@ -102,6 +102,7 @@ import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import {
   coupledTopLevelSystems,
   declarationKeyFindings,
+  referenceScopeIndex,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
 import {
@@ -1324,11 +1325,12 @@ function flattenedVariableOf(
 function checkBareEquationReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
   // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
   const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
+  const scopeIndex = referenceScopeIndex(file)
   const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
-    const finding = validateReferenceIntegrity(model, path, file, name, isCoupled).find(
-      (e) =>
-        e.code === ERROR_CODES.UNDEFINED_VARIABLE && /\/equations\/\d+\/(lhs|rhs)$/.test(e.path),
-    )
+    const [finding] = validateReferenceIntegrity(model, path, file, name, isCoupled, {
+      scopeIndex,
+      bareEquationsOnly: true,
+    })
     if (finding !== undefined) {
       const variable = (finding.details as { variable: string }).variable
       const index = Number(/\/equations\/(\d+)\//.exec(finding.path)![1])
