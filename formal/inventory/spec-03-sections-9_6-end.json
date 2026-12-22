@@ -932,7 +932,7 @@
     {
       "id": "spec.10.2.translate-endpoint-names-variable",
       "section": "10.2",
-      "quote": "`unresolved_scoped_ref` naming the endpoint, by validation and by flatten",
+      "quote": "Validation and flattening MUST both refuse an endpoint that names no variable (such as a misspelling or `A._var`) with `unresolved_scoped_ref` naming the endpoint.",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",

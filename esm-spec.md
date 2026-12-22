@@ -6979,9 +6979,9 @@ global sentinel (§6.4) that is never namespaced.
 
 **Every endpoint names a variable.** Once qualified, each key and each value names a variable a
 component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
-An endpoint that names no variable — a misspelling, say, or `A._var` — is refused with
-`unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
-entry that matches nothing indistinguishable from one that was never written.
+Validation and flattening MUST both refuse an endpoint that names no variable (such as a misspelling
+or `A._var`) with `unresolved_scoped_ref` naming the endpoint. Ignoring it would make an entry that
+matches nothing indistinguishable from one that was never written.
 
 **"The same flattened system" means the same equations and declarations.** Both invariants above
 compare the flattened system's equations (with their contributions) and its variable declarations.
