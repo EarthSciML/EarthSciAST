@@ -137,16 +137,51 @@ func boundReferences(b *VariableBound) []string {
 	case b.Ref != nil:
 		return []string{*b.Ref}
 	case b.Expr != nil:
-		bound := expressionBoundSymbols(b.Expr)
-		var refs []string
-		for _, ref := range sortedKeysOfSet(FreeVariables(b.Expr)) {
-			if !bound[ref] {
-				refs = append(refs, ref)
-			}
-		}
-		return refs
+		refs := map[string]bool{}
+		collectBoundReferences(b.Expr, nil, refs)
+		return sortedKeysOfSet(refs)
 	}
 	return nil
+}
+
+// collectBoundReferences reads the same expression fields as FreeVariables,
+// with each node's binders in scope only under that node.
+func collectBoundReferences(expr Expression, bound map[string]int, refs map[string]bool) {
+	switch v := expr.(type) {
+	case string:
+		if bound[v] == 0 {
+			refs[v] = true
+		}
+		return
+	case []any:
+		for _, child := range v {
+			collectBoundReferences(child, bound, refs)
+		}
+		return
+	}
+	node, ok := asExprNode(expr)
+	if !ok {
+		return
+	}
+	binders := boundIndexSymbols(node)
+	if bound == nil && len(binders) > 0 {
+		bound = map[string]int{}
+	}
+	for _, name := range binders {
+		bound[name]++
+	}
+	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
+		collectBoundReferences(child, bound, refs)
+		return child, nil
+	})
+	for _, name := range []*string{node.Wrt, node.Dim} {
+		if name != nil && bound[*name] == 0 {
+			refs[*name] = true
+		}
+	}
+	for _, name := range binders {
+		bound[name]--
+	}
 }
 
 // boundRole is how a diagnostic says where a bound's reference sits: it is
@@ -211,41 +246,55 @@ func rejectVariableBoundsByVersion(view map[string]any) error {
 // accept admits, over every model of the raw view, or "" when there is none.
 func firstRawBoundFieldIn(view map[string]any, accept func(any) bool) string {
 	models, _ := view["models"].(map[string]any)
-	for _, name := range sortedKeys(models) {
-		if path := firstRawBoundField(models[name], "/models/"+name, accept); path != "" {
-			return path
-		}
-	}
-	return ""
+	return firstModelBoundField(models, "/models", accept)
 }
 
-// firstRawBoundField returns the pointer of the first `lb` / `ub` whose value
-// accept admits, on a variable of the raw model at path or of any inline
-// subsystem below it, or "" when there is none.
+// Visit the maps directly and retain the earliest matching key so that the
+// diagnostic is deterministic without sorting declarations on valid input.
+func firstModelBoundField(models map[string]any, path string, accept func(any) bool) string {
+	var first, hit string
+	for name, raw := range models {
+		if hit != "" && name >= first {
+			continue
+		}
+		if field := firstRawBoundField(raw, path+"/"+jsonPointerToken(name), accept); field != "" {
+			first, hit = name, field
+		}
+	}
+	return hit
+}
+
+// firstRawBoundField prefers a model's own variables to its subsystems.
 func firstRawBoundField(raw any, path string, accept func(any) bool) string {
 	model, ok := raw.(map[string]any)
 	if !ok {
 		return ""
 	}
 	vars, _ := model["variables"].(map[string]any)
-	for _, name := range sortedKeys(vars) {
-		decl, ok := vars[name].(map[string]any)
+	var first, side string
+	for name, rawDecl := range vars {
+		if side != "" && name >= first {
+			continue
+		}
+		decl, ok := rawDecl.(map[string]any)
 		if !ok {
 			continue
 		}
 		for _, field := range boundNames {
 			if v, has := decl[field]; has && accept(v) {
-				return fmt.Sprintf("%s/variables/%s/%s", path, name, field)
+				first, side = name, field
+				break
 			}
 		}
 	}
-	subs, _ := model["subsystems"].(map[string]any)
-	for _, name := range sortedKeys(subs) {
-		if p := firstRawBoundField(subs[name], path+"/subsystems/"+name, accept); p != "" {
-			return p
-		}
+	if side != "" {
+		return path + "/variables/" + jsonPointerToken(first) + "/" + side
 	}
-	return ""
+	subs, _ := model["subsystems"].(map[string]any)
+	if len(subs) == 0 {
+		return ""
+	}
+	return firstModelBoundField(subs, path+"/subsystems", accept)
 }
 
 // raiseVariableBoundsEsmFloor raises a document's declared `esm` to the

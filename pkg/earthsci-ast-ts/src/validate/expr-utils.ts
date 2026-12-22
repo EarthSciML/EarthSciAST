@@ -9,7 +9,14 @@
 
 import { isExprNode, forEachChild } from '../expression.js'
 import type { Expr } from '../expression.js'
-import type { EsmFile, Model, ReactionSystem, Expression, SubsystemRef } from '../types.js'
+import type {
+  EsmFile,
+  ExpressionNode,
+  Model,
+  ReactionSystem,
+  Expression,
+  SubsystemRef,
+} from '../types.js'
 
 /**
  * Narrow a `models` / `subsystems` map value to an inline Model.
@@ -86,52 +93,55 @@ export function extractVariableReferences(expr: Expression): string[] {
  */
 export function collectIndexSymbols(expr: Expression): Set<string> {
   const symbols = new Set<string>()
-
   function visit(node: Expr): void {
     if (!isExprNode(node)) return
+    for (const name of indexSymbolsAt(node)) symbols.add(name)
+    forEachChild(node, visit)
+  }
+  visit(expr)
+  return symbols
+}
 
-    // Aggregate output indices are bound loop variables.
-    if (node.op === 'faq') {
-      for (const idx of node.output_idx || []) {
-        if (typeof idx === 'string') symbols.add(idx)
-      }
+/** Binder names introduced by this node, excluding its descendants. */
+export function indexSymbolsAt(node: ExpressionNode): string[] {
+  const symbols: string[] = []
+  // Aggregate output indices are bound loop variables.
+  if (node.op === 'faq') {
+    for (const idx of node.output_idx || []) {
+      if (typeof idx === 'string') symbols.push(idx)
     }
-
-    // `ranges` keys are bound loop variables.
-    if (node.ranges && typeof node.ranges === 'object') {
-      for (const key of Object.keys(node.ranges)) symbols.add(key)
-    }
-
-    // `integral` binds its INTEGRATION VARIABLE: schema `var` is "the name of the
-    // spatial dimension being integrated over". It is a bound symbol exactly like
-    // an aggregate's `output_idx`, and it is in scope inside the integrand AND
-    // the bounds — the partial/cumulative form writes `upper: "x"`, naming the
-    // integration variable itself (tests/valid/integral_operator_pide.esm).
-    // Without this, integrating over any axis not in the conventional x/y/z set
-    // would report the integration variable as an undefined variable.
-    if (node.op === 'integral' && typeof node.var === 'string') {
-      symbols.add(node.var)
-    }
-
-    if (node.op === 'index') {
-      // index(array, pos1, pos2, ...): positions after the array head are
-      // index expressions; bare-name positions are bound index symbols.
-      for (let i = 1; i < node.args.length; i++) {
-        const pos = node.args[i]
-        if (typeof pos === 'string') symbols.add(pos)
-      }
-    }
-
-    // apply_operator bindings map its formal parameter names, which
-    // are template-local and not references in the enclosing scope.
-    if (node.bindings && typeof node.bindings === 'object') {
-      for (const key of Object.keys(node.bindings)) symbols.add(key)
-    }
-
-    forEachChild(node, (child) => visit(child))
   }
 
-  visit(expr)
+  // `ranges` keys are bound loop variables.
+  if (node.ranges && typeof node.ranges === 'object') {
+    for (const key of Object.keys(node.ranges)) symbols.push(key)
+  }
+
+  // `integral` binds its INTEGRATION VARIABLE: schema `var` is "the name of the
+  // spatial dimension being integrated over". It is a bound symbol exactly like
+  // an aggregate's `output_idx`, and it is in scope inside the integrand AND
+  // the bounds — the partial/cumulative form writes `upper: "x"`, naming the
+  // integration variable itself (tests/valid/integral_operator_pide.esm).
+  // Without this, integrating over any axis not in the conventional x/y/z set
+  // would report the integration variable as an undefined variable.
+  if (node.op === 'integral' && typeof node.var === 'string') {
+    symbols.push(node.var)
+  }
+
+  if (node.op === 'index') {
+    // index(array, pos1, pos2, ...): positions after the array head are
+    // index expressions; bare-name positions are bound index symbols.
+    for (let i = 1; i < node.args.length; i++) {
+      const pos = node.args[i]
+      if (typeof pos === 'string') symbols.push(pos)
+    }
+  }
+
+  // apply_operator bindings map its formal parameter names, which
+  // are template-local and not references in the enclosing scope.
+  if (node.bindings && typeof node.bindings === 'object') {
+    for (const key of Object.keys(node.bindings)) symbols.push(key)
+  }
   return symbols
 }
 

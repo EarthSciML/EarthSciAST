@@ -508,6 +508,33 @@ func TestVariableBoundExpressionVersionGate(t *testing.T) {
 // Each file is held to its own declared version for the expression form too: a
 // 2.6.0 leaf carrying one is refused under a 2.7.0 root, and a 2.7.0 leaf
 // carrying one loads under a 2.6.0 root, the assembly raised to 2.7.0.
+func TestVariableBoundGateDoesNotAllocateKeysOnValidInput(t *testing.T) {
+	declarations := make(map[string]any, 4096)
+	plain := map[string]any{"type": "unknown", "lb": 0}
+	for i := range 4096 {
+		declarations[fmt.Sprintf("cell%d", i)] = plain
+	}
+	model := map[string]any{"variables": declarations}
+	allocs := testing.AllocsPerRun(5, func() {
+		if field := firstRawBoundField(model, "/models/M", isExpressionBound); field != "" {
+			t.Fatalf("unexpected expression bound at %s", field)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("bound scan allocated %.0f times without an expression bound", allocs)
+	}
+}
+
+func TestVariableBoundGateEscapesTheFirstOffendingPath(t *testing.T) {
+	_, err := LoadString(`{"esm":"2.6.0","metadata":{"name":"escaped bound"},
+		"models":{"Z":{"variables":{"a":{"ub":{"op":"+","args":[1,2]}}}},
+		"M/~":{"variables":{"Z":{"lb":{"op":"+","args":[1,2]}},
+		"NO/NO2":{"lb":0,"ub":{"op":"+","args":[1,2]}}}}}}`)
+	if err == nil || !strings.Contains(err.Error(), "/models/M~1~0/variables/NO~1NO2/ub") {
+		t.Fatalf("wrong version gate diagnostic: %v", err)
+	}
+}
+
 func TestVariableBoundExpressionVersionGatePerFile(t *testing.T) {
 	leaf := func(esm string) string {
 		return `{"esm": "` + esm + `", "metadata": {"name": "leaf"}, "models": {"Leaf": {

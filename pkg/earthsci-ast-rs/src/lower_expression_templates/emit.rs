@@ -264,6 +264,7 @@ pub fn emit_document(
         // too.
         stamp_rule8_floor(root);
     }
+    crate::version_gates::raise_emit_floors(&mut loaded);
     Ok(loaded)
 }
 

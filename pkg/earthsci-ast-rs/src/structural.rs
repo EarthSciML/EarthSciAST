@@ -6684,26 +6684,31 @@ pub(crate) fn referenced_names(
     expr: &crate::Expr,
     operators: &crate::operator_refs::OperatorRegistry,
 ) -> HashSet<String> {
-    fn dotted(expr: &crate::Expr, out: &mut HashSet<String>) {
-        match expr {
-            crate::Expr::Variable(name) if name.contains('.') => {
-                out.insert(name.clone());
-            }
-            crate::Expr::Operator(op) => op.for_each_child(&mut |c| dotted(c, out)),
-            _ => {}
-        }
-    }
     let mut names = HashSet::new();
-    collect_bare_symbols(expr, &mut names);
     let mut bound = HashSet::new();
-    collect_bound_symbols(expr, &mut bound);
-    names.retain(|n| !bound.contains(n));
-    dotted(expr, &mut names);
-    crate::operator_refs::for_each_reference(expr, &mut |r| {
-        if let Some(d) = operators.resolve(&r) {
-            names.extend(d.reads(operators).free.iter().cloned());
+    let mut definition_names = HashSet::new();
+    crate::binders::for_each_distinct_expr(expr, &mut |expr| match expr {
+        crate::Expr::Variable(name) => {
+            if !names.contains(name) {
+                names.insert(name.clone());
+            }
         }
+        crate::Expr::Operator(node) => {
+            node.for_each_binder(Binders::ALL, |n| {
+                if !bound.contains(n) {
+                    bound.insert(n.to_string());
+                }
+            });
+            if let Some(reference) = crate::operator_refs::reference_node(node)
+                && let Some(definition) = operators.resolve(&reference)
+            {
+                definition_names.extend(definition.reads(operators).free.iter().cloned());
+            }
+        }
+        _ => {}
     });
+    names.retain(|n| n.contains('.') || !bound.contains(n));
+    names.extend(definition_names);
     names
 }
 
@@ -6955,6 +6960,38 @@ pub(crate) fn load_reference_errors(esm_file: &EsmFile) -> Vec<StructuralError> 
 #[cfg(test)]
 mod dependency_order_tests {
     use super::*;
+
+    #[test]
+    fn a_leaf_subsystem_can_read_a_shared_rhs() {
+        let mut file = crate::load_string(
+            r#"{
+            "esm":"2.7.0","metadata":{"name":"shared RHS"},
+            "models":{"A":{"variables":{},"equations":[],"subsystems":{"S":{
+                "variables":{"u":{"type":"unknown","default":0}},
+                "equations":[{"lhs":{"op":"D","args":["u"],"wrt":"t"},"rhs":0}]
+            }}}}
+        }"#,
+        )
+        .expect("load leaf");
+        let mut rhs = crate::Expr::Variable("u".into());
+        for _ in 0..32 {
+            rhs = crate::Expr::operator(crate::ExpressionNode {
+                op: "+".into(),
+                args: vec![rhs.clone(), rhs],
+                ..Default::default()
+            });
+        }
+        let sub = &mut file.models.as_mut().unwrap()["A"]
+            .subsystems
+            .as_mut()
+            .unwrap()["S"];
+        let crate::types::Subsystem::Inline(sub) = sub else {
+            panic!("expected inline model");
+        };
+        sub.equations[0].rhs = rhs;
+        crate::flatten::check_component_keys(&file)
+            .expect("the shared reference resolves in the leaf");
+    }
 
     #[test]
     fn each_definition_comes_after_what_it_reads() {

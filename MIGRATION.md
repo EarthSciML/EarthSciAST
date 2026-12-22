@@ -1647,8 +1647,10 @@ whatever `esm` they declare. Each topic below is its own list.
 - `semantics`: a variable's `update` expressions, its bounds, its events and
   its guesses are read in the scope of the component that declares it, the
   same way as its equations.
-- To migrate: write the reference from the top level (`Top.Sub.x`) or declare
-  the name in the subsystem.
+- To reach a top-level component, use a path such as `Top.Sub.x` when `Top`
+  is unshadowed. If a local subsystem has the same name, rename that
+  subsystem and update its references. To read a local member, declare it
+  in the subsystem.
 
 **Equation balance of arrayed unknowns** (esm-spec §4.9.4):
 

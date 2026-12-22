@@ -1188,7 +1188,7 @@ pub(crate) fn check_flattened_balance(
     file: &EsmFile,
     flat: &FlattenedSystem,
 ) -> Result<(), FlattenError> {
-    use crate::region_cover::{lhs_target, writes_elements};
+    use crate::region_cover::lhs_target;
     let unknowns: IndexMap<&String, &ModelVariable> = flat
         .state_variables
         .iter()
@@ -1199,18 +1199,9 @@ pub(crate) fn check_flattened_balance(
         .iter()
         .filter(|eq| !crate::initialization::is_initialization_equation(eq))
         .collect();
-    // What each left-hand side writes. An element-writing left-hand side
-    // that names no variable (an `index` inside an implicit expression)
-    // cannot be attributed to an unknown, so the count is not defined.
+    // Implicit constraints count individually, even when they read array elements.
     let written: Vec<Option<(&str, bool)>> =
         equations.iter().map(|eq| lhs_target(&eq.lhs)).collect();
-    if equations
-        .iter()
-        .zip(&written)
-        .any(|(eq, w)| w.is_none() && writes_elements(&eq.lhs))
-    {
-        return Ok(());
-    }
     let arrayed: HashSet<&str> = unknowns
         .iter()
         .filter(|(_, v)| v.shape.as_ref().is_some_and(|s| !s.is_empty()))

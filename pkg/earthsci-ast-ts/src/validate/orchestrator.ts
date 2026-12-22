@@ -48,6 +48,7 @@ import {
   coupledTopLevelSystems,
   implicitNames,
   validateEquationBalance,
+  referenceScopeIndex,
   validateReferenceIntegrity,
   validateEventConsistency,
   validatePhysicalConstantUnits,
@@ -190,6 +191,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   // these may reference variables from other systems, so equation balance and
   // reference integrity are relaxed for them.
   const coupledSystems = coupledTopLevelSystems(esmFile)
+  const referenceScopes = referenceScopeIndex(esmFile)
 
   // Validate models. Unresolved SubsystemRef entries are reported by
   // validateSubsystemRefs below. (A data source is not a subsystem from 1.0.0,
@@ -214,7 +216,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // does not declare, and `_var` is the RESERVED name for it — substituted
       // with each matching state variable of the target at `operator_compose`
       // time. `validateReferenceIntegrity` credits `_var` when `isCoupled` (see
-      // `declaredNamesFor`), so the model is checked against
+      // `referenceScopeIndex`), so the model is checked against
       // {its declarations} ∪ {`_var`}. An undefined name anywhere else in a
       // coupled model — a typo, an arbitrary placeholder — is therefore caught,
       // instead of the whole model being waved through by a blanket exemption.
@@ -222,8 +224,12 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // mandates.
       //
       // A CALLBACK target is likewise checked against its injected names (see
-      // `declaredNamesFor` site 6) — the (k) fix.
-      errors.push(...validateReferenceIntegrity(model, modelPath, esmFile, modelName, isCoupled))
+      // `referenceScopeIndex` site 6) — the (k) fix.
+      errors.push(
+        ...validateReferenceIntegrity(model, modelPath, esmFile, modelName, isCoupled, {
+          scopeIndex: referenceScopes,
+        }),
+      )
 
       // `isCoupled` also admits the §6.4 `_var` placeholder as an event-affect
       // target.
@@ -300,6 +306,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
               esmFile,
               subsystemName,
               isCoupled,
+              { scopeIndex: referenceScopes },
             ),
           )
           errors.push(...validateEventConsistency(subsystem, subsystemPath, isCoupled))

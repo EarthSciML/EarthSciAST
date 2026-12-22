@@ -500,7 +500,7 @@ function _variable_bound_offence(doc; keep = Returns(true))
     models = _raw_get(doc, "models")
     (models !== nothing && _is_object(models)) || return String[]
     for (name, model) in pairs(models)
-        p = _first_raw_bound(model, "/models/$(name)"; keep = keep)
+        p = _first_raw_bound(model, _pointer("", "models", name); keep = keep)
         p === nothing || return String[p]
     end
     return String[]

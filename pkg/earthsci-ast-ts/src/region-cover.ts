@@ -293,27 +293,71 @@ export function checkCover(
   return element === undefined ? undefined : { kind: 'gap', element, equations: [], space }
 }
 
-/**
- * The first pair of boxes that intersect, with an element they share. Boxes are
- * swept in order of their first-axis start, and only boxes whose first-axis
- * ranges meet are compared.
- */
+interface BoxIndex {
+  readonly bounds: Box
+  readonly earliest: number
+  readonly children?: readonly [BoxIndex, BoxIndex]
+}
+
+/** Group boxes by their lower endpoints on all axes, retaining sweep ranks. */
+function boxIndex(boxes: readonly { box: Box }[], order: readonly number[]): BoxIndex {
+  if (order.length === 1) {
+    const rank = order[0]!
+    return { bounds: boxes[rank]!.box, earliest: rank }
+  }
+  const mid = Math.floor(order.length / 2)
+  const left = boxIndex(boxes, order.slice(0, mid))
+  const right = boxIndex(boxes, order.slice(mid))
+  return {
+    bounds: left.bounds.map(([lo, hi], d) => [
+      Math.min(lo, right.bounds[d]![0]),
+      Math.max(hi, right.bounds[d]![1]),
+    ]),
+    earliest: Math.min(left.earliest, right.earliest),
+    children: [left, right],
+  }
+}
+
+function firstBefore(index: BoxIndex, box: Box, before: number): number {
+  if (
+    index.earliest >= before ||
+    !index.bounds.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
+  ) {
+    return before
+  }
+  if (index.children === undefined) return index.earliest
+  const [left, right] = index.children
+  return firstBefore(right, box, firstBefore(left, box, before))
+}
+
+/** The first intersecting pair in first-axis sweep order. */
 function firstOverlap(
   boxes: readonly { equation: number; box: Box }[],
 ): { kind: 'overlap'; element: number[]; equations: number[] } | undefined {
+  if (boxes.length < 2) return undefined
   const sorted = [...boxes].sort((a, b) => a.box[0]![0] - b.box[0]![0] || a.equation - b.equation)
-  let active: { equation: number; box: Box }[] = []
-  for (const b of sorted) {
-    const start = b.box[0]![0]
-    active = active.filter((a) => a.box[0]![1] >= start)
-    for (const a of active) {
-      if (a.box.every(([lo, hi], d) => lo <= b.box[d]![1] && b.box[d]![0] <= hi)) {
-        const element = a.box.map(([lo], d) => Math.max(lo, b.box[d]![0]))
-        const equations = [a.equation, b.equation].sort((x, y) => x - y)
-        return { kind: 'overlap', element, equations }
-      }
+  if (!sorted.some((b, i) => i > 0 && sorted[i - 1]!.box[0]![1] >= b.box[0]![0])) {
+    return undefined
+  }
+  const order = sorted.map((_, i) => i)
+  order.sort((i, j) => {
+    const a = sorted[i]!.box
+    const b = sorted[j]!.box
+    for (let d = 0; d < a.length; d++) {
+      const difference = a[d]![0] - b[d]![0]
+      if (difference !== 0) return difference
     }
-    active.push(b)
+    return 0
+  })
+  const index = boxIndex(sorted, order)
+  for (const [i, b] of sorted.entries()) {
+    const j = firstBefore(index, b.box, i)
+    if (j < i) {
+      const a = sorted[j]!
+      const element = a.box.map(([lo], d) => Math.max(lo, b.box[d]![0]))
+      const equations = [a.equation, b.equation].sort((x, y) => x - y)
+      return { kind: 'overlap', element, equations }
+    }
   }
   return undefined
 }

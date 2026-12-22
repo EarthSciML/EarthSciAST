@@ -3,9 +3,8 @@
 # exactly once. Checked at flatten by `_flat_balance_refusal`.
 #
 # A region is a box, one `UnitRange{Int}` per axis, or the whole variable
-# (`_WHOLE`). The check never enumerates elements: overlaps are found by a sweep
-# over boxes sorted on their first axis, and a gap by bisecting the index space
-# against the boxes' covered volume.
+# (`_WHOLE`). A bounding-box tree prunes overlap queries on all axes. A gap
+# is found by bisecting the index space against the boxes' covered volume.
 
 const _WHOLE = :whole
 
@@ -198,19 +197,18 @@ function _region_cover_refusal(
             "its index space $(_box_show(name, space)), by the region $(_box_show(name, b)) " *
             "(esm-spec §4.9.4)"
     end
-    # No two regions meet: a sweep over the first axis.
-    order = sortperm(filled; by = b -> first(b[1]))
-    active = Int[]
-    for k in order
-        b = filled[k]
-        filter!(j -> last(filled[j][1]) >= first(b[1]), active)
-        for j in active
-            isect = _box_intersect(filled[j], b)
-            all(!isempty, isect) || continue
-            return twice(first.(isect), _box_show(name, filled[j]), _box_show(name, b)) *
+    # Retain the first-axis sweep order for overlap diagnostics.
+    ordered = sort(filled; by = b -> first(b[1]))
+    if any(k -> last(ordered[k - 1][1]) >= first(ordered[k][1]), 2:length(ordered))
+        spatial = sortperm(ordered; by = b -> Tuple(first(r) for r in b))
+        index = _cover_box_index(ordered, spatial)
+        for (k, b) in enumerate(ordered)
+            j = _cover_first_before(index, b, k)
+            j < k || continue
+            a = ordered[j]
+            return twice(first.(_box_intersect(a, b)), _box_show(name, a), _box_show(name, b)) *
                 " (esm-spec §4.9.4)"
         end
-        push!(active, k)
     end
     # Disjoint and inside: they cover the space when their volumes sum to it.
     gap = _first_uncovered(space, filled)
@@ -218,6 +216,38 @@ function _region_cover_refusal(
     return "the equations writing $name leave element $(_element_show(name, gap)) " *
         "written by none of them; their left-hand sides must cover each element$where_ " *
         "exactly once (esm-spec §4.9.4)"
+end
+
+# Spatially adjacent boxes share a bounding box, so a query can discard a
+# whole group on any axis. The ranks preserve the witness order.
+struct _CoverBoxIndex
+    bounds::Vector{UnitRange{Int}}
+    earliest::Int
+    children::Union{Nothing, Vector{_CoverBoxIndex}}
+end
+
+function _cover_box_index(boxes, order)
+    if length(order) == 1
+        k = only(order)
+        return _CoverBoxIndex(boxes[k], k, nothing)
+    end
+    mid = length(order) ÷ 2
+    left = _cover_box_index(boxes, view(order, 1:mid))
+    right = _cover_box_index(boxes, view(order, (mid + 1):length(order)))
+    bounds = UnitRange{Int}[
+        min(first(a), first(b)):max(last(a), last(b)) for (a, b) in zip(left.bounds, right.bounds)
+    ]
+    return _CoverBoxIndex(bounds, min(left.earliest, right.earliest), [left, right])
+end
+
+function _cover_first_before(index::_CoverBoxIndex, box, before::Int)
+    index.earliest >= before && return before
+    for (a, b) in zip(index.bounds, box)
+        (first(a) > last(b) || first(b) > last(a)) && return before
+    end
+    index.children === nothing && return index.earliest
+    left, right = index.children
+    return _cover_first_before(right, box, _cover_first_before(left, box, before))
 end
 
 # The declared `shape` of `var` as boxes `1:size` per axis, when every index set

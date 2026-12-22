@@ -9,6 +9,8 @@
  * to its own declared version when it is loaded (esm-spec §4.7).
  */
 
+import { pointerToken } from './json-pointer.js'
+import { isNumericLiteral } from './numeric-literal.js'
 import { ERROR_CODES } from './errors.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
 
@@ -30,7 +32,7 @@ function declaredBelow(view: Record<string, unknown>, major: number, minor: numb
 type BoundForm = (bound: unknown) => boolean
 const anyBound: BoundForm = () => true
 /** The expression form is a JSON object; a number or a name is not (esm-spec §6.3.2). */
-const expressionBound: BoundForm = isObject
+const expressionBound: BoundForm = (bound) => isObject(bound) && !isNumericLiteral(bound)
 
 /**
  * The JSON pointer of the first `lb` / `ub` of the given form on a variable of
@@ -44,13 +46,14 @@ function firstBoundIn(model: unknown, at: string, form: BoundForm): string | nul
     for (const [name, variable] of Object.entries(model.variables)) {
       if (!isObject(variable)) continue
       for (const side of ['lb', 'ub']) {
-        if (side in variable && form(variable[side])) return `${at}/variables/${name}/${side}`
+        if (side in variable && form(variable[side]))
+          return `${at}/variables/${pointerToken(name)}/${side}`
       }
     }
   }
   if (isObject(model.subsystems)) {
     for (const [name, sub] of Object.entries(model.subsystems)) {
-      const hit = firstBoundIn(sub, `${at}/subsystems/${name}`, form)
+      const hit = firstBoundIn(sub, `${at}/subsystems/${pointerToken(name)}`, form)
       if (hit !== null) return hit
     }
   }
@@ -60,7 +63,7 @@ function firstBoundIn(model: unknown, at: string, form: BoundForm): string | nul
 function firstBound(view: Record<string, unknown>, form: BoundForm): string | null {
   if (!isObject(view.models)) return null
   for (const [name, model] of Object.entries(view.models)) {
-    const hit = firstBoundIn(model, `/models/${name}`, form)
+    const hit = firstBoundIn(model, `/models/${pointerToken(name)}`, form)
     if (hit !== null) return hit
   }
   return null

@@ -1548,6 +1548,13 @@ function _cover_refusal(file)
 end
 
 @testset "region cover of an arrayed unknown (esm-spec §4.9.4, Q-149)" begin
+    @testset "disjoint strips sharing their first-axis extent" begin
+        size = 16_000
+        strips = [[1:2, j:j] for j in 1:size]
+        index = EarthSciAST._cover_box_index(strips, collect(eachindex(strips)))
+        @test all(j -> EarthSciAST._cover_first_before(index, strips[j], j) == j, eachindex(strips))
+    end
+
     @testset "the shared fixtures" begin
         exact = EarthSciAST.load_path(joinpath(_COVER_DIR, "cover_exact.esm"))
         @test flatten(exact) isa FlattenedSystem

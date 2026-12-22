@@ -102,6 +102,7 @@ import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import {
   coupledTopLevelSystems,
   declarationKeyFindings,
+  referenceScopeIndex,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
@@ -1337,8 +1338,11 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   const equationSite = /\/equations\/(\d+)\/(lhs|rhs)$/
   const updateSite = /\/variables\/[^/]+\/update(\/\d+)?\/(when|expression)$/
   const findings: StructuralError[] = []
+  const scopeIndex = referenceScopeIndex(file)
   const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
-    for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled)) {
+    for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled, {
+      scopeIndex,
+    })) {
       const isEquation = equationSite.test(e.path)
       if (
         (isEquation && e.code === ERROR_CODES.UNDEFINED_VARIABLE) ||
