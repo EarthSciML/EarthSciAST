@@ -1,0 +1,73 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "PendingMountSink"
+  },
+  "models": {
+    "Sink": {
+      "equations": [
+        {
+          "lhs": {
+            "args": [
+              "x"
+            ],
+            "op": "D",
+            "wrt": "t"
+          },
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "F_in",
+                  1
+                ],
+                "op": "*"
+              },
+              {
+                "args": [
+                  {
+                    "args": [],
+                    "op": "const",
+                    "value": [
+                      0,
+                      0,
+                      0
+                    ]
+                  }
+                ],
+                "op": "read_cell"
+              }
+            ],
+            "op": "+"
+          }
+        }
+      ],
+      "operators": {
+        "read_cell": {
+          "body": {
+            "args": [
+              "a",
+              3
+            ],
+            "op": "index"
+          },
+          "params": [
+            "a"
+          ]
+        }
+      },
+      "variables": {
+        "F_in": {
+          "default": 0.0,
+          "type": "parameter",
+          "units": "1"
+        },
+        "x": {
+          "default": 0.0,
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

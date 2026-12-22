@@ -1777,7 +1777,7 @@ function _esm_problem(
         model_name = req.pushdown_rewrite ? nothing : req.model_name,
         select_flat
     )
-    prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
+    prep.document_passes === nothing || merge!(document_passes, prep.document_passes)
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into
     # `Chem.O3` addresses a state that has moved, and nothing rewrites the

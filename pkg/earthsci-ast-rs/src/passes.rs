@@ -102,6 +102,7 @@ pub struct PassInfo {
 pub(crate) enum Pass {
     ProjectionPushdown = 0,
     PowerLowering,
+    Simplification,
     ValueNumbering,
     CountFold,
     StaticSelect,
@@ -121,9 +122,10 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 17] = [
+    pub(crate) const ALL: [Pass; 18] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
+        Pass::Simplification,
         Pass::ValueNumbering,
         Pass::CountFold,
         Pass::StaticSelect,
@@ -163,7 +165,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 17] = [
+pub const PASSES: [PassInfo; 18] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -182,6 +184,16 @@ pub const PASSES: [PassInfo; 17] = [
         summary: "a power whose exponent is a literal multiple of one half between -4 and 4 \
                   becomes multiplications, a division and a square root (esm-libraries-spec \
                   §2.5.14, \"Power lowering\")",
+    },
+    PassInfo {
+        name: "simplification",
+        level: PassLevel::Document,
+        backends: &[],
+        default_on: true,
+        may_change: PassEffect::NanPayload,
+        summary: "exact algebraic rewrites: double negation, signs, identities with one and \
+                  zero, exact literal folds, and an `ifelse` whose condition is known or \
+                  repeated (esm-libraries-spec §2.5.14, \"Simplification\")",
     },
     PassInfo {
         name: "value_numbering",
@@ -547,7 +559,8 @@ pub struct PassRecord {
     /// Whether the pass ran. A pass that ran may have found nothing to do.
     pub ran: bool,
     /// How often it changed something: `projection_pushdown`, the models it
-    /// rewrote; `power_lowering`, the powers it rewrote; a backend pass, the
+    /// rewrote; `power_lowering`, the powers it rewrote; `simplification`, the
+    /// rule applications; a backend pass, the
     /// sub-trees, instructions, slots or calls it rewrote (each pass's own
     /// unit, named in its module). `0` when it did not run.
     pub fired: u64,

@@ -474,6 +474,74 @@ kernel benchmark (`--selects`).
 passes on, against the interpreter, at states holding signed zeros,
 infinities, NaN, subnormals and values whose products overflow.
 
+### 4.5 Simplification (a document pass that changes no value)
+
+Implemented as `simplification` (esm-libraries-spec §2.5.14,
+"Simplification"), default on in every binding, after `power_lowering`. It
+rewrites expressions by twelve rules, each exact: every result that is not NaN
+keeps its bits, so the pass declares `nan_payload` and a golden computed
+without it still holds. The rules remove double negations, move a negation out
+of a product, a quotient, a comparison or both branches of an `ifelse`, turn a
+sum of a negation into a difference, drop a multiplication or division by one
+and a subtraction of `+0`, fold two literals when binary64 computes the result
+without rounding, and decide an `ifelse` whose condition is a literal or is
+repeated in a branch, or whose branches are equal, where the `ifelse` cannot
+give the expression its shape.
+
+**What is left out, and why.** A rewrite that changes a value at some input is
+not a rule, however much it would save. On the derivative documents of the
+ReSEACT plan (`chemistry.*` and `transport.*`, the derivatives EarthSciASTDiff
+writes for the integrator) the candidates buy little: no product there has a
+literal zero factor and no sum a literal zero term (EarthSciASTDiff's own
+`simplify` already removes them), extracting a common factor from a sum
+(`a·b + a·c`) would save about 730 of the 62,065 nodes of the second-order
+parameter product, `(x^2)^2 → x^4` about 400 (and after power lowering the
+first is two multiplications where the second is three), and deciding an
+`ifelse` and grouping same-condition terms of a sum under one `ifelse` about
+240. Moving a negation out of a sum is not exact (`(-a) - b` is `+0` where
+`-(a + b)` is `-0`, at `a = -b`), nor is dropping a literal `+0` term
+(`-0 + 0` is `+0`). Merging a nested first operand into its parent
+(`(a·b)·c → *(a, b, c)`) is the same computation (esm-spec §4.2) and would save
+about 620 nodes, but it hides the shared sub-tree `a·b` from a backend's
+sharing of equal sub-trees, which can cost a multiplication per use; it is not a
+rule.
+
+**What it buys.** Expression nodes, counted over the whole document (operator
+definitions included) before and after `simplify_expressions`:
+
+| Document | nodes | simplified | distinct sub-trees | simplified |
+|---|---|---|---|---|
+| chemistry right-hand side | 4,106 | 4,078 (−0.7%) | 1,782 | 1,769 |
+| chemistry Jacobian | 3,777 | 3,736 (−1.1%) | 1,486 | 1,469 |
+| chemistry VJP | 11,678 | 11,497 (−1.5%) | 5,603 | 5,433 |
+| chemistry time derivative | 14,817 | 14,604 (−1.4%) | 4,027 | 3,902 |
+| chemistry second-order product, states | 12,161 | 11,933 (−1.9%) | 5,679 | 5,563 |
+| chemistry second-order product, parameters | 62,065 | 58,309 (−6.1%) | 20,224 | 18,710 |
+| chemistry Hessian, parameters | 12,432 | 12,243 (−1.5%) | 5,850 | 5,684 |
+| transport right-hand side | 1,904 | 1,762 (−7.5%) | 954 | 911 |
+| transport Jacobian | 15,983 | 15,747 (−1.5%) | 8,417 | 8,255 |
+
+Most of what it removes in the second-order product are the double negations
+and the negations of products that differentiating twice writes (`-(-(x))` 908
+times), inside the guard `ifelse(x == 0, 0, x·y)` that differentiation writes
+for a product. In the transport documents it is the folds of index arithmetic
+(`72 - 1`). The documents are large for another reason: their trees hold three
+times as many nodes as they have distinct sub-trees (62,065 against 20,224),
+because the guard repeats its operand and the branches of a model are
+differentiated into each term. Sharing definitions between documents, not
+simplification, is what shrinks those.
+
+**End to end.** The Rust integrator ran the ReSEACT plan (an 1,800 s window,
+8 threads) with the pass on and off. Both runs took the same 143 accepted and 19
+rejected steps, and the objective and every component of the parameter and
+initial-state gradients (52 and 85,176 values) have the same bits. The pass
+fired 6,684 times over the 16 builds. Loading the plan, which builds every
+document, took 124.4 s with the pass and 123.1 s without, a difference within
+the run-to-run noise; `simplify_expressions` on the largest document (62,065
+nodes) takes 0.24 s in Rust. The forward run took 26.6 s against 27.5 s and the
+gradient 97.8 s against 115.5 s; one run of each, so read these as "not
+slower", not as a measured speedup.
+
 ## 5. Tests
 
 - Rust: unit tests of the registry and the switch syntax
@@ -485,3 +553,8 @@ infinities, NaN, subnormals and values whose products overflow.
   and the refusals.
 - Python: `tests/test_optimization_passes.py`, and the pushdown end-to-end test
   run with both spellings of the switch.
+- Every binding: the document passes' corpora (`tests/conformance/power_lowering/`,
+  `tests/conformance/simplification/`), and for `simplification` a test that
+  evaluates random expressions and the corpus's expressions before and after
+  the rewrite at signed zeros, infinities, NaN and subnormal values and finds
+  the same bits wherever the result is not NaN.

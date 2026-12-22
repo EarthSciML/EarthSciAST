@@ -1177,6 +1177,15 @@ corpus `tests/conformance/power_lowering/` pins it), and
 `lowers_exponent(c) -> bool` says whether the pass rewrites a power whose
 exponent is the literal `c`.
 
+The document pass `simplification` (esm-libraries-spec §2.5.14,
+"Simplification") likewise has `simplify_expressions(doc) -> (rewritten,
+fired)` in the same three bindings. It applies the pass to resolved document
+JSON and returns the result and rule count. Documents with unresolved component
+mounts, match rules, nonempty operator imports, or pending calls by name to
+declared operators return unchanged with a count of zero to preserve load-time
+matching and substitution. The conformance corpus lives in
+`tests/conformance/simplification/`.
+
 #### `observed_field` on a document with no state variables
 
 A document that declares no differential equations — `system_kind: nonlinear`,
@@ -2787,6 +2796,7 @@ reading that as a gap.
 | `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
 | `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
 | `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
+| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
 | `stripped` | function | `stripped` | – | `stripped` | `stripped` | – |
 | `stripped_constructs` | type | `StrippedConstructs` | – | `StrippedConstructs` | `StrippedConstructs` | – |
 | `substitute_in_equations` | function | `substitute_in_equations` | `substituteInEquations` | – | – | `SubstituteInEquations` |

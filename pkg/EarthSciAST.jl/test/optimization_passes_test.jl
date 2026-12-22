@@ -118,6 +118,11 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
             end
         end
         @test only(p for p in ps if p.name == "projection_pushdown").default_on === false
+        # The document passes, in the specified order.
+        @test [p.name for p in ps if p.level === :document] ==
+            ["projection_pushdown", "power_lowering", "simplification"]
+        simp = only(p for p in ps if p.name == "simplification")
+        @test simp.default_on && simp.may_change === :nan_payload
         # Evaluating only the taken operand of a conditional is a pass of the
         # in-place kernels alone: the out-of-place form always selects.
         @test only(p for p in ps if p.name == "taken_branch").backends == (:native,)
@@ -144,7 +149,8 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
 
     ref = esm_problem(doc, span; u0 = u0, compiler = :interpreter)
     # The interpreter runs the document passes and no backend pass.
-    @test [r.name for r in compiler_report(ref).passes] == ["projection_pushdown", "power_lowering"]
+    @test [r.name for r in compiler_report(ref).passes] ==
+        ["projection_pushdown", "power_lowering", "simplification"]
     base = esm_problem(doc, span; u0 = u0)
     dref, dbase = _op_du(ref), _op_du(base)
     @test _op_same(dbase, dref)
@@ -152,12 +158,15 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
     @testset "the default build reports every pass" begin
         rep = compiler_report(base)
         @test [r.name for r in rep.passes] ==
-            ["projection_pushdown"; "power_lowering"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
+            ["projection_pushdown"; "power_lowering"; "simplification"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
         pd = _op_record(base, "projection_pushdown")
         @test pd.level === :document && pd.backend === nothing && !pd.ran
         # Power lowering runs by default; this model has no power it rewrites.
         pl = _op_record(base, "power_lowering")
         @test pl.level === :document && pl.backend === nothing && pl.ran && pl.fired == 0
+        # Simplification runs by default too and changes no result.
+        sp = _op_record(base, "simplification")
+        @test sp.level === :document && sp.backend === nothing && sp.ran
         for name in _OP_BACKEND
             r = _op_record(base, name)
             @test r.level === :backend && r.backend === :native
