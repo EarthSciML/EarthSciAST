@@ -326,7 +326,7 @@ func TestVariableBoundExpressionFixture(t *testing.T) {
 func TestVariableBoundExpressionRules(t *testing.T) {
 	doc := func(ub string) *ESMFile {
 		t.Helper()
-		file, err := LoadString(`{"esm": "2.6.0", "metadata": {"name": "b"},
+		file, err := LoadString(`{"esm": "2.7.0", "metadata": {"name": "b"},
 			"index_sets": {"s": {"kind": "interval", "size": 2}},
 			"models": {"M": {"variables": {
 				"x": {"type": "unknown", "units": "1", "default": 0.0, "ub": ` + ub + `},

@@ -165,32 +165,64 @@ var boundNames = [2]string{"lb", "ub"}
 // bounds returns the variable's lb and ub, in boundNames order.
 func (mv ModelVariable) bounds() [2]*VariableBound { return [2]*VariableBound{mv.LB, mv.UB} }
 
-// rejectVariableBoundsPreV21 rejects `lb` / `ub` on a model variable in a file
-// declaring esm < 2.1.0 with `variable_bounds_version_too_old`, naming the
-// first such field (models, variables and subsystems in sorted name order, lb
-// before ub). It reads the raw view before schema validation, so the author
-// sees the version hint rather than an unknown-property error.
-func rejectVariableBoundsPreV21(view map[string]any) error {
-	if view == nil || !esmVersionBelow(view, 2, 1) {
+// isAnyBound accepts every `lb` / `ub` value: the field itself arrives at esm
+// 2.1.0.
+func isAnyBound(any) bool { return true }
+
+// isExpressionBound accepts a bound in the expression form, a JSON object,
+// which arrives at esm 2.7.0. A number or a single name needs only 2.1.0.
+func isExpressionBound(v any) bool {
+	_, ok := v.(map[string]any)
+	return ok
+}
+
+// rejectVariableBoundsByVersion refuses a bound a file's declared esm does not
+// admit with `variable_bounds_version_too_old` (esm-spec §6.3.2 "Version
+// gate"), naming the first such field (models, variables and subsystems in
+// sorted name order, lb before ub): any `lb` / `ub` below 2.1.0, and one in
+// the expression form below 2.7.0. It reads the raw view before schema
+// validation, so the author sees the version hint rather than an
+// unknown-property or wrong-type error.
+func rejectVariableBoundsByVersion(view map[string]any) error {
+	if view == nil {
 		return nil
 	}
-	models, _ := view["models"].(map[string]any)
-	for _, name := range sortedKeys(models) {
-		if path := firstRawBoundField(models[name], "/models/"+name); path != "" {
-			esmRaw, _ := view["esm"].(string)
+	esmRaw, _ := view["esm"].(string)
+	switch {
+	case esmVersionBelow(view, 2, 1):
+		if path := firstRawBoundFieldIn(view, isAnyBound); path != "" {
 			return newETErr(
 				CodeVariableBoundsVersionTooOld,
 				fmt.Sprintf("variable bounds `lb` / `ub` require esm >= 2.1.0; file declares %s (offending path: %s)", esmRaw, path),
+			)
+		}
+	case esmVersionBelow(view, 2, 7):
+		if path := firstRawBoundFieldIn(view, isExpressionBound); path != "" {
+			return newETErr(
+				CodeVariableBoundsVersionTooOld,
+				fmt.Sprintf("a variable bound in the expression form arrives at esm 2.7.0; file declares %s (offending path: %s). A number or a single variable name needs only 2.1.0.", esmRaw, path),
 			)
 		}
 	}
 	return nil
 }
 
-// firstRawBoundField returns the pointer of the first `lb` / `ub` on a
-// variable of the raw model at path or of any inline subsystem below it, or ""
-// when there is none.
-func firstRawBoundField(raw any, path string) string {
+// firstRawBoundFieldIn returns the pointer of the first `lb` / `ub` whose value
+// accept admits, over every model of the raw view, or "" when there is none.
+func firstRawBoundFieldIn(view map[string]any, accept func(any) bool) string {
+	models, _ := view["models"].(map[string]any)
+	for _, name := range sortedKeys(models) {
+		if path := firstRawBoundField(models[name], "/models/"+name, accept); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+// firstRawBoundField returns the pointer of the first `lb` / `ub` whose value
+// accept admits, on a variable of the raw model at path or of any inline
+// subsystem below it, or "" when there is none.
+func firstRawBoundField(raw any, path string, accept func(any) bool) string {
 	model, ok := raw.(map[string]any)
 	if !ok {
 		return ""
@@ -202,32 +234,33 @@ func firstRawBoundField(raw any, path string) string {
 			continue
 		}
 		for _, field := range boundNames {
-			if _, has := decl[field]; has {
+			if v, has := decl[field]; has && accept(v) {
 				return fmt.Sprintf("%s/variables/%s/%s", path, name, field)
 			}
 		}
 	}
 	subs, _ := model["subsystems"].(map[string]any)
 	for _, name := range sortedKeys(subs) {
-		if p := firstRawBoundField(subs[name], path+"/subsystems/"+name); p != "" {
+		if p := firstRawBoundField(subs[name], path+"/subsystems/"+name, accept); p != "" {
 			return p
 		}
 	}
 	return ""
 }
 
-// raiseVariableBoundsEsmFloor raises a document's declared `esm` to 2.1.0
-// when a model variable at any depth carries `lb` or `ub` but the document
-// declares less. A document comes to carry bounds without spelling them when a
-// 2.1.0 leaf is mounted into an older root: the root's authored bytes pass the
-// gate, but the assembled document, emitted at the root's version, would be
-// refused by rejectVariableBoundsPreV21 when read back. Like the `faq` floor
-// it only ever raises.
+// raiseVariableBoundsEsmFloor raises a document's declared `esm` to the
+// version its bounds need (esm-spec §4.7 "Save-time version floors"): 2.7.0
+// when a model variable at any depth carries a bound in the expression form,
+// else 2.1.0 when one carries any `lb` / `ub`. A document comes to carry bounds
+// without spelling them when a newer leaf is mounted into an older root: the
+// root's authored bytes pass the gate, but the assembled document, emitted at
+// the root's version, would be refused by rejectVariableBoundsByVersion when
+// read back. Like the `faq` floor it only ever raises.
 //
 // The declared version is read first, without decoding the rest: a document
-// at 2.1.0 or later — every one written by a current author — needs no scan.
+// at 2.7.0 or later needs no scan.
 func raiseVariableBoundsEsmFloor(jsonStr string) string {
-	declared, below := declaredEsmBelow(jsonStr, 2, 1)
+	declared, below := declaredEsmBelow(jsonStr, 2, 7)
 	if !below {
 		return jsonStr
 	}
@@ -235,11 +268,11 @@ func raiseVariableBoundsEsmFloor(jsonStr string) string {
 	if err != nil {
 		return jsonStr
 	}
-	models, _ := view["models"].(map[string]any)
-	for _, name := range sortedKeys(models) {
-		if firstRawBoundField(models[name], "/models/"+name) != "" {
-			return raiseEsmFloorTo(jsonStr, declared, "2.1.0")
-		}
+	if firstRawBoundFieldIn(view, isExpressionBound) != "" {
+		return raiseEsmFloorTo(jsonStr, declared, "2.7.0")
+	}
+	if _, belowV21 := declaredEsmBelow(jsonStr, 2, 1); belowV21 && firstRawBoundFieldIn(view, isAnyBound) != "" {
+		return raiseEsmFloorTo(jsonStr, declared, "2.1.0")
 	}
 	return jsonStr
 }
