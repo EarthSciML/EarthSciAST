@@ -304,6 +304,7 @@
               "subsystems": {
                 "Turbulence": {
                   "variables": {
+                    "u": {"type": "unknown", "units": "1", "default": 0.0, "description": "The mixed quantity the turbulence operator writes (D(u)); declared so the operator's equation targets a variable."},
                     "eddy_diffusivity": {
                       "type": "parameter",
                       "units": "m^2/s",
@@ -406,6 +407,12 @@
           "units": "kg/m^2/s",
           "default": 1e-08,
           "description": "Ecosystem respiration rate, as CARBON mass flux (kilograms of carbon per square metre per second)."
+        },
+        "carbon_input": {
+          "type": "parameter",
+          "units": "kg/m^2/s",
+          "default": 0.0,
+          "description": "Carbon input flux into the pool; the target of the reaction-rate coupling (a variable_map replaces a parameter, so it cannot target the state carbon_pool itself)."
         }
       },
       "equations": [
@@ -417,10 +424,11 @@
             ],
             "wrt": "t"
           },
-          "_comment": "d(carbon_pool)/dt = -respiration_rate. respiration_rate is an ecosystem respiration FLUX (kg of carbon per m^2 per second), so it is subtracted directly; multiplying it by carbon_pool as well (as this equation used to) double-counts the pool and yields kg^2/m^4/s against a kg/m^2/s LHS. The defect was invisible while the units read `kg C/m^2` — the species tag made the string unparseable, so every dimensional check on this model was silently skipped (esm-spec §4.8.1, §4.8.4).",
+          "_comment": "d(carbon_pool)/dt = carbon_input - respiration_rate. respiration_rate is an ecosystem respiration FLUX (kg of carbon per m^2 per second), so it is subtracted directly; multiplying it by carbon_pool as well (as this equation used to) double-counts the pool and yields kg^2/m^4/s against a kg/m^2/s LHS. The defect was invisible while the units read `kg C/m^2` — the species tag made the string unparseable, so every dimensional check on this model was silently skipped (esm-spec §4.8.1, §4.8.4).",
           "rhs": {
             "op": "-",
             "args": [
+              "carbon_input",
               "respiration_rate"
             ]
           }
@@ -489,7 +497,7 @@
     {
       "type": "variable_map",
       "from": "EarthSystem.Atmosphere.Chemistry.reaction_rate_coeff",
-      "to": "BiosphereModel.carbon_pool",
+      "to": "BiosphereModel.carbon_input",
       "transform": "additive",
       "factor": 1000000.0,
       "description": "Chemical reaction rate affects carbon cycling"

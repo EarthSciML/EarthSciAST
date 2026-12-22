@@ -224,6 +224,13 @@ CASES: list[tuple[str, str, str]] = [
         "edge_enumeration_area_eff",
         "valid/faq/edge_enumeration_area_eff.esm",
     ),
+    # An arrayed unknown written by an interior stencil and one equation per end,
+    # whose regions cover its declared extent exactly once (esm-spec §4.9.4, Q-149).
+    (
+        "arrayed",
+        "array_region_cover_exact",
+        "conformance/array_region_cover/fixtures/cover_exact.esm",
+    ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
     # `j`/`k` must stay bare while the free `j`/`k` become `Shadow.j`/`Shadow.k`.
@@ -689,6 +696,26 @@ REFUSALS: list[dict[str, str]] = [
             "§9.6.3), so it never reaches step 4. Recorded so a binding that "
             "reaches flatten with this document knows its rewrite fixpoint is "
             "wrong, not its flatten."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and "
+            "by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the "
+            "regions an arrayed unknown's equations write must cover its index space "
+            "exactly once, so flatten refuses the gap with `equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and "
+            "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
+            "§4.9.4 (Q-149): the regions must not overlap, so flatten refuses with "
+            "`equation_count_mismatch`."
         ),
     },
 ]

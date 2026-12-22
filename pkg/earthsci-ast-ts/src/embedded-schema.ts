@@ -1695,7 +1695,7 @@ export const schema: AnySchemaObject = {
       }
     },
     "VariableBound": {
-      "description": "One bound of a model variable (esm-spec §6.3.2): a number in the bounded variable's declared `units`, or a reference to another variable written and resolved as a variable reference in the model's expressions (a bare name, or a dotted scoped reference, esm-spec §4.6). The referenced variable's declared shape must be scalar or the bounded variable's; it must not be the bounded variable or an observed depending on it. A bound states where the value lies; what a consumer does with it is the consumer's decision.",
+      "description": "One bound of a model variable (esm-spec §6.3.2): a number in the bounded variable's declared `units`, a reference to another variable written and resolved as a variable reference in the model's expressions (a bare name, or a dotted scoped reference, esm-spec §4.6), or (Q-151) an expression node whose free references are read the same way, in the scope of the component that declares the bounded variable. Every variable the bound references must have a scalar shape or the bounded variable's; none may be the bounded variable or an observed depending on it. A bound states where the value lies; what a consumer does with it is the consumer's decision.",
       "oneOf": [
         {
           "type": "number"
@@ -1703,6 +1703,9 @@ export const schema: AnySchemaObject = {
         {
           "type": "string",
           "minLength": 1
+        },
+        {
+          "$ref": "#/$defs/ExpressionNode"
         }
       ]
     },
@@ -1772,11 +1775,11 @@ export const schema: AnySchemaObject = {
         },
         "lb": {
           "$ref": "#/$defs/VariableBound",
-          "description": "Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded below."
+          "description": "Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, a reference to another variable, or an expression. A physical fact, not a solver instruction. Absent means unbounded below."
         },
         "ub": {
           "$ref": "#/$defs/VariableBound",
-          "description": "Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded above."
+          "description": "Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, a reference to another variable, or an expression. A physical fact, not a solver instruction. Absent means unbounded above."
         }
       },
       "allOf": [

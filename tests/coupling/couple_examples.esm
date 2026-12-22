@@ -24,7 +24,7 @@
           "description": "Flow velocity"
         },
         "pressure": {
-          "type": "unknown",
+          "type": "parameter",
           "units": "Pa",
           "default": 101325.0,
           "description": "Fluid pressure"

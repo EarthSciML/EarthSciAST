@@ -160,13 +160,13 @@ export type ModelVariable = {
    */
   update?: ParameterUpdate | [ParameterUpdate, ParameterUpdate, ...ParameterUpdate[]];
   /**
-   * Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded below.
+   * Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, a reference to another variable, or an expression. A physical fact, not a solver instruction. Absent means unbounded below.
    */
-  lb?: number | string;
+  lb?: number | string | ExpressionNode;
   /**
-   * Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded above.
+   * Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, a reference to another variable, or an expression. A physical fact, not a solver instruction. Absent means unbounded above.
    */
-  ub?: number | string;
+  ub?: number | string | ExpressionNode;
 };
 /**
  * A row-major nested JSON array of numbers carrying a SHAPED variable's inline data (esm-spec §6.3, §6.6.2). Every axis is a JSON array and every leaf a number; the nesting depth and the per-axis lengths MUST match the variable's declared `shape` after metaparameter folding, and a mismatch is a load-time error — the same convention `from_file` data already follows (§6.6.5 convention 3). A SCALAR in the same position keeps its broadcast meaning (one value applied to every element).
