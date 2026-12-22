@@ -233,7 +233,8 @@ def check_pins(
     "enumerate oneOf/anyOf branches differently". Comparing prose would generate
     guaranteed failures that say nothing about conformance. `(path, keyword)` and
     `(path, code)` are the machine-readable halves, and they are compared
-    exactly.
+    exactly. The one claim about prose is §7.2's: a structural pin's `names` are
+    the qualified names the emitted message must contain.
 
     Returns (failures, corpus_failures) — the second list is fixture-side (a
     missing pin entry), which routes to the corpus owner rather than a binding.
@@ -320,6 +321,7 @@ def check_pins(
                         note="pinned structural finding not emitted",
                     )
                 )
+            failures.extend(_check_pinned_names(language, entry["id"], pin, record))
             if missing_schema:
                 failures.append(
                     Failure(
@@ -333,6 +335,36 @@ def check_pins(
                 )
 
     return failures, corpus_failures
+
+
+def _check_pinned_names(
+    language: str, item: str, pin: dict[str, Any], record: dict[str, Any]
+) -> list[Failure]:
+    """§7.2: an emitted message contains every qualified name its pin lists.
+
+    A finding that was not emitted at all is `check_pins`'s failure, not this one.
+    """
+    failures: list[Failure] = []
+    for want in pin.get("structural_errors") or []:
+        names = want.get("names") or []
+        key = (want.get("code"), want.get("path"))
+        messages = [
+            str(e.get("message") or "")
+            for e in record.get("structural_errors") or []
+            if (e.get("code"), e.get("path")) == key
+        ]
+        if messages and not any(all(n in m for n in names) for m in messages):
+            failures.append(
+                Failure(
+                    "pins",
+                    language,
+                    item,
+                    expected=f"[{key[0]}] @ {key[1]} naming {names}",
+                    actual=messages,
+                    note="message does not name the variable by its qualified name",
+                )
+            )
+    return failures
 
 
 # --- D. substitution vs the corpus pin --------------------------------------
