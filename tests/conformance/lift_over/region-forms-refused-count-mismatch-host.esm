@@ -1,0 +1,21 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_region_forms_refused_count_mismatch_host",
+    "description": "Lifts region-forms-refused-count-mismatch-column.esm over `x`; refused with `lift_over_unsupported` (a value of rank 1 in a region with two non-singleton axes)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "region-forms-refused-count-mismatch-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    }
+  }
+}

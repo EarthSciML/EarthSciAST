@@ -217,6 +217,76 @@ function collectNames(value: unknown, names: Set<string>): void {
   }
 }
 
+/**
+ * The axes of a `makearray` region an array-valued region value with `rank`
+ * named output loops covers (esm-spec §4.3.2: "an array-valued expression
+ * must match the region's shape (excluding singleton dimensions)"): every
+ * axis in order at the region's rank, else the region's non-singleton axes in
+ * order, one per dimension. The rule the Julia and Python evaluators place a
+ * value by; this binding has no evaluator of its own.
+ */
+function regionValueAxes(rank: number, singleton: boolean[]): number[] {
+  if (rank === singleton.length) return singleton.map((_, d) => d)
+  const free = singleton.flatMap((s, d) => (s ? [] : [d]))
+  if (rank > singleton.length) {
+    throw new Error(
+      `an array region value of rank ${rank} fills a region of rank ${singleton.length} ` +
+        "(§4.3.2: it must match the region's shape, singleton axes excluded)",
+    )
+  }
+  if (rank !== free.length) {
+    throw new Error(
+      `an array region value of rank ${rank} fills a region of rank ${singleton.length} ` +
+        `with ${free.length} non-singleton axes (§4.3.2: a value of lower rank covers ` +
+        "exactly the region's non-singleton axes)",
+    )
+  }
+  return free
+}
+
+/**
+ * A `faq` region value of a `makearray` region (one bound pair per axis of
+ * the variable), with one named output loop per axis ([`regionValueAxes`]).
+ * An axis a named output loop covers keeps it; any other axis (a literal
+ * output index, or a singleton axis the value leaves out) gets a fresh loop
+ * over the region's one position there, so the value is read at the cell on
+ * every axis (§4.7, item 2) and its box is the region's.
+ */
+function coverRegion(
+  faq: JsonObject,
+  region: unknown[],
+  used: Set<string>,
+  fail: Fail,
+): JsonObject {
+  const named = strings(faq.output_idx)
+  const bounds = region.map((dim) => array(dim).map(integer))
+  const singleton = bounds.map(([lo, hi]) => lo !== undefined && lo === hi)
+  let covered: number[] = []
+  try {
+    covered = regionValueAxes(named.length, singleton)
+  } catch (error) {
+    fail((error as Error).message)
+  }
+  const fresh = freshLoops(used, region.length)
+  const ranges: JsonObject = { ...record(faq.ranges) }
+  const output: string[] = []
+  for (const [d, dim] of region.entries()) {
+    const i = covered.indexOf(d)
+    if (i >= 0) {
+      output.push(named[i])
+      continue
+    }
+    if (!singleton[d]) {
+      fail(
+        `a literal output index fills axis ${d + 1} of a region of more than one element there (§4.3.2)`,
+      )
+    }
+    ranges[fresh[d]] = dim
+    output.push(fresh[d])
+  }
+  return { ...faq, output_idx: output, ranges }
+}
+
 function freshLoops(used: Set<string>, count: number): string[] {
   let prefix = '_p'
   for (;;) {
@@ -476,12 +546,15 @@ class Cell {
   private nestedFaq(faq: JsonObject, bound: ReadonlySet<string>): unknown {
     const outputs = strings(faq.output_idx)
     if (outputs.length === 0) return this.rewriteFaq(faq, bound)
+    // A literal output index is a dimension too: positions count it.
+    const slots = array(faq.output_idx)
     const substitutions = new Map<string, unknown>()
-    for (const [i, symbol] of outputs.entries()) {
+    for (const [i, symbol] of slots.entries()) {
+      if (typeof symbol !== 'string') continue
       const axis = rangeAxis(faq, symbol)
       const loop =
         axis === undefined
-          ? outputs.length === this.own.length
+          ? slots.length === this.own.length
             ? this.own[i]
             : undefined
           : this.at.get(axis)
@@ -554,10 +627,19 @@ class Cell {
       if (empty) continue
       const value = values[i]
       const outputs = isObject(value) && value.op === 'faq' ? strings(value.output_idx) : []
-      const cell =
-        isObject(value) && outputs.length > 0
-          ? this.gatherRegionFaq(value, outputs, coordinates, starts, bound)
-          : this.rewrite(value, bound)
+      let cell: unknown
+      if (isObject(value) && outputs.length > 0) {
+        const used = new Set<string>([...bound, ...this.own])
+        collectNames(value, used)
+        const covering = coverRegion(value, dims, used, (message) => this.fail(message))
+        cell = this.gatherRegionFaq(
+          covering,
+          strings(covering.output_idx),
+          coordinates,
+          starts,
+          bound,
+        )
+      } else cell = this.rewrite(value, bound)
       if (conditions.length === 0) result = cell
       else {
         const inside = conditions.reduce((left, right) => node('and', left, right))
@@ -574,9 +656,6 @@ class Cell {
     starts: number[],
     bound: ReadonlySet<string>,
   ): unknown {
-    if (outputs.length !== this.own.length) {
-      this.fail('nested makearray region faq output rank differs from the result rank')
-    }
     const substitutions = new Map<string, unknown>()
     for (const [d, symbol] of outputs.entries()) {
       substitutions.set(symbol, this.inlineCoordinate(faq, symbol, coordinates[d], starts[d]))
@@ -613,10 +692,9 @@ function liftMakearray(
     if (isObject(value) && value.op === 'faq') {
       const outputs = strings(value.output_idx)
       if (outputs.length > 0) {
-        if (outputs.length !== ownShape.length) {
-          fail('a makearray region faq must have one output loop per result axis')
-        }
-        const regionFaq = freshenFaqOutputs(value, freshLoops(used, ownShape.length))
+        const covering = coverRegion(value, region, used, fail)
+        for (const symbol of strings(covering.output_idx)) used.add(symbol)
+        const regionFaq = freshenFaqOutputs(covering, freshLoops(used, ownShape.length))
         const own = strings(regionFaq.output_idx)
         return {
           ...cell(own, ownShape, regionFaq).rewriteFaq(regionFaq),

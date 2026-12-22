@@ -48,7 +48,7 @@ from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
 from .flatten import _frame_symbol_occurs_free
 from .index_ranges import expand_range as _expand_range
-from .index_ranges import is_empty_region, makearray_extents
+from .index_ranges import is_empty_region, makearray_extents, region_value_axes
 
 Shape = tuple[int, ...]
 
@@ -2153,8 +2153,11 @@ def _fit_region_value(v: Any, region_shape: tuple[int, ...]) -> Any:
     """
     if not isinstance(v, np.ndarray) or v.ndim == 0 or v.ndim >= len(region_shape):
         return v
-    free = tuple(n for n in region_shape if n != 1)
-    if v.shape == free:
+    try:
+        axes = region_value_axes(v.ndim, [n == 1 for n in region_shape])
+    except ValueError:
+        return v
+    if v.shape == tuple(region_shape[d] for d in axes):
         return v.reshape(region_shape)
     return v
 

@@ -454,4 +454,45 @@ describe('mount-edge lift_over', () => {
       ),
     ).toThrow(expect.objectContaining({ code: 'lift_over_unsupported' }))
   })
+
+  // esm-spec §4.3.2: a `makearray` region value of lower rank than its region
+  // covers the region's non-singleton axes; one with a literal output index
+  // counts it. Lifted, every region value is read at the cell on every axis:
+  // one named output loop for the lifted axis and one per axis of the variable.
+  for (const columns of [1, 3]) {
+    it(`lifts region values of both §4.3.2 forms over ${columns} column(s)`, () => {
+      const file = loadPath(`${fixture}/region-forms-host-${columns}.esm`, {
+        onUnitWarning: () => {},
+      })
+      resolveSubsystemRefsSync(file, fixture)
+      const equations = model(file, 'Col').equations
+      for (const name of ['m', 'f', 'c']) {
+        const rhs = equations.find((e) => e.lhs === name)!.rhs as ExpressionNode
+        expect(rhs.op).toBe('makearray')
+        for (const [i, value] of (rhs.values as ExpressionNode[]).entries()) {
+          const outputs = value.output_idx as unknown[]
+          expect(outputs).toHaveLength(3)
+          expect(outputs.every((o) => typeof o === 'string')).toBe(true)
+          expect((rhs.regions as unknown[][])[i][0]).toEqual([1, columns])
+        }
+      }
+    })
+  }
+
+  for (const [name, reason] of [
+    ['higher-rank', 'rank 3 fills a region of rank 2'],
+    ['count-mismatch', '2 non-singleton axes'],
+  ]) {
+    it(`refuses a region value that does not fit (${name})`, () => {
+      const file = loadPath(`${fixture}/region-forms-refused-${name}-host.esm`, {
+        onUnitWarning: () => {},
+      })
+      expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+        expect.objectContaining({
+          code: 'lift_over_unsupported',
+          message: expect.stringContaining(reason),
+        }),
+      )
+    })
+  }
 })

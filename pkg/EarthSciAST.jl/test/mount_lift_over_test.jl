@@ -182,4 +182,45 @@ include("testutils.jl")
             @test du[problem.var_map["Host.C.b[1,2]"]] == 7.0
         end
     end
+
+    # esm-spec §4.3.2: a `makearray` region value of lower rank than its region
+    # covers the region's non-singleton axes; one with a literal output index
+    # counts it. Both, and both in one variable, lifted over 1 and 3 columns
+    # each fed its own `a`: each column is the column alone on its input.
+    @testset "region values of both §4.3.2 forms, $columns column(s)" for columns in (1, 3)
+        dir = dirname(host_path)
+        lifted = load_path(joinpath(dir, "region-forms-host-$columns.esm"))
+        inputs = JSON3.read(read(joinpath(dir, "region-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]["A"]["default"]
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 4 * 6 * columns
+            @test all(r -> r.passed, results)
+            prob = esm_problem(lifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            for x in 1:columns
+                column = JSON3.read(read(joinpath(dir, "region-forms-column.esm"), String), Dict{String, Any})
+                column["models"]["Col"]["variables"]["a"]["default"] = inputs[x]
+                path = joinpath(mktempdir(), "column.esm")
+                write(path, JSON3.write(column))
+                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
+                alone = similar(alone_prob.u0)
+                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
+                for v in ("ym", "yf", "yc", "yg"), k in 1:3, s in 1:2
+                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
+                end
+            end
+        end
+    end
+
+    @testset "region values that do not fit are refused ($name)" for (name, reason) in (
+            ("higher-rank", "rank-3 array but the region has 2 non-singleton"),
+            ("count-mismatch", "rank-1 array but the region has 2 non-singleton"),
+        )
+        failure = validate_path(joinpath(dirname(host_path), "region-forms-refused-$name-host.esm"))
+        @test any(
+            e -> e.error_type == "lift_over_unsupported" && occursin(reason, e.message),
+            failure.structural_errors
+        )
+    end
 end
