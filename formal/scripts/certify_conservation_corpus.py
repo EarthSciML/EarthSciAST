@@ -120,11 +120,18 @@ def components(path, document):
             problems.append(f"{section} is not an object")
             continue
         for key, component in entries.items():
+            here = path.resolve()
+            if isinstance(component, dict) and "ref" in component:
+                target, problem = mounted(path, component)
+                if problem:
+                    problems.append(f"{key} {problem}")
+                    continue
+                here, component = target
             if not isinstance(component, dict):
                 problems.append(f"{section}.{key} is not an object")
                 continue
             found.append((key, component))
-            walk(key, component, path, {path.resolve()})
+            walk(key, component, here, {path.resolve(), here})
     return found, problems
 
 
@@ -133,7 +140,7 @@ def reaction_systems(root):
     systems, problems = [], []
     for path in sorted(root.rglob("*.esm")):
         relative = path.relative_to(root)
-        if any(part.startswith(".") for part in relative.parts):
+        if any(part.startswith(".") for part in relative.parts) or path.is_dir():
             continue
         relative = relative.as_posix()
         document, problem = read_json(path)
@@ -163,7 +170,9 @@ def certify(adapter, root, relative, component):
     )
     seconds = time.monotonic() - started
     if proc.returncode != 0:
-        return None, proc.stderr.strip(), seconds
+        reason = proc.stderr.strip().removeprefix(f"{relative}: ")
+        reason = reason.replace(f"{root}{os.sep}", "")
+        return None, reason or f"adapter exited with status {proc.returncode}", seconds
     return json.loads(proc.stdout), None, seconds
 
 
@@ -186,7 +195,7 @@ def main():
         if reason is None:
             failures.append(f"{key}: not certified and not in the ledger: {error}")
         elif reason not in error:
-            failures.append(f"{key}: the ledger says {reason!r}, but now: {error}")
+            failures.append(f"{key}: refusal changed: the ledger says {reason!r}, but now: {error}")
 
     systems, problems = reaction_systems(root)
     for relative, problem in problems:
@@ -207,8 +216,10 @@ def main():
             entry["refused"] = error
             excused(key, error)
         else:
+            entry["species"] = len(result["species"])
+            entry["reactions"] = result["reaction_count"]
             entry["conserved"] = len(result["basis"])
-            if len(result["species"]) != species:
+            if species is not None and len(result["species"]) != species:
                 failures.append(
                     f"{key}: certificate lists {len(result['species'])} species, document {species}"
                 )
@@ -220,7 +231,10 @@ def main():
             if "refused" in entry
             else (f"{entry['conserved']} conserved combinations")
         )
-        print(f"{key}: {species} species, {reactions} reactions: {status} [{seconds:.1f} s]")
+        print(
+            f"{key}: {entry['species']} species, {entry['reactions']} reactions: "
+            f"{status} [{seconds:.1f} s]"
+        )
     for key in sorted(set(ledger) - seen):
         failures.append(f"{key}: in the ledger but not in the corpus; remove its entry")
     if args.report:

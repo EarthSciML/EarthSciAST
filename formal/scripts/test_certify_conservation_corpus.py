@@ -93,7 +93,7 @@ def main():
 
         result = run(root, {**excused, "odd.esm": "some other reason"})
         assert result.returncode == 1, result.stdout
-        assert "odd.esm: the ledger says 'some other reason'" in result.stderr, result.stderr
+        assert "odd.esm: refusal changed: the ledger says 'some other reason'" in result.stderr, result.stderr
 
         result = run(root, {**excused, "top.esm#Chem": "refused for a reason"})
         assert result.returncode == 1, result.stdout
