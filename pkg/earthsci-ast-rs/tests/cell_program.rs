@@ -1711,3 +1711,63 @@ fn an_array_parameter_read_through_an_operator_is_read_at_the_cell() {
         }
     }
 }
+
+/// `D(e)` as a read at one element of an elementwise operation:
+/// `index(elec − 0.5 e e, k, b, s) − e poor`, or, `by_hand`, the same with
+/// each operand read at the element.
+fn e_rate_of_operation(by_hand: bool) -> Value {
+    let kbs = ["k", "b", "s"];
+    let operation = if by_hand {
+        json!({"op": "-", "args": [ix("elec", &kbs),
+            {"op": "*", "args": [0.5, ix("e", &kbs), ix("e", &kbs)]}]})
+    } else {
+        let mut args = vec![json!({"op": "-", "args": ["elec",
+            {"op": "*", "args": [0.5, "e", "e"]}]})];
+        args.extend(kbs.iter().map(|s| json!(s)));
+        json!({"op": "index", "args": args})
+    };
+    json!({"op": "-", "args": [operation,
+        {"op": "*", "args": [ix("e", &kbs), ix("poor", &["k", "b"])]}]})
+}
+
+/// A read at one element of an elementwise operation over arrays is the
+/// operation of its operands at that element (esm-spec §4.3.4): the cell
+/// program reads each array operand at the cell, the observed `elec` a
+/// lane computes and the state `e` alike, and the scalar `0.5` as it is.
+/// Every listed cell is the whole-domain value bit for bit, and the cell
+/// program computes what the same rule written operand by operand does.
+#[test]
+fn an_elementwise_operation_read_at_the_cell() {
+    let c = evaluated_case(
+        program(&doc(e_rate_of_operation(false))),
+        varied(program(&doc(e_rate())).layout().u_len),
+    );
+    let by_hand = program(&doc(e_rate_of_operation(true)));
+    let whole_census = |p: &RhsProgram| p.tape_census().expect("a native census").operations;
+    assert_eq!(whole_census(&c.prog), whole_census(&by_hand));
+    for capacity in [1, 4] {
+        let cp = c
+            .prog
+            .cell_program(&sets(), capacity)
+            .expect("cell program");
+        let cells = [(3, 2), (1, 1), (5, 3), (2, 3), (4, 1)];
+        let du = eval_at(&c, &cp, &cells);
+        for &cell in &cells {
+            for s in slots_on(&c.prog, cell) {
+                assert_eq!(
+                    du[s].to_bits(),
+                    c.whole[s].to_bits(),
+                    "capacity {capacity}, cell {cell:?}, slot {s}"
+                );
+            }
+        }
+        let hand = by_hand
+            .cell_program(&sets(), capacity)
+            .expect("cell program of the rule operand by operand");
+        assert_eq!(
+            cp.tape_census().operations,
+            hand.tape_census().operations,
+            "capacity {capacity}"
+        );
+    }
+}

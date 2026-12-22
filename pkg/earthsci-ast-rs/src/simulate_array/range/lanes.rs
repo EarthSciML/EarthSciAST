@@ -797,6 +797,8 @@ impl LaneProgram {
 struct Rewriter<'a> {
     /// The index-set name of each axis of each state and array observed.
     axes: &'a HashMap<String, Vec<Option<String>>>,
+    /// The axes of every variable of the build (a parameter's among them).
+    shapes: &'a crate::simulate_array::ShapeTable,
     /// Report a read that would need an axis to stay whole in each lane.
     off_cell: &'a mut dyn FnMut(&str, usize),
     /// The states and state-dependent observeds that become lane blocks.
@@ -1300,7 +1302,113 @@ impl Rewriter<'_> {
                 n.args = new_args;
                 Ok(Expr::operator(n))
             }
+            // An elementwise operation over arrays read at an element
+            // (`index(a * a + 1, k, s)`): the operation of its operands each
+            // read there, every array operand at the subscripts and every
+            // scalar one as it is (esm-spec §4.3.4), rewritten as any
+            // elementwise expression.
+            Expr::Operator(m) => match self.distribute_index(m, subs, sc) {
+                Some(read) => self.expr(&read, sc),
+                None => self.refuse("subscripts an array expression a lane cannot restrict"),
+            },
             _ => self.refuse("subscripts an array expression a lane cannot restrict"),
+        }
+    }
+
+    /// `index(op(x…), s…)` as `op(index(x, s…)…)` when `op` is a scalar
+    /// operator (the registry's [`crate::op_registry::is_scalar_operator`])
+    /// whose array operands all run over the same index sets, as many as
+    /// there are subscripts; a scalar operand stays as it is. `None` when
+    /// the operation is not elementwise, or an operand's shape is not known
+    /// here or does not match.
+    fn distribute_index(&self, m: &ExpressionNode, subs: &[Expr], sc: &LScope) -> Option<Expr> {
+        if !crate::op_registry::is_scalar_operator(&m.op) {
+            return None;
+        }
+        let shape = self
+            .operand_axes(&Expr::Operator(Arc::new(m.clone())), sc)
+            .ok()??;
+        if shape.len() != subs.len() {
+            return None;
+        }
+        let mut args = Vec::with_capacity(m.args.len());
+        for a in &m.args {
+            args.push(match self.operand_axes(a, sc).ok()? {
+                Some(_) => {
+                    let mut ix = Vec::with_capacity(subs.len() + 1);
+                    ix.push(a.clone());
+                    ix.extend(subs.iter().cloned());
+                    op_node("index", ix)
+                }
+                None => a.clone(),
+            });
+        }
+        let mut n = m.clone();
+        n.args = args;
+        Some(Expr::operator(n))
+    }
+
+    /// The index sets of the array the operand `e` of an elementwise
+    /// operation is (`Ok(None)` for a scalar), as far as the rewrite knows
+    /// them: a number, a symbol in force, a variable of the program, a
+    /// parameter of the body bound to a lane array or to a cell, a full read
+    /// of a variable, a scalar `faq`, or an elementwise operation whose array
+    /// operands agree. `Err` for anything else.
+    fn operand_axes(&self, e: &Expr, sc: &LScope) -> Result<Option<Vec<Option<String>>>, ()> {
+        let shaped = |a: &Vec<Option<String>>| (!a.is_empty()).then(|| a.clone());
+        match e {
+            Expr::Number(_) | Expr::Integer(_) => Ok(None),
+            Expr::Variable(v) => {
+                if sc.inner.iter().any(|s| s == v)
+                    || sc.lane_set(v).is_some()
+                    || sc.alias(v).is_some()
+                {
+                    return Ok(None);
+                }
+                if let Some(frame) = &self.frame {
+                    return match frame.get(v) {
+                        Some(LBound::Array(root)) => self.axes.get(root).map(shaped).ok_or(()),
+                        Some(LBound::Cell(_)) => Ok(None),
+                        None => Err(()),
+                    };
+                }
+                if v == "t" || self.lane_scalars.contains(v) {
+                    return Ok(None);
+                }
+                // A variable the lane rewrite does not hold (a parameter):
+                // the axes the build gives it, none for a scalar.
+                Ok(match self.axes.get(v) {
+                    Some(a) => shaped(a),
+                    None => self
+                        .shapes
+                        .axes(v)
+                        .map(|a| a.iter().cloned().map(Some).collect()),
+                })
+            }
+            Expr::Operator(n) => match n.op.as_str() {
+                "index" => match n.args.split_first() {
+                    Some((Expr::Variable(_), subs)) => match self.operand_axes(&n.args[0], sc)? {
+                        Some(a) if a.len() == subs.len() => Ok(None),
+                        _ => Err(()),
+                    },
+                    _ => Err(()),
+                },
+                "faq" if n.output_idx.as_ref().is_none_or(Vec::is_empty) => Ok(None),
+                op if crate::op_registry::is_scalar_operator(op) => {
+                    let mut shape = None;
+                    for a in &n.args {
+                        if let Some(s) = self.operand_axes(a, sc)? {
+                            match &shape {
+                                None => shape = Some(s),
+                                Some(t) if *t == s => {}
+                                Some(_) => return Err(()),
+                            }
+                        }
+                    }
+                    Ok(shape)
+                }
+                _ => Err(()),
+            },
         }
     }
 
@@ -2456,6 +2564,7 @@ fn rewrite(
     compiled: &ProgramModel,
     lane_rules: &[AlgebraicRule],
     axes: &HashMap<String, Vec<Option<String>>>,
+    shapes: &crate::simulate_array::ShapeTable,
     timing: &Timing,
     no_hoist: &HashSet<String>,
     sets: &[String],
@@ -2468,6 +2577,7 @@ fn rewrite(
     let lane = fresh_lane_symbol(compiled, lane_rules);
     let mut rw = Rewriter {
         axes,
+        shapes,
         off_cell,
         lane_vars,
         lane_scalars: &timing.lane_scalars,
@@ -3030,6 +3140,7 @@ pub(super) fn build(
             compiled,
             &lane_rules,
             &axes,
+            &prog.inner.shapes,
             &timing,
             &no_hoist,
             &sets,
