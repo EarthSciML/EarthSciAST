@@ -8513,8 +8513,9 @@ declaration of a component refers to, it MUST write the component path, a `.`, a
 `SuperFast.O4`, or `Atmosphere.Chemistry.O4` inside the subsystem `Chemistry` of `Atmosphere`.
 The component is the one the error's `path` lies in, whether or not it declares the name. A
 name that is already a full path is not prefixed again: one that starts with that component's
-own path, or a scoped reference that resolves from the top of the document (esm-spec §4.6), such
-as `Chem.Pool.cap` written in model `M` when `Chem` is a top-level component.
+own path, or a scoped reference read from the top of the document because its first segment is no
+local subsystem (esm-spec §4.6), such as `Chem.Pool.cap` written in model `M`. The second holds
+whether or not the reference resolves.
 
 Three things are quoted as the document writes them:
 
