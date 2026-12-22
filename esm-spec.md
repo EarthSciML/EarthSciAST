@@ -1,6 +1,21 @@
 # ESM Format Specification
 
-**EarthSciML Abstract Syntax Tree Format — Version 2.6.0**
+**EarthSciML Abstract Syntax Tree Format — Version 2.7.0**
+
+> **2.7.0: expression bounds, and refusals that were always meant.** A
+> variable's `lb` or `ub` MAY be an Expression (§6.3.2, "Expression form"),
+> read in the declaring component's scope; a document declaring an earlier
+> version that writes one is rejected with `variable_bounds_version_too_old`.
+> The rest of 2.7.0 refuses documents whose meaning was never defined: a
+> dotted independent variable (`dotted_independent_variable`, §4.9.1.5), an
+> empty declaration or subsystem key (`empty_declaration_key`, §4.9.1.6), an
+> arrayed unknown whose region equations leave a gap or overlap
+> (`equation_count_mismatch` at flatten, §4.9.4), a dotted reference whose
+> first segment is a local subsystem key but which that subsystem does not
+> declare (`unresolved_scoped_ref`, no fallback to the top level, §4.6), and
+> an undeclared bare name in a subsystem's equation (`undefined_variable`,
+> §4.6). These refusals are not version-switched: a loader applies them to
+> every document it accepts. See `MIGRATION.md`, "esm 2.7.0".
 
 > **2.4.0: `grad`, `div` and `laplacian` are ordinary names.** The JSON form
 > does not change. The format no longer names `grad`, `div` and `laplacian` as
@@ -2271,7 +2286,15 @@ The **last** segment is always the variable (or species/parameter) name. All pre
 
 **Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
 
-**Bare references** (no dot) refer to a variable within the current system context. In coupling entries, all references must be fully qualified from the top-level system name.
+**References inside a component.** A reference written in any expression a component carries is read by its **first segment**, and the rest of the document is never consulted to choose the reading. This covers its equations, its variables' `update` expressions (`when`, `expression`, `unit_conversion`) and bounds (`lb`, `ub`, §6.3.2), its events and its `guesses` (Q-150 ruling 2026-12-21): every one of them is read in the scope of the component that carries it, which for a variable's own fields is the component that declares the variable:
+
+- A **bare reference** (no dot) names a variable the component itself declares.
+- A dotted reference whose first segment is a key of the component's own `subsystems` map is **relative to the component**: the walk starts at that subsystem, and the reference names a variable of it or of its subsystems. When the rest of the path is not declared there, the reference does not resolve (`unresolved_scoped_ref`), even if the same dotted path read from the top level would.
+- Any other dotted reference walks from the top level, as above.
+
+A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key. So in a model `A` with a subsystem `B` declaring `m`, next to a top-level model `B` declaring `k`, the reference `B.k` written in `A` is `A.B.k`, which is undeclared: it does not fall back to the top-level `B.k`. To reach the top-level `B` from inside `A`, rename one of the two. `tests/invalid/scoped_ref_local_head_no_fallback.esm` pins the rule (`unresolved_scoped_ref` at the equation side, `/models/A/equations/0/rhs`).
+
+In coupling entries, all references must be fully qualified from the top-level system name.
 
 ### 4.7 Subsystem Inclusion by Reference
 
@@ -2335,8 +2358,9 @@ The authored `ref` round-trips verbatim; the bundle location is loader state, ne
 | `units` on an expression node (a unit-bearing `const`) | 1.2.0 | `const_units_version_too_old` (§4.8.5) |
 | `lb` or `ub` on a variable | 2.1.0 | `variable_bounds_version_too_old` (§6.3.2) |
 | a `gamma`, `loggamma`, `erf` or `erfc` node | 2.6.0 | `special_function_version_too_old` (§4.2) |
+| an `lb` or `ub` in the expression form (an object) | 2.7.0 | `variable_bounds_version_too_old` (§6.3.2) |
 
-When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all four floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
+When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all five floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
 
 **Two mount forms, one mechanism.** A `ref` object is admissible at two attachment points: a `subsystems.<k>` entry (above), and a **top-level `models.<k>` / `reaction_systems.<k>` entry** — the schema gives each of those blocks `oneOf [<component>, SubsystemRef]`. The second form mounts the referenced component as a *top-level system* of the assembling document, under the map key, which is what lets a coupled document name its components by file and have its `coupling` endpoints (`<key>.<var>`) resolve with no rewriting. **The two forms differ only in where the mounted component lands.** Everything else this section states applies to both identically: the reference formats and `${VAR}` expansion, the single-component requirement and the `model` / `reaction_system` selector, `bindings` (§9.7.6 site 3), the §9.7.10 edge injection, the resolution-timing rule — **and the index-set merge below**. Two mount forms that merged different things would make an assembly's meaning depend on which attachment point the author happened to pick; a binding MUST NOT make them differ. Current bindings: all five mount a top-level `models.<k>` ref, and all five run the edge pipeline below at both forms, closing and folding the leaf at the mount. All five also mount the top-level `reaction_systems.<k>` form. Its entry is a `{ref}` stub when it carries a `ref` and no `species`, and its selector, for a leaf declaring several reaction systems, is `reaction_system`. It runs the same edge pipeline as `models.<k>`, closing and folding the leaf at the mount, merging its `index_sets` and applying `index_set_rename`. A leaf with no reaction system, a leaf with several and no selector, and a selector naming a reaction system the leaf does not declare are each `unresolved_subsystem_ref` at `/reaction_systems/<k>`. `tests/conformance/toplevel_reaction_system_ref/` pins the form. A binding that does not implement a mount form MUST refuse the entry with `mount_form_unsupported` (§9.6.6) at its pointer rather than load it as an empty or unresolved component; no current binding leaves a form unimplemented. A `size` naming something the leaf does not declare **merges symbolically** and is closed by the mounting document's own §9.7.6 close. A mount edge is not the last scope that could close the name: the leaf's `index_sets` merge into the mounting registry immediately afterwards, so an axis this leaf cannot size travels up rather than failing at the edge — §9.7.6 site 5's "a metaparameter an edge leaves unbound ... is closed at some enclosing document's close", applied to the axis the name sizes. This holds whatever §9.7 machinery the leaf carries. It MUST NOT depend on whether the leaf happens to declare `metaparameters`, or to import an operator library: a component's shape is not allowed to stop resolving because a shared expression was factored into a library it imports and never calls. A ROOT document has no enclosing scope, so there a still-open `size` is `metaparameter_unbound` as before. One binding cannot yet carry the symbolic half: **Julia** at a `subsystems.<k>` mount merges on its TYPED registry, whose `IndexSet.size` is `Union{Int,Nothing}`, so a still-symbolic axis aborts that mount with a raw language-level error rather than a diagnostic (**Go**'s typed registry, which had the same defect at both forms, now carries an unfolded `size` verbatim through parse → emit).
 
@@ -2644,7 +2668,7 @@ Three outcomes, and only three. The distinction that matters is between *"the fi
 | **Unresolvable unit string** | **hard error** (`is_valid: false`) | `unit_parse_error` | The declared string does not parse under §4.8.2, or names a symbol absent from the §4.8.1 registry — `"not_a_unit"`, `"1/time"` (`time` is a DIMENSION name, not a unit), `"m/s2"`. This is a defect in the file, not a limit of the checker. |
 | **Undeterminable dimension** | **warning**; report `unknown` and SKIP the enclosing check | — | The checker genuinely cannot compute a dimension: a **symbolic exponent** (`k * x^alpha` — a fitted reaction order is ordinary chemistry; an exponent that is a constant expression such as `3/2` is NOT symbolic, §4.8.3 `^`), an **op with no dimensional rule**, an operand naming an **undeclared or out-of-scope** variable (a scoped reference that resolves, §4.9.2, is in scope and has its target's declared units — below), a **bare numeric literal** or a product with one as a factor (`0.5 * y`), a **`+` `-` `min` `max` none of whose operands is determinable** (`1 + 2`, `+(2)`), or an **`ifelse` neither of whose branches is** (`ifelse(c > 0, 1, 2)`, §4.8.3). A sum or `ifelse` with at least one determinable operand or branch is NOT undeterminable: it has that operand's unit (§4.8.3). A check that a bare literal leaves undeterminable or neutral is also evaluated with literals read as dimensionless, which can yield the warning `units_dimensionless_literal_mismatch` (§4.8.6). |
 
-**A scoped reference carries its target's units, across a mount edge too.** An operand `<path>.<name>` that resolves (§4.9.2) — into one of the component's own subsystems (`Leaf.p`, `Atmos.Chem.O3`) or into a top-level model or reaction system of the document (`Leaf.p` naming the top-level `Leaf`) — has the dimension and exact scale of the `units` its target declares, exactly as a bare local name does. This holds whether the target was written inline or mounted by `{ref}` at either mount form (§4.7): after resolution a mounted component is identical to an inline one, so its declared units cross the edge with it. `probe [kg] = Leaf.p_kpa` with `p_kpa` declared `kPa` in a mounted leaf is a provable mismatch, and so is `probe [Pa] = Leaf.p_kpa` (a scale disagreement, §4.8.3). Resolution precedence is the reference-integrity walk's: the component's own names, then a path relative to its own subsystems, then a top-level system path. A target with no `units` is undeterminable, as any undeclared operand is. Before this was written down every binding typed only the component's own names, so every equation that read a mounted variable was skipped silently, dimension and scale alike (EarthSciAST#414). `tests/invalid/units_mount_{subsystem,toplevel}_{wrong_dimension,scale_mismatch}.esm` pin the refusals and `tests/valid/units_mount_{subsystem,toplevel}_consistent.esm` the agreeing forms.
+**A scoped reference carries its target's units, across a mount edge too.** An operand `<path>.<name>` that resolves (§4.9.2) — into one of the component's own subsystems (`Leaf.p`, `Atmos.Chem.O3`) or into a top-level model or reaction system of the document (`Leaf.p` naming the top-level `Leaf`) — has the dimension and exact scale of the `units` its target declares, exactly as a bare local name does. This holds whether the target was written inline or mounted by `{ref}` at either mount form (§4.7): after resolution a mounted component is identical to an inline one, so its declared units cross the edge with it. `probe [kg] = Leaf.p_kpa` with `p_kpa` declared `kPa` in a mounted leaf is a provable mismatch, and so is `probe [Pa] = Leaf.p_kpa` (a scale disagreement, §4.8.3). Resolution is §4.6's ("References inside a component"): a bare name is the component's own, a dotted name whose first segment is one of its own subsystem keys is relative to it, and any other dotted name is a top-level system path. A target with no `units` is undeterminable, as any undeclared operand is. Before this was written down every binding typed only the component's own names, so every equation that read a mounted variable was skipped silently, dimension and scale alike (EarthSciAST#414). `tests/invalid/units_mount_{subsystem,toplevel}_{wrong_dimension,scale_mismatch}.esm` pin the refusals and `tests/valid/units_mount_{subsystem,toplevel}_consistent.esm` the agreeing forms.
 
 Two consequences follow, and both have been violated in this repository:
 
@@ -2847,6 +2871,33 @@ value per key; the same holds for each component's `subsystems` map, so with
 this rule the keys the walk looks up are distinct at every level.
 `tests/invalid/duplicate_component_key.esm` pins the rule.
 
+##### 4.9.1.5 The independent variable MUST NOT contain `.` (`dotted_independent_variable`)
+
+`domain.independent_variable` names the implicit time symbol every model reads
+by name (§4.9.1, §4.9.1.1). Flattening names each declaration by its dotted
+path (§10.7), so every flat name of a declared variable contains a `.`. An
+independent variable spelled with a `.` could equal one of those flat names:
+with `independent_variable: "A.x"` and model `A` declaring `x`, inside `A` the
+name `x` is the variable and `A.x` is time, yet both flatten to `A.x`, and the
+flattened system can no longer tell them apart. The independent variable is
+therefore an identifier and MUST NOT contain `.`. A loader refuses such a
+document, `validate()` reports it as `dotted_independent_variable` at
+`/domain/independent_variable`, and a build or flatten refuses the document
+with the same code. The schema enforces the rule as well, through a pattern on
+`independent_variable`. `tests/invalid/dotted_independent_variable.esm` pins
+the rule.
+
+##### 4.9.1.6 A walked key MUST NOT be empty (`empty_declaration_key`)
+
+A key of a map listed in §4.9.1.3 is a segment of a scoped path, and the empty
+string is not a usable segment: a reference to a variable of a model keyed `""`
+would have to begin with `.`, and a variable keyed `""` would make its owner's
+path end in `.`. Such a key MUST NOT be empty. `validate()` reports each empty
+key as `empty_declaration_key` at the key's pointer (`/models/`, whose last
+reference token is the empty key), and a loader and a build refuse the document
+with the same code. The schema enforces the rule as well, through
+`$defs/ComponentKey`. `tests/invalid/empty_declaration_key.esm` pins the rule.
+
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 
 §4.6 defines a scoped reference as a dot path of unbounded length: `A.B.C.variable` walks `A` → `B` → `C`. A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map.
@@ -2867,6 +2918,22 @@ The check is **unknowns vs equations**, not *ODE states vs time-derivative equat
 - For `system_kind: "nonlinear"` (algebraic equilibrium — no time derivative at all) and for the algebraic block of a DAE, the balance is between the **unknowns** and the **equations**, of any form. `tests/valid/nonlinear_isorropia_shape.esm` declares two unknowns (`H`, `SO4`) and two algebraic equations (`H ~ …` and `H*H*SO4 ~ Ksp`) and is BALANCED; a checker that reports "1 ODE equation, 2 unknowns" has miscounted, not found a defect.
 - An equation that mentions `ic` (§4.2) is an **initialization equation** (§11.4.3) and MUST NOT be counted into the main balance, whatever form its left-hand side takes. Initialization equations have their own balance, the initialization balance of §11.4.3, which a build checks. *(Before 2.5.0 the separate block was the `initialization_equations` field, §6.2; a loader moves its equations into `equations` as `ic` equations, §11.4.4, so they are counted the same way.)*
 
+
+**Where the balance is checked (Q-134 ruling 2026-12-21).** The count is made at two layers, over two different systems.
+
+1. **At validate, per model.** For each top-level model, `validate()` counts the unknowns the model declares, together with those its inline subsystems declare at every depth, against the non-`ic` equations the model and those subsystems hold. A subsystem is counted with its top-level model, not on its own, because a parent may write an equation for a subsystem's unknown (`D(Sub.x) ~ …`) and the two only balance together. An arrayed unknown (item 2) counts as one unknown, and all the equations that write it (a whole-variable equation, element equations, region equations) count as one equation between them, so an interior stencil written with one equation per boundary is not three equations' worth; whether they cover it exactly once is checked at flatten, where the extents are known. A reaction system, top-level or a subsystem, is not counted: the equations it lowers to are derived one per species it emits an equation for (esm-libraries-spec §4.6.1), so it contributes nothing to either side. Two kinds of model are not checked here, because their equations only balance after composition: a model that a `coupling` entry names in `systems`, `from` or `to` (by its first segment), and an operator model (§6.4), one whose equations mention `_var`. A mismatch is reported as `equation_count_mismatch` at `/models/<M>`, with `details` `unknowns` (the unknowns as paths relative to the model, `x` or `Sub.x`, sorted), `equations` (the count) and, when some unknown is the target of no equation, `missing_equations_for` (sorted). Only those three fields exempt a model (Q-153 ruling 2026-12-21): a model named only by a `coupling_import` `bind`, a `callback`, an `operator_apply` or an event target is still checked, since none of those supplies equations for its unknowns.
+2. **At flatten, over the whole flattened system.** Flattening (§10.7) checks the composed system once, after every coupling entry has been applied: the non-`ic` equations of the flattened system against its unknowns, where a reaction-system species that no flattened equation targets (by a `D(X)` or a bare `X` left-hand side) is not counted. Such a species is the inert or catalyst case of esm-libraries-spec §4.6.1: no equation is derived for it, the flattened system leaves it unconstrained on purpose, and the backend holds it (or refuses the system) as that section says, so it is not a balance defect. A flatten MUST refuse a mismatch with `equation_count_mismatch`, naming both counts and the unknowns no equation targets. A build that refuses the system for a more specific reason found in the same pass (an initialization equation that reads a state, `ic_reads_state`, §11.4.2, or an unknown defined twice, CONFORMANCE §5.52) reports that reason rather than the count, since the count's mismatch is then only its symptom; and a build that removes equations on purpose (`esm_problem`'s `strip`, API_SPEC.md §5.8) counts the document before stripping, not after. An unknown is **arrayed** here when it declares a `shape`, when the pointwise lift (§10.5) gave it one, or when some equation writes it element by element (a left-hand side containing `index` or `faq`), since a document may write an array without declaring its shape. An arrayed unknown counts as one unknown, and the equations that write it as one equation, **when their left-hand sides cover its index space exactly once** (Q-149 ruling 2026-12-21):
+
+   - *The region an equation writes.* A whole-variable left-hand side (`u`, `D(u)`) writes every element. `index(u, k₁, …, kₙ)` (or its `D`) with every subscript an integer literal writes that one element. A `faq` whose `expr` is such a target writes a box: each subscript is an output index `s` of the `faq`, or `s + c` / `s - c` with `c` an integer literal, the output indices are distinct, and each ranges over `[start, stop]` (or `[start, 1, stop]`) or over a declared `interval` index set `{ "from": … }` without `of`, which is `[1, size]`; the subscript `s + c` then writes `[start + c, stop + c]`.
+   - *The index space.* The variable's declared `shape`, when every index set in it has a known size (an `interval` with `size`), each axis being `[1, size]`. Otherwise the smallest box containing every element its equations write: on each axis, from the smallest index written to the largest (a document may index an undeclared array from an origin other than `1`, so the space does not start at `1` by default).
+   - *The check.* The regions MUST NOT overlap, and together they MUST cover the index space; a whole-variable equation is one region covering all of it. A flatten MUST refuse a gap or an overlap with `equation_count_mismatch`, naming the unknown and one element left uncovered (`u[2]`) or one element written twice (`u[5]`, with the two equations' regions). An element written outside a declared index space is refused the same way, naming that element.
+   - *Unanalysable regions.* When some equation writing the unknown has a left-hand side of any other form (a strided range, a ragged `of` range, a subscript that is not one of the forms above), the cover of that unknown is not checked, and it still counts as one unknown with one equation. A binding MUST NOT refuse a system on the cover of such an unknown.
+   - *Cost.* Checking a cover compares the sum of box volumes with the space's volume and tests the boxes for overlap. An implementation SHOULD index boxes across their axes to prune overlap queries, including for strips that share a first-axis extent. To find a gap, it can use covered volume to narrow the search to a deficient part of the space without enumerating elements.
+
+   An arrayed unknown no equation writes is a missing equation, as for a scalar.
+
+For a document with no reaction systems and no coupling entries, a successful flatten preserves the sum of the per-model counts (the namespacing property `P-flatten-balance-is-per-model-sum` in `formal/`). The region-cover check can still refuse an uncoupled document whose counts agree, for example when its region equations leave a gap. The flatten-time count also catches imbalances introduced by composition.
+
 #### 4.9.5 Reference integrity applies to EVERY expression-bearing field
 
 A checker MUST resolve the free symbols of **every** Expression in the document, wherever it appears — not only the ones in `equations`. This is pinned because it was false in every binding: the reference-integrity walkers descended `models[*].equations` (and reaction `rate`) and **nothing else**, so an undefined name anywhere else in the document was invisible to all five. Thirteen fields carry an Expression; eleven of them were unchecked.
@@ -2876,7 +2943,7 @@ A checker MUST resolve the free symbols of **every** Expression in the document,
 | `models[M].equations[i].{lhs,rhs}` | …`/equations/i/rhs` | `undefined_variable` |
 | `models[M].variables[v].update.{when,expression}` | …`/variables/v/update/expression` | `undefined_variable` |
 | `models[M].guesses[v]` | …`/guesses/v` | `undefined_variable` |
-| `models[M].variables[v].{lb,ub}` (reference form, §6.3.2; a name, not an Expression) | …`/variables/v/lb` | `undefined_variable` |
+| `models[M].variables[v].{lb,ub}` (reference or expression form, §6.3.2; every free reference of an expression bound) | …`/variables/v/lb` | `undefined_variable` |
 | `models[M].initialization_equations[i].{lhs,rhs}` | …`/initialization_equations/i/rhs` | `undefined_variable` |
 | `models[M].continuous_events[i].conditions[j]` | …`/continuous_events/i/conditions/j` | `undefined_variable` |
 | `models[M].continuous_events[i].{affects,affect_neg}[j].rhs` | …`/affects/j/rhs` | `undefined_variable` |
@@ -2941,7 +3008,7 @@ A cycle among observeds is distinct from `circular_dependency` (§4.9.7), which 
 
 Models read each other's variables through scoped references (§4.6). Most such reads order nothing. A state's value is an input of every right-hand-side evaluation: it is known before anything is computed, so reading it never requires anything else to be evaluated first. A parameter's value is likewise given (by `default`, or by an `update` applied between evaluations). Only an **observed** unknown (§6.3.1) is computed during an evaluation, from its defining equation, so only a read inside an observed's definition can order two computations. `circular_dependency` is §4.9.6 extended across scope boundaries: the same graph, built over the whole document instead of one model.
 
-**The graph.** The nodes are the observed unknowns (§6.3.1) of every model in the document, top-level models and their subsystems at every depth, each named by its full scoped name (`ModelA.a`, `ModelB.Sub.c`). There is an edge `V → W` whenever `W` occurs free in `V`'s defining RHS (the same walk as §4.9.6, descending every Expression-valued child field) and that reference resolves to an observed unknown. A reference resolves with the precedence of the reference-integrity walk (§4.8.4, "A scoped reference carries its target's units"): `V`'s own model or subsystem's names, then a path relative to that model or subsystem's own subsystems, then a top-level system path (§4.6). This applies equally to the scoped name under a `D(·, t)` that makes an unknown a state. Everything else is not a node, so a read of it is not an edge:
+**The graph.** The nodes are the observed unknowns (§6.3.1) of every model in the document, top-level models and their subsystems at every depth, each named by its full scoped name (`ModelA.a`, `ModelB.Sub.c`). There is an edge `V → W` whenever `W` occurs free in `V`'s defining RHS (the same walk as §4.9.6, descending every Expression-valued child field) and that reference resolves to an observed unknown. A reference resolves as §4.6 says ("References inside a component"), in `V`'s own model or subsystem: a bare name is its own, a dotted name whose first segment is one of its own subsystem keys is relative to it, and any other dotted name is a top-level system path. This applies equally to the scoped name under a `D(·, t)` that makes an unknown a state. Everything else is not a node, so a read of it is not an edge:
 
 - **ODE states**: an unknown its own model's `ode_states` (§6.3.1) returns, and also one that an equation of another model puts under `D(·, t)` on its left-hand side through its scoped name.
 - **Parameters**, and the species and parameters of a reaction system.
@@ -3749,8 +3816,9 @@ with `i` bound by nothing the document is `unbound_index_symbol`.)
 #### 6.3.2 Bounds (`lb`, `ub`)
 
 From **esm 2.1.0** a variable MAY declare a lower bound `lb` and an upper bound
-`ub`. Each is optional, and each is either a **number** or a **reference** to
-another variable of the model:
+`ub`. Each is optional, and each is a **number**, a **reference** to another
+variable of the model, or (Q-151 ruling 2026-12-21) any **Expression** (§4.1)
+over the model's variables and parameters:
 
 ```json
 "variables": {
@@ -3787,9 +3855,9 @@ applies to every element.
 **Reference form.** A string naming another variable, written exactly as a
 variable reference in one of the model's expressions is written and resolved
 exactly as one: a bare name is a variable of the same model (or subsystem); a
-dotted name is a scoped reference (§4.6), resolved with the precedence of
-§4.9.7 — the owning model or subsystem's own names, then a path relative to its
-own subsystems, then a top-level system path. It may name an unknown of any
+dotted name is a scoped reference read by its first segment in the scope of
+the component that declares the bounded variable (§4.6, "References inside a
+component"). It may name an unknown of any
 kind, a parameter, or a reaction-system species. The bound's value is the
 referenced variable's value, at the same time and (for a shaped bound) the same
 element. A per-element bound on an arrayed variable is therefore written as a
@@ -3797,16 +3865,29 @@ reference to a shaped parameter whose `default` is inline array data (§6.3).
 A referenced bound SHOULD declare the same `units` as the variable it bounds;
 this version does not check it.
 
+**Expression form.** A JSON object that is an Expression (§4.1), such as
+`{"op": "*", "args": [0.9, "E_NaCl_max"]}` or `{"op": "-", "args": ["T_air", 5]}`.
+Its free references are read like those of the declaring component's
+equations (§4.6), and its value at a time (and, for a shaped bound, an
+element) is the expression's value there, over the referenced variables'
+values at the same time and element. It SHOULD carry the bounded variable's
+`units`; this version does not check it. A string is always the reference
+form, never an expression; a number is always the number form.
+
 **Validity.** A document is invalid, and every binding's `validate` MUST report
 it at the pointer of the offending field, when:
 
 1. a reference does not resolve — `undefined_variable`, at
-   `…/variables/<v>/lb` (or `/ub`), with `details.variable` the reference;
-2. the referenced variable's shape is neither scalar nor the bounded variable's
-   shape — `variable_bound_shape_mismatch`. Shapes are compared as declared: a
+   `…/variables/<v>/lb` (or `/ub`), with `details.variable` the reference. In
+   the expression form every free reference of the expression is checked, and
+   the pointer is still the bound's field;
+2. the referenced variable's shape (in the expression form, the shape of any
+   variable the expression references) is neither scalar nor the bounded
+   variable's shape — `variable_bound_shape_mismatch`. Shapes are compared as declared: a
    `shape` omitted, `null` or empty is scalar, and two shapes are equal when
    they list the same index-set names in the same order;
-3. the bound refers to the bounded variable itself, or to an observed unknown
+3. the bound (in the expression form, any reference in it) refers to the
+   bounded variable itself, or to an observed unknown
    (§6.3.1) whose definition depends on it — `variable_bound_circular`. The
    dependence is transitive through observed definitions: from the referenced
    variable, follow every free symbol of an observed's defining right-hand side
@@ -3819,17 +3900,19 @@ it at the pointer of the offending field, when:
 
 For rules 2 and 3, `details` carries `variable` (the bounded variable's name in
 its own model), `bound` (`"lb"` or `"ub"`) and `reference` (the reference as
-written). Rule 1's `details` carries `variable`, the unresolved reference, as
+written; in the expression form, the offending reference inside it). Rule 1's `details` carries `variable`, the unresolved reference, as
 for every `undefined_variable`, and `bound`. Rule 4's `details` carries
 `variable` and the two numbers `lb` and `ub`. A bound is checked only when it
 is schema-valid.
 
 **Round-trip.** `lb` and `ub` survive `parse → emit` as authored: a number
-stays the number written and a reference stays the string written. A binding
+stays the number written, a reference stays the string written, and an
+expression stays the expression written (the round-trip of §4.1). A binding
 does not write an absent bound.
 
 **Flattening** (esm-libraries-spec §4.7.5). A flattened variable carries its
-bounds. A number is unchanged. A reference is rewritten by exactly the renaming
+bounds. A number is unchanged. A reference, and every reference inside an
+expression bound, is rewritten by exactly the renaming
 flatten applies to a reference in the component's equations — dot-namespacing,
 the merged-away renames of `operator_compose`, and a `variable_map`'s
 replacement of a parameter — so it names the same quantity in the flattened
@@ -3842,14 +3925,17 @@ the same name (§10.4), and keeps its own bounds. A merged variable's bounds com
 from the same declaration its `units` and `default` come from.
 
 **Version gate.** A document declaring `esm` below `2.1.0` that carries `lb` or
-`ub` on any variable is rejected with `variable_bounds_version_too_old`, before
-schema validation, at the pointer of the first such field. The gate reads each
-file's own declared version (§4.7 "Each file is held to its own declared `esm`
-version").
+`ub` on any variable, or one declaring `esm` below `2.7.0` that writes a bound
+in the expression form (an object), is rejected with
+`variable_bounds_version_too_old`, before schema validation, at the pointer of
+the first such field. The number and reference forms need only 2.1.0. The gate
+reads each file's own declared version (§4.7 "Each file is held to its own
+declared `esm` version"), and saving raises the version to the floor (§4.7,
+"Save-time version floors").
 
 | Code | Meaning |
 |---|---|
-| `variable_bounds_version_too_old` | File declares `esm` < 2.1.0 but a variable carries `lb` or `ub` (§6.3.2). |
+| `variable_bounds_version_too_old` | File declares `esm` < 2.1.0 but a variable carries `lb` or `ub`, or `esm` < 2.7.0 and a bound is in the expression form (§6.3.2). |
 | `variable_bound_shape_mismatch` | A referenced bound is neither scalar nor the bounded variable's shape (§6.3.2). |
 | `variable_bound_circular` | A bound refers to the variable it bounds, or to an observed whose definition depends on it (§6.3.2). |
 | `variable_bounds_inverted` | Both bounds are numbers and `lb > ub` (§6.3.2). |
@@ -7139,7 +7225,7 @@ The last dot-separated segment is always the variable name; all preceding segmen
 **Flattening is a core operation.** All libraries (not just simulation-tier) must be able to flatten a coupled system. The flattened representation is the input to:
 
 - **Graph construction** — the expression graph (Section 4.8.2 of the library spec) operates on the flattened system to produce cross-system dependency edges.
-- **Coupled system validation** — checking that all coupling references resolve, no variables are orphaned, and equation–unknown balance holds across the full system.
+- **Coupled system validation** — checking that all coupling references resolve, no variables are orphaned, and equation–unknown balance holds across the full system (§4.9.4, the flatten-time count).
 - **Simulation** — Julia libraries might convert the flattened system to a single MTK `ODESystem` (after any spatial derivatives have been discretized), using MTK's native namespace separator (`₊`) in place of dots.
 - **Export and display** — pretty-printing the full coupled system as a single set of equations.
 

@@ -22,10 +22,12 @@ import {
   FlattenError,
 } from './flatten.js'
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
-import { loadPath, loadString } from './parse.js'
+import { loadDocument, loadPath, loadString } from './parse.js'
 import { printMath } from './document/index.js'
 import { validate } from './validate.js'
 import type { EsmFile } from './types.js'
+import * as inlineTestChecks from './validate/inline-test-checks.js'
+import * as expressionChecks from './validate/expr-utils.js'
 
 it('renders negated summands and compound call arguments in Typst', () => {
   const negated = ['b', 'c', 'd'].map((name) => ({ op: '-', args: [name] }))
@@ -141,7 +143,7 @@ describe('flatten', () => {
           equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 1 }],
         },
         B: {
-          variables: { y: { type: 'parameter' } },
+          variables: { y: { type: 'parameter' }, z: { type: 'unknown' } },
           equations: [{ lhs: { op: 'D', args: ['z'], wrt: 't' }, rhs: 'y' }],
         },
       },
@@ -219,7 +221,10 @@ describe('flatten', () => {
       esm: '1.0.0',
       metadata: { name: 'test' },
       models: {
-        Src: { variables: { F: { type: 'unknown' } }, equations: [] },
+        Src: {
+          variables: { F: { type: 'unknown' } },
+          equations: [{ lhs: { op: 'D', args: ['F'], wrt: 't' }, rhs: 0 }],
+        },
         Sink: {
           variables: {
             offset: { type: 'parameter' },
@@ -250,9 +255,10 @@ describe('flatten', () => {
     // the transform VERBATIM (its references are already fully scoped).
     expect(Object.keys(flat.parameters)).toEqual(['Sink.offset'])
     expect(Object.keys(flat.observedVariables)).toEqual(['Sink.y'])
-    expect(flat.equations).toHaveLength(1)
-    expectExpr(flat.equations[0]!.lhs, 'Sink.y')
-    expectExpr(flat.equations[0]!.rhs, add(mul(2, 'Src.F'), 'Sink.offset'))
+    expect(flat.equations).toHaveLength(2)
+    const defining = flat.equations.find((e) => sameExpr(e.lhs, 'Sink.y'))
+    expect(defining).toBeDefined()
+    expectExpr(defining!.rhs, add(mul(2, 'Src.F'), 'Sink.offset'))
   })
 
   it('applies the factor scaling for additive/multiplicative/conversion_factor transforms', () => {
@@ -296,11 +302,11 @@ describe('flatten', () => {
       models: {
         Outer: {
           variables: { y: { type: 'unknown' } },
-          equations: [],
+          equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs: 0 }],
           subsystems: {
             Inner: {
               variables: { x: { type: 'unknown' } },
-              equations: [],
+              equations: [{ lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 0 }],
             },
           },
         },
@@ -364,6 +370,133 @@ describe('flatten', () => {
     expect(() => flatten(file)).toThrow(FlattenError)
     expect(() => flatten(file)).toThrow(/no models or reaction systems/)
   })
+})
+
+it('does not enter inline assertion reference scopes during flatten', () => {
+  const file = loadPath(fixturesDir('valid', 'inline_test_reference_unique_parameter_suffix.esm'))
+  const suffixes = vi.spyOn(inlineTestChecks, 'declaredParameterSuffixes')
+  try {
+    expect(flatten(file).equations).toHaveLength(1)
+    expect(suffixes).not.toHaveBeenCalled()
+  } finally {
+    suffixes.mockRestore()
+  }
+})
+
+/**
+ * A name a variable's `update` rule reads must resolve in the component that
+ * declares the variable, as its equations' names do (esm-spec §4.6, Q-150);
+ * flatten refuses one that resolves nowhere, as `validate` reports it.
+ */
+describe('flatten refuses an update rule that reads an unresolved name', () => {
+  const doc = (update: unknown): EsmFile =>
+    ({
+      esm: '2.7.0',
+      metadata: { name: 'UpdateRef' },
+      models: {
+        M: {
+          variables: {
+            x: { type: 'unknown', units: '1', default: 1 },
+            p: { type: 'parameter', units: '1', default: 1, update },
+          },
+          equations: [
+            {
+              lhs: { op: 'D', args: ['x'], wrt: 't' },
+              rhs: { op: '*', args: ['p', 'x'] },
+            },
+          ],
+        },
+      },
+    }) as unknown as EsmFile
+
+  it.each([
+    ['when', { kind: 'condition', when: { op: '>', args: ['x', 'nothere'] }, expression: 2 }],
+    [
+      'expression',
+      { kind: 'schedule', interval: 1, expression: { op: '*', args: [2, 'nothere'] } },
+    ],
+  ])('in its %s', (field, update) => {
+    expect(() => flatten(doc(update))).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: expect.objectContaining({
+          variable: 'nothere',
+          path: `/models/M/variables/p/update/${field}`,
+        }),
+      }),
+    )
+  })
+
+  it('in a dotted name whose first segment names nothing', () => {
+    const update = { kind: 'schedule', interval: 1, expression: 'Nowhere.q' }
+    expect(() => flatten(doc(update))).toThrow(
+      expect.objectContaining({ code: 'unresolved_scoped_ref' }),
+    )
+  })
+
+  it('in a scheduled update that reads a subsystem path matching an index-set key', () => {
+    const file = doc({ kind: 'schedule', interval: 1, expression: 'Child.k' })
+    file.index_sets = { 'Child.k': { kind: 'interval', size: 2 } }
+    const model = file.models!.M!
+    if ('ref' in model) throw new Error('expected an inline model')
+    model.subsystems = { Child: { variables: {}, equations: [] } }
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: expect.objectContaining({
+          variable: 'Child.k',
+          path: '/models/M/variables/p/update/expression',
+        }),
+      }),
+    )
+  })
+
+  it('in a unit_conversion', () => {
+    const file = loadPath(fixturesDir('invalid', 'undefined_variable_in_unit_conversion.esm'))
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'undefined_variable',
+        details: expect.objectContaining({
+          variable: 'undefined_xyz',
+          path: '/models/TestModel/variables/v/update/from/unit_conversion',
+        }),
+      }),
+    )
+  })
+
+  it('but not one that reads its own component', () => {
+    const update = { kind: 'schedule', interval: 1, expression: { op: '*', args: [2, 'x'] } }
+    expect(() => flatten(doc(update))).not.toThrow()
+  })
+})
+
+it('accepts a dotted index-set name as an initialization coordinate', () => {
+  const file = {
+    esm: '2.6.0',
+    metadata: { name: 'dotted initialization coordinate' },
+    index_sets: { 'mesh.x': { kind: 'interval', size: 2 } },
+    models: {
+      M: {
+        variables: { u: { type: 'unknown', shape: ['mesh.x'] } },
+        equations: [
+          { lhs: D('u'), rhs: 0 },
+          { lhs: { op: 'ic', args: ['u'] }, rhs: 'mesh.x' },
+        ],
+      },
+    },
+  } satisfies EsmFile
+
+  expect(validate(file).structural_errors).toEqual([])
+  expect(flatten(file).fieldIcs).toEqual([{ state: 'M.u', expr: 'mesh.x' }])
+
+  file.models.M.equations[1]!.lhs.args = ['mesh.x']
+  expect(validate(file).structural_errors).toEqual([
+    expect.objectContaining({
+      code: 'unresolved_scoped_ref',
+      path: '/models/M/equations/1/lhs',
+    }),
+  ])
+  expect(() => flatten(file)).toThrow(expect.objectContaining({ code: 'unresolved_scoped_ref' }))
 })
 
 /**
@@ -578,9 +711,13 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
 
   it('scales the D(to) tendency, never a later bare `to ~ g` equation', () => {
     const file = coupled('A.x', 'multiplicative') as unknown as {
-      models: { A: { equations: unknown[] } }
+      models: { A: { variables: Record<string, unknown>; equations: unknown[] } }
     }
     file.models.A.equations.push({ lhs: 'x', rhs: 3 })
+    // Two equations for `x` are one too many for the flatten-time count
+    // (esm-spec §4.9.4), so `w` keeps the counts equal; the rule under test is
+    // only which of `x`'s equations the factor scales.
+    file.models.A.variables.w = { type: 'unknown' }
     const flat = flatten(file as unknown as EsmFile)
     const tendency = flat.equations.find((e) => sameExpr(e.lhs, D('A.x')))
     const algebraic = flat.equations.find((e) => sameExpr(e.lhs, 'A.x'))
@@ -592,9 +729,11 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
 
   it('adds to the D(to) tendency, never a later bare `to ~ g` equation', () => {
     const file = coupled('A.x', 'additive') as unknown as {
-      models: { A: { equations: unknown[] } }
+      models: { A: { variables: Record<string, unknown>; equations: unknown[] } }
     }
     file.models.A.equations.push({ lhs: 'x', rhs: 3 })
+    // Keep the equation count equal as in the multiplicative case above.
+    file.models.A.variables.w = { type: 'unknown' }
     const flat = flatten(file as unknown as EsmFile)
     const tendency = flat.equations.find((e) => sameExpr(e.lhs, D('A.x')))
     const algebraic = flat.equations.find((e) => sameExpr(e.lhs, 'A.x'))
@@ -754,7 +893,9 @@ describe("the merged-away rename reaches a `join`'s plain STRINGS", () => {
       Consumer: {
         variables: {
           total: { type: 'unknown', default: 0.0 },
-          col: { type: 'unknown', shape: ['rows'] },
+          // A parameter: an arrayed unknown would need an equation of its own
+          // for the flattened system to balance (esm-spec §4.9.4).
+          col: { type: 'parameter', shape: ['rows'] },
         },
         equations: [
           {
@@ -793,4 +934,67 @@ describe("the merged-away rename reaches a `join`'s plain STRINGS", () => {
     expect(clause.on).toEqual([['Chem.ozone', 'Consumer.col']])
     expect(clause.overlap).toEqual({ src_env: ['Chem.ozone'], tgt_env: ['Consumer.col'] })
   })
+})
+
+it('indexes scalar writers once when reporting a missing equation', () => {
+  const names = Array.from({ length: 128 }, (_, i) => `x${i}`)
+  const equations = names.slice(1).map((name) => ({ lhs: D(name), rhs: 0 }))
+  const file = loadDocument({
+    esm: '2.7.0',
+    metadata: { name: 'missing scalar equation' },
+    models: {
+      M: {
+        variables: Object.fromEntries(names.map((name) => [name, { type: 'unknown' }])),
+        equations,
+      },
+    },
+  })
+  const derivatives = vi.spyOn(expressionChecks, 'countDerivatives')
+  try {
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'equation_count_mismatch',
+        details: expect.objectContaining({ missing_equations_for: ['M.x0'] }),
+      }),
+    )
+    expect(derivatives).toHaveBeenCalledTimes(equations.length)
+  } finally {
+    derivatives.mockRestore()
+  }
+})
+
+// An unknown defined twice — `D(x) ~ k` beside `x ~ k*3` — is reported as such,
+// naming the unknown and both equations, rather than by the bare count it
+// causes (esm-spec §4.9.4 item 2, CONFORMANCE_SPEC §5.52).
+it('names a doubly-defined unknown and both its equations', () => {
+  const file = loadDocument({
+    esm: '2.7.0',
+    metadata: { name: 'both' },
+    models: {
+      M: {
+        variables: {
+          x: { type: 'unknown', units: '1', default: 0.0 },
+          k: { type: 'parameter', units: '1/s', default: 1.0 },
+        },
+        equations: [
+          { lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 'k' },
+          { lhs: 'x', rhs: { op: '*', args: ['k', 3.0] } },
+        ],
+      },
+    },
+  })
+  let error: unknown
+  try {
+    flatten(file)
+  } catch (e) {
+    error = e
+  }
+  expect(error).toBeInstanceOf(FlattenError)
+  const err = error as FlattenError
+  expect(err.code).toBe('equation_count_mismatch')
+  expect(err.details).toMatchObject({ overtargeted: ['M.x'] })
+  // Equations are quoted as Typst math, where `M.x` prints `M"."x`.
+  expect(err.message).toContain('M.x is targeted by')
+  expect(err.message).toContain('`(dif M"."x)/(dif t) ~ M"."k`')
+  expect(err.message).toContain('and by `M"."x ~ M"."k dot 3`')
 })

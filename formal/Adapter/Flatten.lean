@@ -167,12 +167,16 @@ private def Variable.mapOf (decls : List Variable) : Json :=
 
 private abbrev NameMap := String → Except Failure Json
 
-/-- Resolve ordinary references through the namespacing model; compose handles `_var`. -/
-private def qualify (names : Std.HashSet String) (time owner name : String) : Except Failure Json := do
+/-- `Esm.Flatten.qualifyName` over the hash indexes of flat names and component paths
+(`Esm.Flatten.qualifyNameWith_ofList`), with the refusals outside the namespacing
+model. `owner` is the path of the reading component. `_var` is left for operator_compose to expand. -/
+private def qualify (components : Std.HashSet (List String)) (names : Std.HashSet String) (time : String)
+    (owner : List String) (name : String) : Except Failure Json := do
   if name == "_var" then return .str name
-  if let some flat := Esm.Flatten.qualifyNameWith names.contains time owner name then return .str flat
-  let code := if name.contains '.' || owner.isEmpty then "unresolved_scoped_ref" else "undefined_variable"
-  throw ⟨code, if owner.isEmpty then name else s!"{owner}: {name}"⟩
+  if let some flat := Esm.Flatten.qualifyNameWith names.contains components.contains time owner name then
+    return .str flat
+  let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
+  throw ⟨code, s!"{Esm.Scoping.dotted owner}: {name}"⟩
 
 def opName (node : Json) : Option String := get node "op" >>= string?
 
@@ -445,13 +449,14 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int 1)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
-private def readEquations (names : Std.HashSet String) (coordinates : List String) (time : String) (component : Component) :
+private def readEquations (paths : Std.HashSet (List String)) (names : Std.HashSet String)
+    (coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
   let owner := component.owner
   component.payload.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{owner}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{owner}: missing equation rhs")
-    Equation.mapNames (qualify names time owner)
+    Equation.mapNames (qualify paths names time component.path)
       ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])]⟩ coordinates
 
 private def replaceName (replacements : Entries) (name : String) : Except Failure Json :=
@@ -935,7 +940,8 @@ private def checkObservedCycles (observed : List Variable) (equations : List Equ
   let roots := sortedNames (Variable.keys observed)
   let _ ← (roots.forM (visitObserved graph owners [])).run {}
 
-private def encode (document : Json) (roots : List String) (flat : Flat) : Except Failure Json := do
+private def encode (document : Json) (roots reactionOwners : List String) (flat : Flat) :
+    Except Failure Json := do
   let mut equations := []
   let mut initial := []
   let mut initialization := []
@@ -977,6 +983,16 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     let spell (equation : Equation) := s!"{Doc.render equation.lhs} ~ {Doc.render equation.rhs}"
     let defining := equations.filter fun equation => definitionTarget equation == some name
     throw ⟨"equation_count_mismatch", s!"{name}: " ++ "; ".intercalate (defining.map spell)⟩
+  -- §4.9.4 (Q-134): the whole flattened system balances. A reaction-system
+  -- species no equation targets is the inert or catalyst case that
+  -- esm-libraries-spec §4.6.1 leaves to the backend, so it is not counted.
+  let targets := Std.HashSet.ofList (equations.filterMap definitionTarget)
+  let counted := unknowns.filter fun var => !reactionOwners.contains var.owner || targets.contains var.name
+  if counted.length != equations.length then
+    let missing := sortedNames ((Variable.keys counted).filter (!targets.contains ·))
+    let named := if missing.isEmpty then "" else s!"; missing equations for {", ".intercalate missing}"
+    throw ⟨"equation_count_mismatch",
+      s!"Number of equations ({equations.length}) does not match number of unknowns ({counted.length}){named}"⟩
   if (initial.map Prod.fst).eraseDups.length != initial.length then
     throw ⟨"conflicting_derivative", "multiple initial conditions for the same state"⟩
   for (name, _) in initial do
@@ -1031,17 +1047,20 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
   let qualified := Esm.Flatten.qualifiedDecls components
   let decls : List Variable := qualified.map fun (name, owner, declaration) =>
     ⟨name, owner, declaration⟩
-  let names := Std.HashSet.ofList (Variable.keys decls)
-  if names.size != decls.length then throw (invalid "duplicate qualified variable name")
+  let nameList := Esm.Flatten.qualifiedNames components
+  let names := Std.HashSet.ofList nameList
+  if names.size != nameList.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
   -- §4.9.1.1: no declaration at any depth spells the independent variable or `_var`.
   for component in components do
     for (name, _) in component.decls do
       if name == time || name == "_var" then
         throw ⟨"reserved_variable_name", scopedName component.owner name⟩
-  let decls ← decls.mapM fun var => Variable.mapNames (qualify names time var.owner) var
+  let paths := Std.HashSet.ofList (components.map (·.path))
+  let decls ← decls.mapM fun var =>
+    Variable.mapNames (qualify paths names time (Esm.Scoping.segments var.owner)) var
   let coordinates := documentCoordinates document time
-  let componentEquations ← components.mapM (readEquations names coordinates time)
+  let componentEquations ← components.mapM (readEquations paths names coordinates time)
   checkReactionConflicts components componentEquations
   let equations := componentEquations.flatten
   let parameterNames := Std.HashSet.ofList (Variable.keys (decls.filter Variable.isParameter))
@@ -1070,7 +1089,8 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
   for equation in flat.equations do
     if (referenceNames equation.lhs ++ referenceNames equation.rhs).contains "_var" then
       throw (unsupported s!"{equation.owner}: the _var placeholder outside an operator_compose")
-  return (← encode document roots flat, flat.warnings)
+  let reactionOwners := (components.filter (·.payload.reactionParticipants.isSome)).map (·.owner)
+  return (← encode document roots reactionOwners flat, flat.warnings)
 
 /-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
 scoped parameter updates and provenance, with the warnings flattening reports

@@ -107,6 +107,103 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test any(e -> e.path == "/models/Mini" && e.error_type == "equation_count_mismatch", errors)
         end
 
+        # esm-spec §4.9.4 layer 1 (Q-134): the count is per TOP-LEVEL model, over
+        # the unknowns and non-`ic` equations of its whole inline subtree. A
+        # subsystem is never reported on its own.
+        @testset "Model balance counts the subtree" begin
+            u() = ModelVariable(UnknownVariable, default = 1.0)
+            d(name) = Equation(OpExpr("D", ASTExpr[VarExpr(name)]; wrt = "t"), NumExpr(0.0))
+            balance(errors) = [
+                (e.path, e.message, e.details) for e in errors
+                    if e.error_type == "equation_count_mismatch"
+            ]
+            # A parent writing the equation of a subsystem's unknown balances.
+            sub = Model(Dict("x" => u()), Equation[])
+            parent = Model(Dict("y" => u()), [d("y"), d("Sub.x")]; subsystems = Dict("Sub" => sub))
+            file = EsmFile("2.6.0", metadata; models = Dict("P" => parent))
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+
+            # The shortfall is reported at the top-level model, with unknowns
+            # relative to it; the subsystem gets no report of its own.
+            deep = Model(Dict("z" => u()), Equation[])
+            sub2 = Model(Dict("x" => u()), [d("x")]; subsystems = Dict("Deep" => deep))
+            short = Model(Dict("y" => u()), [d("y")]; subsystems = Dict("Sub" => sub2))
+            file = EsmFile("2.6.0", metadata; models = Dict("P" => short))
+            @test balance(EarthSciAST.validate_structural(file)) == [
+                (
+                    "/models/P", "Number of equations (2) does not match number of unknowns (3)",
+                    Dict{String, Any}(
+                        "unknowns" => ["Sub.Deep.z", "Sub.x", "y"], "equations" => 2,
+                        "missing_equations_for" => ["Sub.Deep.z"],
+                    ),
+                ),
+            ]
+
+            # A model a coupling entry names (by the first segment of `to`) is
+            # skipped; another model of the same document is still checked.
+            lonely = Model(Dict("w" => u()), Equation[])
+            target = Model(
+                Dict("w" => u(), "k" => ModelVariable(ParameterVariable, default = 1.0)),
+                [d("w")]
+            )
+            file = EsmFile(
+                "2.6.0", metadata;
+                models = Dict("Coupled" => lonely, "Target" => target, "Alone" => Model(Dict("v" => u()), Equation[])),
+                coupling = EarthSciAST.CouplingEntry[EarthSciAST.CouplingVariableMap("Coupled.w", "Target.k", "param_to_var")]
+            )
+            @test [b[1] for b in balance(EarthSciAST.validate_structural(file))] == ["/models/Alone"]
+
+            # An operator model (its equations mention `_var`) is skipped.
+            op = Model(
+                Dict("k" => ModelVariable(ParameterVariable, default = 1.0)),
+                [Equation(OpExpr("D", ASTExpr[VarExpr("_var")]; wrt = "t"), VarExpr("k"))]
+            )
+            file = EsmFile("2.6.0", metadata; models = Dict("Op" => op))
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+        end
+
+        # esm-spec §4.9.4 layer 1 (Q-149): an arrayed unknown counts as one
+        # unknown, and every equation writing it (whole, element or region) as
+        # one equation between them.
+        @testset "Model balance counts an arrayed unknown's equations once" begin
+            balance(errors) = [
+                e.details for e in errors if e.error_type == "equation_count_mismatch"
+            ]
+            d(e) = OpExpr("D", ASTExpr[e]; wrt = "t")
+            ix(k...) = OpExpr("index", ASTExpr[VarExpr("u"), k...])
+            stencil = OpExpr(
+                "faq", ASTExpr[]; output_idx = Any["i"],
+                expr_body = d(ix(OpExpr("+", ASTExpr[VarExpr("i"), IntExpr(1)]))),
+                ranges = Dict{String, Any}("i" => Any[1, 8])
+            )
+            eqs = [Equation(stencil, NumExpr(0.0)), Equation(d(ix(IntExpr(1))), NumExpr(0.0)), Equation(d(ix(IntExpr(10))), NumExpr(0.0))]
+            u = ModelVariable(UnknownVariable; default = 0.0, shape = ["x"])
+            sets = EarthSciAST.OrderedDict{String, EarthSciAST.IndexSet}("x" => EarthSciAST.IndexSet("interval"; size = 10))
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => u), eqs)), index_sets = sets)
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+            # Undeclared shape: writing it element by element makes it arrayed.
+            bare = ModelVariable(UnknownVariable; default = 0.0)
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => bare), eqs)), index_sets = sets)
+            @test isempty(balance(EarthSciAST.validate_structural(file)))
+            # The three region equations are one equation: a second unknown
+            # with no equation is a shortfall of one.
+            y = ModelVariable(UnknownVariable; default = 0.0)
+            file = EsmFile("2.6.0", metadata; models = Dict("Rod" => Model(Dict("u" => u, "y" => y), eqs)), index_sets = sets)
+            @test balance(EarthSciAST.validate_structural(file)) == [
+                Dict{String, Any}("unknowns" => ["u", "y"], "equations" => 1, "missing_equations_for" => ["y"]),
+            ]
+        end
+
+        @testset "faq fixtures balance at validate" begin
+            dir = joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "faq")
+            for f in sort!(filter(endswith(".esm"), readdir(dir)))
+                file = EarthSciAST.load_path(joinpath(dir, f))
+                errs = EarthSciAST.validate(file).structural_errors
+                @test (f, filter(e -> e.error_type == "equation_count_mismatch", errs)) == (f, [])
+                @test (f, EarthSciAST.flatten(file) isa EarthSciAST.FlattenedSystem) == (f, true)
+            end
+        end
+
         @testset "Reaction system with undefined species" begin
             species = [EarthSciAST.Species("A"), EarthSciAST.Species("B")]
             reactions = [
@@ -1313,7 +1410,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 "index_sets" => Dict{String, Any}("coarse.x" => Dict{String, Any}()),
                 "data_sources" => Dict{String, Any}("src.a" => Dict{String, Any}()),
             )
-            @test _dotted(EarthSciAST._dotted_declaration_key_errors(doc)) == [
+            @test _dotted(EarthSciAST._declaration_key_errors(doc)) == [
                 ("/models/A.B", "A.B"),
                 ("/models/M/subsystems/T.U", "T.U"),
                 ("/models/M/subsystems/S/variables/a.b", "a.b"),
@@ -1398,6 +1495,185 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             e
         end
         @test err isa EarthSciAST.FlattenRefusal && err.code == "duplicate_component_key"
+    end
+
+    # The empty string is not a usable scoped path segment (esm-spec §4.9.1.6):
+    # the same maps as `dotted_declaration_key`, walked by the same walk.
+    @testset "empty_declaration_key (§4.9.1.6)" begin
+        _empty(errors) = [
+            (e.path, e.details["name"]) for e in errors
+                if e.error_type == "empty_declaration_key"
+        ]
+        fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", "empty_declaration_key.esm")
+        if _require_fixture(fixture_path)
+            err = try
+                EarthSciAST.load_path(fixture_path); nothing
+            catch e
+                e
+            end
+            serr = EarthSciAST.load_failure_structural_error(err)
+            @test serr !== nothing
+            @test (serr.error_type, serr.path, serr.details["name"]) ==
+                ("empty_declaration_key", "/models/", "")
+        end
+
+        doc = Dict{String, Any}(
+            "models" => Dict{String, Any}(
+                "" => Dict{String, Any}(),
+                "M" => Dict{String, Any}(
+                    "variables" => Dict{String, Any}("" => Dict{String, Any}(), "a.b" => Dict{String, Any}()),
+                    "subsystems" => Dict{String, Any}(
+                        "S" => Dict{String, Any}("subsystems" => Dict{String, Any}("" => Dict{String, Any}())),
+                    ),
+                ),
+            ),
+            "reaction_systems" => Dict{String, Any}(
+                "R" => Dict{String, Any}("species" => Dict{String, Any}("" => Dict{String, Any}())),
+            ),
+            "coupling_roles" => Dict{String, Any}("" => Dict{String, Any}()),
+        )
+        errors = EarthSciAST._component_key_errors(doc)
+        @test _empty(errors) == [
+            ("/models/", ""),
+            ("/models/M/variables/", ""),
+            ("/models/M/subsystems/S/subsystems/", ""),
+            ("/reaction_systems/R/species/", ""),
+            ("/coupling_roles/", ""),
+        ]
+        # One walk, two predicates: the dotted key is still reported.
+        @test any(e -> e.error_type == "dotted_declaration_key" && e.path == "/models/M/variables/a.b", errors)
+
+        # A document built in memory: `validate` reports it, the build refuses.
+        decay = EarthSciAST.Model(
+            Dict{String, EarthSciAST.ModelVariable}(
+                "c" => EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; default = 1.0)
+            ),
+            [
+                EarthSciAST.Equation(
+                    EarthSciAST.OpExpr("D", EarthSciAST.ASTExpr[EarthSciAST.VarExpr("c")]; wrt = "t"),
+                    EarthSciAST.NumExpr(0.0)
+                ),
+            ]
+        )
+        file = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("empty"); models = Dict("" => decay)
+        )
+        result = EarthSciAST.validate(file)
+        @test !result.is_valid
+        @test _empty(result.structural_errors) == [("/models/", "")]
+        msg = try
+            EarthSciAST.esm_problem(file, (0.0, 1.0); compiler = :interpreter); "BUILT"
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("empty_declaration_key", msg)
+    end
+
+    # Every flat name of a declared variable contains a `.`, so a dotted
+    # independent variable could spell one (esm-spec §4.9.1.5).
+    @testset "dotted_independent_variable (§4.9.1.5)" begin
+        fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", "dotted_independent_variable.esm")
+        if _require_fixture(fixture_path)
+            err = try
+                EarthSciAST.load_path(fixture_path); nothing
+            catch e
+                e
+            end
+            serr = EarthSciAST.load_failure_structural_error(err)
+            @test serr !== nothing
+            @test (serr.error_type, serr.path, serr.details["name"]) ==
+                ("dotted_independent_variable", "/domain/independent_variable", "A.x")
+        end
+
+        model = EarthSciAST.Model(
+            Dict{String, EarthSciAST.ModelVariable}(
+                "x" => EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; default = 1.0)
+            ),
+            [
+                EarthSciAST.Equation(
+                    EarthSciAST.OpExpr("D", EarthSciAST.ASTExpr[EarthSciAST.VarExpr("x")]; wrt = "A.x"),
+                    EarthSciAST.NumExpr(0.0)
+                ),
+            ]
+        )
+        file = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("dotted_time"); models = Dict("A" => model),
+            domain = EarthSciAST.Domain(; independent_variable = "A.x")
+        )
+        result = EarthSciAST.validate(file)
+        @test !result.is_valid
+        @test [
+            (e.path, e.details["name"]) for e in result.structural_errors
+                if e.error_type == "dotted_independent_variable"
+        ] == [("/domain/independent_variable", "A.x")]
+        err = try
+            EarthSciAST.flatten(file); nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "dotted_independent_variable"
+    end
+
+    # A dotted reference whose first segment is a key of the component's own
+    # `subsystems` map is relative to the component and never falls back to
+    # the top level (esm-spec §4.6, "References inside a component").
+    @testset "owner-relative references (§4.6)" begin
+        _unresolved(errors) = [
+            (e.path, e.details["variable"]) for e in errors
+                if e.error_type == "unresolved_scoped_ref"
+        ]
+        fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", "scoped_ref_local_head_no_fallback.esm")
+        if _require_fixture(fixture_path)
+            doc = EarthSciAST.load_path(fixture_path)
+            result = EarthSciAST.validate(doc)
+            @test _unresolved(result.structural_errors) == [("/models/A/equations/0/rhs", "B.k")]
+            err = try
+                EarthSciAST.flatten(doc); nothing
+            catch e
+                e
+            end
+            @test err isa EarthSciAST.FlattenRefusal && err.code == "unresolved_scoped_ref"
+        end
+
+        param(v) = EarthSciAST.ModelVariable(EarthSciAST.ParameterVariable; default = v)
+        unknown() = EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; default = 0.0)
+        dy(rhs) = EarthSciAST.Equation(
+            EarthSciAST.OpExpr("D", EarthSciAST.ASTExpr[EarthSciAST.VarExpr("y")]; wrt = "t"),
+            EarthSciAST.VarExpr(rhs)
+        )
+        deep = EarthSciAST.Model(Dict("q" => param(1.0)), EarthSciAST.Equation[])
+        sub = EarthSciAST.Model(
+            Dict("m" => param(2.0)), EarthSciAST.Equation[]; subsystems = Dict("C" => deep)
+        )
+        top_b = EarthSciAST.Model(Dict("k" => param(3.0)), EarthSciAST.Equation[])
+        mk(ref) = EarthSciAST.EsmFile(
+            "2.6.0", EarthSciAST.Metadata("relative");
+            models = Dict(
+                "A" => EarthSciAST.Model(
+                    Dict("y" => unknown()), [dy(ref)]; subsystems = Dict("B" => sub)
+                ),
+                "B" => top_b,
+            )
+        )
+        # Below the component, at any depth: resolved.
+        for ok in ("B.m", "B.C.q")
+            @test isempty(_unresolved(EarthSciAST.validate(mk(ok)).structural_errors))
+        end
+        # Not declared below: unresolved, whatever the top level declares.
+        for bad in ("B.k", "B.C.k", "B.D.q")
+            @test _unresolved(EarthSciAST.validate(mk(bad)).structural_errors) ==
+                [("/models/A/equations/0/rhs", bad)]
+        end
+
+        # The one resolver the scoped checks share: the first segment decides.
+        ix = EarthSciAST._scoped_index(mk("B.m"))
+        resolve(from, ref) = EarthSciAST._resolve_scoped(ix.members, ix.components, from, ref)
+        @test resolve("A", "B.m") == "A.B.m"
+        @test resolve("A", "B.k") === nothing   # no fallback to the top-level `B.k`
+        @test resolve("A.B", "C.q") == "A.B.C.q"
+        @test resolve("A.B", "B.k") == "B.k"    # `B` is not a subsystem of `A.B`
+        @test resolve("A", "y") == "A.y"
+        @test resolve("A", "k") === nothing     # a bare name is local only
     end
 
     # esm-spec §10.3: a `couple` connector expression follows the §10.4

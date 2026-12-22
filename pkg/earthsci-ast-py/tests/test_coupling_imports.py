@@ -842,9 +842,12 @@ def test_validate_sorts_only_the_roles_used_in_import_diagnostics(monkeypatch, t
 
     sorted_groups = []
 
-    def record_sort(roles):
-        sorted_groups.append(set(roles))
-        return sorted(roles)
+    def record_sort(values):
+        values = list(values)
+        # Validation also sorts declaration names. Track only sorts of import roles.
+        if any(value in bind for value in values):
+            sorted_groups.append(set(values))
+        return sorted(values)
 
     monkeypatch.setattr(validation, "sorted", record_sort, raising=False)
     findings = [e for e in validate(esm).structural_errors if (e.details or {}).get("role")]

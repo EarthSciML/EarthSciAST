@@ -1796,6 +1796,18 @@
           "lb": null,
           "ub": null,
           "source_system": "AdvectionTransport"
+        },
+        {
+          "name": "EmissionSources.NO",
+          "role": "state",
+          "units": "mol/mol",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "EmissionSources"
         }
       ],
       "parameters": [
@@ -4608,6 +4620,102 @@
       "template_registry": [
         "pair_key"
       ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "array_region_cover_exact",
+      "tier": "arrayed",
+      "fixture": "conformance/array_region_cover/fixtures/cover_exact.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Rod.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rod"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 1]}]}], "wrt": "t"}, "ranges": {"i": [1, 8]}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "+", "args": [{"op": "index", "args": ["Rod.u", "i"]}, {"op": "*", "args": [-2, {"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 1]}]}]}, {"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 2]}]}]}, "ranges": {"i": [1, 8]}},
+          "source_system": "Rod",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "+", "args": [{"op": "index", "args": ["Rod.u", "i"]}, {"op": "*", "args": [-2, {"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 1]}]}]}, {"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 2]}]}]}, "ranges": {"i": [1, 8]}},
+              "origins": [
+                {
+                  "component": "Rod"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": [{"op": "index", "args": ["Rod.u", 1]}], "wrt": "t"},
+          "rhs": {"op": "-", "args": [{"op": "index", "args": ["Rod.u", 2]}, {"op": "index", "args": ["Rod.u", 1]}]},
+          "source_system": "Rod",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": [{"op": "index", "args": ["Rod.u", 2]}, {"op": "index", "args": ["Rod.u", 1]}]},
+              "origins": [
+                {
+                  "component": "Rod"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": [{"op": "index", "args": ["Rod.u", 10]}], "wrt": "t"},
+          "rhs": {"op": "-", "args": [{"op": "index", "args": ["Rod.u", 9]}, {"op": "index", "args": ["Rod.u", 10]}]},
+          "source_system": "Rod",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": [{"op": "index", "args": ["Rod.u", 9]}, {"op": "index", "args": ["Rod.u", 10]}]},
+              "origins": [
+                {
+                  "component": "Rod"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Rod"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
       "field_ics": [],
       "loader_fields": [],
       "lifted_shapes": {}
@@ -10860,126 +10968,6 @@
       "lifted_shapes": {}
     },
     {
-      "id": "term_provenance_couple_multiplicative_tendency_first",
-      "tier": "term_provenance",
-      "fixture": "conformance/term_provenance/fixtures/couple_multiplicative_tendency_first.esm",
-      "system_kind": "ode",
-      "independent_variables": [
-        "t"
-      ],
-      "state_variables": [
-        {
-          "name": "Chem.O3",
-          "role": "state",
-          "units": "mol/mol",
-          "default": 1.0,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Chem"
-        }
-      ],
-      "parameters": [
-        {
-          "name": "Chem.k1",
-          "role": "parameter",
-          "units": "1/s",
-          "default": 0.1,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Chem"
-        },
-        {
-          "name": "Chem.O3_ref",
-          "role": "parameter",
-          "units": "mol/mol",
-          "default": 0.04,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Chem"
-        },
-        {
-          "name": "Light.f",
-          "role": "parameter",
-          "units": "1",
-          "default": 0.5,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Light"
-        }
-      ],
-      "observed_variables": [],
-      "algebraic_variables": [],
-      "brownian_parameters": [],
-      "discrete_parameters": [],
-      "equation_count": 2,
-      "equations": [
-        {
-          "lhs": {"op": "D", "args": ["Chem.O3"], "wrt": "t"},
-          "rhs": {"op": "*", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, "Chem.O3"]}, "Light.f"]},
-          "source_system": "Chem",
-          "contributions": [
-            {
-              "rhs": {"op": "*", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, "Chem.O3"]}, "Light.f"]},
-              "origins": [
-                {
-                  "component": "Chem"
-                },
-                {
-                  "coupling": 0
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "lhs": "Chem.O3",
-          "rhs": "Chem.O3_ref",
-          "source_system": "Chem",
-          "contributions": [
-            {
-              "rhs": "Chem.O3_ref",
-              "origins": [
-                {
-                  "component": "Chem"
-                }
-              ]
-            }
-          ]
-        }
-      ],
-      "continuous_events": [],
-      "discrete_events": [],
-      "domain": null,
-      "metadata": {
-        "source_systems": [
-          "Chem",
-          "Light"
-        ],
-        "coupling_rules": [
-          "couple(Light <-> Chem)"
-        ],
-        "operator_applies": [],
-        "callbacks": []
-      },
-      "index_sets": [],
-      "template_registry": [],
-      "field_ics": [],
-      "loader_fields": [],
-      "lifted_shapes": {}
-    },
-    {
       "id": "term_provenance_variable_map",
       "tier": "term_provenance",
       "fixture": "conformance/term_provenance/fixtures/variable_map.esm",
@@ -13008,6 +12996,34 @@
       "fixture": "conformance/expression_templates/nonterminating_rewrite/fixture.esm",
       "error": "ExpressionTemplateError",
       "reason": "rejected at LOAD with rewrite_rule_nonterminating (esm-spec §9.6.3), so it never reaches step 4. Recorded so a binding that reaches flatten with this document knows its rewrite fixpoint is wrong, not its flatten."
+    },
+    {
+      "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
+      "error": "EquationCountMismatchError",
+      "reason": "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the regions an arrayed unknown's equations write must cover its index space exactly once, so flatten refuses the gap with `equation_count_mismatch`."
+    },
+    {
+      "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
+      "error": "EquationCountMismatchError",
+      "reason": "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec §4.9.4 (Q-149): the regions must not overlap, so flatten refuses with `equation_count_mismatch`."
+    },
+    {
+      "fixture": "conformance/flatten/fixtures/undefined_bound_reference.esm",
+      "error": "StructuralValidationError",
+      "code": "undefined_variable",
+      "reason": "`M.x`'s expression `ub` reads `nothere`, which nothing declares. A reference in a bound, an `update` field or an equation that resolves nowhere is `undefined_variable` (esm-spec §4.6, §6.3.2); a binding refuses it at load or at flatten, never emitting the dangling name."
+    },
+    {
+      "fixture": "conformance/flatten/fixtures/undefined_subsystem_bound_reference.esm",
+      "error": "StructuralValidationError",
+      "code": "undefined_variable",
+      "reason": "`M.Sub.v`'s bound reads the bare `vmax`, which only the parent `M` declares. A bound is read in the declaring component (esm-spec §4.6), so it resolves nowhere: `undefined_variable`, not a dangling `M.Sub.vmax`."
+    },
+    {
+      "fixture": "conformance/flatten/fixtures/undefined_equation_reference.esm",
+      "error": "StructuralValidationError",
+      "code": "undefined_variable",
+      "reason": "A top-level equation reads `nothere`, which nothing declares: `undefined_variable` (esm-spec §4.6), at load or at flatten."
     }
   ],
   "uncovered_tiers": [

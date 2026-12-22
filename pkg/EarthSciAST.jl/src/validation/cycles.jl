@@ -1,19 +1,22 @@
 # Dependency cycles: coupling cycles, observed cycles, strongly connected components.
 
 """
-    _scoped_resolver(members) -> resolve(path, ref)
+    _scoped_resolver(members, components) -> resolve(path, ref)
 
 The document-wide reference resolver of esm-spec §4.9.7. `members` holds every
 declared member (variable, species, reaction-system parameter) of every
-component at every depth by full scoped name; `resolve(path, ref)` resolves
-`ref` as written in the model or subsystem at scoped `path`: its own names,
-then a path relative to its own subsystems, then a top-level system path. It
-returns the scoped name, or `nothing` when `ref` names no declared member.
+component at every depth by full scoped name, and `components` every
+component's scoped name; `resolve(path, ref)` resolves `ref` as written in the
+model or subsystem at scoped `path` ([`_resolve_scoped`](@ref)): a bare name
+is its own, a dotted name whose head is one of its subsystems is relative to
+it, any other dotted name is a top-level system path. It returns the scoped
+name, or `nothing` when `ref` names no declared member.
 """
-_scoped_resolver(members) = (path::String, ref::String) -> _resolve_scoped(members, path, ref)
+_scoped_resolver(members, components) =
+    (path::String, ref::String) -> _resolve_scoped(members, components, path, ref)
 
 """
-    _scoped_observed_graph(file; toplevel=nothing) -> NamedTuple
+    _scoped_observed_graph(file; toplevel=nothing, index=nothing) -> NamedTuple
 
 The scoped observed definitions of every model and subsystem of `file`, the
 inputs of [`validate_coupling_cycles`](@ref) and of the bound circularity check
@@ -27,9 +30,10 @@ inputs of [`validate_coupling_cycles`](@ref) and of the bound circularity check
 - `self_exempt`, `scoped_groups`: the §4.3.1.1 recurrence candidates and the
   §4.3.1.2 recurrence groups, by scoped name.
 """
-function _scoped_observed_graph(file::EsmFile; toplevel = nothing)
-    members = toplevel === nothing ? _toplevel_scoped_units(file) : toplevel
-    resolve = _scoped_resolver(members)
+function _scoped_observed_graph(file::EsmFile; toplevel = nothing, index = nothing)
+    index === nothing && (index = _scoped_index(file))
+    members = toplevel === nothing ? _scoped_units(index) : toplevel
+    resolve = _scoped_resolver(members, index.components)
     defs = Dict{String, ASTExpr}()            # scoped name → defining RHS
     scope = Dict{String, String}()           # scoped name → its model path
     self_exempt = Set{String}()              # §4.3.1.1 recurrence candidates
@@ -69,7 +73,7 @@ function _scoped_observed_graph(file::EsmFile; toplevel = nothing)
 end
 
 """
-    validate_coupling_cycles(file::EsmFile; toplevel=nothing) -> Vector{StructuralError}
+    validate_coupling_cycles(file::EsmFile; toplevel=nothing, index=nothing) -> Vector{StructuralError}
 
 Detect a dependency cycle among observeds that crosses a scope boundary
 (`circular_dependency`, esm-spec §4.9.7).
@@ -79,11 +83,12 @@ document instead of one model. The nodes are the observed unknowns
 ([`observed_definitions`](@ref)) of every model and subsystem at every depth,
 named by full scoped name (`ModelA.a`, `ModelN.Sub.c`). `V → W` when `W` occurs
 free in `V`'s defining RHS (the same walk, [`_observed_dependency_names`](@ref))
-and resolves to an observed. A reference resolves with the reference-integrity
-walk's precedence (§4.8.4, "A scoped reference carries its target's units"):
-`V`'s own model or subsystem's names, then a path relative to its own
-subsystems, then a top-level path — the member set is the units check's
-document-wide scoped map, passed in as `toplevel` when `validate` has built it.
+and resolves to an observed. A reference resolves by its first segment
+([`_resolve_scoped`](@ref), esm-spec §4.6): a bare name is `V`'s own model or
+subsystem's, a dotted name whose head is one of its subsystems is relative to
+it, any other dotted name is a top-level path — the member set is the units
+check's document-wide scoped map and the scoped index, passed in as `toplevel`
+and `index` when `validate` has built them.
 The scoped name under a `D(·, t)` resolves the same way, and the unknown it
 names is a state, not a node, whichever model's equation wrote it.
 
@@ -109,9 +114,11 @@ loaded from a string without a base path) has no equations to read, so it
 contributes no nodes; `load_path` always resolves references, and the check
 runs over that resolved tree.
 """
-function validate_coupling_cycles(file::EsmFile; toplevel = nothing)::Vector{StructuralError}
+function validate_coupling_cycles(
+        file::EsmFile; toplevel = nothing, index = nothing
+    )::Vector{StructuralError}
     file.models === nothing && return StructuralError[]
-    g = _scoped_observed_graph(file; toplevel = toplevel)
+    g = _scoped_observed_graph(file; toplevel = toplevel, index = index)
     resolve, defs, scope = g.resolve, g.defs, g.scope
     self_exempt, scoped_groups = g.self_exempt, g.scoped_groups
 

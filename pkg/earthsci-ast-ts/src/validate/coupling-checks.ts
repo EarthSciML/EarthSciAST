@@ -930,24 +930,29 @@ export function documentDeclaredNames(esmFile: EsmFile): Set<string> {
  * `unit_conversion` is a full Expression AST (a plain number is one), and its
  * free names must resolve. In 0.x it lived on a loader variable; from 1.0.0 it
  * lives on the CONSUMING parameter's `update.from` binding, since the parameter
- * IS the loaded field and owns the units.
+ * IS the loaded field and owns the units. Like every expression a component
+ * carries, it is read in the scope of the component that declares the
+ * parameter (esm-spec §4.6 "References inside a component", Q-150): a bare name
+ * is that component's own (or an index set's), and a dotted one is read by its
+ * first segment.
  */
 export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
 
-  const declared = documentDeclaredNames(esmFile)
   const declaredIndexSets = new Set(Object.keys(esmFile.index_sets || {}))
 
-  for (const { rule, path: updatePath } of forEachParameterUpdate(esmFile)) {
+  for (const { rule, path: updatePath, scopedName } of forEachParameterUpdate(esmFile)) {
     if (rule.kind === 'wiener') continue
     const conversion = rule.from?.unit_conversion
     // The numeric-factor spelling carries no references.
     if (!isExpressionLike(conversion) || typeof conversion === 'number') continue
+    const component = declaringModel(esmFile, scopedName)
+    if (component === undefined) continue
     const path = `${updatePath}/from/unit_conversion`
     const bound = collectIndexSymbols(conversion as Expression)
     for (const ref of extractVariableReferences(conversion as Expression)) {
       if (ref.includes('.')) {
-        if (!resolveScopedReference(ref, esmFile)) {
+        if (!resolveScopedReference(ref, esmFile, component)) {
           errors.push({
             path,
             code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
@@ -955,7 +960,11 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
             details: { variable: ref },
           })
         }
-      } else if (!declared.has(ref) && !declaredIndexSets.has(ref) && !bound.has(ref)) {
+      } else if (
+        !Object.hasOwn(component.variables ?? {}, ref) &&
+        !declaredIndexSets.has(ref) &&
+        !bound.has(ref)
+      ) {
         errors.push({
           path,
           code: ERROR_CODES.UNDEFINED_VARIABLE,
@@ -966,6 +975,18 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
     }
   }
   return errors
+}
+
+/** The inline model that declares the variable `Model[.Sub…].var`. */
+function declaringModel(esmFile: EsmFile, scopedName: string): Model | undefined {
+  const [head, ...rest] = scopedName.split('.')
+  rest.pop()
+  let current: Model | SubsystemRef | undefined = esmFile.models?.[head!]
+  for (const segment of rest) {
+    if (current === undefined || 'ref' in current) return undefined
+    current = current.subsystems?.[segment]
+  }
+  return current === undefined || 'ref' in current ? undefined : current
 }
 
 /**

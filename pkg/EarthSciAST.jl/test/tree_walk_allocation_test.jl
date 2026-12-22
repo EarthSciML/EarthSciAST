@@ -51,7 +51,7 @@ function _contraction_model(M)
         "faq", ESM.ASTExpr[]; output_idx = Any["i"], expr_body = body,
         ranges = Dict("i" => [1, 2], "k" => [1, M]), reduce = "+"
     )
-    return ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("i")), "i", 1, 2), rhs)])
+    return ESM.Model(vars, [ESM.Equation(_ao1(_Didx("y", _v("i")), "i", 1, 2), rhs), _held_1d("x", M)])
 end
 
 # 1-D periodic centered-advection document: discretizes to a faq whose RHS

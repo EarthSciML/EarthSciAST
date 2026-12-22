@@ -23,25 +23,34 @@ function _ct_build(model, ics; affine::Bool, const_arrays = Dict())
         const_arrays = const_arrays,
         compiler = affine ? :native : :interpreter
     )
+    if affine
+        _, target = ESM._lhs_role(first(model.equations).lhs)
+        @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.$target)[")] == [:affine]
+    end
     du = zero(u0); f!(du, u0, p, 0.0)
     return (du, u0, vm, rep.stats)
 end
 
 # D(y[i]) = ⊕_{k=lo:hi} body, output i in 1:ni. `reduce` names ⊕; `filt` optional.
-function _reduce_model(statevars, ybody, ni, klo, khi; reduce = "+", filt = nothing)
+function _reduce_model(statevars, ybody, ni, klo, khi; source_size = ni, reduce = "+", filt = nothing)
     vars = Dict(v => ESM.ModelVariable(ESM.UnknownVariable) for v in statevars)
     rhs = ESM.OpExpr(
         "faq", ESM.ASTExpr[]; output_idx = Any["i"], expr_body = ybody,
         ranges = Dict("i" => [1, ni], "k" => [klo, khi]), reduce = reduce, filter = filt
     )
-    return ESM.Model(vars, [ESM.Equation(_ao1(_Didx(statevars[1], _v("i")), "i", 1, ni), rhs)])
+    return ESM.Model(
+        vars, [
+            ESM.Equation(_ao1(_Didx(statevars[1], _v("i")), "i", 1, ni), rhs),
+            _held_1d(statevars[2], source_size),
+        ]
+    )
 end
 
 @testset "affine constant-bound contraction ≡ per-cell (differential)" begin
     @testset "matvec sum_product D(y[i])=Σ A[i,k]·x[k]" begin
         A = [1.0 2.0 3.0; 4.0 5.0 6.0]
         body = _op("*", _idx("A", _v("i"), _v("k")), _idx("x", _v("k")))
-        m = _reduce_model(["y", "x"], body, 2, 1, 3)
+        m = _reduce_model(["y", "x"], body, 2, 1, 3; source_size = 3)
         ics = Dict("y[1]" => 0.0, "y[2]" => 0.0, "x[1]" => 1.0, "x[2]" => 1.0, "x[3]" => 1.0)
         du_a, _, vm, d = _ct_build(m, ics; affine = true, const_arrays = Dict("A" => A))
         du_r, _, _, _ = _ct_build(m, ics; affine = false, const_arrays = Dict("A" => A))
@@ -133,7 +142,15 @@ end
             "faq", ESM.ASTExpr[]; output_idx = Any["i", "j"], expr_body = body,
             ranges = Dict("i" => [1, N], "j" => [1, N], "k" => [1, 3]), reduce = "+"
         )
-        m = ESM.Model(vars, [ESM.Equation(lhs, rhs)])
+        held = ESM.OpExpr(
+            "faq", ESM.ASTExpr[]; output_idx = Any["i", "j"],
+            expr_body = _Didx("u", _v("i"), _v("j")), ranges = lhs.ranges
+        )
+        held_rhs = ESM.OpExpr(
+            "faq", ESM.ASTExpr[]; output_idx = Any["i", "j"],
+            expr_body = _n(0), ranges = lhs.ranges
+        )
+        m = ESM.Model(vars, [ESM.Equation(lhs, rhs), ESM.Equation(held, held_rhs)])
         ics = Dict(
             "$v[$i,$j]" => (v == "u" ? sin(0.2i) + 0.1j : 0.0)
                 for v in ("w", "u"), i in 1:N, j in 1:N

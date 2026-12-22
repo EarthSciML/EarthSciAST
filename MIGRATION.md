@@ -1605,6 +1605,67 @@ as `{"op": "partial", "args": [f], "wrt": "x"}`. Any `esm convert` or binding
 emit does this for you. Update any code that matches error codes by their
 template-era names.
 
+## esm 2.7.0
+
+The format version moves to **`esm: 2.7.0`**. One change is new syntax and
+needs the version; the rest refuse documents whose meaning was never defined,
+whatever `esm` they declare. Each topic below is its own list.
+
+**Expression bounds** (esm-spec §6.3.2):
+
+- `format`: a variable's `lb` or `ub` MAY be an Expression, such as
+  `{"op": "*", "args": [0.9, "E_NaCl_max"]}`, besides a number or a single
+  name. Its free references are read in the scope of the component that
+  declares the variable, and each is checked like a reference bound
+  (`undefined_variable`, `variable_bound_shape_mismatch`,
+  `variable_bound_circular`, reported at the bound's pointer).
+- `format`: a document declaring `esm` below 2.7.0 that writes an expression
+  bound is refused at load with `variable_bounds_version_too_old`. Saving a
+  document that carries one raises its version to 2.7.0. Number and
+  single-name bounds still need only 2.1.0.
+- To migrate: nothing, unless you want an expression bound; then declare
+  `esm: 2.7.0`.
+
+**Names that cannot be a scoped path** (esm-spec §4.9.1):
+
+- `format`: a dotted `domain.independent_variable` is refused with
+  `dotted_independent_variable` (Q-133).
+- `format`: an empty declaration key, subsystem key or component key is
+  refused with `empty_declaration_key`.
+- To migrate: rename the key or the independent variable.
+
+**References inside a subsystem** (esm-spec §4.6):
+
+- `semantics`: a dotted reference whose first segment is a key of its own
+  component's `subsystems` is read below that component only. It no longer
+  falls back to a top-level component of the same name; when the subsystem
+  does not declare it, validate and flatten report `unresolved_scoped_ref`,
+  at any nesting depth.
+- `format`: a bare name in a subsystem's equation that the subsystem does not
+  declare is `undefined_variable` at validate and at flatten. Flatten used to
+  prefix it into a name nothing declares.
+- `semantics`: a variable's `update` expressions, its bounds, its events and
+  its guesses are read in the scope of the component that declares it, the
+  same way as its equations.
+- To reach a top-level component, use a path such as `Top.Sub.x` when `Top`
+  is unshadowed. If a local subsystem has the same name, rename that
+  subsystem and update its references. To read a local member, declare it
+  in the subsystem.
+
+**Equation balance of arrayed unknowns** (esm-spec §4.9.4):
+
+- `semantics`: at validate, an arrayed unknown counts as one unknown, and all
+  its region equations together count as one equation. Documents with an
+  interior stencil plus one equation per boundary no longer report
+  `equation_count_mismatch`.
+- `format`: flatten checks that an arrayed unknown's region equations cover
+  its index space exactly once. A gap or an overlap is refused with
+  `equation_count_mismatch`, naming the unknown and the element. A region the
+  check cannot read (a strided range, a `faq` with a filter or join) is not
+  refused.
+- To migrate: add the missing boundary equation, or narrow the overlapping
+  range.
+
 # Part V — What did NOT change
 
 Listed because knowing the boundary is what stops you over-migrating.

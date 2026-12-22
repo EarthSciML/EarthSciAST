@@ -66,7 +66,7 @@ bundled schema's `\$id`, which the `SCHEMA_VERSION tracks the bundled schema`
 test enforces. NOT the version of this PACKAGE — that is
 [`LIBRARY_VERSION`](@ref).
 """
-const SCHEMA_VERSION = "2.6.0"
+const SCHEMA_VERSION = "2.7.0"
 
 """
     LIBRARY_VERSION
@@ -957,8 +957,9 @@ Base.hash(a::_RaggedInlineArray, h::UInt) = hash(a.data, hash(_RaggedInlineArray
     VariableBound
 
 The value of a variable's `lb` or `ub` (esm-spec §6.3.2): absent, a number as
-authored, a reference by name, or — on a flattened variable only — the
-expression a scaled `variable_map` substituted for the referenced parameter.
+authored, a reference by name, or an expression (Q-151) — authored, or the
+expression a scaled `variable_map` substituted for a referenced parameter on a
+flattened variable.
 """
 const VariableBound = Union{Nothing, Int64, Float64, String, ASTExpr}
 
@@ -1043,16 +1044,18 @@ struct ModelVariable
 end
 
 # The wire value of a bound, as its own type. An integer stays an integer so a
-# bound written `0` is emitted `0`; a JSON `true` is not a number here.
+# bound written `0` is emitted `0`; a JSON `true` is not a number here; a JSON
+# object is an expression (esm-spec §6.3.2, "Expression form").
 _coerce_variable_bound(::Nothing) = nothing
 _coerce_variable_bound(x::Bool) =
-    throw(ArgumentError("a variable bound is a number or a variable name, got $(x)"))
+    throw(ArgumentError("a variable bound is a number, a variable name or an expression, got $(x)"))
 _coerce_variable_bound(x::Integer) = something(_as_int64(x), Float64(x))
 _coerce_variable_bound(x::Real) = Float64(x)
 _coerce_variable_bound(x::AbstractString) = String(x)
 _coerce_variable_bound(x::ASTExpr) = x
+_coerce_variable_bound(x::AbstractDict) = expression_from_json(x)
 _coerce_variable_bound(x) =
-    throw(ArgumentError("a variable bound is a number or a variable name, got $(repr(x))"))
+    throw(ArgumentError("a variable bound is a number, a variable name or an expression, got $(repr(x))"))
 
 # ---- Inline value coercion (esm-spec §6.3 / §6.6.2) --------------------------
 # A `default`, a `parameter_overrides` entry and an `initial_conditions` entry

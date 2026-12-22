@@ -52,8 +52,7 @@ from .classification import (
     ic_target,
     index_set_extent,
     is_initial_condition,
-    observed_unknowns,
-    ode_states,
+    lhs_targets,
     walk,
 )
 from .error_handling import (
@@ -63,7 +62,7 @@ from .error_handling import (
     OPERATOR_PARAM_UNREAD,
     ErrorCode,
 )
-from .esm_types import EsmFile
+from .esm_types import EsmFile, Model
 from .parse import SchemaValidationError, SubsystemRefError, load_path, load_string
 from .precision import unspecified_keys
 from .units import (
@@ -329,6 +328,12 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         # 0. Check that at least one of models or reaction_systems is present
         _validate_content_presence(esm_file, structural_errors)
 
+        # 0a. Names a scoped path cannot use: a dotted or empty walked key, a
+        # dotted independent variable (esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6).
+        # ``load`` refuses such a document already; this catches one built or
+        # edited in memory.
+        _validate_unwalkable_names(esm_file, structural_errors)
+
         # 1. Equation-Unknown Balance validation
         _validate_equation_balance_enhanced(esm_file, structural_errors)
 
@@ -400,6 +405,16 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         unit_warnings=unit_warnings,
         warnings=warnings,
     )
+
+
+def _validate_unwalkable_names(esm_file: EsmFile, structural_errors: list[ValidationError]) -> None:
+    """The esm-spec §4.9.1.3, §4.9.1.5 and §4.9.1.6 findings on the typed tree."""
+    from .structural_checks import unwalkable_name_findings
+
+    for code, path, message, details in unwalkable_name_findings(esm_file):
+        structural_errors.append(
+            ValidationError(path=path, message=message, code=code, details=details)
+        )
 
 
 def _validate_circular_dependency(
@@ -653,7 +668,7 @@ def _is_operator_style(model) -> bool:
 def _validate_equation_balance_enhanced(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
-    """esm-spec §4.9.4: the balance is UNKNOWNS vs EQUATIONS.
+    """esm-spec §4.9.4: the balance is UNKNOWNS vs EQUATIONS, per top-level model.
 
     Since 1.0.0 this is also the only thing it *could* be: ``unknown`` is the
     declared type, and ODE-state-ness is derived from the very equations being
@@ -661,23 +676,34 @@ def _validate_equation_balance_enhanced(
     equation counts whichever LHS form it takes — derivative, bare-variable, or
     expression.
 
+    A top-level model is counted together with its INLINE subsystems at every
+    depth ("Where the balance is checked", layer 1): a parent may write the
+    equation for a subsystem's unknown (``D(Sub.x) ~ …``), so the two balance
+    only together. The unknowns are named relative to the model (``x``,
+    ``Sub.x``). A reaction-system subsystem, and a mount the loader left
+    unresolved, contribute nothing.
+
     ``missing_equations_for`` names the unknowns no equation defines. It is what
     preserves the discriminating power of the RETIRED ``missing_observed_expr``
     code: an observed unknown with nothing defining it is no longer a malformed
     declaration but an unbalanced system, and this key names exactly the
     variables that code used to name.
 
-    Balance is a property of a system solved on its OWN, so it is skipped for two
-    shapes that only balance after composition (this matches the Go reference,
-    which reaches 82/82 on the valid corpus):
+    Two kinds of model balance only after composition, so flatten counts them
+    and this check skips them:
 
-    * a COUPLED document — a model's unknowns may be driven by equations
-      contributed at the coupling edge;
+    * a model a ``coupling`` entry names
+      (:func:`~earthsci_ast.structural_checks.coupling_named_components`);
     * an OPERATOR-style model (§6.4) — see :func:`_is_operator_style`.
     """
-    is_coupled = bool(getattr(esm_file, "coupling", None))
-    for _i, model in enumerate(esm_file.models.values()):
-        if is_coupled or _is_operator_style(model):
+    from .structural_checks import coupling_named_components
+
+    coupled = coupling_named_components(esm_file)
+    for mname, model in esm_file.models.items():
+        if mname in coupled or not isinstance(model, Model):
+            continue
+        tree = list(_inline_model_tree(model, ""))
+        if any(_is_operator_style(m) for _prefix, m in tree):
             continue
 
         # SORTED, not declaration order (CONFORMANCE_SPEC §7.1.0). Python's dict
@@ -687,13 +713,19 @@ def _validate_equation_balance_enhanced(
         # diagnostic's job is to NAME the offending unknowns, not to reproduce
         # the order they were written in.
         unknown_names = sorted(
-            name for name, var in model.variables.items() if var.type == "unknown"
+            prefix + name
+            for prefix, m in tree
+            for name, var in m.variables.items()
+            if var.type == "unknown"
         )
         num_unknowns = len(unknown_names)
 
         # Count governing equations only: every equation that mentions `ic` is
         # an initialization equation (esm-spec §4.9.4, §11.4.3) and stays out.
-        num_equations = sum(1 for eq in model.equations if not is_initial_condition(eq))
+        governing = [
+            (prefix, eq) for prefix, m in tree for eq in m.equations if not is_initial_condition(eq)
+        ]
+        num_equations = _balance_equation_count(tree, governing, set(unknown_names))
 
         if num_equations == num_unknowns:
             continue
@@ -703,7 +735,7 @@ def _validate_equation_balance_enhanced(
         # constrained only implicitly, by an expression LHS, has no equation of
         # its own to point at, so it is reported alongside the genuinely
         # undefined ones only when the counts already disagree.
-        defined = set(ode_states(model)) | set(observed_unknowns(model))
+        defined = {prefix + name for prefix, eq in governing for name in lhs_targets(eq.lhs)}
         # `unknown_names` is already sorted, so this inherits the §7.1.0 order.
         missing = [name for name in unknown_names if name not in defined]
 
@@ -717,7 +749,7 @@ def _validate_equation_balance_enhanced(
             ValidationError(
                 # A JSON Pointer to the offending model (CONFORMANCE_SPEC
                 # §7.1.2; pinned as `/models/<name>`).
-                path=f"/models/{model.name}",
+                path=f"/models/{mname}",
                 message=(
                     f"Number of equations ({num_equations}) does not match "
                     f"number of unknowns ({num_unknowns})"
@@ -726,6 +758,48 @@ def _validate_equation_balance_enhanced(
                 details=details,
             )
         )
+
+
+def _balance_equation_count(tree, governing, unknown_names: set[str]) -> int:
+    """The governing equations as the per-model balance counts them (esm-spec
+    §4.9.4 item 1): every equation that writes one ARRAYED unknown (whole,
+    element or region) counts once between them, every other equation once
+    each. An unknown is arrayed when it declares a ``shape`` or an equation
+    writes it through ``index`` or ``faq`` on its left-hand side; whether the
+    regions cover it exactly once is flatten's check, where extents are known.
+    """
+    from .region_cover import writes_elementwise
+
+    arrayed = {
+        prefix + name
+        for prefix, m in tree
+        for name, var in m.variables.items()
+        if var.type == "unknown" and var.shape
+    }
+    targets = []
+    for prefix, eq in governing:
+        names = {prefix + name for name in lhs_targets(eq.lhs)}
+        targets.append(names)
+        if writes_elementwise(eq.lhs):
+            arrayed.update(names & unknown_names)
+    written = set()
+    count = 0
+    for names in targets:
+        hit = names & arrayed
+        if not hit or hit - written:
+            count += 1
+            written |= hit
+    return count
+
+
+def _inline_model_tree(model: Model, prefix: str):
+    """Yield ``(prefix, model)`` for ``model`` and each inline model subsystem
+    at every depth, ``prefix`` being the subsystem's path relative to ``model``
+    followed by ``.`` (empty for ``model`` itself)."""
+    yield prefix, model
+    for sname, sub in (model.subsystems or {}).items():
+        if isinstance(sub, Model):
+            yield from _inline_model_tree(sub, f"{prefix}{sname}.")
 
 
 class _UnreadableExtent(Exception):

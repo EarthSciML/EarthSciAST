@@ -536,9 +536,18 @@ fn algebraic_faq_preserves_an_empty_contraction() {
     eq["rhs"]["ranges"] = json!({"i": [1, 2], "j": [1, 0]});
 
     for lo in [1, 2] {
-        let eq = &mut doc["models"]["M"]["equations"][0];
-        eq["lhs"]["ranges"]["i"] = json!([lo, 2]);
-        eq["rhs"]["ranges"]["i"] = json!([lo, 2]);
+        let eqs = &mut doc["models"]["M"]["equations"];
+        eqs[0]["lhs"]["ranges"]["i"] = json!([lo, 2]);
+        eqs[0]["rhs"]["ranges"]["i"] = json!([lo, 2]);
+        // The cells below `lo` are written by their own equation, so the
+        // equations cover `gathered` exactly once (esm-spec §4.9.4).
+        let eqs = eqs.as_array_mut().unwrap();
+        eqs.truncate(1);
+        if lo > 1 {
+            eqs.push(json!({
+                "lhs": {"op": "index", "args": ["gathered", 1]}, "rhs": 0.0
+            }));
+        }
         for compiler in [Compiler::Interpreter, Compiler::Native] {
             let prob = esm_problem(
                 &doc,

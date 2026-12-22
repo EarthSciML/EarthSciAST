@@ -590,8 +590,9 @@ function _record_emit_expr(row, v)
             end
         )
     elseif kind === :variable_bound
-        # A number or a name is its own wire form; an expression bound (a
-        # flattened scaled replacement, esm-spec §6.3.2) is written as one.
+        # A number or a name is its own wire form; an expression bound
+        # (authored, or a flattened scaled replacement, esm-spec §6.3.2) is
+        # written as one.
         :(
             let x = $v
                 x isa ASTExpr ? serialize_expression(x) : x
@@ -786,7 +787,9 @@ for spec in RECORD_FIELD_TABLES
 end
 
 # The load gates whose `since` is a save-time floor (`_raise_esm_floors!`).
-const _SAVE_FLOOR_GATES = (:faq, :const_units, :variable_bounds, :special_functions)
+const _SAVE_FLOOR_GATES = (
+    :faq, :const_units, :variable_bounds, :special_functions, :variable_bound_expressions,
+)
 
 """
     _raise_esm_floors!(doc)
@@ -794,9 +797,9 @@ const _SAVE_FLOOR_GATES = (:faq, :const_units, :variable_bounds, :special_functi
 Raise an emitted document's declared `esm` to the lowest version that admits
 every floored construct it contains (esm-spec §4.7, "Save-time version
 floors"): a `faq` node 1.1.0, `units` on an expression node 1.2.0, `lb` / `ub`
-on a model variable 2.1.0, a `gamma` / `loggamma` / `erf` / `erfc` node 2.6.0.
-The highest that applies wins and the declared
-version is never lowered.
+on a model variable 2.1.0, a `gamma` / `loggamma` / `erf` / `erfc` node 2.6.0,
+an `lb` / `ub` in the expression form 2.7.0. The highest that applies wins and
+the declared version is never lowered.
 
 A document can come to contain one of these without ever spelling it: a 1.0.0
 document that mounts a 1.2.0 leaf carrying a unit-bearing `const` has the leaf

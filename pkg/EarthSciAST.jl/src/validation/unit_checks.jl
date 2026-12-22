@@ -136,7 +136,7 @@ end
 
 # The §7.4 mass-action rate-unit rule over one reaction system's own reactions.
 function _check_reaction_rate_units!(errors, rs::ReactionSystem, path::String, toplevel)
-    scoped = _UnitEnv(Dict{String, String}(), _relative_scoped_units(rs), toplevel)
+    scoped = _UnitEnv(Dict{String, String}(), rs, toplevel)
 
     # Build name → unit-string map using ONLY explicitly declared units.
     # Mirrors Python's conservative scope: skip when any relevant unit is

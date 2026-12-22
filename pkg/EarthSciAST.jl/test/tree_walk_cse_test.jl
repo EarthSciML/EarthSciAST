@@ -361,6 +361,7 @@ end
                     )
                 ),
                 ESM.Equation(_cse_D("c"), apb()),
+                ESM.Equation(_cse_D("b"), _cse_n(0)),
             ]
         )
         f!, u0, p, _ts, var_map, rep = ESM.Internal.build(m)
@@ -409,7 +410,14 @@ end
     end
 
     # Alone, each evaluates exactly as written.
-    du1, vm1, rep1 = _du(ESM.Equation[_held()..., ESM.Equation(_cse_D("y"), right())])
+    du1, vm1, rep1 = _du(
+        ESM.Equation[
+            _held()...,
+            ESM.Equation(_cse_D("x"), _cse_n(0)),
+            ESM.Equation(_cse_D("y"), right()),
+            ESM.Equation(_cse_D("z"), _cse_n(0)),
+        ]
+    )
     @test rep1.stats.n_cse_slots == 0
     @test du1[vm1["M.y"]] === 0.0
 
@@ -435,6 +443,7 @@ end
             _held()...,
             ESM.Equation(_cse_D("x"), _cse_op("sin", left())),
             ESM.Equation(_cse_D("y"), _cse_op("cos", left())),
+            ESM.Equation(_cse_D("z"), _cse_n(0)),
         ]
     )
     @test rep4.stats.n_cse_slots == 2

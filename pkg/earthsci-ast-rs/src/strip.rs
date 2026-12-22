@@ -651,11 +651,12 @@ pub(crate) fn strip_file(file: &EsmFile, set: StripSet) -> Result<Stripped, Simu
 
     // ---- events ----------------------------------------------------------
     let mut found: Vec<(String, ComponentEvent)> = Vec::new();
+    let independent = crate::structural::independent_variable(file);
     for (name, model) in file.models.iter().flatten() {
-        crate::flatten::namespaced_model_events(name, model, &mut found);
+        crate::flatten::namespaced_model_events(name, model, &independent, &mut found);
     }
     for (name, rs) in file.reaction_systems.iter().flatten() {
-        crate::flatten::namespaced_reaction_events(name, rs, &mut found);
+        crate::flatten::namespaced_reaction_events(name, rs, &independent, &mut found);
     }
     let mut counters: HashMap<(String, EventKind), usize> = HashMap::new();
     for (path, ev) in found {

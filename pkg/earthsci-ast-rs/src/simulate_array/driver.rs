@@ -3617,9 +3617,9 @@ mod forcing_channel_tests {
     }
 
     /// A model whose state derivative reads an external forcing array `w`
-    /// elementwise: `D(u[i]) = w[i]`, i ∈ [1,3]. `w` is declared in no variable
-    /// block — it is a loader-fed field that resolves through the forcing buffer
-    /// (the new lowest-precedence binding), precisely the channel PR-1 adds.
+    /// elementwise: `D(u[i]) = w[i]`, i ∈ [1,3]. `w` is a data-fed parameter
+    /// (a name no component declares is `undefined_variable`, esm-spec §4.6),
+    /// so it resolves through the forcing buffer, which the tests fill by hand.
     fn forced_model() -> ArrayCompiled {
         let json = r#"
             {
@@ -3627,9 +3627,27 @@ mod forcing_channel_tests {
               "metadata": {
                 "name": "forcing_channel"
               },
+              "data_sources": {
+                "met": {
+                  "kind": "grid",
+                  "source": {
+                    "url_template": "file:///m.nc"
+                  }
+                }
+              },
               "models": {
                 "Forced": {
                   "variables": {
+                    "w": {
+                      "type": "parameter",
+                      "update": {
+                        "kind": "data",
+                        "source": "met",
+                        "from": {
+                          "file_variable": "w"
+                        }
+                      }
+                    },
                     "u": {
                       "type": "unknown",
                       "shape": [

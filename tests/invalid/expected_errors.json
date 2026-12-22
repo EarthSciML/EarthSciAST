@@ -5006,5 +5006,104 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a74.9.1.4 (Q-131 ruling 2026-12-19). The first segment of a scoped reference is looked up in `models` or `reaction_systems`, so the two maps share one namespace and `X.c` would be ambiguous."
+  },
+  "scoped_ref_local_head_no_fallback.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/equations/0/rhs",
+        "code": "unresolved_scoped_ref",
+        "message": "Scoped reference 'B.k' cannot be resolved: 'B' is a subsystem of 'A', which declares no 'k'",
+        "details": {
+          "variable": "B.k",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6 (Q-132 ruling 2026-12-21): the first segment of a dotted reference decides its reading; `B` is a subsystem key of `A`, so `B.k` is read below `A` only and the top-level `B.k` is not consulted."
+  },
+  "dotted_independent_variable.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/domain/independent_variable",
+        "code": "dotted_independent_variable",
+        "message": "Independent variable 'A.x' contains '.', which a flat variable name can spell",
+        "details": {
+          "name": "A.x"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.1.5 (Q-133 ruling 2026-12-21). The schema also refuses the value (a pattern on `independent_variable`); its finding is not pinned."
+  },
+  "empty_declaration_key.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/",
+        "code": "empty_declaration_key",
+        "message": "Model key is empty, which is not a usable scoped path segment",
+        "details": {
+          "name": ""
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.1.6 (editorial, decided 2026-12-21 for the PR #1121 review). The schema also refuses the key (`$defs/ComponentKey` minLength); its finding is not pinned."
+  },
+  "scoped_ref_local_head_no_fallback_nested.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/subsystems/S/equations/0/rhs",
+        "code": "unresolved_scoped_ref",
+        "details": {
+          "variable": "B.k",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6 (Q-132 ruling 2026-12-21), one level down: `B` is a subsystem key of `A.S`, so `B.k` is read below `A.S` only. Found by the hollow-proof review of PR #1130 (Python flatten emitted `A.S.B.k`; Go and Rust validate missed it)."
+  },
+  "undefined_variable_in_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/subsystems/S/equations/0/rhs",
+        "code": "undefined_variable",
+        "details": {
+          "variable": "zzz",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6: a bare reference in a subsystem's equation names a variable of that subsystem. Found by the hollow-proof review of PR #1130 (Python, Go, TypeScript and Rust flatten emitted `A.S.zzz`)."
+  },
+  "variable_bound_expression_version_too_old.esm": {
+    "resolver_only": true,
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": false,
+    "resolver_error_code": "variable_bounds_version_too_old",
+    "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/x/ub` (esm-spec \u00a76.3.2, version gate): a bound in the expression form arrives at esm 2.7.0 and this document declares 2.6.0. The numeric `lb` on `k` needs only 2.1.0 and is accepted."
+  },
+  "undefined_variable_parent_name_in_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "code": "undefined_variable",
+        "path": "/models/M/subsystems/Sub/equations/0/rhs",
+        "details": {
+          "variable": "vmax",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "A bare name in a subsystem's equation names a variable of that subsystem only (esm-spec \u00a74.6); the parent's `vmax` is not in scope."
   }
 }

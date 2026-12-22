@@ -91,6 +91,28 @@ fn edge_bindings_close_the_leaf_at_a_toplevel_mount() {
 }
 
 #[test]
+fn a_mounted_leaf_cannot_declare_a_dotted_independent_variable() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    write(
+        dir.path(),
+        "leaf.esm",
+        include_str!("../../../tests/invalid/dotted_independent_variable.esm"),
+    );
+    let host = write(
+        dir.path(),
+        "host.esm",
+        r#"{"esm":"2.6.0","metadata":{"name":"host"},"models":{"Air":{"ref":"./leaf.esm"}}}"#,
+    );
+    let err = load_path(&host).expect_err("a leaf's clock is checked before mounting");
+    assert_eq!(err.code(), Some("dotted_independent_variable"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("leaf.esm: /domain/independent_variable"),
+        "{err}"
+    );
+}
+
+#[test]
 fn repeated_mounts_close_the_same_leaf_independently() {
     let dir = tempfile::tempdir().expect("scratch dir");
     let mut leaf: serde_json::Value = serde_json::from_str(SELF_CONTAINED_LEAF).unwrap();

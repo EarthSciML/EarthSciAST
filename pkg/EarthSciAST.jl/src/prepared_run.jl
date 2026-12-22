@@ -131,7 +131,11 @@ function _prepare_run(
         coupling_reads = Set{String}(
             c.from for c in input.coupling if c isa CouplingVariableMap
         )
-        flat = _select_flat_hook(select_flat, flatten(input; base_path))
+        # A document `strip` made was counted before stripping (esm-spec
+        # §4.9.4): it holds the unknowns of the algebraic equations it lost.
+        flat = _select_flat_hook(
+            select_flat, _flatten_for_build(input; base_path, count = isempty(strip_taken), supplied_names)
+        )
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun
         select_flat === nothing || throw(
@@ -193,11 +197,11 @@ function _select_problem_component(file::EsmFile, name::String)
     haskey(components, name) || throw(TreeWalkError("E_TREEWALK_NO_MODEL", name))
 
     root(n) = String(first(split(n, '.'; limit = 2)))
-    members = _scoped_index(file).members
+    index = _scoped_index(file)
     function expression_roots!(dst, expression, scope, table = nothing)
         expr = table === nothing ? expression : _tpl_augment(table, expression)
         for ref in _referenced_var_names(expr)
-            target = _resolve_scoped(members, scope, ref)
+            target = _resolve_scoped(index.members, index.components, scope, ref)
             target === nothing || push!(dst, root(target))
         end
         return dst

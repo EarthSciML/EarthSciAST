@@ -463,7 +463,8 @@ pub struct ModelVariable {
     pub update: Option<ParameterUpdateSpec>,
 
     /// Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a
-    /// number in the variable's `units`, or a reference to another variable.
+    /// number in the variable's `units`, a reference to another variable, or
+    /// an expression.
     /// A physical fact; no solver behaviour follows from it. `None` means
     /// unbounded below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,8 +479,9 @@ pub struct ModelVariable {
 /// One bound of a model variable (esm-spec §6.3.2): the `lb` or `ub` field.
 ///
 /// `#[serde(untagged)]`, so a number round-trips as the number written (held
-/// as a [`serde_json::Number`], so `0` stays `0` and `0.5` stays `0.5`) and a
-/// reference as the string written.
+/// as a [`serde_json::Number`], so `0` stays `0` and `0.5` stays `0.5`), a
+/// reference as the string written, and an expression as the expression
+/// written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VariableBound {
@@ -489,12 +491,13 @@ pub enum VariableBound {
     /// reference in the model's expressions: a bare name, or a dotted scoped
     /// reference (esm-spec §4.6, §4.9.7).
     Reference(String),
-    /// A flattened bound that is no longer a single name: a `variable_map`
-    /// with a scaling factor replaces a referenced parameter with
-    /// `factor * source` (esm-libraries-spec §4.7.5, "Bounds follow the
-    /// renaming"). Only flattening produces it; the wire form admits a number
-    /// or a string, so it is never read from a document.
-    #[serde(skip_deserializing)]
+    /// An expression over the model's variables (esm-spec §6.3.2, the Q-151
+    /// ruling), its free references read like those of the declaring
+    /// component's equations. A JSON object on the wire; a string is always
+    /// the reference form. Flattening also produces one where a renaming
+    /// turns a reference into an expression: a `variable_map` with a scaling
+    /// factor replaces a referenced parameter with `factor * source`
+    /// (esm-libraries-spec §4.7.5, "Bounds follow the renaming").
     Expression(Expr),
 }
 

@@ -1,0 +1,458 @@
+/**
+ * The region cover of an arrayed unknown (esm-spec §4.9.4, "Where the balance
+ * is checked" item 2, Q-149).
+ *
+ * An arrayed unknown counts as one unknown and the equations that write it as
+ * one equation, provided their left-hand sides cover its index space exactly
+ * once. This module reads the region each left-hand side writes and checks the
+ * cover; the flatten-time balance ({@link checkFlattenedBalance} in
+ * `flatten.ts`) turns a finding into `equation_count_mismatch`.
+ *
+ * A region is a BOX: one closed integer interval per axis. Every check here
+ * works on boxes, never on elements, so its cost does not grow with the extent
+ * of the array.
+ */
+
+import { isExprNode } from './expression.js'
+import { isFloatLit, numericValue } from './numeric-literal.js'
+import type { Expression, ExpressionNode } from './types.js'
+import { lhsAssignmentTarget } from './validate/expr-utils.js'
+
+/** A closed integer interval `[lo, hi]`, `lo <= hi`. */
+export type Interval = readonly [number, number]
+
+/** One interval per axis. */
+export type Box = readonly Interval[]
+
+/**
+ * The part of a variable one left-hand side writes: all of it, a box of it, or
+ * a form the cover check does not analyse (`unanalysable`).
+ */
+export type Region =
+  | { readonly kind: 'whole' }
+  | { readonly kind: 'box'; readonly box: Box }
+  | { readonly kind: 'unanalysable' }
+
+/** What one left-hand side writes: the variable and the region of it. */
+export interface LhsWrite {
+  readonly target: string
+  readonly region: Region
+}
+
+const UNANALYSABLE: Region = { kind: 'unanalysable' }
+
+/** The `faq` fields that make a left-hand side write less than a box. */
+const FAQ_RESTRICTING_KEYS: readonly string[] = ['filter', 'join', 'key', 'reduce']
+
+/** An integer literal's value, or `undefined` (a float literal `2.0` is not one). */
+function integerLiteral(e: unknown): number | undefined {
+  if (isFloatLit(e)) return undefined
+  const v = numericValue(e)
+  return v !== undefined && Number.isInteger(v) ? v : undefined
+}
+
+/** `e` without one enclosing `D`. */
+function stripD(e: Expression): Expression {
+  return isExprNode(e) && e.op === 'D' && e.args?.[0] !== undefined ? e.args[0] : e
+}
+
+/**
+ * The variable a left-hand side writes and the region of it, or `undefined`
+ * when it writes no variable (an implicit `f(x) ~ 0`).
+ *
+ * - `u` or `D(u)`: the whole variable.
+ * - `index(u, k₁, …)` (or its `D`) with every subscript an integer literal: one
+ *   element.
+ * - a `faq` whose `expr` is `index(u, …)` (or its `D`), each subscript an output
+ *   index `s`, `s + c` (or `c + s`) or `s - c` (`c` an integer literal), every
+ *   output index used exactly once, each ranging over `[start, stop]`,
+ *   `[start, 1, stop]` or `{"from": <interval index set>}` without `of`: a box
+ *   (empty when a range's start is past its stop).
+ *
+ * Any other `index` or `faq` form (a `filter`, `join`, `key` or `reduce` on the
+ * `faq` among them) still names its target, with an unanalysable region.
+ */
+export function lhsWrite(
+  lhs: Expression,
+  indexSets: Readonly<Record<string, unknown>>,
+): LhsWrite | undefined {
+  const inner = stripD(lhs)
+  if (typeof inner === 'string') return { target: inner, region: { kind: 'whole' } }
+  if (isExprNode(inner) && inner.op === 'index') {
+    const write = indexWrite(inner, pointInterval)
+    if (write !== undefined) return write
+  }
+  if (isExprNode(inner) && inner.op === 'faq' && inner.expr !== undefined) {
+    const body = stripD(inner.expr as Expression)
+    if (isExprNode(body) && body.op === 'index' && typeof body.args?.[0] === 'string') {
+      return { target: body.args[0], region: faqRegion(inner, body, indexSets) }
+    }
+  }
+  const target = lhsAssignmentTarget(lhs)
+  return target === undefined ? undefined : { target, region: UNANALYSABLE }
+}
+
+/** An `index(u, …)` target, its subscripts read by `axis` into a box. */
+function indexWrite(
+  node: ExpressionNode,
+  axis: (subscript: Expression) => Interval | undefined,
+): LhsWrite | undefined {
+  const [head, ...subscripts] = node.args ?? []
+  if (typeof head !== 'string') return undefined
+  const box: Interval[] = []
+  for (const sub of subscripts) {
+    const interval = axis(sub)
+    if (interval === undefined) return { target: head, region: UNANALYSABLE }
+    box.push(interval)
+  }
+  return {
+    target: head,
+    region: box.length > 0 ? { kind: 'box', box } : UNANALYSABLE,
+  }
+}
+
+function pointInterval(sub: Expression): Interval | undefined {
+  const k = integerLiteral(sub)
+  return k === undefined ? undefined : [k, k]
+}
+
+/** A subscript `s`, `s + c`, `c + s` or `s - c`, as `[s, c]` (`[s, -c]` for `s - c`). */
+function shiftedIndex(sub: Expression): [string, number] | undefined {
+  if (typeof sub === 'string') return [sub, 0]
+  if (!isExprNode(sub) || (sub.op !== '+' && sub.op !== '-')) return undefined
+  const args = sub.args ?? []
+  if (args.length !== 2) return undefined
+  const [a, b] = args
+  if (typeof a === 'string') {
+    const c = integerLiteral(b)
+    if (c !== undefined) return [a, sub.op === '+' ? c : -c]
+  }
+  const c = integerLiteral(a)
+  if (sub.op === '+' && typeof b === 'string' && c !== undefined) return [b, c]
+  return undefined
+}
+
+/** The interval an output index ranges over, when it is one of the analysable forms. */
+function rangeInterval(
+  range: unknown,
+  indexSets: Readonly<Record<string, unknown>>,
+): Interval | undefined {
+  if (Array.isArray(range)) {
+    const ends = range.map(integerLiteral)
+    if (ends.some((v) => v === undefined)) return undefined
+    if (ends.length === 2) return [ends[0]!, ends[1]!]
+    if (ends.length === 3 && ends[1] === 1) return [ends[0]!, ends[2]!]
+    return undefined
+  }
+  if (typeof range !== 'object' || range === null) return undefined
+  const { from, ...rest } = range as { from?: unknown }
+  if (typeof from !== 'string' || Object.keys(rest).length > 0) return undefined
+  const size = intervalSize(indexSets[from])
+  return size === undefined ? undefined : [1, size]
+}
+
+/** The size of an `interval` index set, when it is a known integer. */
+export function intervalSize(set: unknown): number | undefined {
+  if (typeof set !== 'object' || set === null) return undefined
+  const { kind, size } = set as { kind?: unknown; size?: unknown }
+  if (kind !== 'interval') return undefined
+  const n = integerLiteral(size)
+  return n !== undefined && n >= 0 ? n : undefined
+}
+
+function faqRegion(
+  faq: ExpressionNode,
+  target: ExpressionNode,
+  indexSets: Readonly<Record<string, unknown>>,
+): Region {
+  const fields = faq as unknown as Record<string, unknown>
+  if (FAQ_RESTRICTING_KEYS.some((k) => fields[k] != null) || (faq.args ?? []).length > 0) {
+    return UNANALYSABLE
+  }
+  const outputs = (faq as { output_idx?: unknown }).output_idx
+  const ranges = (faq as { ranges?: unknown }).ranges as Record<string, unknown> | undefined
+  if (!Array.isArray(outputs) || typeof ranges !== 'object' || ranges === null) return UNANALYSABLE
+  const used = new Set<string>()
+  const box: Interval[] = []
+  for (const sub of (target.args ?? []).slice(1)) {
+    const shifted = shiftedIndex(sub)
+    if (shifted === undefined) return UNANALYSABLE
+    const [s, c] = shifted
+    if (!outputs.includes(s) || used.has(s)) return UNANALYSABLE
+    used.add(s)
+    const interval = rangeInterval(ranges[s], indexSets)
+    if (interval === undefined) return UNANALYSABLE
+    box.push([interval[0] + c, interval[1] + c])
+  }
+  // Every output index must be a subscript, or the `faq` writes one element
+  // once per value of the missing index.
+  if (box.length === 0 || used.size !== new Set(outputs).size || used.size !== outputs.length) {
+    return UNANALYSABLE
+  }
+  return { kind: 'box', box }
+}
+
+// ---------------------------------------------------------------------------
+// The cover check
+// ---------------------------------------------------------------------------
+
+/** One equation's region of the unknown, with the equation's position. */
+export interface WrittenRegion {
+  readonly equation: number
+  readonly region: Region
+}
+
+/** Why a cover fails, and the element that shows it. */
+export interface CoverFinding {
+  readonly kind: 'gap' | 'overlap' | 'outside'
+  /** The element left uncovered, written twice, or written outside the space. */
+  readonly element: number[]
+  /** For an overlap, the two equations; otherwise the one equation (outside) or none (gap). */
+  readonly equations: number[]
+  /** The index space checked, one interval per axis. */
+  readonly space: Interval[]
+}
+
+/**
+ * Check that `regions` cover the index space exactly once.
+ *
+ * `declaredRank` is the number of axes the unknown's `shape` names (0 for
+ * none), and `declaredExtents` their sizes when every one is known (an
+ * `interval` with a `size`). With no extents the space is the smallest box
+ * holding every element written: on each axis, from the smallest index written
+ * to the largest, so nothing written can fall outside it. A box
+ * that writes nothing (a range whose start is past its stop) is ignored.
+ * Returns `undefined` when the cover holds or cannot be checked (an
+ * unanalysable region, or boxes whose rank differs from each other's or from
+ * the declared rank).
+ */
+export function checkCover(
+  regions: readonly WrittenRegion[],
+  declaredRank: number,
+  declaredExtents: readonly number[] | undefined,
+): CoverFinding | undefined {
+  if (regions.some((r) => r.region.kind === 'unanalysable')) return undefined
+  const boxes: { equation: number; box: Box }[] = []
+  const wholes: number[] = []
+  for (const r of regions) {
+    if (r.region.kind === 'whole') wholes.push(r.equation)
+    else if (r.region.kind === 'box' && r.region.box.every(([lo, hi]) => lo <= hi)) {
+      boxes.push({ equation: r.equation, box: r.region.box })
+    }
+  }
+  const ranks = new Set(boxes.map((b) => b.box.length))
+  if (declaredRank > 0) ranks.add(declaredRank)
+  if (ranks.size > 1) return undefined
+  const rank = [...ranks][0] ?? 1
+
+  const space: Interval[] =
+    declaredExtents !== undefined
+      ? declaredExtents.map((n) => [1, n] as Interval)
+      : Array.from({ length: rank }, (_, d): Interval =>
+          boxes.length === 0
+            ? [1, 1]
+            : [
+                boxes.reduce((m, b) => Math.min(m, b.box[d]![0]), Infinity),
+                boxes.reduce((m, b) => Math.max(m, b.box[d]![1]), -Infinity),
+              ],
+        )
+  for (const { equation, box } of boxes) {
+    const outside = box.some(([lo, hi], d) => lo < space[d]![0] || hi > space[d]![1])
+    if (!outside) continue
+    const element = box.map(([lo, hi], d) => (lo < space[d]![0] ? lo : hi > space[d]![1] ? hi : lo))
+    return { kind: 'outside', element, equations: [equation], space }
+  }
+
+  // A whole-variable equation is one region covering all of the space.
+  if (wholes.length > 1 || (wholes.length === 1 && boxes.length > 0)) {
+    const other = boxes[0]
+    const element = other !== undefined ? other.box.map(([lo]) => lo) : space.map(([lo]) => lo)
+    return {
+      kind: 'overlap',
+      element,
+      equations: [wholes[0]!, other !== undefined ? other.equation : wholes[1]!],
+      space,
+    }
+  }
+  if (wholes.length === 1 || stripsCover(boxes, space)) return undefined
+
+  const overlap = firstOverlap(boxes)
+  if (overlap !== undefined) return { ...overlap, space }
+
+  // Disjoint boxes inside the space cover it exactly when their volumes sum to
+  // its volume.
+  const volume = (box: readonly Interval[]): number =>
+    box.reduce((v, [lo, hi]) => v * (hi - lo + 1), 1)
+  const covered = boxes.reduce((v, b) => v + volume(b.box), 0)
+  if (covered >= volume(space)) return undefined
+  const element = uncoveredElement(
+    boxes.map((b) => b.box),
+    space,
+    0,
+  )
+  return element === undefined ? undefined : { kind: 'gap', element, equations: [], space }
+}
+
+/** Certify an exact strip partition by chaining projected intervals. */
+function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
+  if (boxes.length < 2) return false
+  const first = boxes[0]!.box
+  if (first.length !== space.length) return false
+  const axis = space.findIndex(([lo, hi], d) => first[d]![0] !== lo || first[d]![1] !== hi)
+  if (axis < 0) return false
+  const ends = new Map<number, number>()
+  for (const { box } of boxes) {
+    if (space.some(([lo, hi], d) => d !== axis && (box[d]![0] !== lo || box[d]![1] !== hi))) {
+      return false
+    }
+    const [lo, hi] = box[axis]!
+    if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || ends.has(lo)) return false
+    ends.set(lo, hi)
+  }
+  const stop = space[axis]![1]
+  let next = space[axis]![0]
+  for (let i = 0; i < boxes.length; i++) {
+    const end = ends.get(next)
+    if (end === undefined) return false
+    if (end === stop) return i === boxes.length - 1
+    next = end + 1
+  }
+  return false
+}
+
+interface BoxIndex {
+  readonly bounds: Box
+  readonly inner: Box
+  readonly earliest: number
+  readonly children?: readonly [BoxIndex, BoxIndex]
+}
+
+/**
+ * A balanced k-d tree over lower and upper endpoints. Overlap is an orthogonal
+ * query in 2d endpoint dimensions. Only nodes cut by its boundary need descent,
+ * so queries visit O(n^(1 - 1/(2d))) nodes for fixed box rank d.
+ */
+function boxIndex(boxes: readonly { box: Box }[], order: number[], depth = 0): BoxIndex {
+  if (order.length === 1) {
+    const rank = order[0]!
+    const bounds = boxes[rank]!.box
+    return { bounds, inner: bounds, earliest: rank }
+  }
+  const rank = boxes[order[0]!]!.box.length
+  const axis = depth % rank
+  const end = Math.floor(depth / rank) % 2
+  order.sort((a, b) => boxes[a]!.box[axis]![end]! - boxes[b]!.box[axis]![end]!)
+  const mid = Math.floor(order.length / 2)
+  const left = boxIndex(boxes, order.slice(0, mid), depth + 1)
+  const right = boxIndex(boxes, order.slice(mid), depth + 1)
+  return {
+    bounds: left.bounds.map(([lo, hi], d) => [
+      Math.min(lo, right.bounds[d]![0]),
+      Math.max(hi, right.bounds[d]![1]),
+    ]),
+    inner: left.inner.map(([lo, hi], d) => [
+      Math.max(lo, right.inner[d]![0]),
+      Math.min(hi, right.inner[d]![1]),
+    ]),
+    earliest: Math.min(left.earliest, right.earliest),
+    children: [left, right],
+  }
+}
+
+function firstBefore(index: BoxIndex, box: Box, before: number): number {
+  if (
+    index.earliest >= before ||
+    !index.bounds.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
+  ) {
+    return before
+  }
+  if (
+    index.children === undefined ||
+    index.inner.every(([lo, hi], d) => lo <= box[d]![1] && box[d]![0] <= hi)
+  ) {
+    return index.earliest
+  }
+  const [left, right] = index.children
+  return firstBefore(right, box, firstBefore(left, box, before))
+}
+
+/** The first intersecting pair in first-axis sweep order. */
+function firstOverlap(
+  boxes: readonly { equation: number; box: Box }[],
+): { kind: 'overlap'; element: number[]; equations: number[] } | undefined {
+  if (boxes.length < 2) return undefined
+  const sorted = [...boxes].sort((a, b) => a.box[0]![0] - b.box[0]![0] || a.equation - b.equation)
+  if (!sorted.some((b, i) => i > 0 && sorted[i - 1]!.box[0]![1] >= b.box[0]![0])) {
+    return undefined
+  }
+  const index = boxIndex(
+    sorted,
+    sorted.map((_, i) => i),
+  )
+  for (const [i, b] of sorted.entries()) {
+    const j = firstBefore(index, b.box, i)
+    if (j < i) {
+      const a = sorted[j]!
+      const element = a.box.map(([lo], d) => Math.max(lo, b.box[d]![0]))
+      const equations = [a.equation, b.equation].sort((x, y) => x - y)
+      return { kind: 'overlap', element, equations }
+    }
+  }
+  return undefined
+}
+
+/**
+ * One element of `space` (from `axis` on) that no box covers, or `undefined`
+ * when the boxes cover it. The boxes are disjoint and lie inside `space`, so a
+ * slab along `axis` is covered exactly when the boxes crossing it fill the
+ * slab's volume on the remaining axes; the first slab that falls short holds
+ * the gap, and the search recurses into it alone.
+ */
+function uncoveredElement(
+  boxes: readonly Box[],
+  space: readonly Interval[],
+  axis: number,
+): number[] | undefined {
+  if (axis === space.length) return boxes.length === 0 ? [] : undefined
+  const rest = (box: readonly Interval[]): number =>
+    box.slice(axis + 1).reduce((v, [lo, hi]) => v * (hi - lo + 1), 1)
+  const slabVolume = rest(space)
+  const [lo, hi] = space[axis]!
+  const points = new Set<number>([lo])
+  for (const b of boxes) {
+    points.add(b[axis]![0])
+    if (b[axis]![1] + 1 <= hi) points.add(b[axis]![1] + 1)
+  }
+  const byStart = [...boxes].sort((a, b) => a[axis]![0] - b[axis]![0])
+  const byEnd = [...boxes].sort((a, b) => a[axis]![1] - b[axis]![1])
+  const active = new Set<Box>()
+  let filled = 0
+  let i = 0
+  let j = 0
+  for (const p of [...points].sort((a, b) => a - b)) {
+    for (; i < byStart.length && byStart[i]![axis]![0] <= p; i++) {
+      active.add(byStart[i]!)
+      filled += rest(byStart[i]!)
+    }
+    for (; j < byEnd.length && byEnd[j]![axis]![1] < p; j++) {
+      active.delete(byEnd[j]!)
+      filled -= rest(byEnd[j]!)
+    }
+    if (filled < slabVolume) {
+      const tail = uncoveredElement([...active], space, axis + 1)
+      if (tail !== undefined) return [p, ...tail]
+    }
+  }
+  return undefined
+}
+
+/** `u[2]`, `u[2, 3]`. */
+export function elementName(variable: string, element: readonly number[]): string {
+  return `${variable}[${element.join(', ')}]`
+}
+
+/** `u (whole)`, `u[9]`, `u[2..9]`, `u[1..3, 4]`: the region an equation writes, for messages. */
+export function regionName(variable: string, region: Region): string {
+  if (region.kind !== 'box') return `${variable} (whole)`
+  return `${variable}[${region.box.map(([lo, hi]) => (lo === hi ? `${lo}` : `${lo}..${hi}`)).join(', ')}]`
+}

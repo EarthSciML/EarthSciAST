@@ -121,14 +121,35 @@ pub(crate) fn collect_binders<S: BuildHasher>(
     kinds: Binders,
     out: &mut HashSet<String, S>,
 ) {
-    if let Expr::Operator(node) = expr {
-        node.for_each_binder(kinds, |n| {
-            if !out.contains(n) {
-                out.insert(n.to_string());
+    for_each_distinct_expr(expr, &mut |expr| {
+        if let Expr::Operator(node) = expr {
+            node.for_each_binder(kinds, |n| {
+                if !out.contains(n) {
+                    out.insert(n.to_string());
+                }
+            });
+        }
+    });
+}
+
+/// Visit shared operator subtrees once. Use only for scope-independent queries.
+pub(crate) fn for_each_distinct_expr<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr)) {
+    fn walk<'a>(
+        expr: &'a Expr,
+        seen: &mut HashSet<*const ExpressionNode>,
+        f: &mut impl FnMut(&'a Expr),
+    ) {
+        if let Expr::Operator(node) = expr {
+            if !seen.insert(std::sync::Arc::as_ptr(node)) {
+                return;
             }
-        });
-        node.for_each_child(&mut |child| collect_binders(child, kinds, out));
+            f(expr);
+            node.for_each_child(&mut |child| walk(child, seen, f));
+        } else {
+            f(expr);
+        }
     }
+    walk(expr, &mut HashSet::new(), f);
 }
 
 /// Call `f` on every variable reference in `expr` that no enclosing node binds

@@ -691,6 +691,32 @@ fn test_inline_test_static_checks() {
     }
 }
 
+/// A bare name in a subsystem's equation names a variable of that subsystem
+/// only (esm-spec §4.6): the parent's `vmax` is not in scope, so validate
+/// reports exactly the finding tests/invalid/expected_errors.json pins, and
+/// flatten refuses the document with the same code.
+#[test]
+fn test_undefined_variable_parent_name_in_subsystem() {
+    let esm_file = load_string(include_str!(
+        "../../../tests/invalid/undefined_variable_parent_name_in_subsystem.esm"
+    ))
+    .expect("the fixture loads");
+    let found: Vec<(String, String)> = validate(&esm_file)
+        .structural_errors
+        .iter()
+        .map(|e| (e.code.to_string(), e.path.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![(
+            "undefined_variable".to_string(),
+            "/models/M/subsystems/Sub/equations/0/rhs".to_string()
+        )]
+    );
+    let refused = earthsci_ast::flatten(&esm_file).expect_err("flatten refuses it");
+    assert_eq!(refused.code(), Some("undefined_variable"), "{refused}");
+}
+
 /// The load-time halves of four spec rulings, each fixture reporting exactly
 /// the (code, pointer) pairs tests/invalid/expected_errors.json pins for it:
 /// `inline_array_shape_mismatch` in each value position (esm-spec §6.3,
@@ -2401,12 +2427,354 @@ fn a_shared_component_key_in_a_typed_document_is_rejected_by_validate_and_the_bu
 
     let refusal = earthsci_ast::flatten(&file).expect_err("flatten must refuse the collision");
     assert_eq!(refusal.code(), Some("duplicate_component_key"));
+    assert!(matches!(
+        refusal,
+        FlattenError::DuplicateComponentKey { ref path, ref message }
+            if path == "/reaction_systems/a~1b" && message.contains("a/b")
+    ));
     assert!(refusal.to_string().contains("/reaction_systems/a~1b"));
 
     let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
         panic!("a model and a reaction system sharing a key must be refused at build");
     };
     assert!(err.to_string().contains("duplicate_component_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §4.9.1.5 / §4.9.1.6 — the independent variable MUST NOT contain
+// `.`, and a walked key MUST NOT be empty.
+//
+// Both ride the `dotted_declaration_key` walk. The schema refuses each too,
+// so a loaded document carries the findings on its load refusal; a document
+// built in code meets the typed check in `validate`, the flatten and the
+// build.
+// ---------------------------------------------------------------------------
+
+/// Every finding of `code` in a document as text, as `(path, name)`, sorted.
+fn name_findings(source: &str, code: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = validate_text(source, None)
+        .structural_errors
+        .into_iter()
+        .filter(|e| e.code.as_str() == code)
+        .map(|e| {
+            (
+                e.path,
+                e.details["name"].as_str().unwrap_or("?").to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_dotted_independent_variable_is_rejected_at_load_validate_flatten_and_build() {
+    let fixture = include_str!("../../../tests/invalid/dotted_independent_variable.esm");
+    assert_eq!(
+        name_findings(fixture, "dotted_independent_variable"),
+        vec![(
+            "/domain/independent_variable".to_string(),
+            "A.x".to_string()
+        )]
+    );
+    assert_fixture_load_rejected(
+        "dotted_independent_variable.esm",
+        fixture,
+        &[
+            "dotted_independent_variable",
+            "/domain/independent_variable",
+        ],
+    );
+
+    // A document built in code: the minimal model with time renamed `A.x`.
+    let mut file = load_string(include_str!("../../../tests/valid/minimal_chemistry.esm"))
+        .expect("fixture loads");
+    file.domain
+        .get_or_insert_with(Default::default)
+        .independent_variable = Some("A.x".to_string());
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::DottedIndependentVariable))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found, vec!["/domain/independent_variable".to_string()]);
+    let err = flatten(&file).expect_err("flatten must refuse a dotted independent variable");
+    assert_eq!(err.code(), Some("dotted_independent_variable"), "{err}");
+    let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("a dotted independent variable must be refused at build");
+    };
+    assert!(
+        err.to_string().contains("dotted_independent_variable"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_empty_declaration_key_is_rejected_at_load_validate_flatten_and_build() {
+    let fixture = include_str!("../../../tests/invalid/empty_declaration_key.esm");
+    assert_eq!(
+        name_findings(fixture, "empty_declaration_key"),
+        vec![("/models/".to_string(), String::new())]
+    );
+    assert_fixture_load_rejected(
+        "empty_declaration_key.esm",
+        fixture,
+        &["empty_declaration_key", "/models/"],
+    );
+
+    // Every walked map, inline subsystems at any depth included.
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "empty"},
+        "models": {"M": {
+            "variables": {"": {"type": "parameter", "units": "1", "default": 1.0}},
+            "equations": [],
+            "subsystems": {"S": {
+                "variables": {},
+                "equations": [],
+                "subsystems": {"": {"variables": {}, "equations": []}}
+            }}
+        }},
+        "reaction_systems": {"R": {
+            "species": {"": {"units": "mol/mol", "default": 0.0}},
+            "parameters": {},
+            "reactions": []
+        }}
+    });
+    assert_eq!(
+        name_findings(&doc.to_string(), "empty_declaration_key"),
+        vec![
+            (
+                "/models/M/subsystems/S/subsystems/".to_string(),
+                String::new()
+            ),
+            ("/models/M/variables/".to_string(), String::new()),
+            ("/reaction_systems/R/species/".to_string(), String::new()),
+        ]
+    );
+
+    // A document built in code.
+    let mut file = load_string(include_str!("../../../tests/valid/minimal_chemistry.esm"))
+        .expect("fixture loads");
+    let models = file.models.as_mut().expect("fixture has a model");
+    let model = models
+        .values()
+        .next()
+        .cloned()
+        .expect("fixture has a model");
+    models.insert(String::new(), model);
+    let found: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::EmptyDeclarationKey))
+        .map(|e| e.path)
+        .collect();
+    assert_eq!(found, vec!["/models/".to_string()]);
+    let err = flatten(&file).expect_err("flatten must refuse an empty key");
+    assert_eq!(err.code(), Some("empty_declaration_key"), "{err}");
+    let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("an empty declaration key must be refused at build");
+    };
+    assert!(err.to_string().contains("empty_declaration_key"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §4.6 "References inside a component" (Q-132) — a dotted reference
+// whose first segment is one of the component's own subsystem keys is read
+// below the component only, with no fallback to the top level.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_reference_headed_by_a_local_subsystem_never_falls_back_to_the_top_level() {
+    let fixture = include_str!("../../../tests/invalid/scoped_ref_local_head_no_fallback.esm");
+    let file = load_string(fixture).expect("the fixture loads (schema_errors: [])");
+    let found: Vec<(String, String, String)> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .map(|e| (e.code.to_string(), e.path, e.message))
+        .collect();
+    assert_eq!(
+        found,
+        vec![(
+            "unresolved_scoped_ref".to_string(),
+            "/models/A/equations/0/rhs".to_string(),
+            "Scoped reference 'B.k' cannot be resolved: 'B' is a subsystem of 'A', which \
+             declares no 'k'"
+                .to_string()
+        )]
+    );
+
+    // Namespacing would read it as the undeclared `A.B.k`: the flatten and the
+    // build refuse it.
+    let err = flatten(&file).expect_err("flatten must refuse the dangling local reference");
+    assert_eq!(err.code(), Some("unresolved_scoped_ref"), "{err}");
+    assert!(
+        err.to_string().contains("/models/A/equations/0/rhs"),
+        "{err}"
+    );
+    let Err(err) = esm_problem(&file, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("the dangling local reference must be refused at build");
+    };
+    assert!(err.to_string().contains("unresolved_scoped_ref"), "{err}");
+
+    // The local reading resolves, and the top-level one still does from a
+    // component with no subsystem of that name.
+    let mut doc: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    doc["models"]["A"]["equations"][0]["rhs"] = serde_json::json!("B.m");
+    doc["models"]["B"]["variables"]["z"] = serde_json::json!(
+        {"type": "unknown", "units": "1", "default": 0.0});
+    doc["models"]["B"]["equations"] = serde_json::json!(
+        [{"lhs": {"op": "D", "args": ["z"], "wrt": "t"}, "rhs": "B.k"}]);
+    let file = load_string(&doc.to_string()).expect("loads");
+    let errors = validate(&file).structural_errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    flatten(&file).expect("both readings resolve");
+}
+
+#[test]
+fn local_reference_preflight_walks_a_shared_dag_without_expanding_it() {
+    let mut file = load_string(include_str!(
+        "../../../tests/invalid/scoped_ref_local_head_no_fallback.esm"
+    ))
+    .expect("fixture loads");
+    let mut rhs = Expr::Variable("B.k".into());
+    for _ in 0..32 {
+        rhs = Expr::operator(ExpressionNode {
+            op: "+".into(),
+            args: vec![rhs.clone(), rhs],
+            ..Default::default()
+        });
+    }
+    file.models.as_mut().unwrap()["A"].equations[0].rhs = rhs;
+    let err = flatten(&file).expect_err("shared expression still reads a missing member");
+    assert_eq!(err.code(), Some("unresolved_scoped_ref"));
+    assert!(
+        err.to_string().contains("/models/A/equations/0/rhs"),
+        "{err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// esm-spec §4.9.4 "Where the balance is checked" (Q-134) — validate counts a
+// top-level model with its inline subsystems; flatten counts the composed
+// system once.
+// ---------------------------------------------------------------------------
+
+/// A model whose subsystem's unknown the parent's equation defines balances
+/// as one system; neither half is reported on its own.
+#[test]
+fn a_subsystem_is_balanced_with_its_top_level_model() {
+    let doc = |parent_equations: serde_json::Value| {
+        serde_json::json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "balance"},
+            "models": {"M": {
+                "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": parent_equations,
+                "subsystems": {"Sub": {
+                    "variables": {
+                        "x": {"type": "unknown", "units": "1", "default": 1.0},
+                        "k": {"type": "parameter", "units": "1", "default": 1.0}
+                    },
+                    "equations": []
+                }}
+            }}
+        })
+    };
+    let dy = serde_json::json!({"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": "Sub.x"});
+    let dx = serde_json::json!({"lhs": {"op": "D", "args": ["Sub.x"], "wrt": "t"},
+                                "rhs": {"op": "-", "args": ["Sub.k"]}});
+    let balanced = load_string(&doc(serde_json::json!([dy, dx])).to_string()).expect("loads");
+    let errors = validate(&balanced).structural_errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    flatten(&balanced).expect("the balanced model flattens");
+
+    let short = load_string(&doc(serde_json::json!([dy])).to_string()).expect("loads");
+    let findings: Vec<_> = validate(&short)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::EquationCountMismatch))
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].path, "/models/M");
+    assert_eq!(
+        findings[0].message,
+        "Number of equations (1) does not match number of unknowns (2)"
+    );
+    assert_eq!(
+        findings[0].details,
+        serde_json::json!({
+            "unknowns": ["Sub.x", "y"],
+            "equations": 1,
+            "missing_equations_for": ["Sub.x"],
+        })
+    );
+    let err = flatten(&short).expect_err("the flattened system is short one equation");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(err.to_string().contains("M.Sub.x"), "{err}");
+    let Err(err) = esm_problem(&short, (0.0, 1.0), ProblemOptions::default()) else {
+        panic!("the build must refuse the unbalanced system");
+    };
+    assert!(err.to_string().contains("equation_count_mismatch"), "{err}");
+}
+
+/// A model a coupling entry names, and an operator model, are skipped at
+/// validate; the flatten checks the composed system, where a species no
+/// equation targets is not counted.
+#[test]
+fn coupled_and_operator_models_are_balanced_at_flatten_only() {
+    let doc = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "coupled"},
+        "models": {
+            "Lone": {
+                "variables": {"u": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": []
+            },
+            "Op": {
+                "variables": {"q": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": [{"lhs": {"op": "D", "args": ["_var"], "wrt": "t"}, "rhs": 0.0}]
+            },
+            "Src": {
+                "variables": {"s": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": []
+            },
+            "Dst": {
+                "variables": {"d": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": [{"lhs": {"op": "D", "args": ["d"], "wrt": "t"}, "rhs": 0.0}]
+            }
+        },
+        "coupling": [{"type": "variable_map", "from": "Src.s", "to": "Dst.d",
+                      "transform": "identity"}]
+    });
+    let file = load_string(&doc.to_string()).expect("loads");
+    let mut paths: Vec<String> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| matches!(e.code, StructuralErrorCode::EquationCountMismatch))
+        .map(|e| e.path)
+        .collect();
+    paths.sort();
+    assert_eq!(paths, vec!["/models/Lone".to_string()]);
+
+    // Inert species: no reaction touches `C`, so no equation targets it, and
+    // it is not counted; the reaction system flattens balanced.
+    let rs = serde_json::json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "inert"},
+        "reaction_systems": {"R": {
+            "species": {
+                "A": {"units": "mol/mol", "default": 1.0},
+                "C": {"units": "mol/mol", "default": 1.0}
+            },
+            "parameters": {"k": {"units": "1/s", "default": 1.0}},
+            "reactions": [{"id": "r1", "substrates": [{"species": "A", "stoichiometry": 1}],
+                           "products": null, "rate": "k"}]
+        }}
+    });
+    let file = load_string(&rs.to_string()).expect("loads");
+    flatten(&file).expect("an inert species is not a balance defect");
 }
 
 // ---------------------------------------------------------------------------
@@ -2769,4 +3137,62 @@ fn warns_when_default_relative_tolerance_can_loosen_an_authored_absolute_bound()
         warnings.map(|w| w.path.as_str()).collect::<Vec<_>>(),
         ["/models/M/tests/0/assertions/0/tolerance"]
     );
+}
+
+/// esm-spec §4.9.4 item 1 (Q-149): every equation writing one arrayed unknown
+/// counts as one equation at validate, so an interior stencil and its two
+/// boundary equations are one equation for `u`, and a dangling scalar is
+/// still reported.
+#[test]
+fn validate_counts_the_region_equations_of_an_arrayed_unknown_as_one() {
+    let path =
+        common::repo_tests_dir().join("conformance/array_region_cover/fixtures/cover_exact.esm");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    doc["models"]["Rod"]["variables"]["w"] =
+        serde_json::json!({"type": "unknown", "units": "1", "default": 0.0});
+    let file = load_string(&doc.to_string()).expect("loads");
+    let found: Vec<_> = validate(&file)
+        .structural_errors
+        .into_iter()
+        .filter(|e| e.code.to_string() == "equation_count_mismatch")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].details,
+        serde_json::json!({
+            "unknowns": ["u", "w"],
+            "equations": 1,
+            "missing_equations_for": ["w"],
+        })
+    );
+}
+
+/// esm-spec §4.6 one level down (the Q-150 ruling): validate walks each
+/// subsystem's references in its own scope, so a bare name the subsystem does
+/// not declare and a dotted one headed by its own subsystem key but not
+/// declared below it are reported at the subsystem's pointer, with the
+/// details tests/invalid/expected_errors.json pins.
+#[test]
+fn a_subsystem_reads_its_references_in_its_own_scope() {
+    let expected =
+        common::read_json(common::repo_root().join("tests/invalid/expected_errors.json"));
+    for name in [
+        "undefined_variable_in_subsystem.esm",
+        "scoped_ref_local_head_no_fallback_nested.esm",
+        "scoped_ref_local_head_no_fallback.esm",
+    ] {
+        let file = load_path(common::repo_root().join("tests/invalid").join(name))
+            .unwrap_or_else(|e| panic!("{name} must load: {e}"));
+        let found = validate(&file).structural_errors;
+        let want = expected[name]["structural_errors"].as_array().unwrap();
+        assert_eq!(found.len(), want.len(), "{name}: {found:?}");
+        for (got, want) in found.iter().zip(want) {
+            assert_eq!(got.code.to_string(), want["code"], "{name}");
+            assert_eq!(got.path, want["path"], "{name}");
+            for (key, value) in want["details"].as_object().unwrap() {
+                assert_eq!(&got.details[key], value, "{name}: details.{key}");
+            }
+        }
+    }
 }

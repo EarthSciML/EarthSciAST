@@ -1299,7 +1299,15 @@ pub fn esm_problem<'a>(
     // under the build's switches (esm-libraries-spec §2.5.14).
     let _document_passes = crate::power_lowering::Scope::enter(opts.passes);
     if set.is_empty() {
-        return build_problem(input, tspan, opts, set);
+        // The equation balance (esm-spec §4.9.4) is reported only once the
+        // build has had its say: a build that refuses for a more specific
+        // reason (`ic_reads_state`, a doubly-defined unknown) reports that.
+        let balance = crate::flatten::BalanceScope::enter();
+        let prob = build_problem(input, tspan, opts, set)?;
+        balance
+            .finish()
+            .map_err(|e| SimulateError::Compile(e.into()))?;
+        return Ok(prob);
     }
     strip_and_build(input, tspan, opts, set)
 }
@@ -1368,7 +1376,11 @@ fn strip_and_build(
             ));
         }
     };
+    // The document is counted before it is stripped (`strip_file` flattens
+    // it), and what remains is not: a stripped construct is often the very
+    // equation that balanced it (esm-spec §4.9.4).
     let stripped = crate::strip::strip_file(&file, set)?;
+    let _balance = crate::flatten::BalanceScope::enter();
     // The loader closed the metaparameters already.
     opts.metaparameters.clear();
     let u0 = opts.u0.clone();
@@ -2619,7 +2631,7 @@ fn static_observed_fields(
         // a coupling-import error — is a build failure, raised as one
         // (esm-libraries-spec §2.5.2) rather than answered with no fields.
         (None, Some(file)) => {
-            owned_flat = crate::power_lowering::flatten_for_build(file).map_err(|e| {
+            owned_flat = crate::power_lowering::flatten_for_build(file, true).map_err(|e| {
                 SimulateError::Compile(crate::compile_error::CompileError::Flatten(e))
             })?;
             &owned_flat
@@ -2923,8 +2935,14 @@ fn refuse_parameter_definitions(
 /// * a declaration spelled with the independent variable or `_var`
 ///   (`reserved_variable_name`, esm-spec §4.9.1.1): every reader of the name
 ///   gets the implicit symbol, never the declared quantity;
-/// * a declaration key containing `.` (`dotted_declaration_key`, esm-spec
-///   §4.9.1.3), which no scoped reference can reach;
+/// * a declaration key containing `.` or empty (`dotted_declaration_key`,
+///   `empty_declaration_key`, esm-spec §4.9.1.3, §4.9.1.6), or an
+///   independent variable containing `.` (`dotted_independent_variable`,
+///   §4.9.1.5), which no scoped path can carry, and a key naming both a model
+///   and a reaction system (`duplicate_component_key`, §4.9.1.4), and a
+///   reference relative to its component that is not declared below it
+///   (`unresolved_scoped_ref`, §4.6) — the flatten's own refusal
+///   ([`crate::flatten::check_component_keys`]);
 /// * an `ic` equation among a reaction system's `constraint_equations`
 ///   (`ic_in_reaction_system`, esm-spec §11.4.1), which no evaluator applies.
 ///
@@ -2940,9 +2958,6 @@ fn refuse_structurally_unreachable(file: &EsmFile) -> Result<(), SimulateError> 
     };
     if let Some(e) = crate::structural::reserved_declaration_errors(file).first() {
         return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.1"));
-    }
-    if let Some(e) = crate::structural::dotted_declaration_key_errors(file).first() {
-        return Err(refuse(&e.code.to_string(), &e.path, &e.message, "§4.9.1.3"));
     }
     crate::flatten::check_component_keys(file).map_err(|e| SimulateError::Compile(e.into()))?;
     if let Some(systems) = &file.reaction_systems {

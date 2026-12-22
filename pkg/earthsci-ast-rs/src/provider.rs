@@ -1254,27 +1254,45 @@ mod tests {
         // `ArrayCompiled` RHS reads live. `D(u[i]) = wind[i]` over i∈[1,3]; after a
         // refresh the RHS must equal the forcing the executor wrote.
         //
-        // The two views of the loader-fed `wind` reflect the plan's sidestep of a
-        // `Discrete` `VariableType` (§2.B): to the *typed* `ArrayCompiled`, `wind`
-        // is an **undeclared name** resolved through the forcing buffer (exactly
-        // PR-1's pattern — no `discrete` variable in `variables`); to the *cadence
-        // pass* (raw JSON), the model declares it `discrete` + `data_ingest` so the
-        // executor classifies it DISCRETE. `classify_loader_bindings` reads raw
-        // JSON and never typed-parses, so the two coexist on one variable name.
+        // The loader-fed `wind` has two views: to the *typed* `ArrayCompiled` it
+        // is a data-fed parameter, read through the forcing buffer; to the
+        // *cadence pass* (raw JSON), the model declares it `discrete` +
+        // `data_ingest` so the executor classifies it DISCRETE.
+        // `classify_loader_bindings` reads raw JSON and never typed-parses, so
+        // the two coexist on one variable name.
         use crate::parse::load_string;
         use crate::simulate_array::ArrayCompiled;
 
-        // (a) The ArrayCompiled model: `wind` appears only in the RHS, resolved by
-        // name through the forcing buffer (PR-1). No `data_sources` needed here.
+        // (a) The ArrayCompiled model: `wind` is a data-fed parameter (a name no
+        // component declares is `undefined_variable`, esm-spec §4.6), read in
+        // the RHS through the forcing buffer the executor writes.
         let model_json = r#"
             {
               "esm": "2.0.0",
               "metadata": {
                 "name": "r1_forcing"
               },
+              "data_sources": {
+                "met": {
+                  "kind": "grid",
+                  "source": {
+                    "url_template": "file:///m.nc"
+                  }
+                }
+              },
               "models": {
                 "Forced": {
                   "variables": {
+                    "wind": {
+                      "type": "parameter",
+                      "update": {
+                        "kind": "data",
+                        "source": "met",
+                        "from": {
+                          "file_variable": "wind"
+                        }
+                      }
+                    },
                     "u": {
                       "type": "unknown",
                       "shape": [

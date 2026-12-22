@@ -45,8 +45,10 @@ import { unspecifiedKeys } from '../precision.js'
 import { unreadOperatorParams } from './operator-param-checks.js'
 import { isInlineModel } from './expr-utils.js'
 import {
+  coupledTopLevelSystems,
   implicitNames,
   validateEquationBalance,
+  referenceScopeIndex,
   validateReferenceIntegrity,
   validateEventConsistency,
   validatePhysicalConstantUnits,
@@ -59,7 +61,7 @@ import {
   validateRelationalNodesInContinuous,
   validateReservedDeclarationNames,
   validateReservedModelNames,
-  validateDottedDeclarationKeys,
+  validateDeclarationKeys,
   validateDuplicateComponentKeys,
   validateArrayDefaults,
   validateLhsRules,
@@ -185,27 +187,11 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
     })
   }
 
-  // Collect systems that participate in coupling — these may reference
-  // variables from other systems, so equation balance and reference
-  // integrity checks must be relaxed.
-  const coupledSystems = new Set<string>()
-  if (esmFile.coupling) {
-    for (const entry of esmFile.coupling) {
-      if ('systems' in entry && Array.isArray((entry as any).systems)) {
-        for (const s of (entry as any).systems) {
-          coupledSystems.add(s)
-        }
-      }
-      if ('from' in entry && typeof (entry as any).from === 'string') {
-        const fromSystem = (entry as any).from.split('.')[0]
-        coupledSystems.add(fromSystem)
-      }
-      if ('to' in entry && typeof (entry as any).to === 'string') {
-        const toSystem = (entry as any).to.split('.')[0]
-        coupledSystems.add(toSystem)
-      }
-    }
-  }
+  // The top-level systems a coupling entry names (`systems`, `from`, `to`):
+  // these may reference variables from other systems, so equation balance and
+  // reference integrity are relaxed for them.
+  const coupledSystems = coupledTopLevelSystems(esmFile)
+  const referenceScopes = referenceScopeIndex(esmFile)
 
   // Validate models. Unresolved SubsystemRef entries are reported by
   // validateSubsystemRefs below. (A data source is not a subsystem from 1.0.0,
@@ -218,6 +204,8 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
 
       // Equation balance exempts a coupled model: its unknowns may be driven by
       // equations another system contributes, so counting locally is meaningless.
+      // The count covers the model's inline subsystems too (esm-spec §4.9.4,
+      // Q-134), so a subsystem is not counted on its own below.
       if (!isCoupled) {
         errors.push(...validateEquationBalance(model, modelPath))
       }
@@ -228,7 +216,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // does not declare, and `_var` is the RESERVED name for it — substituted
       // with each matching state variable of the target at `operator_compose`
       // time. `validateReferenceIntegrity` credits `_var` when `isCoupled` (see
-      // `declaredNamesFor`), so the model is checked against
+      // `referenceScopeIndex`), so the model is checked against
       // {its declarations} ∪ {`_var`}. An undefined name anywhere else in a
       // coupled model — a typo, an arbitrary placeholder — is therefore caught,
       // instead of the whole model being waved through by a blanket exemption.
@@ -236,8 +224,12 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // mandates.
       //
       // A CALLBACK target is likewise checked against its injected names (see
-      // `declaredNamesFor` site 6) — the (k) fix.
-      errors.push(...validateReferenceIntegrity(model, modelPath, esmFile, modelName, isCoupled))
+      // `referenceScopeIndex` site 6) — the (k) fix.
+      errors.push(
+        ...validateReferenceIntegrity(model, modelPath, esmFile, modelName, isCoupled, {
+          scopeIndex: referenceScopes,
+        }),
+      )
 
       // `isCoupled` also admits the §6.4 `_var` placeholder as an event-affect
       // target.
@@ -306,9 +298,6 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
         for (const [subsystemName, subsystem] of Object.entries(model.subsystems)) {
           if (!isInlineModel(subsystem)) continue
           const subsystemPath = `${modelPath}/subsystems/${subsystemName}`
-          if (!isCoupled) {
-            errors.push(...validateEquationBalance(subsystem, subsystemPath))
-          }
           errors.push(...validateInitializationOverdetermination(subsystem, subsystemPath, esmFile))
           errors.push(
             ...validateReferenceIntegrity(
@@ -317,6 +306,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
               esmFile,
               subsystemName,
               isCoupled,
+              { scopeIndex: referenceScopes },
             ),
           )
           errors.push(...validateEventConsistency(subsystem, subsystemPath, isCoupled))
@@ -622,10 +612,11 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
     const schemaErrors = validateSchema(parsedData)
     schema_errors.push(...schemaErrors.map(convertSchemaError))
 
-    // esm-spec §4.9.1.3. A dotted component or declaration key fails the
-    // schema's `ComponentKey` pattern too, which skips every structural check
-    // below, so this one runs on the authored document ahead of that gate.
-    structural_errors.push(...validateDottedDeclarationKeys(parsedData))
+    // esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6. A dotted or empty declaration
+    // key, or a dotted independent variable, fails the schema too, which skips
+    // every structural check below, so these run on the authored document ahead
+    // of that gate.
+    structural_errors.push(...validateDeclarationKeys(parsedData))
     // esm-spec §4.9.1.4: a model and a reaction system sharing a key. The
     // schema cannot see it, but it sits with its §4.9.1.3 sibling so the
     // finding does not depend on the rest of the document loading.

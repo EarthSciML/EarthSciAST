@@ -1180,13 +1180,16 @@ fn test_error_unknown_variable_in_array_model_rejected() {
         Ok(_) => panic!("expected error for undeclared variable, got Ok"),
         Err(e) => e,
     };
+    // A name no component declares is `undefined_variable` (esm-spec §4.6):
+    // the array path refuses it when it flattens the model.
     assert!(
         matches!(
             err,
-            CompileError::InterpreterBuildError { ref details }
-                if details.contains("Unknown variable 'undefined_var'")
+            CompileError::Flatten(ref e)
+                if e.code() == Some("undefined_variable")
+                    && e.to_string().contains("'undefined_var'")
         ),
-        "expected InterpreterBuildError(Unknown variable 'undefined_var') from array path, got: {err}"
+        "expected the flatten to refuse 'undefined_var' as undefined_variable, got: {err}"
     );
 }
 

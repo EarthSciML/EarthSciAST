@@ -150,7 +150,7 @@ func TestFlatten_RecordsCouplingRules(t *testing.T) {
 		Models: map[string]Model{
 			"A": {
 				Variables: map[string]ModelVariable{"x": {Type: "unknown"}},
-				Equations: []Equation{},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"x"}, Wrt: strPtr("t")}, RHS: 0.0}},
 			},
 			"B": {
 				Variables: map[string]ModelVariable{"y": {Type: "parameter"}},
@@ -684,30 +684,6 @@ func TestFlattenCouple_AdditiveWithoutTendencyIsAnError(t *testing.T) {
 	}
 }
 
-// TestFlattenCouple_AdditiveAddsToTheTendencyNotALaterAlgebraic pins that
-// `additive` appends to the LAST `D(to)` equation, even when a bare `to ~ g`
-// comes after it.
-func TestFlattenCouple_AdditiveAddsToTheTendencyNotALaterAlgebraic(t *testing.T) {
-	file := coupleTransformFile("A.x", "additive")
-	m := file.Models["A"]
-	m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
-	file.Models["A"] = m
-
-	flat, err := Flatten(file)
-	if err != nil {
-		t.Fatalf("Flatten: %v", err)
-	}
-	for _, eq := range flat.Equations {
-		reads := slices.Contains(ExpressionNames(eq.RHS), "B.s")
-		switch {
-		case sameExpression(eq.LHS, timeDerivative("A.x")) && !reads:
-			t.Errorf("D(A.x) RHS = %s; the additive term must be applied", showJSON(eq.RHS))
-		case sameExpression(eq.LHS, "A.x") && reads:
-			t.Errorf("the bare A.x definition took the additive term: %s", showJSON(eq.RHS))
-		}
-	}
-}
-
 func TestFlattenCouple_WrappedTendency(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoTestsDir(t), "coupling", "couple_wrapped_tendency.esm"))
 	if err != nil {
@@ -907,38 +883,335 @@ func TestFlattenCouple_MultiplicativeOntoAnObservedIsAnError(t *testing.T) {
 	}
 }
 
-// TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic pins
-// that `multiplicative` scales the LAST `D(to)` equation, even when a bare
-// `to ~ g` defining equation comes after it: the presence check and the
-// equation scaled are the same lookup.
-func TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic(t *testing.T) {
-	file := coupleTransformFile("A.x", "multiplicative")
-	m := file.Models["A"]
-	m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
-	file.Models["A"] = m
+// Both transforms act on the last D(to), even when a bare to ~ g follows it.
+// The full flatten refuses the duplicate definition under esm-spec §4.9.4,
+// so check the transformed equations at the coupling step.
+func TestFlattenCouple_UsesTendencyBeforeBareDefinition(t *testing.T) {
+	for _, transform := range []string{"additive", "multiplicative"} {
+		t.Run(transform, func(t *testing.T) {
+			file := coupleTransformFile("A.x", transform)
+			m := file.Models["A"]
+			m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
+			file.Models["A"] = m
 
+			_, err := Flatten(file)
+			var coded DiagnosticError
+			if !errors.As(err, &coded) || coded.DiagnosticCode() != ErrorEquationCountMismatch {
+				t.Fatalf("Flatten error = %v, want equation_count_mismatch for the doubly defined A.x", err)
+			}
+
+			coupling, err := expandCouplingImports(file, CouplingImportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			components, order, err := collectComponents(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
+				t.Fatalf("applyCouplings: %v", err)
+			}
+			var sawTendency, sawAlgebraic bool
+			for _, eq := range components["A"].equations {
+				switch {
+				case sameExpression(eq.LHS, timeDerivative("A.x")):
+					sawTendency = true
+					if !slices.Contains(ExpressionNames(eq.RHS), "B.s") {
+						t.Errorf("D(A.x) RHS = %s; the connector must modify the tendency", showJSON(eq.RHS))
+					}
+				case sameExpression(eq.LHS, "A.x"):
+					sawAlgebraic = true
+					if slices.Contains(ExpressionNames(eq.RHS), "B.s") {
+						t.Errorf("A.x RHS = %s; the algebraic equation must stay unchanged", showJSON(eq.RHS))
+					}
+				}
+			}
+			if !sawTendency || !sawAlgebraic {
+				t.Fatalf("expected both D(A.x) and A.x equations, tendency=%v algebraic=%v",
+					sawTendency, sawAlgebraic)
+			}
+		})
+	}
+}
+
+func TestFlatten_ModelWithReactionSubsystem(t *testing.T) {
+	file := &ESMFile{Models: map[string]Model{
+		"Host": {
+			Variables: map[string]ModelVariable{"y": {Type: VarTypeUnknown}},
+			Equations: []Equation{
+				{LHS: ExprNode{Op: "D", Args: []any{"y"}, Wrt: strPtr("t")}, RHS: "Chem.X"},
+			},
+			Subsystems: map[string]any{"Chem": map[string]any{
+				"species":   map[string]any{"X": map[string]any{"constant": true, "default": 1.0}},
+				"reactions": []any{},
+			}},
+		},
+	}}
 	flat, err := Flatten(file)
 	if err != nil {
-		t.Fatalf("Flatten: %v", err)
+		t.Fatal(err)
 	}
-	var sawTendency, sawAlgebraic bool
-	for _, eq := range flat.Equations {
-		switch {
-		case sameExpression(eq.LHS, timeDerivative("A.x")):
-			sawTendency = true
-			if !slices.Contains(ExpressionNames(eq.RHS), "B.s") {
-				t.Errorf("D(A.x) RHS = %s; the multiplicative factor must scale the tendency", showJSON(eq.RHS))
-			}
-		case sameExpression(eq.LHS, "A.x"):
-			sawAlgebraic = true
-			if slices.Contains(ExpressionNames(eq.RHS), "B.s") {
-				t.Errorf("A.x RHS = %s; the algebraic equation must not be scaled", showJSON(eq.RHS))
-			}
+	if !slices.ContainsFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == "Host.Chem.X" }) {
+		t.Fatal("flattened system is missing Host.Chem.X")
+	}
+	if rhs := flat.Equations[0].RHS; rhs != "Host.Chem.X" {
+		t.Fatalf("equation RHS = %v, want Host.Chem.X", rhs)
+	}
+
+	file.Models["Host"].Equations[0].RHS = "Chem.missing"
+	_, err = Flatten(file)
+	var refusal *ExpressionTemplateError
+	if !errors.As(err, &refusal) || refusal.Code != ErrorUnresolvedScopedRef || refusal.Path != "/models/Host/equations/0/rhs" {
+		t.Fatalf("flatten error = %v, want unresolved_scoped_ref at the equation RHS", err)
+	}
+}
+
+type countedDefault struct{ calls *int }
+
+func (value countedDefault) MarshalJSON() ([]byte, error) {
+	(*value.calls)++
+	return []byte("1"), nil
+}
+
+// A subsystem variable's `update` expression is read in the subsystem
+// (esm-spec §4.6, Q-150), so its parent's `vmax` resolves nowhere there:
+// validate and flatten both refuse it as `undefined_variable` at the same
+// pointer, rather than flatten emitting a dangling `M.Sub.vmax`.
+func TestFlatten_SubsystemUpdateReadsParentNameIsRefused(t *testing.T) {
+	const doc = `{
+  "esm": "2.7.0",
+  "metadata": {"name": "SubsystemUpdateParentName"},
+  "models": {"M": {
+    "variables": {"vmax": {"type": "parameter", "units": "1", "default": 9.0}},
+    "equations": [],
+    "subsystems": {"Sub": {
+      "variables": {
+        "v": {"type": "unknown", "units": "1", "default": 1.0},
+        "k": {"type": "parameter", "units": "1", "default": 0.0,
+              "update": {"kind": "crossing", "when": {"op": "-", "args": ["v", 0.5]},
+                         "direction": "up", "expression": "vmax"}}
+      },
+      "equations": [{"lhs": {"op": "D", "args": ["v"], "wrt": "t"},
+                     "rhs": {"op": "*", "args": [-1, "k", "v"]}}]
+    }}
+  }}
+}`
+	const pointer = "/models/M/subsystems/Sub/variables/k/update/expression"
+	file, err := LoadString(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range ValidateStructuralWithCodes(file).StructuralErrors {
+		found = found || (e.Code == ErrorUndefinedVariable && e.Path == pointer)
+	}
+	if !found {
+		t.Errorf("validate did not report undefined_variable at %s", pointer)
+	}
+	_, err = Flatten(file)
+	var refusal *ExpressionTemplateError
+	if !errors.As(err, &refusal) || refusal.Code != ErrorUndefinedVariable || refusal.Path != pointer {
+		t.Fatalf("flatten error = %v, want undefined_variable at %s", err, pointer)
+	}
+}
+
+func TestFlatten_TypedSubsystemSerializationDoesNotGrowWithReferences(t *testing.T) {
+	calls := 0
+	host := Model{
+		Variables: map[string]ModelVariable{"x": {Type: VarTypeUnknown}},
+		Equations: []Equation{{LHS: timeDerivative("x"), RHS: "Child.k"}},
+		Subsystems: map[string]any{"Child": Model{Variables: map[string]ModelVariable{
+			"k": {Type: VarTypeParameter, Default: countedDefault{calls: &calls}},
+			"m": {Type: VarTypeParameter, Default: 2.0},
+		}}},
+	}
+	file := &ESMFile{Models: map[string]Model{"Host": host}}
+	if _, err := Flatten(file); err != nil {
+		t.Fatal(err)
+	}
+	first := calls
+
+	host.Variables["y"] = ModelVariable{Type: VarTypeUnknown}
+	host.Equations = append(host.Equations, Equation{LHS: timeDerivative("y"), RHS: "Child.m"})
+	file.Models["Host"] = host
+	calls = 0
+	if _, err := Flatten(file); err != nil {
+		t.Fatal(err)
+	}
+	if calls != first {
+		t.Errorf("typed child serialized %d times with one reference and %d with two", first, calls)
+	}
+}
+
+func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
+	keyShape := []string{"Cells"}
+	n := 2
+	file := &ESMFile{Models: map[string]Model{
+		"Host": {Subsystems: map[string]any{"Chem": ReactionSystem{
+			Species: map[string]Species{"X": {}, "Y": {}},
+			Reactions: []Reaction{{
+				ID: "source", Products: []SubstrateProduct{{Species: "X", Stoichiometry: 1}},
+				Rate: "Rates.k",
+			}},
+			ConstraintEquations: []Equation{{LHS: "Y", RHS: "Rates.k"}},
+			Parameters: map[string]Parameter{"p": {Update: ParameterUpdate{
+				Kind: "condition", When: ExprNode{Op: ">", Args: []any{"Rates.k", 0.0}},
+				Expression: ExprNode{
+					Op: "faq", Reduce: strPtr("sum"), OutputIdx: []any{},
+					Expr: ExprNode{Op: "index", Args: []any{"Rates.key", "i"}},
+					Ranges: map[string]any{
+						"i": map[string]any{"from": "Cells"},
+						"j": map[string]any{"from": "Rates.cells"},
+					},
+					Join: []any{map[string]any{
+						"on":   []any{[]any{"Rates.key", "Rates.cells"}},
+						"syms": []any{"i", "j"},
+					}},
+				},
+			}}},
+			Subsystems: map[string]any{"Rates": ReactionSystem{
+				Parameters: map[string]Parameter{
+					"k":   {Default: 2.0},
+					"key": {Shape: &keyShape},
+				},
+			}},
+		}}},
+		"Rates": {Variables: map[string]ModelVariable{
+			"k":   {Type: VarTypeParameter, Default: 9.0},
+			"key": {Type: VarTypeParameter, Shape: &keyShape},
+		}},
+	}, IndexSets: map[string]IndexSet{
+		"Cells":       {Kind: "interval", Size: &n},
+		"Rates.cells": {Kind: "interval", Size: &n},
+	}}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const local = "Host.Chem.Rates.k"
+	for _, lhs := range []Expression{timeDerivative("Host.Chem.X"), "Host.Chem.Y"} {
+		i := slices.IndexFunc(flat.Equations, func(eq FlattenedEquation) bool { return sameExpression(eq.LHS, lhs) })
+		if i < 0 {
+			t.Fatalf("missing equation for %v", lhs)
+		}
+		if rhs := flat.Equations[i].RHS; rhs != local {
+			t.Errorf("equation RHS for %v = %v, want %s", lhs, rhs, local)
 		}
 	}
-	if !sawTendency || !sawAlgebraic {
-		t.Fatalf("expected both D(A.x) and A.x equations, tendency=%v algebraic=%v",
-			sawTendency, sawAlgebraic)
+	i := slices.IndexFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == "Host.Chem.p" })
+	if i < 0 {
+		t.Fatal("missing Host.Chem.p")
+	}
+	rules := flat.Parameters[i].UpdateRules()
+	if len(rules) != 1 ||
+		!sameExpression(rules[0].When, ExprNode{Op: ">", Args: []any{local, 0.0}}) {
+		t.Fatalf("update rules = %+v, want a trigger using %s", rules, local)
+	}
+	const localKey = "Host.Chem.Rates.key"
+	faq, ok := asExprNode(rules[0].Expression)
+	if !ok || faq.Op != "faq" || !sameExpression(faq.Expr, ExprNode{Op: "index", Args: []any{localKey, "i"}}) {
+		t.Fatalf("update expression = %s, want a faq body using %s", showJSON(rules[0].Expression), localKey)
+	}
+	on := faq.Join[0].(map[string]any)["on"]
+	if got, want := showJSON(on), showJSON([]any{[]any{localKey, "Rates.cells"}}); got != want {
+		t.Errorf("join columns = %s, want %s", got, want)
+	}
+}
+
+func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "rates.esm"), json.RawMessage(`{
+		"esm": "1.0.0",
+		"metadata": {"name": "Rates"},
+		"models": {"Rates": {
+			"variables": {
+				"k": {"type": "parameter", "default": 2},
+				"T": {"type": "parameter", "shape": ["rec"],
+					"update": {"kind": "data", "source": "Met", "from": {"file_variable": "t2m"}}}
+			},
+			"equations": []
+		}}
+	}`))
+	n := 2
+	file := &ESMFile{ReactionSystems: map[string]ReactionSystem{
+		"Chem": {
+			Species: map[string]Species{"X": {}},
+			Reactions: []Reaction{{
+				ID: "source", Products: []SubstrateProduct{{Species: "X", Stoichiometry: 1}},
+				Rate: "Rates.k",
+			}},
+			Subsystems: map[string]any{"Rates": map[string]any{"ref": "rates.esm"}},
+		},
+	}, IndexSets: map[string]IndexSet{"rec": {Kind: "interval", Size: &n, Records: boolPtr(true)}},
+		DataSources: map[string]DataSource{"Met": {
+			Kind:     "grid",
+			Temporal: &DataSourceTemporal{Start: strPtr("2024-05-01T00:00:00Z")},
+		}},
+	}
+	if err := ResolveSubsystemRefs(file, dir); err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rate = "Chem.Rates.k"
+	if !slices.ContainsFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == rate }) {
+		t.Errorf("flattened system is missing mounted parameter %s", rate)
+	}
+	if len(flat.LoaderFields) != 1 || flat.LoaderFields[0].Name != "Chem.Rates.T" ||
+		flat.LoaderFields[0].RecordsPerSample != 2 {
+		t.Errorf("loader fields = %+v, want Chem.Rates.T with two records per sample", flat.LoaderFields)
+	}
+	if len(flat.Equations) != 1 || !sameExpression(flat.Equations[0].LHS, timeDerivative("Chem.X")) ||
+		!sameExpression(flat.Equations[0].RHS, rate) {
+		t.Errorf("equations = %+v, want D(Chem.X) with rate %s", flat.Equations, rate)
+	}
+}
+
+func TestFlatten_InheritsRecordShapeFromMountedModel(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "forcing.esm"), json.RawMessage(`{
+		"esm": "1.0.0",
+		"metadata": {"name": "Forcing"},
+		"models": {"Forcing": {
+			"variables": {"T": {"type": "parameter", "shape": ["rec"]}},
+			"equations": []
+		}}
+	}`))
+	n := 2
+	file := &ESMFile{
+		Models: map[string]Model{"Met": {Variables: map[string]ModelVariable{
+			"T": {Type: VarTypeParameter, Update: ParameterUpdate{
+				Kind: "data", Source: "weather", From: &DataSourceBinding{FileVariable: "t2m"},
+			}},
+		}}},
+		ReactionSystems: map[string]ReactionSystem{
+			"Chem": {Subsystems: map[string]any{"Forcing": map[string]any{"ref": "forcing.esm"}}},
+		},
+		Coupling: []CouplingEntry{VariableMapCoupling{
+			Type: "variable_map", From: "Met.T", To: "Chem.Forcing.T", Transform: "param_to_var",
+		}},
+		IndexSets: map[string]IndexSet{"rec": {Kind: "interval", Size: &n, Records: boolPtr(true)}},
+		DataSources: map[string]DataSource{"weather": {
+			Kind:     "grid",
+			Temporal: &DataSourceTemporal{Start: strPtr("2024-05-01T00:00:00Z")},
+		}},
+	}
+	if err := ResolveSubsystemRefs(file, dir); err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Parameters) != 1 || flat.Parameters[0].Name != "Met.T" ||
+		!slices.Equal(flat.Parameters[0].Shape, []string{"rec"}) {
+		t.Errorf("parameters = %+v, want Met.T with shape [rec]", flat.Parameters)
+	}
+	if len(flat.LoaderFields) != 1 || flat.LoaderFields[0].Name != "Met.T" ||
+		flat.LoaderFields[0].RecordsPerSample != 2 {
+		t.Errorf("loader fields = %+v, want Met.T with two records per sample", flat.LoaderFields)
 	}
 }
 

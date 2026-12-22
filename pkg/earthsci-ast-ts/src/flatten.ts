@@ -98,9 +98,33 @@ import {
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
-import { sharedComponentKeys, duplicateComponentKeyError } from './validate/model-checks.js'
+import {
+  coupledTopLevelSystems,
+  declarationKeyFindings,
+  referenceScopeIndex,
+  validateReferenceIntegrity,
+} from './validate/model-checks.js'
+import { validateVariableBounds } from './validate/bounds-checks.js'
+import type { StructuralError } from './validate/types.js'
+import { validateDataSourceExpressions } from './validate/coupling-checks.js'
+import {
+  countDerivatives,
+  declaresName,
+  extractVariableReferences,
+  writesArrayPart,
+} from './validate/expr-utils.js'
+import {
+  checkCover,
+  elementName,
+  intervalSize,
+  lhsWrite,
+  regionName,
+  type LhsWrite,
+  type WrittenRegion,
+} from './region-cover.js'
 import {
   qualifiedTranslatePairs,
   unresolvedTranslateEndpoints,
@@ -1329,6 +1353,118 @@ function flattenedVariableOf(
   return out
 }
 
+/**
+ * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
+ * in a component's equations, its variables' `update` rules (`when`,
+ * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
+ * reference or an expression) (esm-spec §4.6 "References inside a component",
+ * §6.3.2): namespacing would otherwise turn it into a name nothing declares
+ * (`A.S.zzz`), and the flattened system would read it as an undefined symbol.
+ *
+ * The findings are exactly `validate`'s, so the two agree. A bare name in an
+ * equation or update rule may be what reference integrity allows — the
+ * component's variables, index sets, the implicit coordinates, binder symbols,
+ * callback-injected names, and in a coupled model the document-wide names and
+ * `_var`; a bound and a `unit_conversion` are read strictly in the declaring
+ * component. Bare and dotted names that resolve nowhere are refused with
+ * the code `validate` gives them.
+ */
+function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unknown[]): void {
+  // Coupled as `validate` reads it, over the `coupling_import`-expanded entries.
+  const coupled = coupledTopLevelSystems({ ...file, coupling: couplingEntries } as EsmFile)
+  const equationSite = /\/equations\/(\d+)\/(lhs|rhs)$/
+  const findings: StructuralError[] = []
+  const scopeIndex = referenceScopeIndex(file)
+  const visit = (model: Model, name: string, path: string, isCoupled: boolean): void => {
+    for (const e of validateReferenceIntegrity(model, path, file, name, isCoupled, {
+      scopeIndex,
+      equationsAndUpdatesOnly: true,
+    })) {
+      // The collector already reports local-head equation failures with the
+      // component and equation index used by the flatten diagnostic.
+      const reference = (e.details as { reference?: string }).reference
+      if (
+        e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
+        equationSite.test(e.path) &&
+        reference !== undefined &&
+        Object.hasOwn(model.subsystems ?? {}, reference.split('.')[0]!)
+      ) {
+        continue
+      }
+      findings.push(e)
+    }
+    for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
+      if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
+    }
+  }
+  for (const [name, model] of Object.entries(file.models ?? {})) {
+    if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
+  }
+  for (const e of [
+    ...validateDataSourceExpressions(file),
+    ...validateVariableBounds(file, { resolutionOnly: true }),
+  ]) {
+    if (UNRESOLVED.has(e.code)) findings.push(e)
+  }
+  const finding = findings[0]
+  if (finding === undefined) return
+  const details = finding.details as { variable?: string; reference?: string }
+  const variable = details.variable ?? details.reference
+  const equation = equationSite.exec(finding.path)
+  throw new FlattenError(
+    `${finding.path}: '${variable}' does not resolve in the component that carries it ` +
+      `(esm-spec §4.6, §6.3.2)`,
+    finding.code,
+    {
+      variable,
+      ...(equation === null ? {} : { equation_index: Number(equation[1]) }),
+      path: finding.path,
+    },
+  )
+}
+
+/** The `validate` codes of a reference that resolves nowhere. */
+const UNRESOLVED: ReadonlySet<string> = new Set([
+  ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNRESOLVED_SCOPED_REF,
+])
+
+/**
+ * Refuse a dotted reference in `model`'s equations whose first segment is one of
+ * its own subsystem keys and whose rest that subsystem does not declare
+ * (esm-spec §4.6 "References inside a component", Q-132). Namespacing reads such
+ * a reference below the model, so it would otherwise flatten to a name nothing
+ * declares; it never falls back to the top level.
+ */
+function checkLocalHeadReferences(
+  model: Model,
+  fullPrefix: string,
+  subKeys: ReadonlySet<string>,
+): void {
+  if (subKeys.size === 0) return
+  for (const [index, eq] of (model.equations ?? []).entries()) {
+    for (const [side, expr] of [
+      ['lhs', eq.lhs],
+      ['rhs', eq.rhs],
+    ] as const) {
+      for (const ref of extractVariableReferences(expr)) {
+        const [head, ...path] = ref.split('.')
+        if (path.length === 0 || !subKeys.has(head!)) continue
+        const name = path.pop()!
+        if (declaresName(model.subsystems![head!]!, path, name)) continue
+        const dot = head!.length
+        throw new FlattenError(
+          `${fullPrefix} equation ${index} ${side}: scoped reference '${ref}' cannot be resolved: ` +
+            `'${ref.slice(0, dot)}' is a subsystem of '${fullPrefix}', which declares no ` +
+            `'${ref.slice(dot + 1)}' (esm-spec §4.6)`,
+          ERROR_CODES.UNRESOLVED_SCOPED_REF,
+          { reference: ref, component: fullPrefix, equation_index: index },
+        )
+      }
+    }
+  }
+}
+
 /** Collect a Model (recursively, including subsystems) into a {@link ComponentSystem}. */
 function collectModel(
   model: Model,
@@ -1387,6 +1523,7 @@ function collectModel(
 
   // An observed unknown's defining relation is an ORDINARY equation with a
   // bare-variable LHS, so it travels through `equations` like any other.
+  checkLocalHeadReferences(model, fullPrefix, subKeys)
   namespaceEquations(model.equations ?? [], component, fullPrefix, subKeys, locals)
   component.loaderFields.push(...dataSourceFields(model.variables ?? {}, fullPrefix, dataSources))
 
@@ -3817,7 +3954,10 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * consume it without re-reading the source document.
  *
  * @throws {FlattenError} when the file has no models and no reaction systems,
- *   when a model and a reaction system share a key (`duplicate_component_key`),
+ *   when a declaration name breaks esm-spec §4.9.1.3-§4.9.1.6 (a dotted or
+ *   empty key, a dotted independent variable, or a model and a reaction system
+ *   sharing a key), when the flattened system's equations do not balance its
+ *   unknowns (`equation_count_mismatch`, §4.9.4),
  *   when a variable carries a type esm 1.0.0 removed, or when a component has
  *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
@@ -3840,12 +3980,16 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
   }
-  // esm-spec §4.9.1.4: models and reaction systems share one namespace, so a
-  // key in both leaves a scoped reference `X.c` ambiguous.
-  const [sharedKey] = sharedComponentKeys(file)
-  if (sharedKey !== undefined) {
-    const finding = duplicateComponentKeyError(sharedKey)
-    throw new FlattenError(`${finding.path}: ${finding.message}`, finding.code, finding.details)
+  // esm-spec §4.9.1.3-§4.9.1.6: every name a scoped reference walks must be
+  // usable — no dotted or empty key, no dotted independent variable, no key
+  // shared by a model and a reaction system.
+  const [keyFinding] = declarationKeyFindings(file)
+  if (keyFinding !== undefined) {
+    throw new FlattenError(
+      `${keyFinding.path}: ${keyFinding.message}`,
+      keyFinding.code,
+      keyFinding.details,
+    )
   }
 
   forEachComponent(
@@ -3866,6 +4010,10 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // BEFORE any coupling processing. A file with no such entries yields its
   // `coupling` array verbatim and needs no options.
   const couplingEntries = expandCouplingImports(file, options) ?? []
+
+  // esm-spec §4.6, §6.3.2: every name a component's equations, update rules
+  // and bounds read resolves.
+  checkUndefinedReferences(file, couplingEntries)
 
   // esm-spec §8.5.1 "When rules 2 and 3 are checked": a record shape
   // validation could not see (an imported `param_to_var` edge) is judged
@@ -3915,6 +4063,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   //    they see the equations coupling and the lift actually produced.
   classifyFlattened(flat)
   collectFieldIcs(flat)
+  checkFlattenedBalance(flat)
   flat.templateRegistry = mergedTemplateRegistry(file)
 
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
@@ -3922,6 +4071,150 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   normalizeFlattenedAngleArguments(flat)
 
   return flat
+}
+
+/**
+ * The flatten-time equation balance (esm-spec §4.9.4 layer 2, Q-134): the
+ * composed system's equations against its unknowns, after every coupling entry
+ * has been applied. Runs after {@link collectFieldIcs}, so `flat.equations`
+ * holds no initialization equation.
+ *
+ * A reaction-system species that no equation targets (by a `D(X)` or a bare `X`
+ * left-hand side) is not counted: it is the inert or catalyst case of
+ * esm-libraries-spec §4.6.1, left unconstrained on purpose.
+ *
+ * An ARRAYED unknown — one with a `shape` (declared or given by the lift), or
+ * one some equation writes element by element — counts as one unknown, and all
+ * the equations that write it as one equation (Q-149). Its equations' regions
+ * must then cover its index space exactly once, which {@link checkArrayCovers}
+ * checks when every one of them is analysable.
+ */
+function checkFlattenedBalance(flat: FlattenedSystem): void {
+  const unknowns = new Map<string, FlattenedVariable>()
+  for (const group of [flat.stateVariables, flat.observedVariables]) {
+    for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
+  }
+  const writers = new Map<string, number[]>()
+  const writes = flat.equations.map((eq) => lhsWrite(eq.lhs, flat.indexSets))
+  const arrayed = new Set<string>()
+  for (const [name, v] of unknowns) {
+    if (v.shape !== undefined && v.shape.length > 0) arrayed.add(name)
+  }
+  flat.equations.forEach((eq, i) => {
+    const targets = new Set(Object.keys(countDerivatives(eq.lhs)))
+    const target = writes[i]?.target
+    if (target !== undefined) {
+      targets.add(target)
+      if (writesArrayPart(eq.lhs)) arrayed.add(target)
+    }
+    for (const name of targets) {
+      const indices = writers.get(name)
+      if (indices === undefined) writers.set(name, [i])
+      else indices.push(i)
+    }
+  })
+  // Every equation writing one arrayed variable counts once between them.
+  const arrayedWritten = new Set<string>()
+  let equationCount = 0
+  writes.forEach((write) => {
+    if (write === undefined || !arrayed.has(write.target)) equationCount++
+    else if (!arrayedWritten.has(write.target)) {
+      arrayedWritten.add(write.target)
+      equationCount++
+    }
+  })
+  const counted = [...unknowns.values()]
+    .filter((v) => v.type !== 'species' || writers.has(v.name))
+    .map((v) => v.name)
+  if (counted.length !== equationCount) {
+    const untargeted = counted.filter((name) => !writers.has(name)).sort()
+    // A scalar unknown more than one equation targets — the doubly-defined
+    // unknown of CONFORMANCE_SPEC §5.52, `D(x) ~ f` beside `x ~ g` — is the
+    // cause the count is only the symptom of, so it is named with its
+    // equations (esm-spec §4.9.4 item 2).
+    const overtargeted: string[] = []
+    let doubly = ''
+    for (const name of [...counted].sort()) {
+      if (arrayed.has(name)) continue
+      const indices = writers.get(name)
+      if (indices === undefined || indices.length < 2) continue
+      const shown = indices.map((i) => {
+        const eq = flat.equations[i]!
+        return `\`${showMath(eq.lhs)} ~ ${showMath(eq.rhs)}\``
+      })
+      overtargeted.push(name)
+      doubly += `; ${name} is targeted by ${shown.join(' and by ')}`
+    }
+    throw new FlattenError(
+      `The flattened system has ${equationCount} equation(s) for ${counted.length} ` +
+        `unknown(s) (esm-spec §4.9.4)` +
+        (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : '') +
+        doubly,
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknowns: [...counted].sort(),
+        equations: equationCount,
+        ...(untargeted.length > 0 ? { missing_equations_for: untargeted } : {}),
+        ...(overtargeted.length > 0 ? { overtargeted } : {}),
+      },
+    )
+  }
+  checkArrayCovers(flat, unknowns, arrayed, writes)
+}
+
+/** An expression as Typst math, for a message (`printMath` under its own names). */
+function showMath(expr: Expression): string {
+  return printMath(expr, expressionNames(expr), 'typst')
+}
+
+/**
+ * Refuse an arrayed unknown whose equations' regions leave an element
+ * uncovered, write one twice, or write outside its declared index space
+ * (esm-spec §4.9.4 item 2, Q-149), with `equation_count_mismatch`. An unknown
+ * one of whose equations has an unanalysable left-hand side is not checked.
+ */
+function checkArrayCovers(
+  flat: FlattenedSystem,
+  unknowns: ReadonlyMap<string, FlattenedVariable>,
+  arrayed: ReadonlySet<string>,
+  writes: readonly (LhsWrite | undefined)[],
+): void {
+  const regionsOf = new Map<string, WrittenRegion[]>()
+  writes.forEach((write, equation) => {
+    if (write === undefined || !arrayed.has(write.target) || !unknowns.has(write.target)) return
+    const list = regionsOf.get(write.target) ?? []
+    list.push({ equation, region: write.region })
+    regionsOf.set(write.target, list)
+  })
+  for (const [name, regions] of regionsOf) {
+    const shape = unknowns.get(name)!.shape ?? []
+    const sizes = shape.map((set) => intervalSize(flat.indexSets[set]))
+    const declared =
+      shape.length > 0 && sizes.every((n) => n !== undefined) ? (sizes as number[]) : undefined
+    const finding = checkCover(regions, shape.length, declared)
+    if (finding === undefined) continue
+    const element = elementName(name, finding.element)
+    const region = (equation: number): string =>
+      `equation ${equation} (${regionName(name, regions.find((r) => r.equation === equation)!.region)})`
+    const space = finding.space.map(([lo, hi]) => `${lo}..${hi}`).join(', ')
+    const message =
+      finding.kind === 'gap'
+        ? `no equation writes ${element}`
+        : finding.kind === 'overlap'
+          ? `${element} is written twice, by ${finding.equations.map(region).join(' and ')}`
+          : `${region(finding.equations[0]!)} writes ${element}, outside the index space [${space}]`
+    throw new FlattenError(
+      `The equations writing the arrayed unknown ${name} do not cover its index space ` +
+        `[${space}] exactly once: ${message} (esm-spec §4.9.4)`,
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknown: name,
+        cover: finding.kind,
+        element: finding.element,
+        ...(finding.equations.length > 0 ? { equation_indices: finding.equations } : {}),
+      },
+    )
+  }
 }
 
 /**
