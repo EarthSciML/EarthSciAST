@@ -1695,6 +1695,58 @@ class TestReferencesInsideAComponent:
         assert exc.value.code == "unresolved_scoped_ref"
         assert exc.value.pointer == "/models/A/equations/0/rhs"
 
+    @staticmethod
+    def _subsystem_reading(rhs, **sections):
+        """``A`` with an inline subsystem ``S`` (state ``y``) whose equation is
+        ``D(y) ~ rhs``, loaded with a valid right-hand side and given ``rhs``
+        in memory, since load refuses an undeclared name."""
+        sub = {
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0.0}],
+        }
+        doc = _document(
+            models={"A": {"variables": {}, "equations": [], "subsystems": {"S": sub}}},
+            **sections,
+        )
+        esm_file = load_string(json.dumps(doc))
+        esm_file.models["A"].subsystems["S"].equations[0].rhs = rhs
+        return esm_file
+
+    def test_flatten_refuses_an_undeclared_bare_name_in_a_subsystem(self):
+        from earthsci_ast.flatten import UndefinedVariableError, flatten
+
+        with pytest.raises(UndefinedVariableError, match="'zzz'") as exc:
+            flatten(self._subsystem_reading("zzz"))
+        assert exc.value.code == "undefined_variable"
+        assert exc.value.pointer == "/models/A/subsystems/S/equations/0/rhs"
+
+    def test_flatten_accepts_the_names_a_subsystem_may_read_bare(self):
+        """Its own variable, an index set, the independent variable, a
+        built-in symbol and a loop symbol the expression binds."""
+        from earthsci_ast.esm_types import ExprNode
+        from earthsci_ast.flatten import flatten
+
+        loop = ExprNode(
+            op="faq", args=[], output_idx=[], expr="i", ranges={"i": [1, 2]}, reduce="+"
+        )
+        rhs = ExprNode(op="+", args=["y", "t", "pi", loop])
+        flatten(self._subsystem_reading(rhs, index_sets={"cells": {"kind": "interval", "size": 2}}))
+
+    def test_flatten_skips_a_subsystem_of_a_coupled_model(self):
+        """A coupling entry naming the model may supply the subsystem's names."""
+        from earthsci_ast.flatten import _check_subsystem_bare_names
+
+        esm_file = self._subsystem_reading("zzz")
+        esm_file.coupling = load_string(
+            json.dumps(
+                _document(
+                    models={"A": _scalar_model(), "B": _scalar_model()},
+                    coupling=[{"type": "operator_compose", "systems": ["A", "B"]}],
+                )
+            )
+        ).coupling
+        _check_subsystem_bare_names(esm_file)
+
     def test_flatten_refuses_a_nested_local_reference_without_fallback(self):
         from earthsci_ast.esm_types import ExprNode
         from earthsci_ast.flatten import UnresolvedScopedRefError, flatten

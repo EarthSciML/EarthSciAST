@@ -21,6 +21,7 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    _op,
     cells_set,
     explicit_initial_condition,
     index_set_extent,
@@ -355,6 +356,77 @@ def _check_local_scoped_refs(esm_file: EsmFile) -> None:
     ):
         for owner, component in (table or {}).items():
             walk(component, owner, f"/{section}/{_pointer_token(owner)}")
+
+
+class UndefinedVariableError(FlattenError):
+    """A bare name in a subsystem's equation that the subsystem does not
+    declare (esm-spec §4.6: a bare reference names a variable of the component
+    that holds the equation, at any depth). ``load`` refuses such a document;
+    this covers an :class:`EsmFile` assembled in memory, under the code and
+    pointer validation reports."""
+
+    code = "undefined_variable"
+
+    def __init__(self, pointer: str, message: str) -> None:
+        super().__init__(f"[{self.code}] {pointer}: {message}")
+        self.pointer = pointer
+
+
+def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
+    """Raise :class:`UndefinedVariableError` for the first undeclared bare name
+    in an inline model subsystem's equation, at any depth.
+
+    The sides checked are validate's: both sides of an initialization
+    equation, and the right-hand side of an equation whose left-hand side is a
+    derivative or names a variable the subsystem declares (an operator-composed
+    equation reads names coupled in from elsewhere). A name is declared when it
+    is one of the subsystem's own variables, an index set, the independent
+    variable, a built-in symbol (``pi``, the spatial coordinates, …), a loop
+    symbol the expression binds, or ``_var``. Subsystems of a model a coupling
+    entry names are skipped, since coupling may supply their names. Top-level
+    models are left to validate, which resolves their bare names more loosely.
+    """
+    from .structural_checks import _BUILTIN_SYMBOLS
+    from .validation import _coupling_named_components
+
+    domain = esm_file.domain
+    independent = getattr(domain, "independent_variable", None) or "t"
+    document_names = {
+        *_BUILTIN_SYMBOLS,
+        *(esm_file.index_sets or {}),
+        independent,
+        "_var",
+    }
+    coupled = _coupling_named_components(esm_file)
+
+    def check(model: Model, owner: str, pointer: str) -> None:
+        declared = set(model.variables or {})
+        for i, eq in enumerate(model.equations or []):
+            if is_initial_condition(eq):
+                sides = ("lhs", "rhs")
+            elif _op(eq.lhs) == "D" or lhs_targets(eq.lhs) & declared:
+                sides = ("rhs",)
+            else:
+                continue
+            for side in sides:
+                for name in iter_free_names(getattr(eq, side)):
+                    if "." in name or name in declared or name in document_names:
+                        continue
+                    raise UndefinedVariableError(
+                        f"{pointer}/equations/{i}/{side}",
+                        f"Variable '{name}' referenced in an equation of '{owner}' "
+                        "is not declared there (esm-spec §4.6)",
+                    )
+        visit(model, owner, pointer)
+
+    def visit(model: Model, owner: str, pointer: str) -> None:
+        for name, sub in (model.subsystems or {}).items():
+            if isinstance(sub, Model):
+                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}")
+
+    for owner, model in (esm_file.models or {}).items():
+        if owner not in coupled and isinstance(model, Model):
+            visit(model, owner, f"/models/{owner}")
 
 
 class EquationCountMismatchError(FlattenError):
@@ -3819,6 +3891,7 @@ def _flatten_composed(esm_file: EsmFile, base_path: str, load_ref) -> FlattenedS
         pointer, message, _details = shared[0]
         raise DuplicateComponentKeyError(pointer, message)
     _check_local_scoped_refs(esm_file)
+    _check_subsystem_bare_names(esm_file)
 
     # Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
     # BEFORE any coupling processing. A file with no coupling_import entries
