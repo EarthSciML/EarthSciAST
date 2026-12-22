@@ -84,6 +84,28 @@
           }
         },
         {
+          "lhs": "growing_chain_first",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "a"
+                ],
+                "op": "-"
+              },
+              "b",
+              {
+                "args": [
+                  "c"
+                ],
+                "op": "-"
+              },
+              "b"
+            ],
+            "op": "-"
+          }
+        },
+        {
           "lhs": "common_factor",
           "rhs": {
             "args": [
@@ -195,6 +217,11 @@
         },
         "growing_chain": {
           "description": "a - b + c - d written with a negation: absorbing it would add nodes.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "growing_chain_first": {
+          "description": "(-a) - b + c - b: the first negation stays, and absorbing the other would add nodes.",
           "type": "unknown",
           "units": "1"
         },

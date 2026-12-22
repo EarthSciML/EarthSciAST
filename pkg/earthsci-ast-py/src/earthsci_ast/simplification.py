@@ -276,11 +276,14 @@ class _Simplifier:
     def sum(self, op: str, a: list, vp: bool) -> Any:  # rule 2
         terms = [(1, a[0])] + [(1 if op == "+" else -1, x) for x in a[1:]]
 
-        def rewrite(absorb: bool) -> list[tuple[int, Any]]:
+        def rewrite(absorb: bool) -> tuple[list[tuple[int, Any]], int]:
+            """The terms written back, and how many negation nodes they lost."""
             ts = [terms[0]]
+            absorbed = 0
             for s, x in terms[1:]:
                 if absorb and self.is_neg(x):
                     s, x = -s, self.operand(x)
+                    absorbed += 1
                 if _is_literal(x) and x == 0 and (s < 0) != _neg_zero(x):
                     continue  # x - (+0), x + (-0)
                 ts.append((s, x))
@@ -290,31 +293,31 @@ class _Simplifier:
                     break
                 ts = [(1, folded)] + ts[2:]
             if absorb and len(ts) >= 2 and self.is_neg(ts[0][1]) and ts[1][0] > 0:
+                # (-y) + b is b - y: IEEE addition is commutative.
                 ts = [ts[1], (-1, self.operand(ts[0][1]))] + ts[2:]
-            return ts
+                absorbed += 1
+            return ts, absorbed
 
-        def chain_nodes(ts: list[tuple[int, Any]]) -> int:
-            runs = sum(1 for i in range(1, len(ts)) if i == 1 or ts[i][0] != ts[i - 1][0])
-            return runs + (1 if ts[0][0] < 0 else 0)
+        def runs(ts: list[tuple[int, Any]]) -> int:
+            """The operator nodes of the chain: one per run of equal signs."""
+            return sum(1 for i in range(1, len(ts)) if i == 1 or ts[i][0] != ts[i - 1][0])
 
         def same(ts: list[tuple[int, Any]]) -> bool:
-            if len(ts) != len(terms) or ts[0][0] < 0:
+            if len(ts) != len(terms):
                 return False
             return all(s == s0 and x is x0 for (s, x), (s0, x0) in zip(ts, terms))
 
-        absorbed = sum(1 for _, x in terms[1:] if self.is_neg(x))
-        absorbed += 1 if self.is_neg(terms[0][1]) else 0
-        ts = rewrite(True)
-        if same(ts) or chain_nodes(ts) > 1 + absorbed:
-            ts = rewrite(False)
+        ts, absorbed = rewrite(True)
+        if same(ts) or runs(ts) > 1 + absorbed:
+            ts, _ = rewrite(False)
             if same(ts):
                 return None
         return self.chain(ts, vp)
 
     def chain(self, ts: list[tuple[int, Any]], vp: bool) -> Any:
-        s0, acc = ts[0]
-        if s0 < 0:
-            acc = self.neg(acc, vp)
+        # The first term's sign is always `+`: a negation there is kept as a
+        # node unless it changed places with a positive second term.
+        acc = ts[0][1]
         i = 1
         while i < len(ts):
             j = i
