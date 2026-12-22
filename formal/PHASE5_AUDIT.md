@@ -94,8 +94,8 @@ other than `operator_compose`, `couple`, `variable_map` and `coupling_import`.
 | Group | Meaning | Clauses |
 |---|---|---|
 | 1 | The model implements it and a scored check exercises it | 64 |
-| 2 | The model implements it, but no scored check exercises it | 27 |
-| 3 | The model does not implement it, or implements it differently | 64 |
+| 2 | The model implements it, but no scored check exercises it | 26 |
+| 3 | The model does not implement it, or implements it differently | 65 |
 | 4 | Misclassified: belongs to another phase or out of scope | 20 |
 
 The initial split was 1: 21, 2: 31, 3: 91, 4: 20. After the first round of
@@ -105,7 +105,7 @@ The coupling, events and initialization pass moved fourteen rows from group
 3 and one from group 2 to group 1, and two from group 3 to group 2 (1: 57,
 2: 26, 3: 63, 4: 20). The fix round for the Q-132 to Q-134 rulings moved
 `spec.4.9.4.init-equations-separate-balance` from group 3 to group 1 and added
-seven clauses for the new spec text (six in group 1, one in group 2). The Q-149 ruling replaced the clause that skipped arrayed unknowns (group 2) with three clauses for the region cover (two in group 3, one in group 2), since the adapter refuses arrays before counting.
+seven clauses for the new spec text (six in group 1, one in group 2). The Q-149 ruling replaced the clause that skipped arrayed unknowns (group 2) with three clauses for the region cover, all in group 3, since the adapter refuses arrays before counting (the review of PR #1130 moved the third, which held only vacuously, from group 2). Now 1: 64, 2: 26, 3: 65, 4: 20.
 10 rows say "Fixed here": the divergence was clear from the spec and the
 adapter now follows it. Q-124 to Q-128 were ruled on 2026-12-19 and the
 rows they touch are updated (one new row, for the dotted-key rule; Q-131 added two more); Q-130,
@@ -291,4 +291,4 @@ variables in the flattener, the cadence partition, the build-time initialization
 | `spec.4.9.4.flatten-refuses-imbalance` | Flatten refuses an imbalance of the whole flattened system (Q-134 ruling, added in the fix round). | 1 | As `spec.4.9.4.init-equations-separate-balance`. |
 | `spec.4.9.4.array-region-cover` | An arrayed unknown's equations cover its index space exactly once (Q-149 ruling). | 3 | Not modelled: the adapter refuses every array declaration as `unsupported_construct` before the count, so its balance is scalar-only. The five bindings implement the cover; the flatten corpus pins `tests/conformance/array_region_cover/fixtures/cover_exact.esm`. |
 | `spec.4.9.4.flatten-refuses-gap-or-overlap` | A gap or overlap in an arrayed unknown's cover is refused with `equation_count_mismatch`. | 3 | Not modelled, as the row above; `cover_gap.esm` and `cover_overlap.esm` reach the adapter's array refusal (`unsupported_construct`) instead. Pinned across the bindings by the flatten corpus's refusals. |
-| `spec.4.9.4.unanalysable-region-not-refused` | A cover the regions' forms leave unanalysable is not refused. | 2 | Holds vacuously: the adapter refuses arrays before the count and never refuses on a cover. No scored check has an arrayed unknown. |
+| `spec.4.9.4.unanalysable-region-not-refused` | A cover the regions' forms leave unanalysable is not refused. | 3 | Not modelled, as the two rows above: the adapter refuses every array declaration before the count, so the clause would hold only vacuously. The five bindings leave an unanalysable cover unchecked and test it (a strided range). |
