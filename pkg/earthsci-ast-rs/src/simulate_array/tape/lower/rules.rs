@@ -15,9 +15,13 @@ impl<'m> TapeBuilder<'m> {
         self.rule.branch_bufs.clear();
         self.rule.branch_secs.clear();
         self.hoist_journal.clear();
-        // A new map, not `clear`: clearing costs the capacity the largest
-        // rule so far left, at every later rule.
-        self.sub_box_memo = Default::default();
+        // Reuse small allocations and bound the bucket reset cost of `clear`.
+        const MAX_RETAINED_SUB_BOX_CAPACITY: usize = 32;
+        if self.sub_box_memo.capacity() <= MAX_RETAINED_SUB_BOX_CAPACITY {
+            self.sub_box_memo.clear();
+        } else {
+            self.sub_box_memo = Default::default();
+        }
         self.fault.first = None;
         self.fault.seq = 0;
         self.fault.prefix.clear();
@@ -909,5 +913,54 @@ impl<'m> TapeBuilder<'m> {
 
     pub(crate) fn vn_hits(&self) -> (usize, usize) {
         (self.vn_scope_hits, self.vn_hoist_hits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smallvec::smallvec;
+
+    #[test]
+    fn sub_box_memo_reuses_small_capacity_after_a_large_rule() {
+        let inputs = ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &HashSet::new(),
+        };
+        let vars = IndexMap::new();
+        let consts = ConstArrayScope::default();
+        let mut builder = TapeBuilder::new(&vars, &[], Default::default(), &consts, &inputs);
+        let syms = ["i".into(), "k".into()];
+        let term = Arc::new(ExpressionNode {
+            op: "+".into(),
+            args: vec![Expr::Variable("i".into()), Expr::Integer(1)],
+            ..Default::default()
+        });
+        let rule = |i| RuleInfo {
+            name: format!("u{i}"),
+            kind: RuleKind::Rhs(i),
+            cadence: Cadence::Continuous,
+        };
+
+        builder.begin_rule(rule(0));
+        for k in 1..=128 {
+            let bx = LBox::new(&syms, smallvec![1, k], smallvec![2, 1]);
+            builder.sub_box_mask(&term, &bx);
+        }
+        assert_eq!(builder.sub_box_memo.len(), 128);
+
+        builder.begin_rule(rule(1));
+        assert_eq!(builder.sub_box_memo.capacity(), 0);
+        let bx = LBox::new(&syms, smallvec![1, 1], smallvec![2, 1]);
+        builder.sub_box_mask(&term, &bx);
+        let small_capacity = builder.sub_box_memo.capacity();
+        assert!(small_capacity > 0);
+        for i in 2..=128 {
+            builder.begin_rule(rule(i));
+            assert!(builder.sub_box_memo.is_empty());
+            assert_eq!(builder.sub_box_memo.capacity(), small_capacity);
+            builder.sub_box_mask(&term, &bx);
+        }
     }
 }
