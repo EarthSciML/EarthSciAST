@@ -1482,7 +1482,9 @@ function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
         return _Decline(:symbolic_body_did_not_lower, sprint(showerror, err))
     end
     var_map = cs.var_map
-    for idx_tuple in Iterators.product(a.range_iters...)
+    payload = _CellAt(refs, a.range_iters)
+    children = _Node[node]
+    for (cell, idx_tuple) in enumerate(Iterators.product(a.range_iters...))
         idx_exprs = Dict{String, ASTExpr}(
             a.idx_names[d] => IntExpr(Int64(idx_tuple[d])) for d in eachindex(a.idx_names)
         )
@@ -1490,8 +1492,8 @@ function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
         push!(
             sc.percell_scalar, (
                 idx, _mknode(
-                    kind = _NK_OP, op = :cell_at,
-                    payload = _CellAt(refs, Int[i for i in idx_tuple]), children = _Node[node]
+                    kind = _NK_OP, op = :cell_at, idx = cell,
+                    payload = payload, children = children
                 ),
             )
         )

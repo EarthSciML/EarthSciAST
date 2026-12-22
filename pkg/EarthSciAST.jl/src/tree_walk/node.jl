@@ -189,13 +189,12 @@ struct _ContractLoop
     step::Int
 end
 
-# Payload of a `:cell_at` node (`_NK_OP`): one cell of an interpreter fill
-# compiled once (`_compile_fill_once!`). The node sets each output-index counter
-# in `refs` to the cell's index in `cell`, then walks its one child, the body
-# every cell of the fill shares (`_eval_cell_at`).
+# Payload shared by the `:cell_at` nodes of an interpreter fill
+# (`_compile_fill_once!`). Each node's `idx` is its one-based position in
+# the product of the output ranges. The nodes also share the compiled body.
 struct _CellAt
     refs::Vector{Base.RefValue{Int}}
-    cell::Vector{Int}
+    ranges::Union{Vector{UnitRange{Int}}, Vector{Vector{Int}}}
 end
 
 # A reduction over ONE contracted index whose bounds are themselves nodes,

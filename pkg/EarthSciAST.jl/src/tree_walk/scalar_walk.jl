@@ -360,8 +360,12 @@ end
 # indices to the cell, then walk the shared body.
 function _eval_cell_at(n::_Node, u, p, t, ::Type{T}) where {T}
     c = n.payload::_CellAt
+    remaining = n.idx - 1
+    # Iterators.product advances the first axis fastest.
     @inbounds for d in eachindex(c.refs)
-        c.refs[d][] = c.cell[d]
+        range = c.ranges[d]
+        remaining, offset = divrem(remaining, length(range))
+        c.refs[d][] = range[offset + 1]
     end
     return _eval_node(n.children[1], u, p, t, T)
 end
