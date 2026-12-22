@@ -3,12 +3,12 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { validate, validateText } from './validate.js'
 import { loadString } from './parse.js'
 import type { ValidationResult } from './validate.js'
-import { readFixture, REPO_ROOT } from './test-helpers.js'
+import { loadFixture, readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
   it('keeps a transform loop variable inside its FAQ', () => {
@@ -1612,6 +1612,56 @@ describe('equation balance per top-level model (§4.9.4, Q-134)', () => {
       },
     })
     expect(balance(result)).toEqual([])
+  })
+
+  it('counts the equations writing one arrayed unknown as one (Q-149)', () => {
+    const Di = (target: string, k: number) => ({
+      lhs: { op: 'D', args: [{ op: 'index', args: [target, k] }], wrt: 't' },
+      rhs: 0,
+    })
+    const stencil = {
+      lhs: {
+        op: 'faq',
+        args: [],
+        output_idx: ['i'],
+        ranges: { i: [1, 8] },
+        expr: {
+          op: 'D',
+          args: [{ op: 'index', args: ['u', { op: '+', args: ['i', 1] }] }],
+          wrt: 't',
+        },
+      },
+      rhs: { op: 'faq', args: [], output_idx: ['i'], ranges: { i: [1, 8] }, expr: 0 },
+    }
+    const file = (variables: Record<string, unknown>, equations: unknown[]) =>
+      validate({
+        esm: '2.6.0',
+        metadata: { name: 'regions' },
+        index_sets: { x: { kind: 'interval', size: 10 } },
+        models: { M: { variables, equations } },
+      })
+    // Shaped: the stencil and two ends are one equation for one unknown. The
+    // cover itself is not checked here: an extra end (u[9]) still counts once.
+    const u = { ...state, shape: ['x'] }
+    expect(balance(file({ u }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([])
+    expect(balance(file({ u }, [stencil, Di('u', 1), Di('u', 9), Di('u', 10)]))).toEqual([])
+    // Unshaped but written element by element: arrayed all the same.
+    expect(balance(file({ u: state }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([])
+    // A scalar unknown beside it still needs its own equation.
+    expect(balance(file({ u, v: state }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([
+      ['/models/M', { unknowns: ['u', 'v'], equations: 1, missing_equations_for: ['v'] }],
+    ])
+    // Two whole-variable equations for a SHAPED unknown also count once at
+    // validate; flatten refuses their overlap.
+    expect(balance(file({ u }, [D('u'), D('u')]))).toEqual([])
+  })
+
+  it('validates every tests/fixtures/faq document without a count mismatch', () => {
+    const dir = join(REPO_ROOT, 'tests', 'fixtures', 'faq')
+    for (const name of readdirSync(dir).filter((f) => f.endsWith('.esm'))) {
+      const result = validate(loadFixture('fixtures', 'faq', name))
+      expect([name, balance(result)]).toEqual([name, []])
+    }
   })
 })
 

@@ -16,7 +16,12 @@ import type { EsmFile, Model } from './types.js'
 import { validate, validateText } from './validate.js'
 import { EsmMachineryError } from './lower-expression-templates.js'
 
-const VALID = ['variable_bounds.esm', 'variable_bounds_shaped.esm', 'variable_bounds_coupled.esm']
+const VALID = [
+  'variable_bounds.esm',
+  'variable_bounds_shaped.esm',
+  'variable_bounds_coupled.esm',
+  'variable_bound_expression.esm',
+]
 
 interface PinnedError {
   path: string
@@ -63,7 +68,8 @@ describe('round-trip (esm-spec §6.3.2)', () => {
     const authored = boundsOf(JSON.parse(text))
     expect(Object.keys(authored).length).toBeGreaterThan(0)
     const emitted = JSON.parse(toJson(loadString(text)))
-    // A number stays a number and a reference stays its string; nothing is added.
+    // A number stays a number, a reference its string and an expression the
+    // expression written; nothing is added.
     expect(boundsOf(emitted)).toEqual(authored)
   })
 
@@ -276,6 +282,131 @@ describe('validation edge cases', () => {
       ['undefined_variable', '/models/M/variables/x/lb'],
       ['undefined_variable', '/models/M/variables/x/ub'],
     ])
+  })
+})
+
+describe('expression bounds (esm-spec §6.3.2, Q-151)', () => {
+  const variables = (extra: Record<string, object>) => ({
+    x: { type: 'unknown', units: '1', default: 0, ...extra },
+    cap: { type: 'parameter', units: '1', default: 2 },
+    k: { type: 'parameter', units: '1/s', default: 0.1 },
+  })
+  const errorsOf = (extra: Record<string, object>, more: Record<string, object> = {}) =>
+    validate(
+      doc({ variables: { ...variables(extra), ...more }, equations: [decay('x')] }),
+    ).structural_errors.map(({ code, path, details }) => ({ code, path, details }))
+  const times = (...args: unknown[]) => ({ op: '*', args })
+
+  it('accepts an expression over declared variables and the independent variable', () => {
+    expect(errorsOf({ ub: times(0.9, 'cap'), lb: { op: '-', args: ['t'] } })).toEqual([])
+  })
+
+  it('checks every free reference inside, at the bound’s pointer (rule 1)', () => {
+    expect(errorsOf({ ub: times('cap', 'nope') })).toEqual([
+      {
+        code: 'undefined_variable',
+        path: '/models/M/variables/x/ub',
+        details: { variable: 'nope', bound: 'ub' },
+      },
+    ])
+  })
+
+  it('reports a shaped reference inside an expression (rule 2)', () => {
+    expect(
+      errorsOf({ ub: times(2, 'row') }, { row: { type: 'parameter', units: '1', shape: ['n'] } }),
+    ).toEqual([
+      {
+        code: 'variable_bound_shape_mismatch',
+        path: '/models/M/variables/x/ub',
+        details: { variable: 'x', bound: 'ub', reference: 'row' },
+      },
+    ])
+  })
+
+  it('reports the bounded variable inside its own bound (rule 3)', () => {
+    expect(errorsOf({ lb: times(0.5, 'x') })).toEqual([
+      {
+        code: 'variable_bound_circular',
+        path: '/models/M/variables/x/lb',
+        details: { variable: 'x', bound: 'lb', reference: 'x' },
+      },
+    ])
+  })
+
+  it('does not read a loop symbol the expression binds as a reference', () => {
+    const sum = {
+      op: 'faq',
+      args: [],
+      output_idx: [],
+      ranges: { i: [1, 2] },
+      reduce: '+',
+      expr: { op: 'index', args: ['cap2', 'i'] },
+    }
+    const errors = errorsOf(
+      { ub: sum },
+      { cap2: { type: 'parameter', units: '1', shape: ['n'], default: [1, 2] } },
+    )
+    // `cap2` is shaped and `x` scalar: rule 2 fires for `cap2`, never rule 1 for `i`.
+    expect(errors.map((e) => e.code)).toEqual(['variable_bound_shape_mismatch'])
+  })
+
+  it('reads a dotted reference by its first segment in the declaring component (Q-150)', () => {
+    // `Sub.cap` names M's own subsystem; `Other.cap` the top-level model.
+    const file = {
+      esm: '2.6.0',
+      metadata: { name: 'bounds-scope' },
+      models: {
+        M: {
+          variables: {
+            x: {
+              type: 'unknown',
+              units: '1',
+              default: 0,
+              ub: { op: '+', args: ['Sub.cap', 'Other.cap'] },
+            },
+          },
+          equations: [decay('x')],
+          subsystems: {
+            Sub: {
+              variables: { cap: { type: 'parameter', units: '1', default: 1 } },
+              equations: [],
+            },
+          },
+        },
+        Other: {
+          variables: { cap: { type: 'parameter', units: '1', default: 1 } },
+          equations: [],
+        },
+      },
+    } as unknown as EsmFile
+    const result = validate(file)
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.filter((e) => e.path.endsWith('/ub'))).toEqual([])
+    // flatten namespaces the local head and leaves the top-level path.
+    const flat = flatten(file)
+    expect(flat.stateVariables['M.x'].ub).toEqual({
+      op: '+',
+      args: ['M.Sub.cap', 'Other.cap'],
+    })
+    // A local head whose subsystem lacks the name does not fall back.
+    const missing = JSON.parse(JSON.stringify(file))
+    missing.models.M.variables.x.ub = { op: '+', args: ['Sub.nope', 1] }
+    expect(
+      validate(missing).structural_errors.filter((e) => e.path === '/models/M/variables/x/ub'),
+    ).toEqual([expect.objectContaining({ code: 'undefined_variable' })])
+  })
+
+  it('flattens tests/valid/variable_bound_expression.esm with every reference renamed', () => {
+    const flat = flatten(loadString(readFixture('valid', 'variable_bound_expression.esm')))
+    expect(flat.stateVariables['MESA.E_NaCl'].ub).toEqual({
+      op: '*',
+      args: [0.9, 'MESA.E_NaCl_max'],
+    })
+    expect(flat.parameters['MESA.theta'].lb).toEqual({
+      op: '-',
+      args: ['MESA.theta_hi', { op: '*', args: [0.5, 'MESA.theta_hi'] }],
+    })
+    expect(flat.parameters['MESA.theta'].ub).toBe('MESA.theta_hi')
   })
 })
 

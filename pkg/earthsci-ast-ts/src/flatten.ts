@@ -104,8 +104,17 @@ import {
   countDerivatives,
   declaresName,
   extractVariableReferences,
-  lhsAssignmentTarget,
+  writesArrayPart,
 } from './validate/expr-utils.js'
+import {
+  checkCover,
+  elementName,
+  intervalSize,
+  lhsWrite,
+  regionName,
+  type LhsWrite,
+  type WrittenRegion,
+} from './region-cover.js'
 import {
   contributionsOf,
   equationFrom,
@@ -3904,52 +3913,110 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  *
  * A reaction-system species that no equation targets (by a `D(X)` or a bare `X`
  * left-hand side) is not counted: it is the inert or catalyst case of
- * esm-libraries-spec §4.6.1, left unconstrained on purpose. The count is only
- * defined when every unknown is a scalar; with an arrayed unknown it is skipped
- * (open question Q-149).
+ * esm-libraries-spec §4.6.1, left unconstrained on purpose.
+ *
+ * An ARRAYED unknown — one with a `shape` (declared or given by the lift), or
+ * one some equation writes element by element — counts as one unknown, and all
+ * the equations that write it as one equation (Q-149). Its equations' regions
+ * must then cover its index space exactly once, which {@link checkArrayCovers}
+ * checks when every one of them is analysable.
  */
 function checkFlattenedBalance(flat: FlattenedSystem): void {
   const unknowns = new Map<string, FlattenedVariable>()
   for (const group of [flat.stateVariables, flat.observedVariables]) {
     for (const [name, v] of Object.entries(group)) unknowns.set(name, v)
   }
-  for (const v of unknowns.values()) {
-    if (v.shape !== undefined && v.shape.length > 0) return
-  }
   const targeted = new Set<string>()
-  for (const eq of flat.equations) {
-    // An element or region equation (an `index` or `faq` left-hand side) writes
-    // part of an array, even for an unknown that declares no `shape`: the same
-    // open counting question as a shaped unknown.
-    if (writesArrayPart(eq.lhs)) return
-    for (const name of Object.keys(countDerivatives(eq.lhs))) targeted.add(name)
-    const target = lhsAssignmentTarget(eq.lhs)
-    if (target !== undefined) targeted.add(target)
+  const writes = flat.equations.map((eq) => lhsWrite(eq.lhs, flat.indexSets))
+  const arrayed = new Set<string>()
+  for (const [name, v] of unknowns) {
+    if (v.shape !== undefined && v.shape.length > 0) arrayed.add(name)
   }
+  flat.equations.forEach((eq, i) => {
+    for (const name of Object.keys(countDerivatives(eq.lhs))) targeted.add(name)
+    const target = writes[i]?.target
+    if (target === undefined) return
+    targeted.add(target)
+    if (writesArrayPart(eq.lhs)) arrayed.add(target)
+  })
+  // Every equation writing one arrayed variable counts once between them.
+  const arrayedWritten = new Set<string>()
+  let equationCount = 0
+  writes.forEach((write) => {
+    if (write === undefined || !arrayed.has(write.target)) equationCount++
+    else if (!arrayedWritten.has(write.target)) {
+      arrayedWritten.add(write.target)
+      equationCount++
+    }
+  })
   const counted = [...unknowns.values()]
     .filter((v) => v.type !== 'species' || targeted.has(v.name))
     .map((v) => v.name)
-  if (counted.length === flat.equations.length) return
-  const untargeted = counted.filter((name) => !targeted.has(name)).sort()
-  throw new FlattenError(
-    `The flattened system has ${flat.equations.length} equation(s) for ${counted.length} ` +
-      `unknown(s) (esm-spec §4.9.4)` +
-      (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : ''),
-    ERROR_CODES.EQUATION_COUNT_MISMATCH,
-    {
-      unknowns: [...counted].sort(),
-      equations: flat.equations.length,
-      ...(untargeted.length > 0 ? { missing_equations_for: untargeted } : {}),
-    },
-  )
+  if (counted.length !== equationCount) {
+    const untargeted = counted.filter((name) => !targeted.has(name)).sort()
+    throw new FlattenError(
+      `The flattened system has ${equationCount} equation(s) for ${counted.length} ` +
+        `unknown(s) (esm-spec §4.9.4)` +
+        (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : ''),
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknowns: [...counted].sort(),
+        equations: equationCount,
+        ...(untargeted.length > 0 ? { missing_equations_for: untargeted } : {}),
+      },
+    )
+  }
+  checkArrayCovers(flat, unknowns, arrayed, writes)
 }
 
-/** Whether an equation's left-hand side writes an element or a region of an array. */
-function writesArrayPart(lhs: Expression): boolean {
-  if (typeof lhs !== 'object' || lhs === null || Array.isArray(lhs)) return false
-  const node = lhs as ExpressionNode
-  if (node.op === 'index' || node.op === 'faq') return true
-  return node.op === 'D' && node.args !== undefined && writesArrayPart(node.args[0] as Expression)
+/**
+ * Refuse an arrayed unknown whose equations' regions leave an element
+ * uncovered, write one twice, or write outside its declared index space
+ * (esm-spec §4.9.4 item 2, Q-149), with `equation_count_mismatch`. An unknown
+ * one of whose equations has an unanalysable left-hand side is not checked.
+ */
+function checkArrayCovers(
+  flat: FlattenedSystem,
+  unknowns: ReadonlyMap<string, FlattenedVariable>,
+  arrayed: ReadonlySet<string>,
+  writes: readonly (LhsWrite | undefined)[],
+): void {
+  const regionsOf = new Map<string, WrittenRegion[]>()
+  writes.forEach((write, equation) => {
+    if (write === undefined || !arrayed.has(write.target) || !unknowns.has(write.target)) return
+    const list = regionsOf.get(write.target) ?? []
+    list.push({ equation, region: write.region })
+    regionsOf.set(write.target, list)
+  })
+  for (const [name, regions] of regionsOf) {
+    const shape = unknowns.get(name)!.shape ?? []
+    const sizes = shape.map((set) => intervalSize(flat.indexSets[set]))
+    const declared =
+      shape.length > 0 && sizes.every((n) => n !== undefined) ? (sizes as number[]) : undefined
+    const finding = checkCover(regions, shape.length, declared)
+    if (finding === undefined) continue
+    const element = elementName(name, finding.element)
+    const region = (equation: number): string =>
+      `equation ${equation} (${regionName(name, regions.find((r) => r.equation === equation)!.region)})`
+    const space = finding.space.map(([lo, hi]) => `${lo}..${hi}`).join(', ')
+    const message =
+      finding.kind === 'gap'
+        ? `no equation writes ${element}`
+        : finding.kind === 'overlap'
+          ? `${element} is written twice, by ${finding.equations.map(region).join(' and ')}`
+          : `${region(finding.equations[0]!)} writes ${element}, outside the index space [${space}]`
+    throw new FlattenError(
+      `The equations writing the arrayed unknown ${name} do not cover its index space ` +
+        `[${space}] exactly once: ${message} (esm-spec §4.9.4)`,
+      ERROR_CODES.EQUATION_COUNT_MISMATCH,
+      {
+        unknown: name,
+        cover: finding.kind,
+        element: finding.element,
+        ...(finding.equations.length > 0 ? { equation_indices: finding.equations } : {}),
+      },
+    )
+  }
 }
 
 /**

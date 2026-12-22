@@ -175,6 +175,19 @@ export function lhsAssignmentTarget(lhs: Expression): string | undefined {
 }
 
 /**
+ * Whether an equation's left-hand side writes an element or a region of an
+ * array: an `index` or `faq` target, under at most one `D` (esm-spec §4.9.4,
+ * "arrayed"). Such an equation marks its target as arrayed even when the
+ * variable declares no `shape`.
+ */
+export function writesArrayPart(lhs: Expression): boolean {
+  if (!isExprNode(lhs)) return false
+  if (lhs.op === 'index' || lhs.op === 'faq') return true
+  const inner = lhs.op === 'D' ? lhs.args?.[0] : undefined
+  return inner !== undefined && writesArrayPart(inner)
+}
+
+/**
  * Count D(var, t) derivatives in an expression.
  *
  * Recognises the aggregate-IR derivative forms in addition to the bare

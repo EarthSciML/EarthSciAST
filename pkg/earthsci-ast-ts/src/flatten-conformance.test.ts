@@ -241,9 +241,11 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // a mean `variable_map` into a component another read lifts, and a mean
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
-    // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
-    expect(corpus.cases.length).toBe(69)
-    // 10 = template_import_lib, couple_multiplicative_no_tendency, the
+    // plus `coupling_transform_time_dependent`, a transform reading `t` bare,
+    // plus `array_region_cover_exact`, an arrayed unknown whose stencil and two
+    // ends cover its extent exactly once (esm-spec §4.9.4, Q-149).
+    expect(corpus.cases.length).toBe(70)
+    // 15 = template_import_lib, couple_multiplicative_no_tendency, the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
     // `lift_synthetic_name_clash`, a declared index set that takes the
@@ -255,8 +257,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose candidates name different index sets, with `lift_two_grids_late`
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
-    // §10.4 transform that never reads its `from`.
-    expect(corpus.refusals.length).toBe(13)
+    // §10.4 transform that never reads its `from`, and the `cover_gap` and
+    // `cover_overlap` region covers (esm-spec §4.9.4, Q-149).
+    expect(corpus.refusals.length).toBe(15)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -454,6 +457,37 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     },
   )
 
+  // The oracle's exception class for each refusal, as this binding reports it.
+  // A refusal whose class is missing here fails, so a new kind of refusal in
+  // the corpus cannot go unchecked.
+  const REFUSAL_CODES: Record<string, string | undefined> = {
+    // A `FlattenError` carrying the code.
+    EquationCountMismatchError: 'equation_count_mismatch',
+    VariableMapTransformError: 'variable_map_transform_missing_from',
+    // Checked by class and message in their own tests below.
+    ValueError: undefined,
+    CoupleMultiplicativeNoTendencyError: undefined,
+    VariableMapUnresolvedEndpointError: undefined,
+    VariableMapShapeConflictError: undefined,
+    DimensionPromotionError: undefined,
+    ConflictingDerivativeError: undefined,
+    ExpressionTemplateError: undefined,
+  }
+
+  it('knows every refusal class the corpus uses', () => {
+    for (const r of corpus.refusals) expect(Object.keys(REFUSAL_CODES)).toContain(r.error)
+  })
+
+  it.each(
+    corpus.refusals
+      .filter((r) => r.code === undefined && REFUSAL_CODES[r.error] !== undefined)
+      .map((r) => [r.fixture, r] as const),
+  )('refuses %s with the code its class maps to', (_fixture, entry) => {
+    expect(() => flatten(load(entry.fixture))).toThrow(
+      expect.objectContaining({ code: REFUSAL_CODES[entry.error] }),
+    )
+  })
+
   it('refuses a transform that reads a bare unscoped name (esm-spec §10.4)', () => {
     let caught: unknown
     try {
@@ -590,24 +624,195 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       expect(flat.equations).toHaveLength(2)
     })
 
-    it('skips the count when an equation writes part of an array (open question Q-149)', () => {
+    // --- arrayed unknowns: one unknown, one equation, regions covering once (Q-149)
+
+    const shaped = (size: number) => ({
+      index_sets: { x: { kind: 'interval', size } },
+    })
+    const u = { type: 'unknown', units: '1', default: 0, shape: ['x'] }
+    const Di = (...subscripts: unknown[]) => ({
+      lhs: { op: 'D', args: [{ op: 'index', args: ['u', ...subscripts] }], wrt: 't' },
+      rhs: 0,
+    })
+    const faqLhs = (subscript: unknown, range: unknown) => ({
+      lhs: {
+        op: 'faq',
+        args: [],
+        output_idx: ['i'],
+        ranges: { i: range },
+        expr: { op: 'D', args: [{ op: 'index', args: ['u', subscript] }], wrt: 't' },
+      },
+      rhs: { op: 'faq', args: [], output_idx: ['i'], ranges: { i: range }, expr: 0 },
+    })
+    const plus = (s: string, c: number) => ({ op: '+', args: [s, c] })
+    const rod = (equations: unknown[], extra: Record<string, unknown> = shaped(10)) =>
+      doc({ ...extra, models: { A: { variables: { u }, equations } } })
+
+    it('counts element equations of an unshaped unknown as one, and checks their cover', () => {
       const file = doc({
-        models: {
-          A: {
-            variables: { u: state },
-            equations: [
-              { lhs: { op: 'D', args: [{ op: 'index', args: ['u', 1] }], wrt: 't' }, rhs: 0 },
-              { lhs: { op: 'D', args: [{ op: 'index', args: ['u', 2] }], wrt: 't' }, rhs: 0 },
-            ],
-          },
-        },
+        models: { A: { variables: { u: state }, equations: [Di(1), Di(2)] } },
       })
       expect(() => flatten(file)).not.toThrow()
+    })
+
+    it('flattens a stencil and its two ends covering the declared extent exactly', () => {
+      const flat = flatten(rod([faqLhs(plus('i', 1), [1, 8]), Di(1), Di(10)]))
+      expect(flat.equations).toHaveLength(3)
+    })
+
+    it('refuses a gap, naming the uncovered element', () => {
+      expect(() => flatten(rod([faqLhs(plus('i', 1), [1, 7]), Di(1), Di(10)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining('no equation writes A.u[9]'),
+          details: { unknown: 'A.u', cover: 'gap', element: [9] },
+        }),
+      )
+    })
+
+    it('refuses an overlap, naming the element and both regions', () => {
+      expect(() => flatten(rod([faqLhs(plus('i', 1), [1, 8]), Di(1), Di(9), Di(10)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          message: expect.stringContaining(
+            'A.u[9] is written twice, by equation 0 (A.u[2..9]) and equation 2 (A.u[9])',
+          ),
+          details: { unknown: 'A.u', cover: 'overlap', element: [9], equation_indices: [0, 2] },
+        }),
+      )
+    })
+
+    it('refuses a whole-variable equation beside an element equation (overlap)', () => {
+      const whole = { lhs: { op: 'D', args: ['u'], wrt: 't' }, rhs: 0 }
+      expect(() => flatten(rod([whole, Di(3)]))).toThrow(
+        expect.objectContaining({ details: expect.objectContaining({ element: [3] }) }),
+      )
+    })
+
+    it('refuses an element written outside the declared index space', () => {
+      expect(() => flatten(rod([faqLhs('i', { from: 'x' }), Di(11)]))).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknown: 'A.u', cover: 'outside', element: [11], equation_indices: [1] },
+        }),
+      )
+    })
+
+    it('reads an undeclared extent as smallest..largest written', () => {
+      // `u` is shaped over `y`, which no index set declares: the space runs
+      // from the smallest index written to the largest, not from 1.
+      const undeclared = (equations: unknown[]) =>
+        doc({ models: { A: { variables: { u: { ...u, shape: ['y'] } }, equations } } })
+      // [2, 5] alone: exact, with nothing below 2 to cover.
+      expect(() => flatten(undeclared([faqLhs(plus('i', 1), [1, 4])]))).not.toThrow()
+      // A zero origin is not outside anything.
+      expect(() => flatten(undeclared([faqLhs(plus('i', -1), [1, 4]), Di(4)]))).not.toThrow()
+      // [2, 5] and u[7]: the space is [2, 7], so u[6] is uncovered.
+      expect(() => flatten(undeclared([faqLhs(plus('i', 1), [1, 4]), Di(7)]))).toThrow(
+        expect.objectContaining({ details: { unknown: 'A.u', cover: 'gap', element: [6] } }),
+      )
+    })
+
+    it('flattens tests/fixtures/native_probes/offset_origin_observed.esm', () => {
+      // `g` is written over [3, 6] only, on an undeclared axis.
+      expect(() => flatten(load('fixtures/native_probes/offset_origin_observed.esm'))).not.toThrow()
+    })
+
+    it('checks a two-axis cover without enumerating it', () => {
+      const D2 = (i: unknown, j: unknown, ri: unknown, rj: unknown) => ({
+        lhs: {
+          op: 'faq',
+          args: [],
+          output_idx: ['i', 'j'],
+          ranges: { i: ri, j: rj },
+          expr: { op: 'D', args: [{ op: 'index', args: ['u', i, j] }], wrt: 't' },
+        },
+        rhs: 0,
+      })
+      const grid = {
+        index_sets: {
+          x: { kind: 'interval', size: 100000 },
+          y: { kind: 'interval', size: 100000 },
+        },
+      }
+      const u2 = { ...u, shape: ['x', 'y'] }
+      const model = (equations: unknown[]) =>
+        doc({ ...grid, models: { A: { variables: { u: u2 }, equations } } })
+      // The interior, the first and last rows whole, and the first and last
+      // columns of the interior rows: exact.
+      const exact = [
+        D2(plus('i', 1), plus('j', 1), [1, 99998], [1, 99998]),
+        D2('i', 'j', [1, 1], { from: 'y' }),
+        D2('i', 'j', [100000, 100000], { from: 'y' }),
+        D2(plus('i', 1), 'j', [1, 99998], [1, 1]),
+        D2(plus('i', 1), 'j', [1, 99998], [100000, 100000]),
+      ]
+      expect(() => flatten(model(exact))).not.toThrow()
+      // Drop the last column of the interior rows: u[2, 100000] is uncovered.
+      expect(() => flatten(model(exact.slice(0, -1)))).toThrow(
+        expect.objectContaining({
+          details: { unknown: 'A.u', cover: 'gap', element: [2, 100000] },
+        }),
+      )
+    })
+
+    it('does not check the cover of an unknown with an unanalysable region', () => {
+      // A strided range is not one of the analysable forms, so the overlap at
+      // u[1] is not looked for; the unknown still counts once.
+      const strided = faqLhs('i', [1, 2, 9])
+      expect(() => flatten(rod([strided, Di(1)]))).not.toThrow()
+      // A subscript the forms do not cover (`2 * i`) likewise.
+      const scaled = faqLhs({ op: '*', args: [2, 'i'] }, [1, 5])
+      expect(() => flatten(rod([scaled, Di(2)]))).not.toThrow()
+    })
+
+    it('counts an arrayed unknown no equation writes as missing', () => {
+      const file = doc({
+        ...shaped(3),
+        models: { A: { variables: { u, v: state }, equations: [D('v')] } },
+      })
+      expect(() => flatten(file)).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: { unknowns: ['A.u', 'A.v'], equations: 1, missing_equations_for: ['A.u'] },
+        }),
+      )
+    })
+
+    it.each([
+      ['cover_gap', [9], 'gap'],
+      ['cover_overlap', [9], 'overlap'],
+    ])('refuses tests/conformance/array_region_cover/fixtures/%s.esm', (name, element, cover) => {
+      const run = () => flatten(load(`conformance/array_region_cover/fixtures/${name}.esm`))
+      expect(run).toThrow(
+        expect.objectContaining({
+          code: 'equation_count_mismatch',
+          details: expect.objectContaining({ unknown: 'Rod.u', cover, element }),
+        }),
+      )
+    })
+
+    it.each([
+      'conformance/array_region_cover/fixtures/cover_exact.esm',
+      ...[
+        '03_1d_stencil_mass_conservation',
+        '04_weno_wide_stencil',
+        '09_makearray_block_assembly',
+        '18_interface_bc_2domain',
+        '19_einsum_1d_stencil',
+      ].map((name) => `fixtures/faq/${name}.esm`),
+    ])('flattens the exact cover of tests/%s', (fixture) => {
+      expect(() => flatten(load(fixture))).not.toThrow()
     })
 
     it.each([
       'mathematical_correctness/conservation_laws.esm',
       'simulation/performance_benchmarks.esm',
+      // Their unknowns were left dangling until the Q-153 ruling fixed them.
+      'coupling/couple_examples.esm',
+      'scoping/deep_nesting_scoped_references.esm',
+      'scoping/nested_subsystems.esm',
+      'scoping/scoped_reference_resolution.esm',
     ])('still flattens tests/%s', (fixture) => {
       expect(() => flatten(load(fixture))).not.toThrow()
     })

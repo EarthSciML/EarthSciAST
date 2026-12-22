@@ -577,7 +577,9 @@ describe("the merged-away rename reaches a `join`'s plain STRINGS", () => {
       Consumer: {
         variables: {
           total: { type: 'unknown', default: 0.0 },
-          col: { type: 'unknown', shape: ['rows'] },
+          // A parameter: an arrayed unknown would need an equation of its own
+          // for the flattened system to balance (esm-spec §4.9.4).
+          col: { type: 'parameter', shape: ['rows'] },
         },
         equations: [
           {

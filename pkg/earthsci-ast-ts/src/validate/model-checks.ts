@@ -25,6 +25,7 @@ import {
   collectIndexSymbols,
   lhsAssignmentTarget,
   countDerivatives,
+  writesArrayPart,
   resolveScopedReference,
   expressionReferencesName,
   isInlineModel,
@@ -34,7 +35,7 @@ import { pointerToken } from '../json-pointer.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
-import { observedDefinitions } from '../classification.js'
+import { observedDefinitions, updateRules } from '../classification.js'
 import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
 
 /**
@@ -66,6 +67,13 @@ import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
  * Initialization equations (§11.4, an equation that mentions `ic` anywhere)
  * have the separate balance of §11.4.3 and are not counted here.
  *
+ * An ARRAYED unknown (Q-149) — one that declares a `shape`, or that some
+ * equation writes element by element (an `index` or `faq` LHS) — counts as one
+ * unknown, and all the equations writing it as one equation: an interior
+ * stencil plus one equation per boundary is not three equations' worth. Whether
+ * their regions cover it exactly once is checked at flatten, where the extents
+ * are known.
+ *
  * `unknowns` and `missing_equations_for` are paths relative to the model (`x`,
  * `Sub.x`), sorted. `missing_equations_for` names the unknowns nothing DEFINES
  * — the residue that preserves the discriminating power of the retired
@@ -74,7 +82,11 @@ import { CadenceSeeder, CadenceCycleError } from '../cadence.js'
  */
 export function validateEquationBalance(model: Model, modelPath: string): StructuralError[] {
   const unknownNames: string[] = []
-  const equations: Model['equations'] = []
+  // Unknowns that declare a `shape`, relative to the model (`u`, `Sub.u`).
+  const shaped = new Set<string>()
+  // Each counted equation's target relative to the model, `undefined` for one
+  // that names none (an expression LHS), and whether it writes part of an array.
+  const equations: { target: string | undefined; elementwise: boolean }[] = []
   // An unknown is DEFINED when some equation LHS names it, through any of the
   // derivative / element-index / aggregate-output wrappers. An expression LHS
   // (`H*H*SO4 ~ Ksp`) names none, so its unknowns are constrained implicitly
@@ -82,21 +94,30 @@ export function validateEquationBalance(model: Model, modelPath: string): Struct
   // algebraic system is missing an equation for. A name is credited relative to
   // the model, so `x` in subsystem `Sub` and `Sub.x` in the model meet.
   const defined = new Set<string>()
+  let isOperator = false
   const collect = (component: Model, prefix: string): void => {
     for (const [name, variable] of Object.entries(component.variables || {})) {
-      if (variable.type === 'unknown') unknownNames.push(prefix + name)
+      if (variable.type !== 'unknown') continue
+      unknownNames.push(prefix + name)
+      if (Array.isArray(variable.shape) && variable.shape.length > 0) shaped.add(prefix + name)
     }
     // INITIALIZATION equations (esm-spec §11.4: every equation that mentions
     // `ic`, on either side) hold at the start of the run only; they have their
     // own balance (§11.4.3) and are not counted here (§11.4.4 "Balance").
     for (const equation of component.equations || []) {
       if (isInitializationEquation(equation)) continue
-      equations.push(equation)
+      isOperator ||=
+        expressionReferencesName(equation.lhs, '_var') ||
+        expressionReferencesName(equation.rhs, '_var')
       for (const variable of Object.keys(countDerivatives(equation.lhs))) {
         defined.add(prefix + variable)
       }
       const target = lhsAssignmentTarget(equation.lhs)
       if (target !== undefined) defined.add(prefix + target)
+      equations.push({
+        target: target === undefined ? undefined : prefix + target,
+        elementwise: writesArrayPart(equation.lhs),
+      })
     }
     for (const [name, subsystem] of Object.entries(component.subsystems || {})) {
       if (isInlineModel(subsystem)) collect(subsystem, `${prefix}${name}.`)
@@ -104,12 +125,25 @@ export function validateEquationBalance(model: Model, modelPath: string): Struct
   }
   collect(model, '')
 
-  const isOperator = equations.some(
-    (equation) =>
-      expressionReferencesName(equation.lhs, '_var') ||
-      expressionReferencesName(equation.rhs, '_var'),
-  )
-  if (isOperator || unknownNames.length === equations.length) return []
+  if (isOperator) return []
+
+  // An ARRAYED unknown (esm-spec §4.9.4, Q-149): it declares a shape, or some
+  // equation writes it element by element. All the equations that write it count
+  // as ONE equation; whether their regions cover it is checked at flatten.
+  const arrayed = new Set(shaped)
+  for (const { target, elementwise } of equations) {
+    if (target !== undefined && elementwise) arrayed.add(target)
+  }
+  const arrayedTargets = new Set<string>()
+  let equationCount = 0
+  for (const { target } of equations) {
+    if (target === undefined || !arrayed.has(target)) equationCount++
+    else if (!arrayedTargets.has(target)) {
+      arrayedTargets.add(target)
+      equationCount++
+    }
+  }
+  if (unknownNames.length === equationCount) return []
 
   unknownNames.sort()
   const missingEquations = unknownNames.filter((name) => !defined.has(name))
@@ -117,10 +151,10 @@ export function validateEquationBalance(model: Model, modelPath: string): Struct
     {
       path: modelPath,
       code: ERROR_CODES.EQUATION_COUNT_MISMATCH,
-      message: `Number of equations (${equations.length}) does not match number of unknowns (${unknownNames.length})`,
+      message: `Number of equations (${equationCount}) does not match number of unknowns (${unknownNames.length})`,
       details: {
         unknowns: unknownNames,
-        equations: equations.length,
+        equations: equationCount,
         ...(missingEquations.length > 0 ? { missing_equations_for: missingEquations } : {}),
       },
     },
@@ -705,6 +739,27 @@ export function validateReferenceIntegrity(
       checkExpression(site.expr, site.path, boundSymbols, coordinatesInScope)
     }
   })
+
+  // A variable's `update` expressions — the `condition` / `crossing` trigger
+  // `when` and the value `expression` — are read in the scope of the component
+  // that declares the variable, by the same first-segment rule as its equations
+  // (esm-spec §4.6 "References inside a component", Q-150; the §4.9.5 table).
+  // Each is its own binder scope. A `from` binding's `unit_conversion` is
+  // checked by `validateDataSourceExpressions`, in the same scope.
+  for (const [name, variable] of Object.entries(model.variables ?? {})) {
+    const array = Array.isArray(variable.update)
+    updateRules(variable.update).forEach((rule, i) => {
+      const base = `${modelPath}/variables/${name}/update${array ? `/${i}` : ''}`
+      const { when, expression } = rule as { when?: Expression; expression?: Expression }
+      for (const [expr, field] of [
+        [when, 'when'],
+        [expression, 'expression'],
+      ] as const) {
+        if (expr === undefined || expr === null) continue
+        checkExpression(expr, `${base}/${field}`, collectIndexSymbols(expr), false)
+      }
+    })
+  }
 
   // NOTE: `missing_observed_expr` is retired at 1.0.0 and there is deliberately
   // no check here to replace it. An observed unknown is DEFINED BY AN EQUATION,

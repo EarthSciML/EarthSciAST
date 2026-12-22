@@ -140,8 +140,9 @@ type regionBox struct {
 // of the analysable forms (lhsRegion) is not checked.
 //
 // The index space is the declared shape when every index set in it is an
-// interval of known size, and otherwise the box from 1 to the largest index
-// written on each axis. No element is enumerated: an overlap is found by
+// interval of known size, and otherwise the smallest box holding every
+// element written: on each axis from the smallest index written to the
+// largest, so an undeclared array may start at any origin. No element is enumerated: an overlap is found by
 // comparing only boxes whose first-axis ranges meet, after sorting on the
 // first axis, and a gap by comparing the boxes' total volume with the space's.
 func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []int, sizes map[string]int64) error {
@@ -174,9 +175,10 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 		if rank >= 0 && rank != len(space.lo) {
 			return nil
 		}
-	case rank < 0:
-		// Only whole-variable equations, over a space of unknown extent: two
-		// of them write every element twice.
+	case len(boxes) == 0:
+		// Only whole-variable equations (or empty regions), over a space of
+		// unknown extent: two whole-variable equations write every element
+		// twice.
 		if len(wholes) > 1 {
 			return newETErr(ErrorEquationCountMismatch, fmt.Sprintf(
 				"flatten: every element of the arrayed unknown '%s' is written twice, by equations %d and %d, "+
@@ -185,10 +187,10 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 		}
 		return nil
 	default:
-		space = regionBox{lo: make([]int64, rank), hi: make([]int64, rank)}
-		for k := range rank {
-			space.lo[k] = 1
-			for _, b := range boxes {
+		space = regionBox{lo: slices.Clone(boxes[0].lo), hi: slices.Clone(boxes[0].hi)}
+		for _, b := range boxes[1:] {
+			for k := range rank {
+				space.lo[k] = min(space.lo[k], b.lo[k])
 				space.hi[k] = max(space.hi[k], b.hi[k])
 			}
 		}

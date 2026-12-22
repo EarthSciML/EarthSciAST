@@ -104,6 +104,28 @@ func TestRegionCoverOverlap(t *testing.T) {
 	wantCoverRefusal(t, err, "Rod.u[3]", "written twice")
 }
 
+// With no declared space the index space is the smallest box holding every
+// element written, so an array indexed from an origin other than 1 covers
+// exactly, and a hole inside that box is still a gap.
+func TestRegionCoverUndeclaredOrigin(t *testing.T) {
+	file := regionDoc(t, false, faqLHS(`"i"`, "[3, 5]"), dIndex("6"))
+	if _, err := Flatten(file); err != nil {
+		t.Errorf("flatten refused u written over [3, 6] with no declared shape: %v", err)
+	}
+	file = regionDoc(t, false, faqLHS(`"i"`, "[3, 4]"), dIndex("6"))
+	_, err := Flatten(file)
+	wantCoverRefusal(t, err, "Rod.u[5]", "written by no equation", "Rod.u[3:6]")
+
+	path := filepath.Join(conformanceRepoRoot(t), "tests", "fixtures", "native_probes", "offset_origin_observed.esm")
+	probe, err := LoadPath(path)
+	if err != nil {
+		t.Fatalf("load %s: %v", path, err)
+	}
+	if _, err := Flatten(probe); err != nil {
+		t.Errorf("offset_origin_observed.esm: flatten: %v", err)
+	}
+}
+
 func TestRegionCoverOutsideDeclaredSpace(t *testing.T) {
 	file := regionDoc(t, true, faqLHS(`"i"`, "[1, 10]"), dIndex("11"))
 	_, err := Flatten(file)
