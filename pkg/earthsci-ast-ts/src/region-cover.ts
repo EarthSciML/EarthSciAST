@@ -309,7 +309,8 @@ function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
     if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || ends.has(lo)) return false
     ends.set(lo, hi)
   }
-  let [next, stop] = space[axis]!
+  const stop = space[axis]![1]
+  let next = space[axis]![0]
   for (let i = 0; i < boxes.length; i++) {
     const end = ends.get(next)
     if (end === undefined) return false
