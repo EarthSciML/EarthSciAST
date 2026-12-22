@@ -1794,3 +1794,145 @@ fn an_elementwise_operation_read_off_its_axes_is_not_taken_apart() {
         "{err}"
     );
 }
+
+fn column_elementwise_program(rhs: Value) -> RhsProgram {
+    let ranges = json!({"i": {"from": "lon"}, "j": {"from": "lev"}});
+    let mut equation = deq("a", &["i", "j"], ranges, rhs.clone());
+    if rhs["output_idx"] == json!(["i", "j"]) {
+        equation["rhs"] = rhs;
+    }
+    program(&json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "column_elementwise"},
+        "index_sets": {
+            "lon": {"kind": "interval", "size": 2},
+            "lev": {"kind": "interval", "size": 3}
+        },
+        "models": {"M": {
+            "variables": {"a": {"type": "unknown", "shape": ["lon", "lev"], "default": 0.5}},
+            "equations": [equation]
+        }}
+    }))
+}
+
+fn check_elementwise_columns(prog: RhsProgram) {
+    let c = evaluated_case(prog, varied(6));
+    let lanes = c
+        .prog
+        .lanes(
+            LaneKind::Columns {
+                sets: vec!["lon".into()],
+            },
+            2,
+        )
+        .expect("column program");
+    // Visit both columns in reverse order, including all three levels.
+    let slots = [1, 0, 3, 2, 5, 4];
+    let u = slots.map(|i| c.u[i]);
+    let mut du = [f64::NAN; 6];
+    lanes
+        .eval_into(
+            &u,
+            &c.aux,
+            &c.p,
+            0.0,
+            &c.prog.default_forcing(),
+            &[2, 1],
+            2,
+            &mut du,
+            &mut lanes.new_workspace(),
+        )
+        .expect("column evaluation");
+    assert_eq!(du.map(f64::to_bits), slots.map(|i| c.whole[i].to_bits()));
+}
+
+#[test]
+fn column_elementwise_read_keeps_the_bottom_level_zero_ghost() {
+    let prog = column_elementwise_program(json!({"op": "index", "args": [
+        {"op": "+", "args": ["a", 1]}, "i", {"op": "-", "args": ["j", 1]}
+    ]}));
+    let c = evaluated_case(prog, varied(6));
+    assert_eq!(&c.whole[..2], &[0.0, 0.0]);
+    assert_eq!(c.whole[2], c.u[0] + 1.0);
+    let err = c
+        .prog
+        .lanes(
+            LaneKind::Columns {
+                sets: vec!["lon".into()],
+            },
+            2,
+        )
+        .err()
+        .expect("shifted read cannot be projected");
+    assert!(
+        err.to_string()
+            .contains("subscripts an array expression a lane cannot restrict"),
+        "{err}"
+    );
+}
+
+#[test]
+fn column_elementwise_read_projects_nested_operations() {
+    let mut base = json!("a");
+    for _ in 0..16 {
+        base = json!({"op": "sin", "args": [base]});
+    }
+    check_elementwise_columns(column_elementwise_program(
+        json!({"op": "index", "args": [base, "i", "j"]}),
+    ));
+}
+
+#[test]
+fn column_elementwise_read_accepts_explicit_broadcast() {
+    for base in [
+        json!({"op": "+", "args": ["a", 1]}),
+        json!({"op": "broadcast", "fn": "+", "args": ["a", 1]}),
+    ] {
+        check_elementwise_columns(column_elementwise_program(
+            json!({"op": "index", "args": [base, "i", "j"]}),
+        ));
+    }
+}
+
+#[test]
+fn column_elementwise_read_accepts_scalar_coefficients() {
+    check_elementwise_columns(column_elementwise_program(json!({"op": "index", "args": [
+        {"op": "*", "args": [
+            "a",
+            {"op": "index", "args": [{"op": "const", "args": [], "value": [2, 3, 5]}, "j"]},
+            {"op": "const", "args": [], "value": 0.25, "units": "1/s"}
+        ]},
+        "i", "j"
+    ]})));
+}
+
+#[test]
+fn column_elementwise_read_uses_static_contraction_bounds() {
+    let term = json!({"op": "index", "args": [
+        {"op": "+", "args": ["a", 1]}, "i", "k"
+    ]});
+    for reduction in [
+        faq(&[], json!({"k": {"from": "lev"}}), term.clone()),
+        faq(
+            &["i", "j"],
+            json!({
+                "i": {"from": "lon"}, "j": {"from": "lev"}, "k": {"from": "lev"}
+            }),
+            term,
+        ),
+    ] {
+        check_elementwise_columns(column_elementwise_program(reduction));
+    }
+}
+
+#[test]
+fn column_elementwise_read_uses_a_fixed_faq_output_index() {
+    let array = faq(
+        &["p", "q"],
+        json!({"p": {"from": "lon"}, "q": {"from": "lev"}}),
+        json!({"op": "index", "args": [{"op": "+", "args": ["a", 1]}, "p", "q"]}),
+    );
+    check_elementwise_columns(column_elementwise_program(
+        json!({"op": "index", "args": [array, "i", 2]}),
+    ));
+}
