@@ -494,12 +494,13 @@ end
 
 _found(p) = p === nothing ? String[] : String[p]
 
-# The first `lb` / `ub` on a model variable, at any depth of inline subsystems.
-function _variable_bound_offence(doc)
+# The first `lb` / `ub` on a model variable that `keep` accepts, at any depth of
+# inline subsystems.
+function _variable_bound_offence(doc; keep = Returns(true))
     models = _raw_get(doc, "models")
     (models !== nothing && _is_object(models)) || return String[]
     for (name, model) in pairs(models)
-        p = _first_raw_bound(model, "/models/$(name)")
+        p = _first_raw_bound(model, "/models/$(name)"; keep = keep)
         p === nothing || return String[p]
     end
     return String[]
@@ -558,6 +559,13 @@ const _VERSION_GATES = (
         (2, 1, 0), ERROR_CODES.VARIABLE_BOUNDS_VERSION_TOO_OLD,
         "variable bounds (`lb` / `ub`) require", (:root, :mounted_leaf),
         d -> _variable_bound_offence(d)
+    ),
+    # §6.3.2: a bound in the expression form (an object) arrives later than
+    # the number and reference forms.
+    variable_bound_expressions = _VersionGate(
+        (2, 7, 0), ERROR_CODES.VARIABLE_BOUNDS_VERSION_TOO_OLD,
+        "a variable bound (`lb` / `ub`) in the expression form requires",
+        (:root, :mounted_leaf), d -> _variable_bound_offence(d; keep = _is_object)
     ),
     # §4.2 "The `faq` tag": a `ParseError`, like the `removed_op` refusal
     # beside it at the wire boundary.

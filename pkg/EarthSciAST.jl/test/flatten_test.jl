@@ -54,7 +54,8 @@ function _has_op(expr::EarthSciAST.ASTExpr, op_name::String)
 end
 
 @testset "A local declaration does not qualify an absolute dotted reference" begin
-    file = EarthSciAST.load_string("""
+    file = EarthSciAST.load_string(
+        """
         {
           "esm": "2.6.0",
           "metadata": {"name": "Absolute reference"},
@@ -69,7 +70,8 @@ end
             }
           }
         }
-        """)
+        """
+    )
     flat = EarthSciAST.flatten(file)
     @test EarthSciAST.free_variables(_find_eq(flat, "A.x").rhs) == Set(["B.k"])
 end
@@ -1229,7 +1231,8 @@ end
         # with deprecated `neg` / `pow` (esm-spec §4.2), the canonical unit
         # spelling (§4.8.2) and the Markdown / Typst source formats (§1.2).
         # 2.3.0 -> 2.4.0 with `grad` / `div` / `laplacian` ordinary op names (§4.2).
-        @test E.SCHEMA_VERSION == "2.6.0"
+        # 2.6.0 -> 2.7.0 with bounds in the expression form (§6.3.2).
+        @test E.SCHEMA_VERSION == "2.7.0"
     end
 
     # The one placement rule for an equation that joins a component after

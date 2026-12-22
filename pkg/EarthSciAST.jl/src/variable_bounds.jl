@@ -10,35 +10,40 @@
 """
     reject_variable_bounds_pre_v21(raw_data)
 
-Reject `lb` or `ub` on a model variable in a file declaring `esm` < 2.1.0
+Reject `lb` or `ub` on a model variable in a file declaring `esm` < 2.1.0, and a
+bound in the expression form (a JSON object) in a file declaring `esm` < 2.7.0
 (esm-spec §6.3.2, "Version gate"), with `variable_bounds_version_too_old` at the
 pointer of the first such field. Runs on the raw JSON before schema validation,
 so the author sees the version hint rather than an unknown-property error. Only
 this file's inline models and subsystems are read: a `{ref}` subsystem is
 another file, gated against its own version when it is mounted.
-The rule is the `variable_bounds` row of [`_VERSION_GATES`](@ref).
+The rules are the `variable_bounds` and `variable_bound_expressions` rows of
+[`_VERSION_GATES`](@ref).
 """
-reject_variable_bounds_pre_v21(raw_data) =
+function reject_variable_bounds_pre_v21(raw_data)
     _check_version_gate(_VERSION_GATES.variable_bounds, raw_data)
+    return _check_version_gate(_VERSION_GATES.variable_bound_expressions, raw_data)
+end
 
-# The pointer of the first `lb` / `ub` in a raw model or inline subsystem, in
-# document order (a variable's `lb` before its `ub`, a model's own variables
-# before its subsystems), or `nothing`.
-function _first_raw_bound(model, at::String)
+# The pointer of the first `lb` / `ub` in a raw model or inline subsystem whose
+# value `keep` accepts, in document order (a variable's `lb` before its `ub`, a
+# model's own variables before its subsystems), or `nothing`.
+function _first_raw_bound(model, at::String; keep = Returns(true))
     _is_object(model) || return nothing
     vars = _raw_get(model, "variables")
     if vars !== nothing && _is_object(vars)
         for (vname, v) in pairs(vars)
             _is_object(v) || continue
             for field in ("lb", "ub")
-                _raw_haskey(v, field) && return _pointer(at, "variables", vname, field)
+                _raw_haskey(v, field) && keep(_raw_get(v, field)) &&
+                    return _pointer(at, "variables", vname, field)
             end
         end
     end
     subs = _raw_get(model, "subsystems")
     if subs !== nothing && _is_object(subs)
         for (sname, sub) in pairs(subs)
-            p = _first_raw_bound(sub, _pointer(at, "subsystems", sname))
+            p = _first_raw_bound(sub, _pointer(at, "subsystems", sname); keep = keep)
             p === nothing || return p
         end
     end

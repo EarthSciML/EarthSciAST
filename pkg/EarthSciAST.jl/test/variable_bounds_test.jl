@@ -1,5 +1,5 @@
 # Variable bounds `lb` / `ub` (esm-spec §6.3.2): round-trip as authored, the
-# esm 2.1.0 version gate, the four validity rules, and the rewrite flattening
+# esm 2.1.0 and 2.7.0 version gates, the four validity rules, and the rewrite flattening
 # applies to a bound reference (esm-libraries-spec §4.7.5).
 
 using Test
@@ -124,6 +124,68 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
         @test EarthSciAST.reject_variable_bounds_pre_v21(
             _vb_doc(Dict("x" => _vb_unknown(default = 0.0, lb = 0)); odes = ["x"])
         ) === nothing
+    end
+
+    @testset "version gate: the expression form arrives at 2.7.0" begin
+        f = "variable_bound_expression_version_too_old.esm"
+        err = try
+            EarthSciAST.load_path(joinpath(_VB_INVALID, f))
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.ExpressionTemplateError
+        @test err.code == pins[f].resolver_error_code
+        @test err.path == "/models/M/variables/x/ub"
+        @test occursin("expression form requires esm >= 2.7.0; file declares 2.6.0", sprint(showerror, err))
+
+        # At 2.6.0 the number and reference forms load; the expression form
+        # loads from 2.7.0.
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        plain = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, lb = 0, ub = "cap"), "cap" => _vb_param());
+            odes = ["x"], esm = "2.6.0"
+        )
+        @test _vb_load(plain) isa EarthSciAST.EsmFile
+        expr = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, ub = times(2, "cap")), "cap" => _vb_param());
+            odes = ["x"], esm = "2.6.0"
+        )
+        @test_throws EarthSciAST.ExpressionTemplateError _vb_load(expr)
+        expr["esm"] = "2.7.0"
+        @test _vb_load(expr) isa EarthSciAST.EsmFile
+    end
+
+    @testset "save floor: an expression bound saves as 2.7.0" begin
+        times(a, b) = Dict("op" => "*", "args" => [a, b])
+        # The floor reads the emitted form; a number or a name needs only 2.1.0.
+        doc(ub) = _vb_doc(
+            Dict("x" => _vb_unknown(default = 0.0, ub = ub), "cap" => _vb_param());
+            odes = ["x"], esm = "2.0.0"
+        )
+        @test EarthSciAST._raise_esm_floors!(doc(times(2, "cap")))["esm"] == "2.7.0"
+        @test EarthSciAST._raise_esm_floors!(doc("cap"))["esm"] == "2.1.0"
+        # A 2.1.0 root mounting a 2.7.0 leaf whose bound is an expression: the
+        # root's own bytes are legal, the saved document is raised to 2.7.0 and
+        # reads back.
+        mktempdir() do dir
+            leaf = _vb_doc(
+                Dict("y" => _vb_unknown(default = 0.5, ub = times(2, "cap")), "cap" => _vb_param());
+                odes = ["y"], esm = "2.7.0"
+            )
+            write(joinpath(dir, "leaf.esm"), JSON3.write(leaf))
+            root = _vb_doc(
+                Dict("x" => _vb_unknown(default = 0.0, lb = 0)); odes = ["x"], esm = "2.1.0",
+                subsystems = Dict("Sub" => Dict("ref" => "leaf.esm"))
+            )
+            write(joinpath(dir, "root.esm"), JSON3.write(root))
+            loaded = EarthSciAST.load_path(joinpath(dir, "root.esm"))
+            @test loaded.models["M"].subsystems["Sub"].variables["y"].ub isa EarthSciAST.ASTExpr
+            emitted = EarthSciAST.to_json(loaded)
+            @test JSON3.read(emitted)["esm"] == "2.7.0"
+            reloaded = EarthSciAST.load_string(emitted)
+            @test reloaded.models["M"].subsystems["Sub"].variables["y"].ub isa EarthSciAST.ASTExpr
+        end
     end
 
     @testset "a 2.0.0 root mounting a 2.1.0 leaf with bounds: load, emit, reload" begin
@@ -291,7 +353,7 @@ _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "d
                 "x" => _vb_unknown(default = 0.0, ub = times(0.9, "nope"), lb = times(2, "x")),
                 "y" => _vb_unknown(default = 0.0, ub = Dict("op" => "+", "args" => ["t", "cap", "S.cap"])),
                 "cap" => _vb_param(),
-            ); odes = ["x", "y"],
+            ); odes = ["x", "y"], esm = "2.7.0",
             subsystems = Dict(
                 "S" => Dict(
                     "variables" => Dict("cap" => _vb_param(shape = ["k"])),
