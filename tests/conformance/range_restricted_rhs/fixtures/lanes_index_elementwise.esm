@@ -1,0 +1,262 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "lanes_index_elementwise",
+    "description": "A read at one element of an elementwise operation over arrays (esm-spec \u00a74.3.4): `w[i, j]` is `index(a a + c0 b + 1, i, j)`, the derivative of `a` reads `w` and `a`, and the derivative of `b` is `index(2 a - exp(b) c0, i, j)`, an operation nested in another. Each array operand is the operation's operand at that element and each scalar one is itself, so a lane program reads the state operands at the lane's cell. The whole-domain program and a lane program give the same values.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-22T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lon": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lev"
+          ],
+          "default": 1.0,
+          "description": "A state."
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lev"
+          ],
+          "default": 1.0,
+          "description": "A state."
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lev"
+          ],
+          "description": "An observed read at each element of an elementwise operation over the states."
+        },
+        "c0": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.3,
+          "description": "A scalar operand."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        "a",
+                        "a"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        "c0",
+                        "b"
+                      ]
+                    },
+                    1
+                  ]
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "b",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        2,
+                        "a"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "exp",
+                          "args": [
+                            "b"
+                          ]
+                        },
+                        "c0"
+                      ]
+                    }
+                  ]
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -66,11 +66,15 @@ DOCS = {
     "lanes_select": {"document": "fixtures/lanes_select.esm"},
     "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
     "lanes_makearray_one_cell_set": {"document": "fixtures/lanes_makearray_one_cell_set.esm"},
+    "lanes_makearray_one_cell_elementwise": {
+        "document": "fixtures/lanes_makearray_one_cell_elementwise.esm"
+    },
     "lanes_makearray_one_level_region": {
         "document": "fixtures/lanes_makearray_one_level_region.esm"
     },
     "lanes_refuse_fixed_cell": {"document": "fixtures/lanes_refuse_fixed_cell.esm"},
     "lanes_recurrence_other_axis": {"document": "fixtures/lanes_recurrence_other_axis.esm"},
+    "lanes_index_elementwise": {"document": "fixtures/lanes_index_elementwise.esm"},
     "global_horizontal_sum": {"document": "fixtures/global_horizontal_sum.esm"},
     "global_scalar_state": {"document": "fixtures/global_scalar_state.esm"},
     "esd_ppm_1d_periodic": {
@@ -872,7 +876,9 @@ def lane_cases():
     # over an index set of one cell: the axis of one cell inside each lane
     # (lanes over lev), the same axis as a lane set of one cell (lanes over
     # lev and it), and a region one level thick inside lanes that run over
-    # every level, which must read the value at that level alone.
+    # every level, which must read the value at that level alone. The
+    # elementwise pair reads the state at the one cell through an elementwise
+    # operation and through an array faq read at a fixed element.
     for case_id, doc, sets, batches in (
         (
             "lanes_makearray_one_cell_axis",
@@ -891,6 +897,18 @@ def lane_cases():
                 {"id": "levels", "cells": [[4, 1], [1, 1], [5, 1], [2, 1]], "n": 4},
                 {"id": "levels_padded", "cells": [[3, 1], [5, 1], [3, 1], [3, 1]], "n": 2},
             ],
+        ),
+        (
+            "lanes_makearray_one_cell_elementwise_axis",
+            "lanes_makearray_one_cell_elementwise",
+            ["lev"],
+            [{"id": "levels", "cells": [[4], [1], [5], [2]], "n": 4}],
+        ),
+        (
+            "lanes_makearray_one_cell_elementwise_lane_set",
+            "lanes_makearray_one_cell_elementwise",
+            ["lev", "one"],
+            [{"id": "levels", "cells": [[4, 1], [1, 1], [5, 1], [2, 1]], "n": 4}],
         ),
         (
             "lanes_makearray_one_level_region",
@@ -916,6 +934,52 @@ def lane_cases():
                 "covers": ["lanes", "makearray_region_value_without_one_cell_axes"],
             }
         )
+    # A read at one element of an elementwise operation over the states
+    # (`index(a a + c0 b + 1, i, j)`), read by cells lanes over both sets and
+    # by column lanes over one: each array operand is read at the lane's
+    # element and the scalar one as it is.
+    out.append(
+        {
+            "id": "lanes_index_elementwise_cells",
+            "kind": "lanes",
+            **doc_ref("lanes_index_elementwise"),
+            "selection": SELECT_ALL,
+            "lane_kind": "cells",
+            "lane_sets": ["lon", "lev"],
+            "capacity": 8,
+            "batches": [
+                {
+                    "id": "permutation",
+                    "cells": [[3, 2], [1, 1], [4, 3], [2, 2], [1, 3], [4, 1], [2, 1], [3, 3]],
+                    "n": 8,
+                },
+                {
+                    "id": "padded",
+                    "cells": [[2, 3], [4, 2], [1, 2], [3, 1]] + [[2, 3]] * 4,
+                    "n": 4,
+                },
+            ],
+            "negative_control": {"batch": "permutation", "swap_lanes": [1, 2]},
+            "covers": ["lanes", "index_of_elementwise_operation"],
+        }
+    )
+    out.append(
+        {
+            "id": "lanes_index_elementwise_columns",
+            "kind": "lanes",
+            **doc_ref("lanes_index_elementwise"),
+            "selection": SELECT_ALL,
+            "lane_kind": "columns",
+            "lane_sets": ["lon"],
+            "capacity": 4,
+            "batches": [
+                {"id": "permutation", "cells": [[3], [1], [4], [2]], "n": 4},
+                {"id": "padded", "cells": [[2], [4], [2], [2]], "n": 2},
+            ],
+            "negative_control": {"batch": "permutation", "swap_lanes": [1, 2]},
+            "covers": ["lanes", "index_of_elementwise_operation"],
+        }
+    )
     # A lane program over an operator that reads a neighbour is refused.
     out.append(
         {

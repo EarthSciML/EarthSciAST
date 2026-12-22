@@ -797,6 +797,8 @@ impl LaneProgram {
 struct Rewriter<'a> {
     /// The index-set name of each axis of each state and array observed.
     axes: &'a HashMap<String, Vec<Option<String>>>,
+    /// The axes of every variable of the build (a parameter's among them).
+    shapes: &'a crate::simulate_array::ShapeTable,
     /// Report a read that would need an axis to stay whole in each lane.
     off_cell: &'a mut dyn FnMut(&str, usize),
     /// The states and state-dependent observeds that become lane blocks.
@@ -881,6 +883,25 @@ impl LScope {
 
     fn alias(&self, sym: &str) -> Option<&Expr> {
         self.alias.iter().find(|(s, _)| s == sym).map(|(_, e)| e)
+    }
+
+    /// The integer named by a literal or by a fixed FAQ output index.
+    fn literal_index(&self, e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Variable(x) => match self.alias(x)? {
+                Expr::Integer(c) => Some(*c),
+                _ => None,
+            },
+            Expr::Integer(c) => Some(*c),
+            _ => None,
+        }
+    }
+
+    fn bind_inner(&mut self, name: &str, bounds: Option<(i64, i64)>) {
+        self.inner.push(name.to_string());
+        if let Some(bounds) = bounds {
+            self.extents.push((name.to_string(), bounds));
+        }
     }
 
     /// `sym` as a plain non-lane loop symbol in force, with the range it
@@ -1170,8 +1191,8 @@ impl Rewriter<'_> {
                         return self.refuse("holds an array-valued faq in an elementwise position");
                     }
                     let mut inner = sc.clone();
-                    if let Some(r) = &node.ranges {
-                        let keys: Vec<&String> = r.keys().collect();
+                    if let Some(ranges) = &node.ranges {
+                        let keys: Vec<&String> = ranges.keys().collect();
                         inner.unbind(&keys);
                         if let Some(o) = inner.captured(&keys) {
                             return self.refuse(format_args!(
@@ -1179,7 +1200,9 @@ impl Rewriter<'_> {
                                  subscript a nested faq rebinds"
                             ));
                         }
-                        inner.inner.extend(keys.into_iter().cloned());
+                        for (name, range) in ranges {
+                            inner.bind_inner(name, self.range_bounds(range));
+                        }
                     }
                     let mut n = ExpressionNode::clone(node);
                     if let Some(b) = node.expr.as_deref() {
@@ -1233,7 +1256,7 @@ impl Rewriter<'_> {
                             // every lane's own: a read at it is local too.
                             let own = self.own_set(s, sc).as_deref() == Some(set)
                                 || (self.sizes.get(set) == Some(&1)
-                                    && matches!(s, Expr::Integer(1)));
+                                    && sc.literal_index(s) == Some(1));
                             if !own {
                                 (self.off_cell)(&root, d);
                                 return self.refuse(format_args!(
@@ -1304,8 +1327,155 @@ impl Rewriter<'_> {
                 n.args = new_args;
                 Ok(Expr::operator(n))
             }
+            // An elementwise operation over arrays read at an element
+            // (`index(a * a + 1, k, s)`): the operation of its operands each
+            // read there, every array operand at the subscripts and every
+            // scalar one as it is (esm-spec §4.3.4), rewritten as any
+            // elementwise expression.
+            Expr::Operator(m) if crate::op_registry::is_elementwise_node(m) => {
+                let Some(read) = self.distribute_index(base, subs, sc) else {
+                    return self.refuse("subscripts an array expression a lane cannot restrict");
+                };
+                self.expr(&read, sc)
+            }
             _ => self.refuse("subscripts an array expression a lane cannot restrict"),
         }
+    }
+
+    /// Distribute a full read through elementwise operators whose array
+    /// operands all have the same named axes. Every subscript must stay on
+    /// its axis: the computed array's zero ghost need not equal the
+    /// operation applied to the operands' ghost values (esm-spec §4.3.3).
+    fn distribute_index(&self, base: &Expr, subs: &[Expr], sc: &LScope) -> Option<Expr> {
+        let (shape, read) = self.project_operand(base, subs, sc)?;
+        if shape.is_empty() || shape.len() != subs.len() {
+            return None;
+        }
+        let on_axis = |s: &Expr, set: Option<&str>| -> bool {
+            let Some(set) = set else {
+                return false;
+            };
+            let Some(&size) = self.sizes.get(set) else {
+                return false;
+            };
+            if self.own_set(s, sc).as_deref() == Some(set) {
+                return true;
+            }
+            if let Some(c) = sc.literal_index(s) {
+                return (1..=size).contains(&c);
+            }
+            match s {
+                Expr::Variable(x) => sc
+                    .inner_extent(x)
+                    .is_some_and(|(_, (lo, hi))| lo >= 1 && hi <= size),
+                _ => false,
+            }
+        };
+        subs.iter()
+            .zip(shape)
+            .all(|(s, set)| on_axis(s, set))
+            .then_some(read)
+    }
+
+    /// Infer the axes and build the projected AST in one bottom-up pass.
+    /// Scalars keep their original AST, so any nested reads in them are
+    /// handled by the usual lane rewrite.
+    fn project_operand<'a>(
+        &'a self,
+        e: &Expr,
+        subs: &[Expr],
+        sc: &LScope,
+    ) -> Option<(Vec<Option<&'a str>>, Expr)> {
+        let scalar = || (Vec::new(), e.clone());
+        match e {
+            Expr::Number(_) | Expr::Integer(_) => Some(scalar()),
+            Expr::Variable(v) => {
+                let shape = self.operand_axes(v, sc)?;
+                if shape.is_empty() {
+                    return Some(scalar());
+                }
+                if shape.len() != subs.len() {
+                    return None;
+                }
+                let mut args = Vec::with_capacity(1 + subs.len());
+                args.push(e.clone());
+                args.extend_from_slice(subs);
+                Some((shape, op_node("index", args)))
+            }
+            Expr::Operator(n) if crate::op_registry::is_elementwise_node(n) => {
+                let mut shape = Vec::new();
+                let mut args = Vec::with_capacity(n.args.len());
+                for arg in &n.args {
+                    let (axes, read) = self.project_operand(arg, subs, sc)?;
+                    if !axes.is_empty() {
+                        if shape.is_empty() {
+                            shape = axes;
+                        } else if shape != axes {
+                            return None;
+                        }
+                    }
+                    args.push(read);
+                }
+                if shape.is_empty() {
+                    return Some(scalar());
+                }
+                let mut projected = ExpressionNode::clone(n);
+                projected.args = args;
+                Some((shape, Expr::operator(projected)))
+            }
+            Expr::Operator(n) if n.op == "index" => {
+                let (base, indices) = n.args.split_first()?;
+                let rank = match base {
+                    Expr::Variable(v) => self.operand_axes(v, sc)?.len(),
+                    Expr::Operator(literal)
+                        if literal.op == "const"
+                            && indices
+                                .iter()
+                                .all(|i| self.project_operand(i, &[], sc).is_some()) =>
+                    {
+                        literal.value.as_ref()?.array()?.ndim()
+                    }
+                    _ => return None,
+                };
+                (rank != 0 && rank == indices.len()).then(scalar)
+            }
+            Expr::Operator(n)
+                if n.op == "const" && n.value.as_ref().is_some_and(|v| v.is_number()) =>
+            {
+                Some(scalar())
+            }
+            Expr::Operator(n)
+                if n.op == "faq" && n.output_idx.as_ref().is_none_or(Vec::is_empty) =>
+            {
+                Some(scalar())
+            }
+            _ => None,
+        }
+    }
+
+    /// The axes of a variable in this scope, empty for a scalar.
+    fn operand_axes<'a>(&'a self, v: &str, sc: &LScope) -> Option<Vec<Option<&'a str>>> {
+        let named = |a: &'a Vec<Option<String>>| a.iter().map(|s| s.as_deref()).collect();
+        if sc.inner.iter().any(|s| s == v) || sc.lane_set(v).is_some() || sc.alias(v).is_some() {
+            return Some(Vec::new());
+        }
+        if let Some(frame) = &self.frame {
+            return match frame.get(v)? {
+                LBound::Array(root) => self.axes.get(root).map(named),
+                LBound::Cell(_) => Some(Vec::new()),
+            };
+        }
+        if v == "t" || self.lane_scalars.contains(v) {
+            return Some(Vec::new());
+        }
+        Some(match self.axes.get(v) {
+            Some(a) => named(a),
+            None => self
+                .shapes
+                .axes(v)
+                .map(|a| a.iter().map(|s| Some(s.as_str())).collect())
+                .unwrap_or_default(),
+        })
     }
 
     /// `index(makearray(…), syms…)` with the box's own symbols in order: a
@@ -1712,10 +1882,7 @@ impl Rewriter<'_> {
                     sc.lane_syms.push((o.clone(), set));
                 }
                 None => {
-                    if let Some(b) = self.range_bounds(r) {
-                        sc.extents.push((o.clone(), b));
-                    }
-                    sc.inner.push(o.clone());
+                    sc.bind_inner(o, self.range_bounds(r));
                     new_outs.push(o.clone());
                     new_ranges.insert(o.clone(), r.clone());
                 }
@@ -1723,7 +1890,7 @@ impl Rewriter<'_> {
         }
         for (k, r) in &ranges {
             if !outs.contains(k) {
-                sc.inner.push(k.clone());
+                sc.bind_inner(k, self.range_bounds(r));
                 new_ranges.insert(k.clone(), r.clone());
             }
         }
@@ -1841,11 +2008,7 @@ impl Rewriter<'_> {
             let range = ranges.get(o).and_then(|r| self.range_bounds(r));
             // A literal, including an enclosing FAQ's fixed output index,
             // reads that element of an output axis that runs from 1.
-            let fixed = match s {
-                Expr::Variable(x) => sc.alias(x).and_then(literal_index),
-                _ => literal_index(s),
-            };
-            if let Some(c) = fixed {
+            if let Some(c) = sc.literal_index(s) {
                 match range {
                     Some((1, hi)) if (1..=hi).contains(&c) => {
                         binds.push((o.clone(), OutBind::At(Expr::Integer(c))));
@@ -1966,7 +2129,9 @@ impl Rewriter<'_> {
                 OutBind::At(e) => inner.alias.push((o, e)),
             }
         }
-        inner.inner.extend(keys.into_iter().cloned());
+        for (name, range) in &contracted {
+            inner.bind_inner(name, self.range_bounds(range));
+        }
         let new_body = self.expr(body, &inner)?;
         if contracted.is_empty() {
             let Some(flt) = filter else {
@@ -2047,14 +2212,6 @@ impl Rewriter<'_> {
             }
             _ => None,
         }
-    }
-}
-
-/// The integer an array subscript names as an integer literal, if it is one.
-fn literal_index(e: &Expr) -> Option<i64> {
-    match e {
-        Expr::Integer(c) => Some(*c),
-        _ => None,
     }
 }
 
@@ -2493,6 +2650,7 @@ fn rewrite(
     compiled: &ProgramModel,
     lane_rules: &[AlgebraicRule],
     axes: &HashMap<String, Vec<Option<String>>>,
+    shapes: &crate::simulate_array::ShapeTable,
     timing: &Timing,
     no_hoist: &HashSet<String>,
     sets: &[String],
@@ -2505,6 +2663,7 @@ fn rewrite(
     let lane = fresh_lane_symbol(compiled, lane_rules);
     let mut rw = Rewriter {
         axes,
+        shapes,
         off_cell,
         lane_vars,
         lane_scalars: &timing.lane_scalars,
@@ -2560,8 +2719,7 @@ fn rewrite(
                             var_axes[d].as_deref().unwrap_or("an unnamed axis")
                         ));
                     }
-                    sc.inner.push(s.clone());
-                    sc.extents.push((s.clone(), ranges[d]));
+                    sc.bind_inner(s, Some(ranges[d]));
                     out_syms.push(s.clone());
                     out_ranges.push(ranges[d]);
                 }
@@ -2742,7 +2900,9 @@ fn rewrite(
         {
             return rw.refuse("has a reverse-window filter along a lane set");
         }
-        sc.inner.extend(contract_names.iter().cloned());
+        for (name, dim) in contract_names.iter().zip(contract_dims) {
+            sc.bind_inner(name, dim.static_bound());
+        }
         let body = rw.expr(body, &sc)?;
         let filter = match filter {
             Some(f) => Some(Box::new(rw.expr(f, &sc)?)),
@@ -3067,6 +3227,7 @@ pub(super) fn build(
             compiled,
             &lane_rules,
             &axes,
+            &prog.inner.shapes,
             &timing,
             &no_hoist,
             &sets,

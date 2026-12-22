@@ -1,0 +1,21 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_index_forms_refused_nested_rank_host",
+    "description": "Lifts index-forms-refused-nested-rank-column.esm over `x`; refused with `lift_over_unsupported`."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "index-forms-refused-nested-rank-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    }
+  }
+}

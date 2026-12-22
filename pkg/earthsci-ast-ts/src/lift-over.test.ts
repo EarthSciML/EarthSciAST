@@ -538,4 +538,100 @@ describe('mount-edge lift_over', () => {
       )
     })
   }
+
+  // esm-spec §4.7 item 2: `index(E, s…)` at a lifted cell is `E` with that
+  // cell's inputs, indexed on `E`'s own axes. An index into a makearray of
+  // scalar values keeps the makearray, its regions unchanged, each value read
+  // at the cell; a whole array read as an operand is read over its own axes.
+  for (const columns of [1, 3]) {
+    it(`reads an index into an expression at the cell over ${columns} column(s)`, () => {
+      const file = loadPath(`${fixture}/index-forms-host-${columns}.esm`, {
+        onUnitWarning: () => {},
+      })
+      resolveSubsystemRefsSync(file, fixture)
+      const equations = model(file, 'Col').equations
+      const rhs = (name: string) => equations.find((e) => e.lhs === name)!.rhs as ExpressionNode
+      const p = rhs('p')
+      expect(p.output_idx).toHaveLength(3)
+      const read = p.expr as ExpressionNode
+      expect(read.op).toBe('index')
+      const [base, subscript] = read.args as [ExpressionNode, unknown]
+      expect(base.op).toBe('makearray')
+      expect(base.regions).toEqual([[[1, 1]], [[2, 2]]])
+      expect(subscript).toBe('s')
+      const [x] = p.output_idx as string[]
+      expect(JSON.stringify(base.values)).toContain(`"args":["a","${x}","k",1]`)
+      // An elementwise operation over arrays of the subscripts' rank: the index read
+      // operand by operand, `index(a*a+1, k, s)` as `index(a, x, k, s)*index(a, x, k, s)+1`.
+      const e = rhs('e').expr as ExpressionNode
+      expect(e.op).toBe('+')
+      expect(JSON.stringify(e)).toContain(`{"op":"index","args":["a","${x}","k","s"]}`)
+      expect(JSON.stringify(e)).not.toContain('"op":"faq"')
+    })
+  }
+
+  // An elementwise operation is read operand by operand only where that keeps
+  // its meaning: one subscript back (`index(a + 1, k - 1)`) reads the computed
+  // array's zero ghost at `k = 1` (esm-spec §4.3.3), so the base stays an
+  // array read at the cell.
+  it('does not take apart an index off its axes', () => {
+    const file = loadPath(`${fixture}/index-shift-host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    const read = rhs.expr as ExpressionNode
+    expect(read.op).toBe('index')
+    expect((read.args[0] as ExpressionNode).op).toBe('+')
+  })
+
+  it.each([
+    { range: [0, 2], op: 'index' },
+    { range: [1, 2, 5], op: 'index' },
+    { range: [1, 1, 3], op: '+' },
+    { range: [3, -1, 1], op: '+' },
+  ])('uses inline range $range to prove gather bounds', ({ range, op }) => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(1) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Col: {
+              variables: {
+                a: { ...parameter, shape: ['lev'], default: [2, 4, 8] },
+                y: { ...unknown, shape: ['lev'] },
+              },
+              equations: [
+                {
+                  lhs: 'y',
+                  rhs: {
+                    op: 'faq',
+                    args: ['a'],
+                    output_idx: ['k'],
+                    ranges: { k: range },
+                    expr: { op: 'index', args: [{ op: '+', args: ['a', 1] }, 'k'] },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    expect((rhs.expr as ExpressionNode).op).toBe(op)
+  })
+
+  it('still refuses a nested makearray whose rank is not the result rank', () => {
+    const file = loadPath(`${fixture}/index-forms-refused-nested-rank-host.esm`, {
+      onUnitWarning: () => {},
+    })
+    expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+      expect.objectContaining({ code: 'lift_over_unsupported' }),
+    )
+  })
 })
