@@ -179,11 +179,26 @@ function _build_lower_and_classify(
     for name in array_inline_vars
         _is_argarr_name(name) && push!(mat_array_vars, name)
     end
+    # The interpreter splices every array observed into its readers, so
+    # alone it would make an observed's reads only where a reader takes them.
+    # An arrayed observed is evaluated over its whole range (esm-spec §4.3.3):
+    # each one the compiled builds buffer is also filled here, once per call
+    # and in dependency order, into a buffer nothing reads. Its readers keep
+    # the substitution path, so the interpreter's values stay its own.
+    fill_only_vars = Set{String}()
+    if _array_obs_inline_forced()
+        fill_only_vars = _collect_materialized_array_obs(
+            model, equations, array_inline_vars, discrete_vars;
+            roots = union(recur_vars, call_array_vars), include_initialization, inline = false
+        )
+        setdiff!(fill_only_vars, mat_array_vars)
+        union!(mat_array_vars, fill_only_vars)
+    end
 
     return _VariableClasses(
         equations, folded_array_obs, geo.setup_vars, geo.defs, geom_inline_vars,
         array_inline_vars, discrete_vars, const_obs_vars, const_obs_arrays,
-        mat_array_vars, gated_geom_vars
+        mat_array_vars, gated_geom_vars, fill_only_vars
     )
 end
 
@@ -837,7 +852,10 @@ function _build_compile_evaluator(
         discrete_refill
     )
     if products !== nothing
-        products.stats = _rhs_stats(rhs, sealed, state_eqs, levels, obs_plan, mat_vars, n_states, n_total)
+        products.stats = _rhs_stats(
+            rhs, sealed, state_eqs, levels, obs_plan, mat_vars, n_states, n_total;
+            fill_only = cls.fill_only_vars
+        )
         products.kernels = sealed.acc_kernels
     end
     # The public map is the ODE layout: the observed buffers are build-owned
@@ -1215,7 +1233,7 @@ _assemble_rhs(
 function _rhs_stats(
         rhs, sealed::_SealedFills, state_eqs::_CompiledEquations,
         levels::Vector{_LevelParts}, obs_plan, mat_vars::Set{String},
-        n_states::Int, n_total::Int
+        n_states::Int, n_total::Int; fill_only::Set{String} = Set{String}()
     )
     acc_kernels = sealed.acc_kernels
     cmd = sealed.class_merge_diag
@@ -1242,7 +1260,9 @@ function _rhs_stats(
         n_const_slots = length(rhs.const_slots),
         n_time_slots = length(rhs.time_slots),
         n_dynamic_slots = length(rhs.dyn_slots),
-        n_mat_array_obs = length(mat_vars),
+        # Buffers readers gather; the interpreter's fill-only ones apart.
+        n_mat_array_obs = length(setdiff(mat_vars, fill_only)),
+        n_fill_only_array_obs = length(intersect(mat_vars, fill_only)),
         n_mat_array_cells = n_total - n_states,
         n_mat_levels = length(sealed.levels) + length(sealed.const_levels) +
             length(sealed.forcing_levels) + length(sealed.time_levels) + length(sealed.lane_levels),

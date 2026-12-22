@@ -410,6 +410,21 @@ function _program_materialized_set(
         end
         setdiff!(out, hits)
     end
+    if inline && !isempty(ctx.cls.fill_only_vars)
+        # The interpreter's fill-only observeds this program reads, under a
+        # guard or not, are filled over their whole range as on the
+        # right-hand side (esm-spec §4.3.3); their readers keep the
+        # substitution path, so the values are the substituted ones.
+        reach = Set{String}()
+        frontier = collect(String, _referenced_var_names(defs[name]))
+        while !isempty(frontier)
+            r = pop!(frontier)
+            (r in reach || !haskey(defs, r)) && continue
+            push!(reach, r)
+            append!(frontier, _referenced_var_names(defs[r]))
+        end
+        union!(out, intersect(ctx.cls.fill_only_vars, reach))
+    end
     return out
 end
 

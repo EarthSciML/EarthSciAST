@@ -578,9 +578,9 @@ function _collect_materialized_array_obs(
         model::Model, equations::Vector{Equation},
         array_inline_vars::Set{String}, discrete_vars::Set{String};
         why::Union{Nothing, Dict{String, String}} = nothing,
-        roots = (), include_initialization::Bool = true
+        roots = (), include_initialization::Bool = true,
+        inline::Bool = _array_obs_inline_forced()
     )
-    inline = _array_obs_inline_forced()
     (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
     defs = Dict{String, ASTExpr}()
     for eq in equations
@@ -1090,7 +1090,8 @@ function _split_observed_and_derivatives(
     for eq in equations
         if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in mat_array_vars
             mat_defs[(eq.lhs::VarExpr).name] = eq.rhs
-            continue
+            # A fill-only observed is also substituted into its readers.
+            (eq.lhs::VarExpr).name in cls.fill_only_vars || continue
         end
         if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in geom_setup_vars
             # A build-once setup array (per-pair area / A_ij / …) — materialized

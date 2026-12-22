@@ -162,6 +162,7 @@ const GROUPS = [
         "grid_invariance_test.jl",
         "array_obs_materialize_test.jl",
         "const_table_not_geometry_test.jl",
+        "arrayed_observed_whole_range_test.jl",
         "cadence_refresh_test.jl",
         "codegen_kernel_test.jl",
         "cg_foreign_scratch_test.jl",
