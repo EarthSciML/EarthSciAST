@@ -1,6 +1,6 @@
 """Variable bounds ``lb`` / ``ub`` (esm-spec §6.3.2).
 
-Two passes live here. :func:`reject_variable_bounds_pre_v21` is the load-time
+Two passes live here. :func:`reject_variable_bounds_too_old` is the load-time
 version gate, run on each file's raw JSON before schema validation.
 :func:`variable_bound_findings` is the structural check, run on the raw dict by
 the load-time structural pass and on the parsed :class:`~.esm_types.EsmFile` by
@@ -49,9 +49,11 @@ class VariableBoundsError(Exception):
         self.message = message
 
 
-def _first_bound_pointer(view: dict[str, Any]) -> str | None:
+def _first_bound_pointer(view: dict[str, Any], expression_only: bool = False) -> str | None:
     """The JSON Pointer of the first ``lb`` / ``ub`` on a model variable, in
-    document order: a model's own variables before its subsystems'."""
+    document order: a model's own variables before its subsystems'. With
+    ``expression_only``, only a bound in the expression form (a JSON object)
+    counts."""
 
     def walk(pointer: str, model: Any) -> str | None:
         if not isinstance(model, Mapping) or "ref" in model:
@@ -62,7 +64,7 @@ def _first_bound_pointer(view: dict[str, Any]) -> str | None:
                 if not isinstance(var, Mapping):
                     continue
                 for bound in _BOUNDS:
-                    if bound in var:
+                    if bound in var and (not expression_only or isinstance(var[bound], Mapping)):
                         return f"{pointer}/variables/{_pointer_token(name)}/{bound}"
         subsystems = model.get("subsystems")
         if isinstance(subsystems, Mapping):
@@ -81,24 +83,30 @@ def _first_bound_pointer(view: dict[str, Any]) -> str | None:
     return None
 
 
-def reject_variable_bounds_pre_v21(view: Any) -> None:
-    """Reject ``lb`` / ``ub`` on any model variable of a file declaring esm
-    < 2.1.0, at the pointer of the first one (esm-spec §6.3.2 "Version gate").
-    Runs before schema validation so the author sees the version hint rather
-    than an unknown-property error. Each file is held to its own declared
-    version, so the loader runs it on the root and on every mounted leaf."""
+def reject_variable_bounds_too_old(view: Any) -> None:
+    """Reject a bound the file's declared ``esm`` predates, at the pointer of
+    the first one (esm-spec §6.3.2 "Version gate"): any ``lb`` / ``ub`` on a
+    model variable below 2.1.0, and one in the expression form (a JSON
+    object) below 2.7.0. Runs before schema validation so the author sees the
+    version hint rather than a schema error. Each file is held to its own
+    declared version, so the loader runs it on the root and on every mounted
+    leaf."""
     if not isinstance(view, dict):
         return
     version = _declared_minor(view)
-    if version is None or version >= (2, 1):
+    if version is None or version >= (2, 7):
         return
-    pointer = _first_bound_pointer(view)
+    if version < (2, 1):
+        pointer = _first_bound_pointer(view)
+        what = "variable bounds `lb` / `ub` require esm >= 2.1.0"
+    else:
+        pointer = _first_bound_pointer(view, expression_only=True)
+        what = "expression bounds (an `lb` / `ub` that is an Expression) arrive at esm 2.7.0"
     if pointer is None:
         return
     raise VariableBoundsError(
         VARIABLE_BOUNDS_VERSION_TOO_OLD,
-        f"variable bounds `lb` / `ub` require esm >= 2.1.0; file declares {view['esm']}. "
-        f"Offending path: {pointer}",
+        f"{what}; file declares {view['esm']}. Offending path: {pointer}",
     )
 
 

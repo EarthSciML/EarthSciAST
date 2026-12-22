@@ -1413,8 +1413,9 @@ def _raise_esm_floors(data: object) -> None:
     admits every floored construct it contains (esm-spec §4.7, "Save-time
     version floors"): a ``faq`` node 1.1.0, ``units`` on an expression node
     1.2.0, ``lb`` / ``ub`` on a model variable 2.1.0, a ``gamma`` /
-    ``loggamma`` / ``erf`` / ``erfc`` node 2.6.0. The highest that applies
-    wins and the declared version is never lowered.
+    ``loggamma`` / ``erf`` / ``erfc`` node 2.6.0, an ``lb`` / ``ub`` in the
+    expression form 2.7.0. The highest that applies wins and the declared
+    version is never lowered.
 
     A document can come to contain one of these without ever spelling it: a
     1.0.0 document that mounts a 1.2.0 leaf carrying a unit-bearing ``const``
@@ -1437,6 +1438,7 @@ def _raise_esm_floors(data: object) -> None:
         ((1, 2), lambda d: first_op_with_units(d) is not None),
         ((2, 1), lambda d: _first_bound_pointer(d) is not None),
         ((2, 6), lambda d: _find_special_function(d) is not None),
+        ((2, 7), lambda d: _first_bound_pointer(d, expression_only=True) is not None),
     )
     raised = max(
         (floor for floor, present in floors if floor > declared and present(data)),
