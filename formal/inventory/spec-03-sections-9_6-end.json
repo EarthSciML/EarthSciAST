@@ -932,7 +932,7 @@
     {
       "id": "spec.10.2.translate-endpoint-names-variable",
       "section": "10.2",
-      "quote": "`unresolved_scoped_ref` naming the endpoint, by validation and by flatten",
+      "quote": "MUST be refused with `unresolved_scoped_ref` naming the endpoint, by validation and by flatten",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",

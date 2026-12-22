@@ -1333,8 +1333,8 @@ order; the application sequence and the reporting sequence are separate.
    misses; the bare-name fallback then searches A for B's short name and misses too, and the entry
    silently no-ops. Direction and name-form must BOTH be right for the branch to run at all.
 
-   A bare `_var` is exempt in either position: it is a global sentinel (esm-spec §6.4), never
-   namespaced. Once qualified, every endpoint other than a value of `"_var"` or `"B._var"` names a
+   A bare `_var`, a global sentinel (esm-spec §6.4), is never namespaced in either position; as a
+   key it names no variable and is refused below. Once qualified, every endpoint other than a value of `"_var"` or `"B._var"` names a
    declared variable, or the entry is refused with `unresolved_scoped_ref` (esm-spec §10.2). A value of `"B._var"` already carries a dot and is left alone like any other; it is
    the redundant spelling the invariant above requires to stay harmless.
 

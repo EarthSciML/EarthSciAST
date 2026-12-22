@@ -152,7 +152,7 @@ private partial def readComponent (root : Json) (path : String) (reaction : Bool
     return (name, ← readComponent root (scopedName path name) ((get child "species").isSome) child)
   return .mk decls ⟨equations, participants⟩ children
 
-private structure Variable where
+structure Variable where
   name : String
   owner : String
   declaration : Json
@@ -174,7 +174,7 @@ private def qualify (names : Std.HashSet String) (time owner name : String) : Ex
   let code := if name.contains '.' || owner.isEmpty then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, if owner.isEmpty then name else s!"{owner}: {name}"⟩
 
-private def opName (node : Json) : Option String := get node "op" >>= string?
+def opName (node : Json) : Option String := get node "op" >>= string?
 
 private def arguments (node : Json) : Option (List Json) :=
   match get node "args" with
@@ -249,7 +249,7 @@ private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) : Except 
 
 /-- One summand of a right-hand side and its authors (esm-libraries-spec
 §4.7.5, "Per-term provenance"). -/
-private abbrev Contribution := Json × List Json
+abbrev Contribution := Json × List Json
 
 private def isInt (value : Int) : Json → Bool
   | .num (.int z) => z == value
@@ -341,7 +341,7 @@ private partial def referenceNames (expr : Json) : List String :=
   | .str name => [name]
   | _ => ((arguments expr).getD []).flatMap referenceNames
 
-private def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
+def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
 
 private def rewriteExprField (f : NameMap) (node : Json) (key : String)
     (context : ExprContext := .value) : Except Failure Json :=
@@ -504,7 +504,7 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
 
 /-! ### `couple` (esm-spec §10.3, esm-libraries-spec §4.7.2) -/
 
-private abbrev Head := String × String × Json
+abbrev Head := String × String × Json
 
 private def Equation.toCouple (equation : Equation) : Esm.Coupling.Couple.Equation Head Contribution :=
   ⟨(equation.owner, equation.slot, equation.lhs), equation.contributions⟩
@@ -526,7 +526,7 @@ terms. `applyCouple` runs it on the whole equation pool; a new definition goes
 last and is filed in its owner's slot afterwards (`appendInSlots`). The laws
 are proven here, so every theorem of `Esm.Coupling.Couple` holds of this
 instance, about the pool the connector acts on. -/
-private def coupleOps (decls : Std.HashMap String Variable) :
+def coupleOps (decls : Std.HashMap String Variable) :
     Esm.Coupling.Couple.Ops Head Contribution where
   tendencyOf head := scalarTarget head.2.2 "D"
   definitionOf head := match head.2.2 with
@@ -571,6 +571,55 @@ private theorem coupleOps_rules (decls : Std.HashMap String Variable)
         ∃ e ∈ eqs, (coupleOps decls).implicitMention e target = true) :=
   ⟨fun transform scaling => (needs_tendency (coupleOps decls) eqs target term transform scaling).1,
     (replacement_refused_iff_implicit (coupleOps decls) eqs target term).1⟩
+
+/-- The adapter's implicit-equation test is exactly the Q-148 one (esm-spec
+§10.3): the left side is not a bare name and its `op` is not `D`, `ic`, `index`
+or `faq`, and `x` is referenced on the left side or in a contribution of the
+right side. -/
+theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
+    (equation : Esm.Coupling.Couple.Equation Head Contribution) (x : String) :
+    (coupleOps decls).implicitMention equation x = true ↔
+      ((∀ name, equation.head.2.2 ≠ .str name) ∧
+        (opName equation.head.2.2).getD "" ∉ ["D", "ic", "index", "faq"]) ∧
+      (references x equation.head.2.2 = true ∨ ∃ t ∈ equation.terms, references x t.1 = true) := by
+  obtain ⟨⟨owner, slot, lhs⟩, terms⟩ := equation
+  cases lhs <;> simp [coupleOps, List.any_eq_true]
+
+/-- What `applyCouple` runs is the specification: one indexed step of the pool
+equals `apply (coupleOps decls)` on the pool's equation list, since `coupleOps`
+places a new definition last. -/
+theorem coupleOps_pool_apply (decls : Std.HashMap String Variable)
+    (pool : Esm.Coupling.Couple.Pool (coupleOps decls)) (target : String)
+    (transform : Esm.Coupling.Couple.Transform) (term : Contribution) :
+    (pool.apply target transform term).map (·.equations.toList) =
+      Esm.Coupling.Couple.apply (coupleOps decls) pool.equations.toList target transform term :=
+  pool.apply_eq_apply (fun _ _ => rfl) target transform term
+
+/-- The same over a whole sequence of connector equations, as `applyCouple`'s
+loop runs them: folding the indexed steps over a pool equals folding `apply`
+over its equation list, the first refusal included. -/
+theorem coupleOps_pool_fold (decls : Std.HashMap String Variable)
+    (steps : List (String × Esm.Coupling.Couple.Transform × Contribution))
+    (pool : Esm.Coupling.Couple.Pool (coupleOps decls)) :
+    (steps.foldlM (fun (p : Esm.Coupling.Couple.Pool (coupleOps decls)) s => p.apply s.1 s.2.1 s.2.2)
+        pool).map (·.equations.toList) =
+      steps.foldlM (fun eqs s => Esm.Coupling.Couple.apply (coupleOps decls) eqs s.1 s.2.1 s.2.2)
+        pool.equations.toList := by
+  induction steps generalizing pool with
+  | nil => rfl
+  | cons s rest ih =>
+    obtain ⟨target, transform, term⟩ := s
+    have h := coupleOps_pool_apply decls pool target transform term
+    simp only [List.foldlM_cons]
+    cases hp : pool.apply target transform term with
+    | error e =>
+      rw [hp] at h
+      rw [← h]
+      rfl
+    | ok next =>
+      rw [hp] at h
+      rw [← h]
+      exact ih next
 
 private def applyCouple (names : Std.HashSet String) (roots : List String) (time : String)
     (index : Nat) (flat : Flat) (entry : Json) : Except Failure Flat := do

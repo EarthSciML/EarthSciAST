@@ -127,6 +127,21 @@ def check_role_sites(failures: list) -> int:
             got = json.loads(result.stderr)["code"] if result.returncode == 1 else "accepted"
             if got != code:
                 failures.append(f"bind {bad}: {got}, expected {code}")
+        # §10.2 (Q-154) on the expanded coupling (§10.10.3): an imported
+        # translate endpoint that names nothing is refused, naming it.
+        library["coupling"][0]["translate"] = {"Chem.O3": "Sink.ozzone"}
+        (directory / "library.esm").write_text(json.dumps(library), encoding="utf-8")
+        imported = [{"type": "coupling_import", "ref": "./library.esm", "bind": bind}]
+        (directory / "import.esm").write_text(
+            json.dumps(compose_assembly(imported, False)), encoding="utf-8"
+        )
+        scored += 1
+        result = flatten("import.esm", directory)
+        error = json.loads(result.stderr) if result.returncode == 1 else {}
+        if error.get("code") != "unresolved_scoped_ref" or "Dep.ozzone" not in error.get(
+            "detail", ""
+        ):
+            failures.append(f"imported translate onto Dep.ozzone: {result.stderr.strip()}")
     return scored
 
 

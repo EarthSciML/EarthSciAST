@@ -6974,12 +6974,12 @@ by no component, it names no variable and is refused as below.
 scoped-reference sites. A bare endpoint is resolved against the system it belongs to under the
 direction rule above — a key against `systems[0]`, a value against `systems[1]` — so the two
 spellings denote the same variable and MUST produce the same flattened system. An endpoint that
-already contains a `.` is taken as written. A bare `_var` is exempt in either position, being a
-global sentinel (§6.4) that is never namespaced.
+already contains a `.` is taken as written. A bare `_var`, a global sentinel (§6.4), is never
+namespaced in either position; as a key it names no variable and is refused below.
 
 **Every endpoint names a variable.** Once qualified, each key and each value names a variable a
 component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
-An endpoint that names no variable — a misspelling, say, or `A._var` — is refused with
+An endpoint that names no variable — a misspelling, say, or `A._var` — MUST be refused with
 `unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
 entry that matches nothing indistinguishable from one that was never written.
 

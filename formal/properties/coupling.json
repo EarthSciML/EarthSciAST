@@ -219,10 +219,42 @@
     "spec.10.3.replacement-not-algebraic",
     "spec.10.3.replacement-needs-algebraic-table"
    ],
-   "statement": "A replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list, is not a declared unknown (a parameter or a name nothing declares), or occurs in an implicit equation of the list (one whose left side is not a bare name, D(…), ic(…), an index(…) element or a faq definition), and succeeds exactly otherwise.",
+   "statement": "For any connector instance, a replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list, is not a declared unknown (a parameter or a name nothing declares), or occurs in an equation of the list that the instance's implicit-equation test accepts, and succeeds exactly otherwise. That the adapter's test is the Q-148 one (a left side that is not a bare name, D(…), ic(…), an index(…) element or a faq definition, with the target on either side) is P-couple-implicit-mention-adapter.",
    "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false ∨ ∃ e ∈ eqs, ops.implicitMention e target = true) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true ∧ ∀ e ∈ eqs, ops.implicitMention e target = false)",
    "status": "proven",
    "theorem": "Esm.Coupling.Couple.replacement_refused_iff_implicit"
+  },
+  {
+   "id": "P-couple-implicit-mention-adapter",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic"
+   ],
+   "statement": "The adapter's implicit-equation test accepts an equation for a name x exactly when its left side is not a bare name, the left side's op is not D, ic, index or faq, and x is referenced on the left side or in a contribution of the right side.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (equation : Esm.Coupling.Couple.Equation Adapter.Flatten.Head Adapter.Flatten.Contribution) (x : String), (Adapter.Flatten.coupleOps decls).implicitMention equation x = true ↔ ((∀ name, equation.head.2.2 ≠ .str name) ∧ (Adapter.Flatten.opName equation.head.2.2).getD \"\" ∉ [\"D\", \"ic\", \"index\", \"faq\"]) ∧ (Adapter.Flatten.references x equation.head.2.2 = true ∨ ∃ t ∈ equation.terms, Adapter.Flatten.references x t.1 = true)",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_implicitMention"
+  },
+  {
+   "id": "P-couple-adapter-pool-is-apply",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "For any declarations, equation pool, target, transform and term, one indexed connector step the adapter runs (Pool.apply with coupleOps) yields, on the pool's equation list, exactly what the specification apply (coupleOps decls) yields, refusals included.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (pool : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)) (target : String) (transform : Esm.Coupling.Couple.Transform) (term : Adapter.Flatten.Contribution), (pool.apply target transform term).map (·.equations.toList) = Esm.Coupling.Couple.apply (Adapter.Flatten.coupleOps decls) pool.equations.toList target transform term",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_pool_apply"
+  },
+  {
+   "id": "P-couple-adapter-pool-fold-is-apply",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "For any declarations, pool and sequence of connector steps, folding the adapter's indexed steps over the pool yields, on its equation list, exactly what folding the specification apply (coupleOps decls) over that list yields, the first refusal included.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (steps : List (String × Esm.Coupling.Couple.Transform × Adapter.Flatten.Contribution)) (pool : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)), (steps.foldlM (fun (p : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)) s => p.apply s.1 s.2.1 s.2.2) pool).map (·.equations.toList) = steps.foldlM (fun eqs s => Esm.Coupling.Couple.apply (Adapter.Flatten.coupleOps decls) eqs s.1 s.2.1 s.2.2) pool.equations.toList",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_pool_fold"
   }
  ],
  "superseded_properties": [
@@ -280,9 +312,9 @@
    "previous_status": "proven",
    "previous_theorem": "Esm.Coupling.Compose.findMatch_translate",
    "superseded_by": [
-    "P-translate-consulted-by-b-name-renamed"
+    "P-translate-consulted-by-b-name-renamed-exact-placeholder"
    ],
-   "reason": "The hollow-proof review of PR #1122 found it stated only for the identity rename, while the adapter passes the renames earlier merges made. The new statement holds for any rename."
+   "reason": "The hollow-proof review of PR #1122 found it stated only for the identity rename, while the adapter passes the renames earlier merges made. The new statement holds for any rename. The Q-144 ruling then made `isPlaceholder` take `B` (exactly `_var` or `B._var`), so the replacement statement also carries that placeholder test."
   },
   {
    "id": "P-coupling-bind-path-walk",
@@ -309,43 +341,6 @@
    "superseded_by": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
    "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
    "previous_status": "proven"
-  },
-  {
-   "id": "P-compose-bare-endpoint-same-merge",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k as A.k, or its bare value v as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
-   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
-   "previous_theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent",
-   "superseded_by": "P-compose-bare-endpoint-same-merge-exact-placeholder",
-   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
-   "previous_status": "proven"
-  },
-  {
-   "id": "P-translate-consulted-by-b-name-renamed",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any rename of endpoints (the spellings earlier merges kept): when a dependent variable of B has no direct match and is the renamed, qualified value of the first non-placeholder entry naming it, and that entry's renamed key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
-   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → rename (Esm.Coupling.Compose.qualify b e.value) ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → rename (Esm.Coupling.Compose.qualify b entry.value) = dep → dep ∉ aDeps → rename (Esm.Coupling.Compose.qualify a entry.key) ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after)) dep = some ⟨rename (Esm.Coupling.Compose.qualify a entry.key), some entry.factor, false⟩",
-   "previous_theorem": "Esm.Coupling.Compose.findMatch_translate_renamed",
-   "superseded_by": "P-translate-consulted-by-b-name-renamed-exact-placeholder",
-   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
-   "previous_status": "proven"
-  },
-  {
-   "id": "P-couple-replacement-refused-iff",
-   "clauses": [
-    "spec.10.3.replacement-not-algebraic",
-    "spec.10.3.replacement-needs-algebraic-table"
-   ],
-   "statement": "A replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list or is not a declared unknown (a parameter or a name nothing declares), and succeeds exactly otherwise.",
-   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true)",
-   "previous_status": "proven",
-   "previous_theorem": "Esm.Coupling.Couple.replacement_refused_iff",
-   "superseded_by": "P-couple-replacement-refused-iff-implicit",
-   "reason": "Q-148 ruling: a replacement is also refused when the target occurs in an implicit equation, so the old characterization of refusal is no longer true."
   }
  ]
 }
