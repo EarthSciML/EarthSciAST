@@ -137,6 +137,7 @@ include("cell_read.jl")
 include("elementwise_refs.jl")
 include("pointwise_lift.jl")
 include("flatten.jl")
+include("region_cover.jl")  # esm-spec §4.9.4 item 2: an arrayed unknown's region cover
 include("flatten_template_dt.jl")
 include("array_shape_inference.jl")
 include("shape_promotion.jl")

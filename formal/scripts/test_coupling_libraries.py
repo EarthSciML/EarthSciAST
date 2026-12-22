@@ -38,8 +38,12 @@ def decay(rate: str, name: str) -> dict:
 
 def compose_assembly(coupling: list, placeholder: bool) -> dict:
     """Two models an `operator_compose` merges: Gas.O3 and Dep's sink, written
-    on `ozone` or, with `placeholder`, on `_var`."""
+    on a declared `ozone` state or on the implicit `_var` placeholder."""
     sink = "_var" if placeholder else "ozone"
+    dep_variables = {}
+    if not placeholder:
+        dep_variables["ozone"] = {"type": "unknown", "default": 1}
+    dep_variables["kd"] = {"type": "parameter", "default": 0.5}
     return {
         "esm": "2.6.0",
         "metadata": {"name": "ComposeImport"},
@@ -52,10 +56,7 @@ def compose_assembly(coupling: list, placeholder: bool) -> dict:
                 "equations": [{"lhs": derivative("O3"), "rhs": decay("k", "O3")}],
             },
             "Dep": {
-                "variables": {
-                    "ozone": {"type": "unknown", "default": 1},
-                    "kd": {"type": "parameter", "default": 0.5},
-                },
+                "variables": dep_variables,
                 "equations": [{"lhs": derivative(sink), "rhs": decay("kd", sink)}],
             },
         },

@@ -264,6 +264,7 @@ export function forEachExpressionScope(
   component: Model | ReactionSystem,
   componentPath: string,
   cb: (scope: ExpressionScope) => void,
+  equationsOnly = false,
 ): void {
   const model = component as Model
 
@@ -280,6 +281,8 @@ export function forEachExpressionScope(
       { expr: equation.rhs, path: `${componentPath}/${equationsKey}/${index}/rhs` },
     ])
   })
+
+  if (equationsOnly) return
 
   // t=0 equations — deliberately outside `forEachEquation` (see its docstring),
   // and therefore previously unchecked by every caller of it.

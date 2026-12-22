@@ -2671,7 +2671,6 @@ reading that as a gap.
 | `sampled_parameters` | function | `sampled_parameters` | `sampledParameters` | `sampled_parameters` | `sampled_parameters` | `SampledParameters` |
 | `schema_version` | constant | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SCHEMA_VERSION` | `SchemaVersion` |
 | `simplify` | function | `simplify` | `simplify` | `simplify` | `simplify` | `Simplify` |
-| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
 | `solver_external_location` | function | `solver_external_location` | `solverExternalLocation` | `solver_external_location` | `solver_external_location` | `SolverExternalLocation` |
 | `stoichiometric_matrix` | function | `stoichiometric_matrix` | `stoichiometricMatrix` | `stoichiometric_matrix` | `stoichiometric_matrix` | `StoichiometricMatrix` |
 | `substitute` | function | `substitute` | `substitute` | `substitute` | `substitute` | `Substitute` |
@@ -2795,6 +2794,7 @@ reading that as a gap.
 | `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
 | `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
 | `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
+| `simplify_expressions` | function | `simplify_expressions` | – | `simplify_expressions` | `simplify_expressions` | – |
 | `stripped` | function | `stripped` | – | `stripped` | `stripped` | – |
 | `stripped_constructs` | type | `StrippedConstructs` | – | `StrippedConstructs` | `StrippedConstructs` | – |
 | `substitute_in_equations` | function | `substitute_in_equations` | `substituteInEquations` | – | – | `SubstituteInEquations` |

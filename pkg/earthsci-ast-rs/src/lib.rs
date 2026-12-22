@@ -146,6 +146,7 @@ pub(crate) mod reactions;
 pub(crate) mod ref_loading;
 pub(crate) mod ref_reader;
 pub(crate) mod reference_resolution;
+pub(crate) mod region_cover;
 pub(crate) mod relational;
 pub(crate) mod serialize;
 pub(crate) mod solver;
@@ -494,7 +495,7 @@ pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// version in `esm-schema.json`'s `$id` / esm-spec.md; the
 /// `schema_version_matches_bundled_schema` test enforces it, and
 /// `parse::library_version()` (major-compat gating) derives from it.
-pub const SCHEMA_VERSION: &str = "2.6.0";
+pub const SCHEMA_VERSION: &str = "2.7.0";
 
 #[cfg(test)]
 mod version_tests {

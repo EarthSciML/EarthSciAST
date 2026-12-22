@@ -71,6 +71,21 @@ def test_esm_problem_reports_the_pass(fixture):
     assert not record.ran and record.fired == 0
 
 
+def test_simplification_does_not_change_region_balance_check():
+    path = _TESTS_DIR / "conformance" / "array_region_cover" / "fixtures" / "cover_gap.esm"
+    doc = json.loads(path.read_text())
+    lhs = doc["models"]["Rod"]["equations"][0]["lhs"]
+    shift = lhs["expr"]["args"][0]["args"][1]
+    shift["args"][1] = {"op": "*", "args": [1, 1]}
+
+    # The composed shift is outside the forms the balance check analyses.
+    # The compiler may simplify it after the balance check has inspected it.
+    for enabled in (False, True):
+        problem = esm.esm_problem(doc, (0.0, 1.0), passes={"simplification": enabled})
+        record = next(r for r in problem.compiler_report.passes if r.name == "simplification")
+        assert (record.fired > 0) == enabled
+
+
 _SPECIAL = [
     0.0,
     -0.0,

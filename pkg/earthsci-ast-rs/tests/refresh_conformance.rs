@@ -84,15 +84,24 @@ impl DataProvider for GoldenProvider {
     }
 }
 
-/// The simulate view: strip the loader-fed `discrete` declarations (`F_src`,
-/// `scale_src`) and the `data_sources` block so the typed compiler resolves them
-/// as forcing names. Returns the stripped JSON string.
+/// The simulate view: the loader-fed `discrete` declarations (`F_src`,
+/// `scale_src`) become data-fed parameters of one stand-in source, so the typed
+/// compiler reads them through the forcing buffer. Returns the JSON string.
 fn simulate_view(raw: &Value) -> String {
     let mut doc = raw.clone();
     let vars = doc["models"]["M"]["variables"].as_object_mut().unwrap();
-    vars.remove("F_src");
-    vars.remove("scale_src");
-    doc.as_object_mut().unwrap().remove("data_sources");
+    for name in ["F_src", "scale_src"] {
+        vars.insert(
+            name.to_string(),
+            serde_json::json!({
+                "type": "parameter",
+                "update": {"kind": "data", "source": "forcing", "from": {"file_variable": name}}
+            }),
+        );
+    }
+    doc["data_sources"] = serde_json::json!({
+        "forcing": {"kind": "grid", "source": {"url_template": "file:///forcing.nc"}}
+    });
     serde_json::to_string(&doc).unwrap()
 }
 

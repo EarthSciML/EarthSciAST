@@ -1,0 +1,188 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_region_cover_gap",
+    "description": "esm-spec §4.9.4 (Q-149): the interior stencil writes [2, 8] and the ends write 1 and 10, so u[9] is written by no equation. Flatten refuses with equation_count_mismatch naming u and u[9]."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 10
+    }
+  },
+  "models": {
+    "Rod": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "i": [
+                1,
+                7
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    -2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        {
+                          "op": "+",
+                          "args": [
+                            "i",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        2
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "ranges": {
+              "i": [
+                1,
+                7
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  1
+                ]
+              }
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  2
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  10
+                ]
+              }
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  9
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  10
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

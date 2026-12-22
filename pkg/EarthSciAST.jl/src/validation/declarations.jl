@@ -154,35 +154,45 @@ function _check_reserved_model_names_here!(
 end
 
 """
-    _dotted_declaration_key_errors(doc) -> Vector{StructuralError}
+    _declaration_key_errors(doc) -> Vector{StructuralError}
 
-`dotted_declaration_key` for every component or declaration key of the JSON
-document `doc` that contains `.` (esm-spec §4.9.1.3): the top-level `models`,
+The findings on every component or declaration key of the JSON document `doc`
+that cannot be a segment of a scoped path: `empty_declaration_key` for the
+empty key (esm-spec §4.9.1.6), `dotted_declaration_key` for one containing `.`
+(§4.9.1.3; a scoped reference is split on `.` and walked segment by segment, so
+it can never reach such a key). The walked keys are the top-level `models`,
 `reaction_systems` and `coupling_roles` keys, and in every component, inline
 subsystems at any depth included, its `subsystems`, `variables`, `species` and
-`parameters` keys, each container in sorted key order. A scoped reference is
-split on `.` and walked segment by segment, so it can never reach such a key.
+`parameters` keys, each container in sorted key order.
 
 It reads the wire form, so one walk serves `validate` (on the serialized
 document) and the loader, which refuses the first finding before schema
 validation (`_reject_component_key_errors`), so the document is refused with
-this code rather than only with the schema's `propertyNames` finding.
+the rule's code rather than only with the schema's `propertyNames` or
+`minLength` finding.
 
 Index sets, templates, data sources, enums and metaparameters are not checked:
 an import prefix legitimately spells their names `prefix.name`.
 """
-function _dotted_declaration_key_errors(doc)::Vector{StructuralError}
+function _declaration_key_errors(doc)::Vector{StructuralError}
     errors = StructuralError[]
     sorted_keys(m) = sort!([String(k) for k in keys(m)])
     function report!(container, at, kind)
         _is_object(container) || return nothing
         for name in sorted_keys(container)
-            occursin('.', name) || continue
-            _report!(
-                errors, ERROR_CODES.DOTTED_DECLARATION_KEY, _pointer(at, name),
-                "$kind key '$name' contains '.', which a scoped reference cannot reach",
-                Dict{String, Any}("name" => name)
-            )
+            if isempty(name)
+                _report!(
+                    errors, ERROR_CODES.EMPTY_DECLARATION_KEY, _pointer(at, name),
+                    "$kind key is empty, which is not a usable scoped path segment",
+                    Dict{String, Any}("name" => name)
+                )
+            elseif occursin('.', name)
+                _report!(
+                    errors, ERROR_CODES.DOTTED_DECLARATION_KEY, _pointer(at, name),
+                    "$kind key '$name' contains '.', which a scoped reference cannot reach",
+                    Dict{String, Any}("name" => name)
+                )
+            end
         end
         return nothing
     end
@@ -215,6 +225,25 @@ function _dotted_declaration_key_errors(doc)::Vector{StructuralError}
 end
 
 """
+    _dotted_independent_variable_errors(independent) -> Vector{StructuralError}
+
+`dotted_independent_variable` at `/domain/independent_variable` when the
+document's independent variable `independent` (`nothing` when absent) contains
+`.` (esm-spec §4.9.1.5): every flat name of a declared variable contains a `.`,
+so a dotted independent variable could spell one of them, and the flattened
+system could no longer tell time from that variable.
+"""
+function _dotted_independent_variable_errors(independent)::Vector{StructuralError}
+    errors = StructuralError[]
+    (independent isa AbstractString && occursin('.', independent)) || return errors
+    return _report!(
+        errors, ERROR_CODES.DOTTED_INDEPENDENT_VARIABLE, "/domain/independent_variable",
+        "Independent variable '$independent' contains '.', which a flat variable name can spell",
+        Dict{String, Any}("name" => String(independent))
+    )
+end
+
+"""
     _duplicate_component_key_errors(models, reaction_systems) -> Vector{StructuralError}
 
 `duplicate_component_key` for every key, in sorted order, present in both the
@@ -243,17 +272,22 @@ end
 """
     _component_key_errors(doc) -> Vector{StructuralError}
 
-The findings on the component and declaration keys of the JSON document `doc`
-that leave a scoped reference unable to tell what it names: every
-`dotted_declaration_key` ([`_dotted_declaration_key_errors`](@ref), esm-spec
-§4.9.1.3), then every `duplicate_component_key`
-([`_duplicate_component_key_errors`](@ref), §4.9.1.4). `validate` reports them
-all; the loader refuses the first (`_reject_component_key_errors`).
+The findings on the names of the JSON document `doc` that leave a scoped
+reference or a flat name unable to tell what it names: every
+`empty_declaration_key` and `dotted_declaration_key`
+([`_declaration_key_errors`](@ref), esm-spec §4.9.1.6, §4.9.1.3), then every
+`duplicate_component_key` ([`_duplicate_component_key_errors`](@ref),
+§4.9.1.4), then a `dotted_independent_variable`
+([`_dotted_independent_variable_errors`](@ref), §4.9.1.5). `validate` reports
+them all; the loader refuses the first (`_reject_component_key_errors`).
 """
 _component_key_errors(doc)::Vector{StructuralError} = vcat(
-    _dotted_declaration_key_errors(doc),
+    _declaration_key_errors(doc),
     _duplicate_component_key_errors(
         _raw_get(doc, "models", nothing), _raw_get(doc, "reaction_systems", nothing)
+    ),
+    _dotted_independent_variable_errors(
+        _raw_get(_raw_get(doc, "domain", nothing), "independent_variable", nothing)
     ),
 )
 
@@ -363,22 +397,6 @@ function _report_inline_shape_mismatch!(
         "$subject: inline array data $fault (esm-spec $section)",
         Dict{String, Any}("variable" => variable, "shape" => collect(String, shape), "extents" => exts)
     )
-end
-
-"""
-    _operator_composed_systems(file::EsmFile) -> Set{String}
-
-Every system named in an `operator_compose` coupling entry. Their equations are
-operator contributions to a shared state, so the excess-equation direction of
-[`validate_model_balance`](@ref) does not apply to them.
-"""
-function _operator_composed_systems(file::EsmFile)::Set{String}
-    names = Set{String}()
-    for entry in file.coupling
-        entry isa CouplingOperatorCompose || continue
-        union!(names, entry.systems)
-    end
-    return names
 end
 
 """

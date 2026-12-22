@@ -107,10 +107,16 @@ pub(crate) fn transformed_copy(flat: &FlattenedSystem) -> Option<FlattenedSystem
 }
 
 /// Flatten for a Problem build and apply its document passes before compiling.
+/// Record deferred equation balance when `whole` identifies the complete
+/// document for the build.
 pub(crate) fn flatten_for_build(
     file: &crate::EsmFile,
+    whole: bool,
 ) -> Result<FlattenedSystem, crate::flatten::FlattenError> {
     let mut flat = crate::flatten::flatten(file)?;
+    if whole {
+        crate::flatten::note_deferred_balance(file, &flat);
+    }
     if let Some(switches) = SCOPE.with(Cell::get) {
         note(apply(&mut flat, switches));
     }

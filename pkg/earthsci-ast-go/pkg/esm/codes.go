@@ -508,6 +508,19 @@ const (
 	// structural finding pinned at the key's pointer
 	// (tests/invalid/dotted_declaration_key_*.esm).
 	ErrorDottedDeclarationKey = "dotted_declaration_key"
+	// ErrorEmptyDeclarationKey is an empty key in one of the maps
+	// ErrorDottedDeclarationKey walks (esm-spec §4.9.1.6): the empty string is
+	// not a usable segment of a scoped path. Reported at the key's pointer
+	// (`/models/` for a model keyed "")
+	// (tests/invalid/empty_declaration_key.esm).
+	ErrorEmptyDeclarationKey = "empty_declaration_key"
+	// ErrorDottedIndependentVariable is a `domain.independent_variable`
+	// containing `.` (esm-spec §4.9.1.5). Every flat name of a declared
+	// variable contains a `.`, so a dotted time symbol could equal one of them
+	// and the flattened system could no longer tell the two apart. Reported at
+	// `/domain/independent_variable`
+	// (tests/invalid/dotted_independent_variable.esm).
+	ErrorDottedIndependentVariable = "dotted_independent_variable"
 	// ErrorDuplicateComponentKey is a key present in both the top-level
 	// `models` and `reaction_systems` maps (esm-spec §4.9.1.4). The first
 	// segment of a scoped reference is looked up in either map, so the two

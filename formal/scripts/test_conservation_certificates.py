@@ -53,7 +53,7 @@ def check_corpus_driver(mounts, undeclared):
         broken = corpus / "malformed.esm"
         broken.write_text("{", encoding="utf-8")
         result = audit({})
-        assert result.returncode == 1 and "malformed.esm: cannot discover" in result.stderr, result
+        assert result.returncode == 1 and "malformed.esm: not certified and not in the ledger: cannot be read as JSON" in result.stderr, result
         assert "2 of 2 reaction systems certified" in result.stdout, result.stdout
 
         for path in corpus.iterdir():

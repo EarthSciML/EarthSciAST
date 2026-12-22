@@ -9,7 +9,14 @@
 
 import { isExprNode, forEachChild } from '../expression.js'
 import type { Expr } from '../expression.js'
-import type { EsmFile, Model, ReactionSystem, Expression, SubsystemRef } from '../types.js'
+import type {
+  EsmFile,
+  ExpressionNode,
+  Model,
+  ReactionSystem,
+  Expression,
+  SubsystemRef,
+} from '../types.js'
 
 /**
  * Narrow a `models` / `subsystems` map value to an inline Model.
@@ -54,7 +61,10 @@ export function isInlineModel(v: Model | SubsystemRef): v is Model {
  * relative position; binder-introduced names newly reachable under the deeper
  * bodies are filtered out by {@link collectIndexSymbols} at the call site.
  */
-export function extractVariableReferences(expr: Expression): string[] {
+export function extractVariableReferences(
+  expr: Expression,
+  indexSets?: EsmFile['index_sets'],
+): string[] {
   const variables: string[] = []
 
   function visit(node: Expr): void {
@@ -63,7 +73,21 @@ export function extractVariableReferences(expr: Expression): string[] {
       variables.push(node)
     } else if (isExprNode(node)) {
       // Operator node — recurse over every expression-bearing child.
-      forEachChild(node, (child) => visit(child))
+      forEachChild(node, (child, field, index) => {
+        // A bare integral bound can name an axis (§9.7.7). FAQ range
+        // references are structural fields and never enter this walk.
+        if (
+          indexSets !== undefined &&
+          node.op === 'integral' &&
+          index === undefined &&
+          (field === 'lower' || field === 'upper') &&
+          typeof child === 'string' &&
+          Object.hasOwn(indexSets, child)
+        ) {
+          return
+        }
+        visit(child)
+      })
     }
     // number / NumericLiteral leaves carry no variables
   }
@@ -86,52 +110,55 @@ export function extractVariableReferences(expr: Expression): string[] {
  */
 export function collectIndexSymbols(expr: Expression): Set<string> {
   const symbols = new Set<string>()
-
   function visit(node: Expr): void {
     if (!isExprNode(node)) return
+    for (const name of indexSymbolsAt(node)) symbols.add(name)
+    forEachChild(node, visit)
+  }
+  visit(expr)
+  return symbols
+}
 
-    // Aggregate output indices are bound loop variables.
-    if (node.op === 'faq') {
-      for (const idx of node.output_idx || []) {
-        if (typeof idx === 'string') symbols.add(idx)
-      }
+/** Binder names introduced by this node, excluding its descendants. */
+export function indexSymbolsAt(node: ExpressionNode): string[] {
+  const symbols: string[] = []
+  // Aggregate output indices are bound loop variables.
+  if (node.op === 'faq') {
+    for (const idx of node.output_idx || []) {
+      if (typeof idx === 'string') symbols.push(idx)
     }
-
-    // `ranges` keys are bound loop variables.
-    if (node.ranges && typeof node.ranges === 'object') {
-      for (const key of Object.keys(node.ranges)) symbols.add(key)
-    }
-
-    // `integral` binds its INTEGRATION VARIABLE: schema `var` is "the name of the
-    // spatial dimension being integrated over". It is a bound symbol exactly like
-    // an aggregate's `output_idx`, and it is in scope inside the integrand AND
-    // the bounds — the partial/cumulative form writes `upper: "x"`, naming the
-    // integration variable itself (tests/valid/integral_operator_pide.esm).
-    // Without this, integrating over any axis not in the conventional x/y/z set
-    // would report the integration variable as an undefined variable.
-    if (node.op === 'integral' && typeof node.var === 'string') {
-      symbols.add(node.var)
-    }
-
-    if (node.op === 'index') {
-      // index(array, pos1, pos2, ...): positions after the array head are
-      // index expressions; bare-name positions are bound index symbols.
-      for (let i = 1; i < node.args.length; i++) {
-        const pos = node.args[i]
-        if (typeof pos === 'string') symbols.add(pos)
-      }
-    }
-
-    // apply_operator bindings map its formal parameter names, which
-    // are template-local and not references in the enclosing scope.
-    if (node.bindings && typeof node.bindings === 'object') {
-      for (const key of Object.keys(node.bindings)) symbols.add(key)
-    }
-
-    forEachChild(node, (child) => visit(child))
   }
 
-  visit(expr)
+  // `ranges` keys are bound loop variables.
+  if (node.ranges && typeof node.ranges === 'object') {
+    for (const key of Object.keys(node.ranges)) symbols.push(key)
+  }
+
+  // `integral` binds its INTEGRATION VARIABLE: schema `var` is "the name of the
+  // spatial dimension being integrated over". It is a bound symbol exactly like
+  // an aggregate's `output_idx`, and it is in scope inside the integrand AND
+  // the bounds — the partial/cumulative form writes `upper: "x"`, naming the
+  // integration variable itself (tests/valid/integral_operator_pide.esm).
+  // Without this, integrating over any axis not in the conventional x/y/z set
+  // would report the integration variable as an undefined variable.
+  if (node.op === 'integral' && typeof node.var === 'string') {
+    symbols.push(node.var)
+  }
+
+  if (node.op === 'index') {
+    // index(array, pos1, pos2, ...): positions after the array head are
+    // index expressions; bare-name positions are bound index symbols.
+    for (let i = 1; i < node.args.length; i++) {
+      const pos = node.args[i]
+      if (typeof pos === 'string') symbols.push(pos)
+    }
+  }
+
+  // apply_operator bindings map its formal parameter names, which
+  // are template-local and not references in the enclosing scope.
+  if (node.bindings && typeof node.bindings === 'object') {
+    for (const key of Object.keys(node.bindings)) symbols.push(key)
+  }
   return symbols
 }
 
@@ -175,6 +202,19 @@ export function lhsAssignmentTarget(lhs: Expression): string | undefined {
 }
 
 /**
+ * Whether an equation's left-hand side writes an element or a region of an
+ * array: an `index` or `faq` target, under at most one `D` (esm-spec §4.9.4,
+ * "arrayed"). Such an equation marks its target as arrayed even when the
+ * variable declares no `shape`.
+ */
+export function writesArrayPart(lhs: Expression): boolean {
+  if (!isExprNode(lhs)) return false
+  if (lhs.op === 'index' || lhs.op === 'faq') return true
+  const inner = lhs.op === 'D' ? lhs.args?.[0] : undefined
+  return inner !== undefined && writesArrayPart(inner)
+}
+
+/**
  * Count D(var, t) derivatives in an expression.
  *
  * Recognises the aggregate-IR derivative forms in addition to the bare
@@ -212,7 +252,7 @@ export function countDerivatives(expr: Expression): { [variable: string]: number
  * `parameters`. Reference stubs carry no `subsystems`, so navigation through
  * them simply fails.
  */
-function declaresName(
+export function declaresName(
   component: Model | ReactionSystem | SubsystemRef,
   pathParts: string[],
   variableName: string,
@@ -247,8 +287,10 @@ function declaresName(
  * `expression`s — both fixtures hide the reference in one. It is the same class
  * of latent defect that fixing the false-negative hole is meant to surface.)
  *
- * Resolution order: the enclosing component's own subsystems, then the file root
- * (`models` / `reaction_systems`).
+ * Resolution: when the head segment is a key of the enclosing component's own
+ * `subsystems`, the reference is read below the enclosing component ONLY, with
+ * no fallback to the file root (esm-spec §4.6, Q-132). Any other dotted
+ * reference is read from the file root (`models` / `reaction_systems`).
  */
 export function resolveScopedReference(
   reference: string,
@@ -281,12 +323,17 @@ export function resolveScopedTarget(
   const [systemName, ...pathParts] = parts
   const variableName = pathParts.pop()!
 
-  // The enclosing component's OWN subsystems take precedence: a name mounted
-  // into this component is in ITS scope, not the document's.
-  const ownSubsystem =
-    enclosing && 'subsystems' in enclosing ? enclosing.subsystems?.[systemName] : undefined
-  if (ownSubsystem && declaresName(ownSubsystem, pathParts, variableName)) {
-    return { base: 'enclosing' }
+  // A first segment that is a key of the enclosing component's OWN subsystems
+  // decides the reading (esm-spec §4.6 "References inside a component", Q-132):
+  // the walk starts there and nowhere else, so a path that subsystem does not
+  // declare is unresolved even when the same path read from the file root would
+  // resolve (tests/invalid/scoped_ref_local_head_no_fallback.esm).
+  const ownSubsystems = enclosing && 'subsystems' in enclosing ? enclosing.subsystems : undefined
+  if (ownSubsystems && Object.hasOwn(ownSubsystems, systemName)) {
+    const ownSubsystem = ownSubsystems[systemName]
+    return ownSubsystem && declaresName(ownSubsystem, pathParts, variableName)
+      ? { base: 'enclosing' }
+      : undefined
   }
 
   // Try to find in models

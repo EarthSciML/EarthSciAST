@@ -1078,6 +1078,25 @@ def test_subsystem_parameter_reference_resolves_by_the_mount_name():
     assert results[3].actual == 6.0
 
 
+def test_reference_unique_parameter_suffix_from_a_file_mount(tmp_path):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_unique_parameter_suffix.esm"
+    doc = json.loads(fixture.read_text())
+    subsystems = doc["models"]["P"]["subsystems"]
+    leaf = {
+        "esm": doc["esm"],
+        "metadata": {"name": "MountedParameter"},
+        "models": {"Leaf": subsystems["sub"]},
+    }
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    subsystems["sub"] = {"ref": "leaf.esm"}
+    host = tmp_path / "host.esm"
+    host.write_text(json.dumps(doc))
+
+    results = run_inline_tests(str(host), model_name="P")
+    assert len(results) == 2
+    assert all(result.passed for result in results), results
+
+
 def test_reference_typo_near_a_mounted_parameter_is_still_unbound():
     """The negative control for the test above: widening the reference scope to
     the unambiguous dotted SUFFIXES of a flattened name must not weaken it into

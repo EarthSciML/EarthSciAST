@@ -75,10 +75,12 @@ from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children
 from .expression import DataSourceUnboundError, UnsupportedConstructError, free_variables
 from .flatten import (
+    EquationCountMismatchError,
     FlattenedSystem,
     UnsupportedDimensionalityError,
+    _check_flat_balance,
+    _flatten_composed,
     _has_array_op,
-    flatten,
     infer_variable_shapes,
 )
 from .json_walk import decode_document
@@ -896,7 +898,9 @@ def _esm_problem_under(
         _refuse_unregistered_callback_reads(file)
         _refuse_reference_integrity_errors(file, base_path)
 
-    flat = input if isinstance(input, FlattenedSystem) else flatten(file)
+    # The composed system's count (esm-spec §4.9.4 layer 2) runs below, after
+    # the refusals that name a defect more precisely than a count can.
+    flat = input if isinstance(input, FlattenedSystem) else _flatten_composed(file, ".", None)
     # esm-spec §4.7.6.12: an ODE backend MUST reject a system with a surviving
     # spatial dimension. A spatial independent variable means an unlowered
     # spatial operator reached the build, so this surfaces the uniform
@@ -936,6 +940,18 @@ def _esm_problem_under(
     # parameter the component declared scalar is seen too.
     flat = lift_elementwise_applications(flat)
     compile_cache_owner = input if isinstance(input, FlattenedSystem) else None
+
+    # Check the composed equations before the document passes rewrite their
+    # left-hand sides. A rewrite can turn an unanalysable index into a literal
+    # or a simple shift, changing which array regions the check can see.
+    # Keep the finding deferred so the more specific refusals still come first.
+    # A stripped document has already been checked before equations were removed.
+    balance_error = None
+    if file is not None and not _strip.STRIP_TAKEN.get():
+        try:
+            _check_flat_balance(flat)
+        except EquationCountMismatchError as e:
+            balance_error = e
 
     # Lift first so both the expansion provenance and the sharing of any
     # repeated base survive into the evaluator.
@@ -1061,6 +1077,10 @@ def _esm_problem_under(
     # Problem. A name bound by data is a value, not a definition to follow.
     _data_keys = [*merged, *discrete_providers, *gated]
     refuse_ic_reads_state(flat, bound=lambda name: _binds(name, _data_keys))
+
+    # esm-spec §4.9.4 layer 2.
+    if balance_error is not None:
+        raise _unbalanced(balance_error.detail) from balance_error
 
     # ---- data-fed parameters: refuse one with nothing bound (§9.6.6) -------
     # Before the engine is chosen and before anything is compiled, so the answer

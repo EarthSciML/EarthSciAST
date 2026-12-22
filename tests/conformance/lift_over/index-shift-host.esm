@@ -1,0 +1,6 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "lifted_shifted_computed_gather_host"},
+  "index_sets": {"x": {"kind": "interval", "size": 1}},
+  "models": {"Col": {"ref": "index-shift-column.esm", "lift_over": ["x"]}}
+}

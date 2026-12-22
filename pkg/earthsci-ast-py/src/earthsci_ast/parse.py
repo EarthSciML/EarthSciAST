@@ -544,9 +544,15 @@ def _parse_model_variable(var_data: dict[str, Any]) -> ModelVariable:
         element_type=var_data.get("element_type"),
         distribution=_parse_distribution(distribution) if distribution is not None else None,
         update=_parse_parameter_update_spec(update) if update is not None else None,
-        lb=var_data.get("lb"),
-        ub=var_data.get("ub"),
+        lb=_parse_bound(var_data.get("lb")),
+        ub=_parse_bound(var_data.get("ub")),
     )
+
+
+def _parse_bound(bound: Any) -> Any:
+    """A variable bound (esm-spec §6.3.2): a number and a reference string are
+    kept as written; an expression object is parsed as an Expression."""
+    return _parse_expression(bound) if isinstance(bound, dict) else bound
 
 
 def _parse_discrete_event_trigger(trigger_data: dict[str, Any]) -> DiscreteEventTrigger:
@@ -3352,7 +3358,7 @@ from .structural_checks import (  # noqa: E402
     _refuse_variable_bounds,
     _validate_structural,  # used by load(); re-exported for compatibility
     _validate_template_joins,
-    reject_dotted_declaration_keys,
+    reject_unwalkable_names,
 )
 
 _LOAD_ARGS_DOC = """
@@ -3549,7 +3555,7 @@ def _reject_file_version_gates(data: object) -> None:
     from .solver import reject_solver_pre_v11
     from .template_imports import reject_template_imports_pre_v08
     from .units import reject_const_units_pre_v12
-    from .variable_bounds import reject_variable_bounds_pre_v21
+    from .variable_bounds import reject_variable_bounds_too_old
 
     # expression_templates / apply_expression_template arrive at esm 0.4.0
     # (RFC §5.4 spec-version gate).
@@ -3561,8 +3567,9 @@ def _reject_file_version_gates(data: object) -> None:
     reject_solver_pre_v11(data)
     # Declared `units` on a `const` node arrive at esm 1.2.0 (§4.8.5).
     reject_const_units_pre_v12(data)
-    # Variable bounds `lb` / `ub` arrive at esm 2.1.0 (§6.3.2).
-    reject_variable_bounds_pre_v21(data)
+    # Variable bounds `lb` / `ub` arrive at esm 2.1.0, and the expression
+    # form at 2.7.0 (§6.3.2).
+    reject_variable_bounds_too_old(data)
 
 
 def _load_data(
@@ -3592,6 +3599,7 @@ def _load_data(
     top_discrete_events = data.pop("discrete_events", None) if isinstance(data, dict) else None
 
     from ._data_source_urls import resolve_data_source_urls
+    from .coupling_imports import _reject_impure_coupling_library
     from .lower_expression_templates import (
         _authored_template_names,
         _expand_all,
@@ -3615,8 +3623,6 @@ def _load_data(
         reject_impure_template_library,
         resolve_template_machinery,
     )
-
-    from .coupling_imports import _reject_impure_coupling_library
 
     _reject_file_version_gates(data)
     _reject_impure_coupling_library(data)
@@ -3655,9 +3661,11 @@ def _load_data(
     _schema_errors = list(jsonschema.Draft202012Validator(schema).iter_errors(data))
     if _schema_errors:
         _check_lift_edge_schema(data)
-        # The schema's `$defs/ComponentKey` pattern refuses a dotted key too;
-        # report it under its own code (esm-spec §4.9.1.3).
-        reject_dotted_declaration_keys(data)
+        # The schema refuses a dotted or empty walked key and a dotted
+        # independent variable too (`$defs/ComponentKey`, the pattern on
+        # `independent_variable`); report each under its own code (esm-spec
+        # §4.9.1.3, §4.9.1.5, §4.9.1.6).
+        reject_unwalkable_names(data)
         # The human-readable message keeps the original `jsonschema.validate`
         # behaviour: `best_match` descends combinator (`anyOf`/`oneOf`) context to
         # surface the most relevant LEAF error (so the message still names the

@@ -46,10 +46,13 @@ INVALID_DOCUMENTS = (
     "data_source_undefined_reference.esm",
     "dotted_declaration_key_model.esm",
     "dotted_declaration_key_variable.esm",
+    "dotted_independent_variable.esm",
     "duplicate_component_key.esm",
     "data_source_url_env_var.esm",
     "enum_duplicate_value.esm",
+    "empty_declaration_key.esm",
     "enum_duplicate_zero_value.esm",
+    "equation_count_mismatch.esm",
     "equation_defines_parameter.esm",
     "event_var_undeclared.esm",
     "event_var_undeclared_affects.esm",
@@ -76,6 +79,10 @@ INVALID_DOCUMENTS = (
     "undefined_variable_in_unit_conversion.esm",
     "undefined_variable_named_like_op.esm",
     "unknown_variable_ref.esm",
+    "scoped_ref_local_head_no_fallback.esm",
+    "scoped_ref_local_head_no_fallback_nested.esm",
+    "undefined_variable_in_subsystem.esm",
+    "undefined_variable_parent_name_in_subsystem.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
@@ -105,6 +112,73 @@ def check_duplicate_component_load_refusal(adapter):
         "code": "duplicate_component_key",
         "detail": "/reaction_systems/X",
     }
+
+
+def check_load_refusals(adapter):
+    # esm-spec §4.9.1.5 and §4.9.1.6: refused when the document is read, before
+    # any flattening.
+    for fixture, code, detail in (
+        (
+            "dotted_independent_variable.esm",
+            "dotted_independent_variable",
+            "/domain/independent_variable",
+        ),
+    ):
+        result = run(adapter, "rewrite-templates", "--document", TESTS / "invalid" / fixture)
+        assert result.returncode == 1, (fixture, result.stdout, result.stderr)
+        assert json.loads(result.stderr) == {"code": code, "detail": detail}, result.stderr
+
+
+def check_owner_relative_references(adapter):
+    # esm-spec §4.6 (Q-132): `B.k` read in `A`, whose subsystem `B` lacks `k`,
+    # never falls back to the top-level `B.k`; a name whose first segment is
+    # not a local subsystem is read from the top level.
+    expect_failure(
+        adapter,
+        TESTS / "invalid/scoped_ref_local_head_no_fallback.esm",
+        "unresolved_scoped_ref",
+        "A: B.k",
+    )
+    document = json.loads((TESTS / "invalid/scoped_ref_local_head_no_fallback.esm").read_text())
+    del document["models"]["A"]["subsystems"]
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "top_level_reference.esm", document)
+        result = run(adapter, "flatten", path)
+    assert result.returncode == 0, result.stderr
+    assert b'"B.k"' in result.stdout, result.stdout[:400]
+
+
+def check_empty_key_refusals(adapter):
+    # esm-spec §4.9.1.6: an empty walked key is refused at every depth, and the
+    # code of an unresolved reference no longer depends on the owner's spelling.
+    document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
+    host = document["models"]["Host"]
+    host["subsystems"] = {"": {"variables": {}, "equations": []}}
+    del document["models"]["A.B"]
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "empty_subsystem_key.esm", document)
+        expect_failure(adapter, path, "empty_declaration_key", "Host/subsystems/")
+        host["subsystems"] = {}
+        host["variables"][""] = {"type": "parameter", "default": 1.0}
+        path = write_document(Path(directory) / "empty_variable_key.esm", document)
+        expect_failure(adapter, path, "empty_declaration_key", "Host/variables/")
+
+
+def check_whole_system_balance(adapter):
+    # esm-spec §4.9.4 (Q-134): the flattened system is counted once; a reaction
+    # species no equation targets (esm-libraries-spec §4.6.1) is not counted.
+    for fixture in (
+        "mathematical_correctness/conservation_laws.esm",
+        "simulation/performance_benchmarks.esm",
+    ):
+        result = run(adapter, "flatten", TESTS / fixture)
+        assert result.returncode == 0, (fixture, result.stderr)
+    document = json.loads((TESTS / "invalid/scoped_ref_local_head_no_fallback.esm").read_text())
+    del document["models"]["A"]["subsystems"]
+    document["models"]["B"]["variables"]["z"] = {"type": "unknown", "default": 0.0}
+    with tempfile.TemporaryDirectory() as directory:
+        path = write_document(Path(directory) / "unbalanced_flat_system.esm", document)
+        expect_failure(adapter, path, "equation_count_mismatch", "(1)", "(2)", "B.z")
 
 
 def check_index_set_conflict_messages(adapter):
@@ -161,6 +235,14 @@ def check_scoped_refusals(adapter):
         '"op":"*"',
     )
     flatten(adapter, directory / "control_scalar_derivative_only.esm")
+    # §4.6, §6.3.2: a reference in an equation or a bound that resolves nowhere.
+    fixtures = TESTS / "conformance/flatten/fixtures"
+    for name, detail in (
+        ("undefined_bound_reference.esm", "nothere"),
+        ("undefined_subsystem_bound_reference.esm", "vmax"),
+        ("undefined_equation_reference.esm", "nothere"),
+    ):
+        expect_failure(adapter, fixtures / name, "undefined_variable", detail)
     # §4.9.1.3: a `coupling_roles` key is walked too, so it never contains `.`.
     document = json.loads((TESTS / "invalid/dotted_declaration_key_model.esm").read_text())
     document["models"] = {"Host": document["models"]["Host"]}
@@ -884,6 +966,10 @@ def main():
     check_coupled_mount(args.adapter)
     check_invalid_documents(args.adapter)
     check_duplicate_component_load_refusal(args.adapter)
+    check_load_refusals(args.adapter)
+    check_owner_relative_references(args.adapter)
+    check_empty_key_refusals(args.adapter)
+    check_whole_system_balance(args.adapter)
     check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
     check_couple_refusals(args.adapter)

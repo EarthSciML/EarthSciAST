@@ -343,7 +343,7 @@ func TestFlatten_ExpressionTransformDoesNotError(t *testing.T) {
 		Models: map[string]Model{
 			"Src": {
 				Variables: map[string]ModelVariable{"F": {Type: "unknown"}},
-				Equations: []Equation{},
+				Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"F"}, Wrt: strPtr("t")}, RHS: 0.0}},
 			},
 			"Sink": {
 				Variables: map[string]ModelVariable{"offset": {Type: "parameter"}},
@@ -388,7 +388,10 @@ func TestFlatten_ExpressionTransformScoping(t *testing.T) {
 	flattenWith := func(transform ExprNode) error {
 		file := &ESMFile{
 			Models: map[string]Model{
-				"Src":  {Variables: map[string]ModelVariable{"F": {Type: "unknown"}}},
+				"Src": {
+					Variables: map[string]ModelVariable{"F": {Type: "unknown"}},
+					Equations: []Equation{{LHS: ExprNode{Op: "D", Args: []any{"F"}, Wrt: strPtr("t")}, RHS: 0.0}},
+				},
 				"Sink": {Variables: map[string]ModelVariable{"offset": {Type: "parameter"}, "F_in": {Type: "parameter"}}},
 			},
 			Coupling: []CouplingEntry{VariableMapCoupling{

@@ -3,12 +3,12 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { validate, validateText } from './validate.js'
 import { loadString } from './parse.js'
 import type { ValidationResult } from './validate.js'
-import { readFixture, REPO_ROOT } from './test-helpers.js'
+import { loadFixture, readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
   it('keeps a transform loop variable inside its FAQ', () => {
@@ -1420,6 +1420,271 @@ describe('a model and a reaction system sharing a key (§4.9.1.4)', () => {
   })
 })
 
+describe('empty declaration keys and a dotted independent variable (§4.9.1.5, §4.9.1.6)', () => {
+  const findings = (result: ValidationResult, code: string) =>
+    result.structural_errors.filter((e) => e.code === code).map((e) => [e.path, e.details])
+  const state = { type: 'unknown', units: '1', default: 0 }
+  const tendency = (name: string) => ({ lhs: { op: 'D', args: [name], wrt: 't' }, rhs: 0 })
+
+  it.each([
+    ['empty_declaration_key', 'empty_declaration_key.esm', '/models/', ''],
+    [
+      'dotted_independent_variable',
+      'dotted_independent_variable.esm',
+      '/domain/independent_variable',
+      'A.x',
+    ],
+  ])('reports and refuses %s (tests/invalid/%s)', (code, file, path, name) => {
+    const text = readFixture(`invalid/${file}`)
+    const result = validateText(text)
+    expect(result.is_valid).toBe(false)
+    expect(findings(result, code)).toEqual([[path, { name }]])
+    // The schema refuses the same value; the structural code is what surfaces.
+    expect(() => loadString(text)).toThrow(
+      expect.objectContaining({ code, details: { name, pointer: path } }),
+    )
+  })
+
+  it('walks every declaration map at any depth for an empty key, alongside dotted ones', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'empty' },
+      models: {
+        M: {
+          variables: { '': state, 'a.b': state },
+          equations: [],
+          subsystems: {
+            S: {
+              variables: { u: state },
+              equations: [],
+              subsystems: { '': { variables: {}, equations: [] } },
+            },
+          },
+        },
+      },
+      reaction_systems: { R: { species: { '': { units: 'mol/mol', default: 0 } }, reactions: [] } },
+      coupling_roles: { '': {} },
+    })
+    expect(findings(result, 'empty_declaration_key')).toEqual([
+      ['/models/M/variables/', { name: '' }],
+      ['/models/M/subsystems/S/subsystems/', { name: '' }],
+      ['/reaction_systems/R/species/', { name: '' }],
+      ['/coupling_roles/', { name: '' }],
+    ])
+    expect(findings(result, 'dotted_declaration_key')).toEqual([
+      ['/models/M/variables/a.b', { name: 'a.b' }],
+    ])
+  })
+
+  it('accepts an undotted independent variable', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'tau' },
+      domain: { independent_variable: 'tau' },
+      models: {
+        M: {
+          variables: { u: state },
+          equations: [{ ...tendency('u'), lhs: { op: 'D', args: ['u'], wrt: 'tau' } }],
+        },
+      },
+    })
+    expect(findings(result, 'dotted_independent_variable')).toEqual([])
+  })
+})
+
+describe('references inside a component (§4.6, Q-132)', () => {
+  const unresolved = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'unresolved_scoped_ref')
+      .map((e) => [e.path, e.message])
+  const parameter = (value: number) => ({ type: 'parameter', units: '1', default: value })
+  const doc = (subVariables: Record<string, unknown>, rhs: string) => ({
+    esm: '2.6.0',
+    metadata: { name: 'local-head' },
+    models: {
+      A: {
+        variables: { y: { type: 'unknown', units: '1', default: 0 } },
+        equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs }],
+        subsystems: { B: { variables: subVariables, equations: [] } },
+      },
+      B: { variables: { k: parameter(3) }, equations: [] },
+    },
+  })
+
+  it('reports the pinned finding for tests/invalid/scoped_ref_local_head_no_fallback.esm', () => {
+    const result = validateText(readFixture('invalid/scoped_ref_local_head_no_fallback.esm'))
+    expect(result.is_valid).toBe(false)
+    expect(unresolved(result)).toEqual([
+      [
+        '/models/A/equations/0/rhs',
+        "Scoped reference 'B.k' cannot be resolved: 'B' is a subsystem of 'A', which declares no 'k'",
+      ],
+    ])
+  })
+
+  it('resolves a local head below the component, and any other head from the top level', () => {
+    // The local subsystem declares `k`: `B.k` is `A.B.k`.
+    expect(unresolved(validate(doc({ k: parameter(2) }, 'B.k')))).toEqual([])
+    // `C` is not a subsystem key of `A`, so `C.k` walks from the top level.
+    const topLevel = doc({ m: parameter(2) }, 'C.k') as { models: Record<string, unknown> }
+    topLevel.models.C = { variables: { k: parameter(1) }, equations: [] }
+    expect(unresolved(validate(topLevel))).toEqual([])
+  })
+})
+
+describe('equation balance per top-level model (§4.9.4, Q-134)', () => {
+  const balance = (result: ValidationResult) =>
+    result.structural_errors
+      .filter((e) => e.code === 'equation_count_mismatch')
+      .map((e) => [e.path, e.details])
+  const state = { type: 'unknown', units: '1', default: 0 }
+  const D = (name: string, rhs: unknown = 0) => ({ lhs: { op: 'D', args: [name], wrt: 't' }, rhs })
+
+  it('counts inline subsystems with their top-level model', () => {
+    // The parent writes the subsystem's equation: balanced only together.
+    const together = validate({
+      esm: '2.6.0',
+      metadata: { name: 'parent-writes-sub' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [D('y'), D('Sub.x')],
+          subsystems: { Sub: { variables: { x: state }, equations: [] } },
+        },
+      },
+    })
+    expect(balance(together)).toEqual([])
+
+    const short = validate({
+      esm: '2.6.0',
+      metadata: { name: 'sub-short' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [D('y')],
+          subsystems: {
+            Sub: {
+              variables: { x: state },
+              equations: [],
+              subsystems: { Deep: { variables: { z: state }, equations: [D('z')] } },
+            },
+          },
+        },
+      },
+    })
+    expect(balance(short)).toEqual([
+      [
+        '/models/M',
+        { unknowns: ['Sub.Deep.z', 'Sub.x', 'y'], equations: 2, missing_equations_for: ['Sub.x'] },
+      ],
+    ])
+  })
+
+  it('skips a model a coupling entry names by its first segment, and only that model', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'coupled-sub' },
+      models: {
+        M: {
+          variables: { y: state },
+          equations: [],
+          subsystems: { Sub: { variables: { x: state }, equations: [D('x')] } },
+        },
+        N: { variables: { u: state }, equations: [D('u')] },
+        Lone: { variables: { v: state }, equations: [] },
+      },
+      coupling: [{ type: 'operator_compose', systems: ['M.Sub', 'N'] }],
+    })
+    expect(balance(result)).toEqual([
+      ['/models/Lone', { unknowns: ['v'], equations: 0, missing_equations_for: ['v'] }],
+    ])
+  })
+
+  it('skips an operator model, whose equations mention _var', () => {
+    const result = validate({
+      esm: '2.6.0',
+      metadata: { name: 'operator' },
+      models: {
+        Op: {
+          variables: { k: { type: 'parameter', units: '1/s', default: 1 } },
+          equations: [D('_var', { op: '*', args: ['k', '_var'] })],
+        },
+      },
+    })
+    expect(balance(result)).toEqual([])
+  })
+
+  it('counts the equations writing one arrayed unknown as one (Q-149)', () => {
+    const Di = (target: string, k: number) => ({
+      lhs: { op: 'D', args: [{ op: 'index', args: [target, k] }], wrt: 't' },
+      rhs: 0,
+    })
+    const stencil = {
+      lhs: {
+        op: 'faq',
+        args: [],
+        output_idx: ['i'],
+        ranges: { i: [1, 8] },
+        expr: {
+          op: 'D',
+          args: [{ op: 'index', args: ['u', { op: '+', args: ['i', 1] }] }],
+          wrt: 't',
+        },
+      },
+      rhs: { op: 'faq', args: [], output_idx: ['i'], ranges: { i: [1, 8] }, expr: 0 },
+    }
+    const file = (variables: Record<string, unknown>, equations: unknown[]) =>
+      validate({
+        esm: '2.6.0',
+        metadata: { name: 'regions' },
+        index_sets: { x: { kind: 'interval', size: 10 } },
+        models: { M: { variables, equations } },
+      })
+    // Shaped: the stencil and two ends are one equation for one unknown. The
+    // cover itself is not checked here: an extra end (u[9]) still counts once.
+    const u = { ...state, shape: ['x'] }
+    expect(balance(file({ u }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([])
+    expect(balance(file({ u }, [stencil, Di('u', 1), Di('u', 9), Di('u', 10)]))).toEqual([])
+    // Unshaped but written element by element: arrayed all the same.
+    expect(balance(file({ u: state }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([])
+    // A scalar unknown beside it still needs its own equation.
+    expect(balance(file({ u, v: state }, [stencil, Di('u', 1), Di('u', 10)]))).toEqual([
+      ['/models/M', { unknowns: ['u', 'v'], equations: 1, missing_equations_for: ['v'] }],
+    ])
+    // Two whole-variable equations for a SHAPED unknown also count once at
+    // validate; flatten refuses their overlap.
+    expect(balance(file({ u }, [D('u'), D('u')]))).toEqual([])
+  })
+
+  it('validates every tests/fixtures/faq document without a count mismatch', () => {
+    const dir = join(REPO_ROOT, 'tests', 'fixtures', 'faq')
+    for (const name of readdirSync(dir).filter((f) => f.endsWith('.esm'))) {
+      const result = validate(loadFixture('fixtures', 'faq', name))
+      expect([name, balance(result)]).toEqual([name, []])
+    }
+  })
+})
+
+describe('references one level down (esm-spec §4.6)', () => {
+  it.each([
+    [
+      'undefined_variable_in_subsystem.esm',
+      'undefined_variable',
+      { variable: 'zzz', equation_index: 0 },
+    ],
+    [
+      'scoped_ref_local_head_no_fallback_nested.esm',
+      'unresolved_scoped_ref',
+      { reference: 'B.k', equation_index: 0 },
+    ],
+  ])('%s is reported at the subsystem equation', (file, code, details) => {
+    const result = validate(loadFixture('invalid', file))
+    expect(result.structural_errors.map((e) => [e.code, e.path, e.details])).toEqual([
+      [code, '/models/A/subsystems/S/equations/0/rhs', details],
+    ])
+  })
+})
+
 describe('coordinate symbols in initialization equations (§4.9.1 clause iii)', () => {
   const file = (equations: unknown[], patch: Record<string, unknown> = {}) => ({
     esm: '2.6.0',
@@ -2142,7 +2407,7 @@ describe('an unknown defined as the constant 0 is not "missing" its defining equ
     expect(errors[0].path).toBe('/models/M')
     expect(errors[0].message).toBe('Number of equations (1) does not match number of unknowns (2)')
     expect(errors[0].details).toEqual({
-      unknowns: ['u', 'obs'],
+      unknowns: ['obs', 'u'],
       equations: 1,
       missing_equations_for: ['obs'],
     })

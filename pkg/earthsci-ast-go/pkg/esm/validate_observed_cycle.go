@@ -293,19 +293,24 @@ func firstObservedCycle(graph map[string][]string) []string {
 }
 
 // scopedNameIndex resolves a name read inside a model or subsystem to the full
-// scoped name of its target, with the precedence of the reference-integrity
-// walk (esm-spec §4.8.4, "A scoped reference carries its target's units"; used
-// by §4.9.6 and §4.9.7): the reading component's own names, then a path
-// relative to its own subsystems, then a top-level system path (§4.6).
+// scoped name of its target by the first-segment rule of esm-spec §4.6
+// ("References inside a component"; used by §4.9.6, §4.9.7 and the §6.3.2
+// bounds): a bare name is the reading component's own, a dotted name whose
+// first segment is one of its own subsystem keys is relative to it, and any
+// other dotted name is a top-level system path.
 type scopedNameIndex struct {
 	// declared holds the full scoped name of every variable, species and
 	// reaction parameter of every model and reaction system, subsystems at
 	// every depth included.
 	declared map[string]bool
+	// subsystems holds the full scoped name of every subsystem key at every
+	// depth, an unresolved `{"ref": …}` mount included: its key still claims
+	// the first segment.
+	subsystems map[string]bool
 }
 
 func newScopedNameIndex(file *ESMFile) *scopedNameIndex {
-	ix := &scopedNameIndex{declared: map[string]bool{}}
+	ix := &scopedNameIndex{declared: map[string]bool{}, subsystems: map[string]bool{}}
 	if file == nil {
 		return ix
 	}
@@ -341,38 +346,58 @@ func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) 
 // unresolved (validateSubsystemRefs reports it) and declares nothing here.
 func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any, reactionChildren bool) {
 	for name, raw := range subsystems {
-		if _, _, isRef := extractRefWithBindings(raw); isRef {
+		path := prefix + "." + name
+		ix.subsystems[path] = true
+		switch typed := raw.(type) {
+		case ReactionSystem:
+			ix.addReactionSystem(path, &typed)
 			continue
-		}
-		// Children of a reaction system may be typed Go values as well as JSON maps.
-		isReaction := reactionChildren
-		if obj, ok := raw.(map[string]any); ok && !isReaction {
-			_, isReaction = obj["reactions"]
-		}
-		if isReaction {
-			if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
-				ix.addReactionSystem(prefix+"."+name, &rs)
+		case *ReactionSystem:
+			if typed != nil {
+				ix.addReactionSystem(path, typed)
+			}
+			continue
+		case Model:
+			ix.addModel(path, &typed)
+			continue
+		case *Model:
+			if typed != nil {
+				ix.addModel(path, typed)
 			}
 			continue
 		}
-		if m, ok := decodeSubsystemAs[Model](raw); ok {
-			ix.addModel(prefix+"."+name, &m)
+		// Normalize custom Go values once, then classify the same object we index.
+		object := subsystemObject(raw)
+		if object == nil {
+			continue
+		}
+		if _, _, isRef := extractRefWithBindings(object); isRef {
+			continue
+		}
+		_, hasVariables := object["variables"]
+		if isReactionSystemMap(object) || (reactionChildren && !hasVariables) {
+			if rs, ok := decodeSubsystemAs[ReactionSystem](object); ok {
+				ix.addReactionSystem(path, &rs)
+			}
+		} else if model, ok := decodeSubsystemAs[Model](object); ok {
+			ix.addModel(path, &model)
 		}
 	}
 }
 
 // resolve returns the full scoped name ref denotes when read inside the
 // component whose scoped name is prefix. A bare name is the component's own;
-// a dotted name is first tried relative to the component's own subsystems
-// and otherwise read as a top-level path. A name that resolves to nothing
-// comes back in the spelling of its last attempt, which names no declared
-// variable. A nil index resolves bare names only, leaving dotted ones as
-// written.
+// a dotted name whose first segment is a subsystem key of the component is
+// read below it only, with no fallback to a top-level path of the same
+// spelling; any other dotted name is a top-level path. A name that resolves
+// to nothing comes back as a full name no variable is declared under. A nil
+// index resolves bare names only, leaving dotted ones as written.
 func (ix *scopedNameIndex) resolve(prefix, ref string) string {
-	if !strings.Contains(ref, ".") {
+	head, _, dotted := strings.Cut(ref, ".")
+	if !dotted {
 		return prefix + "." + ref
 	}
-	if ix != nil && ix.declared[prefix+"."+ref] {
+	if ix != nil && ix.subsystems[prefix+"."+head] {
 		return prefix + "." + ref
 	}
 	return ref

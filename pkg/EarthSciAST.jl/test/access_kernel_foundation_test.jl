@@ -180,7 +180,7 @@ end
         )
         lhs = _faq1d(_D_idx("y", _v("i")), "i", 1, N)
         rhs = _faq1d(_idx("u", _idx("conn", _v("i"))), "i", 1, N)
-        model = E.Model(vars, [E.Equation(lhs, rhs)])
+        model = E.Model(vars, [E.Equation(lhs, rhs), _held_1d("u", N)])
         ics = Dict{String, Float64}()
         for k in 1:N
             ics["M.y[$k]"] = 0.0; ics["M.u[$k]"] = 1.0k
@@ -191,7 +191,9 @@ end
             model;
             initial_conditions = ics, const_arrays = ca
         )
-        @test rep.stats.n_acc_kernels == 1                    # ONE kernel, not O(N) boxes
+        @test rep.stats.n_acc_kernels <= 2  # one for the gather and at most one for the held input
+        @test count(k -> any(a -> a.kind == E._AK_STATE_TBL_BOX, k.acc), rep.kernels) == 1
+        @test [r.tier for r in rep.compiler_report.rules if startswith(r.rule, "D(M.y)[")] == [:affine]
         du = fill(-1.0, length(u0)); f!(du, u0, p, 0.0)
         for i in 1:N
             @test du[vmap["M.y[$i]"]] == u0[vmap["M.u[$(perm[i])]"]]

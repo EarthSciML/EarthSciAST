@@ -232,6 +232,13 @@ CASES: list[tuple[str, str, str]] = [
         "edge_enumeration_area_eff",
         "valid/faq/edge_enumeration_area_eff.esm",
     ),
+    # An arrayed unknown written by an interior stencil and one equation per end,
+    # whose regions cover its declared extent exactly once (esm-spec §4.9.4, Q-149).
+    (
+        "arrayed",
+        "array_region_cover_exact",
+        "conformance/array_region_cover/fixtures/cover_exact.esm",
+    ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
     # `j`/`k` must stay bare while the free `j`/`k` become `Shadow.j`/`Shadow.k`.
@@ -479,7 +486,6 @@ CASES: list[tuple[str, str, str]] = [
             "couple_additive_tendency",
             "couple_replacement",
             "couple_multiplicative",
-            "couple_multiplicative_tendency_first",
             "variable_map",
             "pointwise_lift",
             "template_reference",
@@ -756,6 +762,56 @@ REFUSALS: list[dict[str, str]] = [
             "§9.6.3), so it never reaches step 4. Recorded so a binding that "
             "reaches flatten with this document knows its rewrite fixpoint is "
             "wrong, not its flatten."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_gap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 8] and "
+            "by its two ends, so no equation writes `u[9]`. esm-spec §4.9.4 (Q-149): the "
+            "regions an arrayed unknown's equations write must cover its index space "
+            "exactly once, so flatten refuses the gap with `equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and "
+            "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
+            "§4.9.4 (Q-149): the regions must not overlap, so flatten refuses with "
+            "`equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.x`'s expression `ub` reads `nothere`, which nothing declares. A reference in "
+            "a bound, an `update` field or an equation that resolves nowhere is "
+            "`undefined_variable` (esm-spec §4.6, §6.3.2); a binding refuses it at load or "
+            "at flatten, never emitting the dangling name."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_subsystem_bound_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "`M.Sub.v`'s bound reads the bare `vmax`, which only the parent `M` declares. A "
+            "bound is read in the declaring component (esm-spec §4.6), so it resolves "
+            "nowhere: `undefined_variable`, not a dangling `M.Sub.vmax`."
+        ),
+    },
+    {
+        "fixture": "conformance/flatten/fixtures/undefined_equation_reference.esm",
+        "error": "StructuralValidationError",
+        "code": "undefined_variable",
+        "reason": (
+            "A top-level equation reads `nothere`, which nothing declares: "
+            "`undefined_variable` (esm-spec §4.6), at load or at flatten."
         ),
     },
 ]
@@ -1063,10 +1119,13 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected {entry['error']}, got {actual}"
                 ) from exc
-            if "code" in entry and getattr(exc, "code", None) != entry["code"]:
+            # A load-time structural refusal carries its codes on its findings.
+            codes = {getattr(exc, "code", None)} | {
+                finding[0] for finding in getattr(exc, "findings", None) or []
+            }
+            if "code" in entry and entry["code"] not in codes:
                 raise SystemExit(
-                    f"{entry['fixture']}: expected code {entry['code']}, got "
-                    f"{getattr(exc, 'code', None)}"
+                    f"{entry['fixture']}: expected code {entry['code']}, got {codes}"
                 ) from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")

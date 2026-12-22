@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 import re
-from collections import ChainMap
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -1566,15 +1565,42 @@ class ScopedUnits:
 
     def for_component(self, component: Any) -> Mapping[str, ScopedUnit]:
         """Scoped name -> target for the references an expression in
-        ``component`` can make."""
+        ``component`` can make, read by the first segment (esm-spec §4.6,
+        "References inside a component"): a name whose first segment is one of
+        the component's own subsystem keys is looked up relative to it only,
+        never at the top level; any other dotted name is a top-level path."""
+        subsystems = getattr(component, "subsystems", None) or {}
+        if not subsystems:
+            return self._top
         relative: dict[str, ScopedUnit] = {}
-        for sub_name, sub in (getattr(component, "subsystems", None) or {}).items():
+        for sub_name, sub in subsystems.items():
             if isinstance(sub, dict):
                 continue
             _collect_scoped_units(sub_name, sub, relative)
-        if not relative:
-            return self._top
-        return ChainMap(relative, self._top)
+        return _ComponentScope(relative, self._top, frozenset(subsystems))
+
+
+class _ComponentScope(Mapping):
+    """:meth:`ScopedUnits.for_component`'s first-segment view: ``relative``
+    answers every name whose first segment is in ``local``, ``top`` the rest."""
+
+    def __init__(
+        self, relative: dict[str, ScopedUnit], top: dict[str, ScopedUnit], local: frozenset
+    ) -> None:
+        self._relative, self._top, self._local = relative, top, local
+
+    def _table(self, name: str) -> dict[str, ScopedUnit]:
+        return self._relative if name.split(".", 1)[0] in self._local else self._top
+
+    def __getitem__(self, name: str) -> ScopedUnit:
+        return self._table(name)[name]
+
+    def __iter__(self):
+        yield from self._relative
+        yield from (name for name in self._top if name.split(".", 1)[0] not in self._local)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
 
 
 # ---------------------------------------------------------------------------

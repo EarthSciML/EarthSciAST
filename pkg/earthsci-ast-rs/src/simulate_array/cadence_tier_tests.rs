@@ -17,8 +17,8 @@ use crate::load_string;
 /// A model with two algebraic (eliminated) array observeds, plus the state
 /// `D(u[i]) = g[i] + h[i]`:
 ///
-/// * `g[i] := f[i] * 2` — `f` is an undeclared name (resolves via the forcing
-///   buffer at runtime); state-free and `t`-free, so DISCRETE.
+/// * `g[i] := f[i] * 2` — `f` is a data-fed parameter (resolves via the
+///   forcing buffer at runtime); state-free and `t`-free, so DISCRETE.
 /// * `h[i] := u[i] * 2` — reads the integrated state `u`, so CONTINUOUS.
 const MODEL: &str = r#"
     {
@@ -26,9 +26,27 @@ const MODEL: &str = r#"
       "metadata": {
         "name": "cadence_tiers"
       },
+      "data_sources": {
+        "met": {
+          "kind": "grid",
+          "source": {
+            "url_template": "file:///m.nc"
+          }
+        }
+      },
       "models": {
         "M": {
           "variables": {
+            "f": {
+              "type": "parameter",
+              "update": {
+                "kind": "data",
+                "source": "met",
+                "from": {
+                  "file_variable": "f"
+                }
+              }
+            },
             "u": {
               "type": "unknown",
               "shape": [

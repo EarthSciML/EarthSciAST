@@ -71,6 +71,9 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
         output_idx = Any[idx], expr_body = body, ranges = Dict(idx => [lo, hi])
     )
     _faq1d(body, idx, lo, hi) = _ao1(body, idx, lo, hi)
+    _held_1d(name, n) = EarthSciAST.Equation(
+        _ao1(_Didx(name, _v("i")), "i", 1, n), _ao1(_n(0), "i", 1, n)
+    )
     _const(val) = EarthSciAST.OpExpr(
         "const",
         EarthSciAST.ASTExpr[]; value = val

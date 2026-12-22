@@ -197,7 +197,7 @@ serialize.jl). One entry per type:
     - `kind`: the value class, naming the coercion/encoding pair —
       `:string` (`string(v)`/identity), `:string_strict` (`String(v)`),
       `:float`, `:int`, `:bool`, `:number_or_string`, `:number_or_expr`,
-      `:variable_bound` (number kept as authored, or a name; esm-spec §6.3.2),
+      `:variable_bound` (number kept as authored, a name, or an expression; esm-spec §6.3.2),
       `:expr`, `:expr_vec`, `:string_vec` (`string.()` each),
       `:string_vec_strict` (`Vector{String}(v)`), `:float_map`,
       `:value_map` (scalar-or-inline-array map, esm-spec §6.6.2),

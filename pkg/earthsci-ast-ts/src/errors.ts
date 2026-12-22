@@ -350,6 +350,13 @@ export const ERROR_CODES = {
   //   `.` and walked, so such a key cannot be reached and can collide with a
   //   path that can.
   DOTTED_DECLARATION_KEY: 'dotted_declaration_key',
+  // An EMPTY key in one of the maps `dotted_declaration_key` walks (esm-spec
+  //   §4.9.1.6): the empty string is not a usable scoped path segment.
+  EMPTY_DECLARATION_KEY: 'empty_declaration_key',
+  // `domain.independent_variable` containing `.` (esm-spec §4.9.1.5). Every
+  //   flat name of a declared variable contains a `.`, so a dotted independent
+  //   variable can spell one.
+  DOTTED_INDEPENDENT_VARIABLE: 'dotted_independent_variable',
   // A key that names both a top-level model and a top-level reaction system
   //   (esm-spec §4.9.1.4). The first segment of a scoped reference is looked
   //   up in either map, so the two share one namespace and such a reference
@@ -455,7 +462,8 @@ export const ERROR_CODES = {
   //   declaring esm < 1.3.0 (esm-spec §2.2.4).
   SOLVER_TIME_SPAN_VERSION_TOO_OLD: 'solver_time_span_version_too_old',
   // `variable_bounds_version_too_old` — a model variable carries `lb` or `ub`
-  //   in a file declaring esm < 2.1.0 (esm-spec §6.3.2, version gate).
+  //   in a file declaring esm < 2.1.0, or a bound in the expression form in a
+  //   file declaring esm < 2.7.0 (esm-spec §6.3.2, version gate).
   VARIABLE_BOUNDS_VERSION_TOO_OLD: 'variable_bounds_version_too_old',
   // `special_function_version_too_old` — a `gamma`, `loggamma`, `erf` or
   //   `erfc` node in a file declaring esm < 2.6.0 (esm-spec §4.2, version gate).

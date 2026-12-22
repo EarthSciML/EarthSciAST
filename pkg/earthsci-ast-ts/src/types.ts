@@ -479,13 +479,14 @@ export interface ModelVariable {
   /** Parameter-only. Absent means the parameter never changes after setup. */
   update?: ParameterUpdateSpec
   /**
-   * Lower bound (esm-spec §6.3.2, esm 2.1.0): a number in `units`, or a
-   * reference to another variable written as in the model's expressions. A
-   * physical fact; it prescribes no solver behaviour.
+   * Lower bound (esm-spec §6.3.2, esm 2.1.0): a number in `units`, a reference
+   * to another variable written as in the model's expressions, or (esm 2.7.0)
+   * any expression over the declaring component's variables. A string is always
+   * the reference form. A physical fact; it prescribes no solver behaviour.
    */
-  lb?: number | string
-  /** Upper bound, in the same two forms as {@link ModelVariable.lb}. */
-  ub?: number | string
+  lb?: GeneratedExpression
+  /** Upper bound, in the same three forms as {@link ModelVariable.lb}. */
+  ub?: GeneratedExpression
   /** Declared working precision of this variable, overriding the document. */
   element_type?: 'Float32' | 'Float64'
 }

@@ -1,0 +1,49 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "DottedIndependentVariable",
+    "description": "Invalid: `domain.independent_variable` is `A.x` (esm-spec §4.9.1.5, Q-133 ruling 2026-12-21). Model `A` declares `x`, whose flat name is also `A.x`, so after flattening the variable and time would share one name. Expected error: dotted_independent_variable @ /domain/independent_variable (and the schema's pattern on `independent_variable`).",
+    "authors": [
+      "EarthSciML"
+    ]
+  },
+  "domain": {
+    "independent_variable": "A.x"
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State."
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "Rate."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

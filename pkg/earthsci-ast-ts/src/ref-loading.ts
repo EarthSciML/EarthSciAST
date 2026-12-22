@@ -69,7 +69,7 @@ import {
 import { omittedPrecision } from './precision.js'
 import { raiseConstUnitsVersionFloor } from './solver.js'
 import { raiseVariableBoundsVersionFloor } from './variable-bounds.js'
-import { rejectDuplicateComponentKeys } from './validate/model-checks.js'
+import { rejectDeclarationKeyFindings } from './validate/model-checks.js'
 
 /**
  * Error thrown when a circular reference is detected during subsystem resolution.
@@ -351,7 +351,8 @@ export function resolveSubsystemRefsSync(
   raiseFaqVersionFloor(file)
   // Likewise a mounted esm 1.2.0 leaf's unit-bearing `const` (esm-spec §4.8.5).
   raiseConstUnitsVersionFloor(file)
-  // Likewise a mounted esm 2.1.0 leaf's variable bounds (esm-spec §6.3.2).
+  // Likewise a mounted esm 2.1.0 leaf's variable bounds, or a 2.7.0 leaf's
+  // expression bounds (esm-spec §6.3.2).
   raiseVariableBoundsVersionFloor(file)
   // Likewise a mounted esm 2.6.0 leaf's special functions (esm-spec §4.2).
   raiseSpecialFunctionVersionFloor(file)
@@ -1333,7 +1334,7 @@ function resolveRefEdge(
     }
     // Same wire boundary as the root (docs/content/rfcs/faq-node-rename.md §5.2).
     prepareDocumentOps(refDoc)
-    rejectDuplicateComponentKeys(refDoc)
+    rejectDeclarationKeyFindings(refDoc)
     // esm-spec §4.7 "Working precision crosses a mount": read before resolution
     // can consume the leaf's `domain`. The leaf's own edges compare against ITS
     // effective precision; this edge compares against the mounting document's.

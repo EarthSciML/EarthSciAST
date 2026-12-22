@@ -25,6 +25,7 @@
         }
       },
       "equations": [
+        {"lhs": {"op": "D", "args": ["AtmosphereComponent.total_column_ozone"], "wrt": "t"}, "rhs": 0},
         {
           "lhs": {
             "op": "ic",
@@ -179,6 +180,9 @@
         }
       },
       "equations": [
+        {"lhs": {"op": "D", "args": ["global_ocean_heat_content"], "wrt": "t"}, "rhs": 0},
+        {"lhs": {"op": "D", "args": ["SurfaceOceanLayer.mixed_layer_temperature"], "wrt": "t"}, "rhs": 0},
+        {"lhs": {"op": "D", "args": ["SurfaceOceanLayer.MicrobialLoop.bacterial_production"], "wrt": "t"}, "rhs": 0},
         {
           "lhs": {
             "op": "ic",

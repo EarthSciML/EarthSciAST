@@ -1,16 +1,27 @@
 #!/usr/bin/env python3
 """Certify the conservation laws of every reaction system in a model corpus.
 
-Runs `esm-lean certify conservation <file> <component>` for each top-level
-reaction system of each `.esm` file under the corpus root (EarthSciModels in
-CI) and reports, per system, its species count, reaction count and the number
+Runs `esm-lean certify conservation <file> <component>` for each reaction
+system of each `.esm` file under the corpus root (EarthSciModels in CI): every
+top-level reaction system, and every reaction system mounted below a component
+at any depth, inline or by a local `ref`, certified by its dotted component
+path. It reports, per system, its species count, reaction count and the number
 of independent conserved linear combinations the kernel certified.
 
-A system the command refuses must be listed in the ledger
-(`conservation_ledger.json` beside this script) with the reason it is refused;
-an unlisted or changed refusal fails, and so does a listed system that now
-certifies or no longer exists. Discovery errors also fail the check.
-Nothing is written into the corpus.
+Every failure to certify is a failure of the run unless the ledger
+(`conservation_ledger.json` beside this script) lists it with its reason:
+
+- a system the command refuses, keyed `<path>#<component>`;
+- a file that cannot be read as JSON, or whose `reaction_systems` is not an
+  object, or that mounts a component this script cannot inspect (a `ref` that
+  is a URL, missing or unreadable), keyed `<path>`.
+
+A ledger reason must equal the reason line of the refusal it excuses (its last
+non-empty line, with the corpus root taken off every path), so a system refused
+for a new reason fails too; an empty reason fails. Every entry of a
+`reaction_systems` map is a system to certify, whatever it holds. A listed system that now certifies, or no longer
+exists, also fails, so the ledger stays exact. Nothing is written into the
+corpus.
 """
 
 import argparse
@@ -26,32 +37,145 @@ ADAPTER = FORMAL / ".lake" / "build" / "bin" / "esm-lean"
 LEDGER = Path(__file__).resolve().with_name("conservation_ledger.json")
 
 
-def reaction_systems(root, failures):
-    """(relative path, component, species count, reaction count) in path order."""
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except (OSError, ValueError) as error:
+        return None, f"cannot be read as JSON: {error}"
+
+
+def counts(system):
+    species = system.get("species")
+    reactions = system.get("reactions")
+    return (
+        len(species) if isinstance(species, dict) else None,
+        len(reactions) if isinstance(reactions, list) else None,
+    )
+
+
+def is_reaction_system(component):
+    """Whether an inline subsystem, which carries no section, is a reaction system."""
+    return isinstance(component, dict) and ("species" in component or "reactions" in component)
+
+
+def mounted(path, edge, expected):
+    """(file, kind, component) selected by a mount, or (None, problem). A
+    selector (`model` or `reaction_system`) names the component; a selector
+    naming a component the file lacks is a problem, never a reason to try the
+    other section."""
+    ref = edge.get("ref")
+    if not isinstance(ref, str) or "://" in ref:
+        return None, f"mounts {ref!r}, which is not a local file"
+    target = (path.parent / ref).resolve()
+    document, problem = read_json(target)
+    if problem:
+        return None, f"mounts {ref}, which {problem}"
+    if not isinstance(document, dict):
+        return None, f"mounts {ref}, which is not a JSON object"
+    sections = {
+        "model": document.get("models"),
+        "reaction_system": document.get("reaction_systems"),
+    }
+    sections = {kind: entries for kind, entries in sections.items() if isinstance(entries, dict)}
+    for kind in ("model", "reaction_system"):
+        selector = edge.get(kind)
+        if isinstance(selector, str):
+            entries = sections.get(kind, {})
+            if (expected is not None and kind != expected) or selector not in entries:
+                return None, f"mounts {ref}, which has no {kind} {selector!r}"
+            return (target, kind, entries[selector]), None
+    candidates = [
+        (kind, component)
+        for kind, entries in sections.items()
+        if expected is None or kind == expected
+        for component in entries.values()
+    ]
+    if len(candidates) != 1:
+        return None, f"mounts {ref}, which does not hold exactly one component"
+    kind, component = candidates[0]
+    return (target, kind, component), None
+
+
+def components(path, document):
+    """(component path, component, is a reaction system) for every component,
+    and the problems. Every entry of a `reaction_systems` map, and every
+    component mounted from one, is a reaction system whatever it holds; an
+    inline subsystem is one when it carries species or reactions."""
+    found, problems = [], []
+
+    def walk(prefix, component, where, mounting, expected=None):
+        while isinstance(component, dict) and "ref" in component:
+            target, problem = mounted(where, component, expected)
+            if problem:
+                problems.append(f"{prefix} {problem}")
+                return
+            where, expected, component = target
+            if where in mounting:
+                problems.append(f"{prefix} mounts {where.name} inside itself")
+                return
+            mounting = mounting | {where}
+
+        if not isinstance(component, dict):
+            problems.append(f"{prefix} is not an object")
+            return
+        reaction = (
+            expected == "reaction_system" if expected is not None else is_reaction_system(component)
+        )
+        found.append((prefix, component, reaction))
+        children = component.get("subsystems")
+        if children is None:
+            return
+        if not isinstance(children, dict):
+            problems.append(f"{prefix}.subsystems is not an object")
+            return
+        for key, child in children.items():
+            walk(f"{prefix}.{key}", child, where, mounting)
+
+    for section, kind in (("models", "model"), ("reaction_systems", "reaction_system")):
+        entries = document.get(section)
+        if entries is None:
+            continue
+        if not isinstance(entries, dict):
+            problems.append(f"{section} is not an object")
+            continue
+        for key, component in entries.items():
+            if not isinstance(component, dict):
+                problems.append(f"{section}.{key} is not an object")
+                continue
+            here = path.resolve()
+            walk(key, component, here, {here}, kind)
+    return found, problems
+
+
+def reaction_systems(root):
+    """(key, component, species, reactions) to certify, and (key, problem) failures."""
+    systems, problems = [], []
     for path in sorted(root.rglob("*.esm")):
         relative = path.relative_to(root)
-        if any(part.startswith(".") for part in relative.parts):
+        if any(part.startswith(".") for part in relative.parts) or path.is_dir():
             continue
-        try:
-            if path.is_dir():
-                continue
-            document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            failures.append(f"{relative}: cannot discover reaction systems: {error}")
+        relative = relative.as_posix()
+        document, problem = read_json(path)
+        if problem:
+            problems.append((relative, problem))
             continue
-        systems = document.get("reaction_systems") if isinstance(document, dict) else None
-        if not isinstance(systems, dict):
+        if not isinstance(document, dict):
+            problems.append((relative, "is not a JSON object"))
             continue
-        for name, system in systems.items():
-            system = system if isinstance(system, dict) else {}
-            species = system.get("species")
-            reactions = system.get("reactions")
-            yield (
-                relative.as_posix(),
-                name,
-                len(species) if isinstance(species, dict) else None,
-                len(reactions) if isinstance(reactions, list) else None,
-            )
+        found, file_problems = components(path, document)
+        problems.extend((relative, problem) for problem in file_problems)
+        for name, component, reaction in found:
+            if reaction:
+                systems.append((relative, name, *counts(component)))
+    return systems, problems
+
+
+def reason_line(root, error):
+    """The line of a refusal a ledger reason must equal: its last non-empty
+    line, with the corpus root taken off every path and `/` as separator."""
+    error = error.replace(f"{root}{os.sep}", "").replace(os.sep, "/")
+    lines = [line.strip() for line in error.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
 
 
 def certify(adapter, root, relative, component):
@@ -85,7 +209,24 @@ def main():
     results = []
     failures = []
     seen = set()
-    for relative, component, species, reactions in reaction_systems(root, failures):
+    for key, reason in ledger.items():
+        if not isinstance(reason, str) or not reason.strip():
+            failures.append(f"{key}: the ledger gives no reason; write the refusal's reason line")
+
+    def excused(key, error):
+        reason = ledger.get(key)
+        line = reason_line(root, error)
+        if reason is None:
+            failures.append(f"{key}: not certified and not in the ledger: {line}")
+        elif isinstance(reason, str) and reason.strip() and reason.strip() != line:
+            failures.append(f"{key}: refusal changed: the ledger says {reason!r}, but now: {line!r}")
+
+    systems, problems = reaction_systems(root)
+    for relative, problem in problems:
+        seen.add(relative)
+        print(f"{relative}: {problem}")
+        excused(relative, problem)
+    for relative, component, species, reactions in systems:
         key = f"{relative}#{component}"
         seen.add(key)
         result, error, seconds = certify(args.adapter, root, relative, component)
@@ -97,10 +238,7 @@ def main():
         }
         if result is None:
             entry["refused"] = error
-            if key not in ledger:
-                failures.append(f"{key}: refused and not in the ledger: {error}")
-            elif ledger[key] != error:
-                failures.append(f"{key}: refusal changed: expected {ledger[key]!r}, got {error!r}")
+            excused(key, error)
         else:
             entry["species"] = len(result["species"])
             entry["reactions"] = result["reaction_count"]
@@ -113,7 +251,7 @@ def main():
                 failures.append(f"{key}: certifies now; remove its ledger entry")
         results.append(entry)
         status = (
-            f"refused ({entry['refused'].splitlines()[-1]})"
+            f"refused ({entry['refused'].splitlines()[-1] if entry['refused'] else 'no message'})"
             if "refused" in entry
             else (f"{entry['conserved']} conserved combinations")
         )

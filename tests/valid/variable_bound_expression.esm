@@ -1,0 +1,93 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "variable_bound_expression",
+    "description": "esm-spec §6.3.2 (Q-151): a bound may be any expression. E_NaCl's upper bound is 0.9 times E_NaCl_max, and theta's lower bound is a difference of two parameters; both are read in the declaring model's scope."
+  },
+  "models": {
+    "MESA": {
+      "variables": {
+        "E_NaCl": {
+          "type": "unknown",
+          "units": "mol/m^3",
+          "default": 0.0,
+          "lb": 0,
+          "ub": {
+            "op": "*",
+            "args": [
+              0.9,
+              "E_NaCl_max"
+            ]
+          }
+        },
+        "E_NaCl_max": {
+          "type": "unknown",
+          "units": "mol/m^3"
+        },
+        "total": {
+          "type": "parameter",
+          "units": "mol/m^3",
+          "default": 2.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        },
+        "theta": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5,
+          "lb": {
+            "op": "-",
+            "args": [
+              "theta_hi",
+              {
+                "op": "*",
+                "args": [
+                  0.5,
+                  "theta_hi"
+                ]
+              }
+            ]
+          },
+          "ub": "theta_hi"
+        },
+        "theta_hi": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "E_NaCl"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "theta",
+              {
+                "op": "-",
+                "args": [
+                  "E_NaCl_max",
+                  "E_NaCl"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "E_NaCl_max",
+          "rhs": "total"
+        }
+      ]
+    }
+  }
+}

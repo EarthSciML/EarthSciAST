@@ -108,14 +108,20 @@ private def required (value : Option Json) (detail : String) : Except String Jso
 
 /-- §4.9.1.4: models and reaction systems share one top-level namespace. -/
 def checkComponentKeys (document : Json) : Except Failure Unit := do
+  -- §4.9.1.5 (Q-133): the independent variable is an identifier with no `.`.
+  if let some time := get document "domain" >>= (get · "independent_variable") >>= string? then
+    if time.contains '.' then throw ⟨"dotted_independent_variable", "/domain/independent_variable"⟩
   let models := entries document "models"
   if let some (name, _) := (entries document "reaction_systems").find?
       (fun (name, _) => models.any (·.1 == name)) then
     let token := (name.replace "~" "~0").replace "/" "~1"
     throw ⟨"duplicate_component_key", s!"/reaction_systems/{token}"⟩
 
-/-- §4.9.1.3 (Q-124): a key that scoped references walk never contains `.`. -/
+/-- §4.9.1.3 (Q-124) and §4.9.1.6: a key that scoped references walk never
+contains `.` and is never empty. -/
 def checkWalkedKeys (path field : String) (decls : Entries) : Except Failure Unit := do
+  if decls.any (fun (key, _) => key.isEmpty) then
+    throw ⟨"empty_declaration_key", s!"{path}/{field}/"⟩
   if let some (key, _) := decls.find? (fun (key, _) => key.contains '.') then
     throw ⟨"dotted_declaration_key", s!"{path}/{field}/{key}"⟩
 

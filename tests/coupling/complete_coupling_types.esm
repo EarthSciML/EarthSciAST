@@ -366,6 +366,12 @@
         "notes": "Emission model for testing callback coupling"
       },
       "variables": {
+        "NO": {
+          "type": "unknown",
+          "units": "mol/mol",
+          "default": 0.0,
+          "description": "NO emitted so far, the state the emission equation integrates"
+        },
         "NOx_emission_rate": {
           "type": "parameter",
           "units": "mol/mol/s",

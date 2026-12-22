@@ -179,6 +179,12 @@ _ar_sr_ics(n, m) = merge(
                 "g" => Dict("type" => "unknown", "shape" => Any["l"])
             )
         )
+        for (name, axis, extent) in (("e", "k", m1), ("g", "l", m2))
+            push!(
+                doc["models"]["R"]["equations"],
+                Dict("lhs" => _ar_lhs(name, [axis], [(axis, (1, extent))]), "rhs" => 0.0)
+            )
+        end
         ics = merge(
             Dict{String, Any}("y[$i]" => 0.0 for i in 1:n),
             Dict{String, Any}("e[$k]" => 1.0 + 0.01k for k in 1:m1),
@@ -198,6 +204,10 @@ _ar_sr_ics(n, m) = merge(
         doc = _ar_doc(
             ["i", "j", "k"], [(1, ni), (1, nj), (1, nk)], ["q"], [(1, m)], body;
             evars = Dict("e" => Dict("type" => "unknown", "shape" => Any["q"]))
+        )
+        push!(
+            doc["models"]["R"]["equations"],
+            Dict("lhs" => _ar_lhs("e", ["q"], [("q", (1, m))]), "rhs" => 0.0)
         )
         ics = merge(
             Dict{String, Any}(

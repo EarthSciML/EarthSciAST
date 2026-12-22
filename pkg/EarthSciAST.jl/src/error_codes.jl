@@ -209,6 +209,13 @@ const ERROR_CODES = (
     # — that contains `.` (esm-spec §4.9.1.3). A scoped reference is split on
     # `.` and walked one segment at a time, so it can never reach the key.
     DOTTED_DECLARATION_KEY = "dotted_declaration_key",
+    # One of those keys that is the empty string (esm-spec §4.9.1.6): the empty
+    # string is not a usable segment of a scoped path.
+    EMPTY_DECLARATION_KEY = "empty_declaration_key",
+    # A `domain.independent_variable` that contains `.` (esm-spec §4.9.1.5):
+    # every flat name of a declared variable contains a `.`, so a dotted
+    # independent variable could spell one of them.
+    DOTTED_INDEPENDENT_VARIABLE = "dotted_independent_variable",
     # A key that names both a top-level model and a top-level reaction system
     # (esm-spec §4.9.1.4). The first segment of a scoped reference is looked up
     # in either map, so the two share one namespace.

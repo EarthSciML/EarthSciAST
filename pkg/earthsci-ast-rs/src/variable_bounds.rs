@@ -1,15 +1,17 @@
 //! Variable bounds, `lb` and `ub` on a model variable (esm-spec §6.3.2): the
 //! load-time version gate and the four `validate` rules.
 //!
-//! A bound is a number or a reference to another variable. What it means to a
-//! solver is the consumer's decision; this module only checks that a bound is
-//! well-formed. Flattening rewrites a reference bound with the renaming it
-//! applies to equations ([`crate::flatten`], esm-libraries-spec §4.7.5).
+//! A bound is a number, a reference to another variable, or (Q-151) any
+//! expression. What it means to a solver is the consumer's decision; this
+//! module only checks that a bound is well-formed. Flattening rewrites every
+//! reference a bound carries with the renaming it applies to equations
+//! ([`crate::flatten`], esm-libraries-spec §4.7.5).
 
 use crate::EsmFile;
+use crate::inline_test_checks::pointer_token;
 use crate::structural::{
-    ObservedScope, document_observeds, for_each_model_node, referenced_names, resolve_observed_ref,
-    resolve_scoped_ref,
+    ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
+    referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
 };
 use crate::types::{HasSubsystems, VariableBound};
 use crate::validate::{StructuralError, StructuralErrorCode, SystemInfo};
@@ -25,25 +27,51 @@ use std::collections::{HashMap, HashSet};
 /// inlined: a mounted file is held to its own declared version (esm-spec §4.7),
 /// and its bounds are judged when that file is loaded.
 pub(crate) fn first_bound_pointer(doc: &Value) -> Option<String> {
-    fn in_component(component: &Value, pointer: &str) -> Option<String> {
+    first_bound_pointer_where(doc, |_| true)
+}
+
+/// [`first_bound_pointer`] restricted to bounds in the expression form, a
+/// JSON object, which arrives at esm 2.7.0 (esm-spec §6.3.2 "Version gate");
+/// a number or a single name needs only 2.1.0.
+pub(crate) fn first_expression_bound_pointer(doc: &Value) -> Option<String> {
+    first_bound_pointer_where(doc, Value::is_object)
+}
+
+/// The pointer of the first `lb` / `ub`, in [`first_bound_pointer`]'s order,
+/// whose value satisfies `wanted`.
+fn first_bound_pointer_where(doc: &Value, wanted: fn(&Value) -> bool) -> Option<String> {
+    fn in_component(
+        component: &Value,
+        pointer: &str,
+        wanted: fn(&Value) -> bool,
+    ) -> Option<String> {
         if let Some(vars) = component.get("variables").and_then(Value::as_object) {
             for (name, var) in vars {
                 let Some(fields) = var.as_object() else {
                     continue;
                 };
-                if let Some(key) = fields.keys().find(|k| *k == "lb" || *k == "ub") {
-                    return Some(format!("{pointer}/variables/{name}/{key}"));
+                if let Some(key) = fields
+                    .iter()
+                    .find(|(k, v)| (*k == "lb" || *k == "ub") && wanted(v))
+                    .map(|(k, _)| k)
+                {
+                    return Some(format!("{pointer}/variables/{}/{key}", pointer_token(name)));
                 }
             }
         }
         let subs = component.get("subsystems").and_then(Value::as_object)?;
-        subs.iter()
-            .find_map(|(name, sub)| in_component(sub, &format!("{pointer}/subsystems/{name}")))
+        subs.iter().find_map(|(name, sub)| {
+            in_component(
+                sub,
+                &format!("{pointer}/subsystems/{}", pointer_token(name)),
+                wanted,
+            )
+        })
     }
     let models = doc.get("models").and_then(Value::as_object)?;
-    models
-        .iter()
-        .find_map(|(name, model)| in_component(model, &format!("/models/{name}")))
+    models.iter().find_map(|(name, model)| {
+        in_component(model, &format!("/models/{}", pointer_token(name)), wanted)
+    })
 }
 
 /// A bounded variable's declared shape, for comparison: `None` is scalar
@@ -94,6 +122,8 @@ enum Target {
 /// The model-node data the bound checks read, keyed by full scoped name.
 struct Node {
     pointer: String,
+    /// The keys of the node's own `subsystems` map (esm-spec §4.6).
+    heads: HashSet<String>,
     shapes: HashMap<String, Option<Vec<String>>>,
     bounds: Vec<(String, Option<Vec<String>>, BoundPair)>,
 }
@@ -103,17 +133,21 @@ type BoundPair = (Option<VariableBound>, Option<VariableBound>);
 /// Report every malformed variable bound in the document's models and their
 /// subsystems at every depth (esm-spec §6.3.2 "Validity", rules 1–4).
 ///
-/// A reference is resolved by [`resolve_observed_ref`], the §4.9.7 resolver
-/// the `circular_dependency` check uses: the owning node's own names, then a
-/// dotted path relative to its own subsystems, then a top-level system path.
-/// A dotted reference no model node declares may still name a reaction-system
-/// species or parameter, resolved against `system_refs` by
-/// [`resolve_scoped_ref`] along the same two paths. The circularity walk
+/// A reference, and every free reference of an expression bound, is read in
+/// the scope of the node that declares the bounded variable by its first
+/// segment (esm-spec §4.6 "References inside a component", Q-150), through
+/// [`resolve_observed_ref`], the resolver the `circular_dependency` check
+/// uses. A dotted reference no model node declares may still name a
+/// reaction-system species or parameter, read the same way and resolved
+/// against `system_refs` by [`resolve_scoped_ref`]. The independent variable,
+/// the index-set coordinates and the other implicitly declared symbols of
+/// esm-spec §4.9.1 resolve in an expression bound as in an equation. The circularity walk
 /// follows observed definitions only ([`document_observeds`]), so it stops at
 /// a state, a parameter, an algebraic unknown and a species.
 pub(crate) fn validate_variable_bounds(
     esm_file: &EsmFile,
     system_refs: &HashMap<String, SystemInfo>,
+    resolution_only: bool,
     errors: &mut Vec<StructuralError>,
 ) {
     let Some(models) = &esm_file.models else {
@@ -122,23 +156,27 @@ pub(crate) fn validate_variable_bounds(
     let mut scopes: Vec<ObservedScope> = Vec::new();
     let mut nodes: Vec<(String, Node)> = Vec::new();
     let mut any_bound = false;
-    for_each_model_node(models, &mut |path, pointer, variables, equations| {
+    for_each_model_node(models, &mut |path, pointer, model| {
+        let variables = &model.variables;
         let bounds: Vec<_> = variables
             .iter()
             .filter(|(_, v)| v.lb.is_some() || v.ub.is_some())
             .map(|(name, v)| (name.clone(), v.shape.clone(), (v.lb.clone(), v.ub.clone())))
             .collect();
         any_bound |= !bounds.is_empty();
-        scopes.push(ObservedScope::in_file(
-            esm_file,
-            path.to_string(),
-            variables,
-            equations,
-        ));
+        if !resolution_only {
+            scopes.push(ObservedScope::in_file(esm_file, path.to_string(), model));
+        }
         nodes.push((
             path.to_string(),
             Node {
                 pointer: pointer.to_string(),
+                heads: model
+                    .subsystems
+                    .iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .collect(),
                 shapes: variables
                     .iter()
                     .map(|(name, v)| (name.clone(), v.shape.clone()))
@@ -153,20 +191,42 @@ pub(crate) fn validate_variable_bounds(
     let by_path: HashMap<&str, &ObservedScope> =
         scopes.iter().map(|s| (s.path.as_str(), s)).collect();
     let node_by_path: HashMap<&str, &Node> = nodes.iter().map(|(p, n)| (p.as_str(), n)).collect();
-    let observed = document_observeds(&scopes, &by_path);
+    let observed = (!resolution_only).then(|| document_observeds(&scopes, &by_path));
     let ctx = Ctx {
         esm_file,
         system_refs,
         by_path: &by_path,
         nodes: &node_by_path,
-        observed: &observed,
+        observed: observed.as_ref(),
     };
+    let implicit = implicitly_declared_symbols(esm_file);
 
     for (path, node) in &nodes {
+        let mut registry = None;
         for (name, shape, (lb, ub)) in &node.bounds {
             let var_pointer = format!("{}/variables/{name}", node.pointer);
             for (which, bound) in [("lb", lb), ("ub", ub)] {
-                if let Some(VariableBound::Reference(reference)) = bound {
+                let references: Vec<String> = match bound {
+                    Some(VariableBound::Reference(reference)) => vec![reference.clone()],
+                    Some(VariableBound::Expression(expr)) => {
+                        let operators = if let Some(scope) = ctx.by_path.get(path.as_str()) {
+                            &scope.operators
+                        } else {
+                            registry.get_or_insert_with(|| {
+                                let top = path.split('.').next().unwrap_or(path);
+                                esm_file.component_operators(&format!("models.{top}"))
+                            })
+                        };
+                        let mut names: Vec<String> = referenced_names(expr, operators)
+                            .into_iter()
+                            .filter(|n| !implicit.contains(n))
+                            .collect();
+                        names.sort();
+                        names
+                    }
+                    Some(VariableBound::Number(_)) | None => Vec::new(),
+                };
+                for reference in &references {
                     ctx.check_reference(
                         path,
                         name,
@@ -178,7 +238,8 @@ pub(crate) fn validate_variable_bounds(
                     );
                 }
             }
-            if let (Some(VariableBound::Number(l)), Some(VariableBound::Number(u))) = (lb, ub)
+            if !resolution_only
+                && let (Some(VariableBound::Number(l)), Some(VariableBound::Number(u))) = (lb, ub)
                 && let (Some(lo), Some(hi)) = (l.as_f64(), u.as_f64())
                 && lo > hi
             {
@@ -198,12 +259,13 @@ struct Ctx<'a> {
     system_refs: &'a HashMap<String, SystemInfo>,
     by_path: &'a HashMap<&'a str, &'a ObservedScope>,
     nodes: &'a HashMap<&'a str, &'a Node>,
-    observed: &'a HashSet<String>,
+    observed: Option<&'a HashSet<String>>,
 }
 
 impl Ctx<'_> {
-    /// Rules 1–3 for one reference bound of the variable `name` declared in
-    /// the model node `from`.
+    /// Rules 1–3 for one reference of a bound of the variable `name` declared
+    /// in the model node `from`: the bound itself in the reference form, one
+    /// free reference of it in the expression form.
     #[allow(clippy::too_many_arguments)]
     fn check_reference(
         &self,
@@ -226,6 +288,9 @@ impl Ctx<'_> {
                 ),
                 details: serde_json::json!({ "variable": reference, "bound": which }),
             });
+            return;
+        };
+        let Some(observed) = self.observed else {
             return;
         };
         let details = serde_json::json!({
@@ -270,7 +335,7 @@ impl Ctx<'_> {
             });
             return;
         }
-        if let Some(chain) = self.observed_chain_to(full, &bounded) {
+        if let Some(chain) = self.observed_chain_to(observed, full, &bounded) {
             let local = |n: &String| {
                 n.strip_prefix(from)
                     .and_then(|r| r.strip_prefix('.'))
@@ -292,27 +357,23 @@ impl Ctx<'_> {
     }
 
     /// Resolve `reference`, read in the model node `from`, as a free variable
-    /// reference in that node's expressions resolves (esm-spec §4.9.7).
+    /// reference in that node's expressions resolves (esm-spec §4.6).
     fn resolve(&self, from: &str, reference: &str) -> Option<Target> {
-        if let Some(full) = resolve_observed_ref(self.by_path, from, reference) {
-            let (system, var) = full.rsplit_once('.')?;
-            let shape = self
-                .nodes
-                .get(system)
-                .and_then(|n| n.shapes.get(var))
-                .cloned()
-                .flatten();
-            return Some(Target::Variable { full, shape });
+        let full = scoped_reading(self.nodes.get(from).map(|n| &n.heads), from, reference);
+        let (system, member) = full.rsplit_once('.')?;
+        if let Some(shape) = self.nodes.get(system).and_then(|n| n.shapes.get(member)) {
+            return Some(Target::Variable {
+                shape: shape.clone(),
+                full,
+            });
         }
         if !reference.contains('.') {
             return None;
         }
-        let relative = format!("{from}.{reference}");
-        let full = [relative.as_str(), reference]
-            .into_iter()
-            .find(|candidate| resolve_scoped_ref(candidate, self.system_refs).is_ok())?;
-        let (system, member) = full.rsplit_once('.')?;
-        let shape = reaction_parameter_shape(self.esm_file, system, member);
+        resolve_scoped_ref(&full, self.system_refs).ok()?;
+        let shape = self
+            .observed
+            .and_then(|_| reaction_parameter_shape(self.esm_file, system, member));
         Some(Target::ReactionSystemMember { shape })
     }
 
@@ -322,8 +383,13 @@ impl Ctx<'_> {
     /// each definition's references in lexicographic order, so the chain
     /// reported is deterministic; iterative, as the chain depth is bounded
     /// only by the document.
-    fn observed_chain_to(&self, start: &str, goal: &str) -> Option<Vec<String>> {
-        if !self.observed.contains(start) {
+    fn observed_chain_to(
+        &self,
+        observed: &HashSet<String>,
+        start: &str,
+        goal: &str,
+    ) -> Option<Vec<String>> {
+        if !observed.contains(start) {
             return None;
         }
         let successors = |node: &str| -> Vec<String> {
@@ -358,7 +424,7 @@ impl Ctx<'_> {
                 chain.push(next);
                 return Some(chain);
             }
-            if self.observed.contains(&next) && visited.insert(next.clone()) {
+            if observed.contains(&next) && visited.insert(next.clone()) {
                 cursors.push(successors(&next).into_iter());
                 chain.push(next);
             }

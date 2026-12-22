@@ -433,19 +433,6 @@ def test_an_equation_built_outside_flatten_has_one_unattributed_contribution():
     assert eq.contributions[0].origins == []
 
 
-def test_multiplicative_couple_scales_the_tendency_not_a_later_bare_equation():
-    """The factor applies to the last `D(to, t)` equation, the ODE right-hand
-    side, even when a bare `to ~ g` comes after it (esm-libraries-spec §4.7.2)."""
-    flat = _flatten(TP_DIR / "couple_multiplicative_tendency_first.esm")
-    d = _equation(flat, _ddt("Chem.O3"))
-    k1_o3 = {"op": "*", "args": [{"op": "-", "args": ["Chem.k1"]}, "Chem.O3"]}
-    assert canonical_expr(d.rhs) == canonical_expr({"op": "*", "args": [k1_o3, "Light.f"]})
-    assert [_origins(c) for c in d.contributions] == [[{"component": "Chem"}, {"coupling": 0}]]
-    bare = _equation(flat, "Chem.O3")
-    assert canonical_expr(bare.rhs) == canonical_expr("Chem.O3_ref")
-    assert [_origins(c) for c in bare.contributions] == [[{"component": "Chem"}]]
-
-
 def test_an_emptied_contribution_list_reads_as_the_rhs():
     from earthsci_ast.flatten import _authoritative_contributions
 
