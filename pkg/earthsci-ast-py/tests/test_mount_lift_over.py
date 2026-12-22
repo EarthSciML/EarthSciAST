@@ -468,3 +468,162 @@ def test_lifted_region_values_that_do_not_fit_are_refused(name, reason):
     with pytest.raises(SubsystemRefError, match=reason) as refused:
         load_path(FIXTURES / f"region-forms-refused-{name}-host.esm")
     assert refused.value.code == "lift_over_unsupported"
+
+
+_INDEX_FORMS = ("yp", "ye", "yw", "yq")
+
+
+# The interpreter only: this binding's native compiler refuses the column's own
+# `p` (an index into a makearray at symbolic subscripts), lifted or not.
+@pytest.mark.parametrize("compiler", ["interpreter"])
+@pytest.mark.parametrize("columns", [1, 3])
+def test_an_index_into_an_expression_reads_the_expression_at_the_cell(compiler, columns):
+    """esm-spec §4.7 item 2: ``index(E, s…)`` at a lifted cell is ``E`` with that
+    cell's inputs, indexed on ``E``'s own axes. Lifted over 1 and 3 columns, each fed
+    its own ``a`` and ``b``: the shared assertions hold, and each column's right-hand
+    side is bit for bit the column's alone on its input."""
+    name = f"index-forms-host-{columns}.esm"
+    loaded = load_path(FIXTURES / name)
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 4 * 6 * columns
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
+
+    cells = list(product(range(1, 4), range(1, 3)))
+    state = {
+        f"Col.{v}[{x},{k},{s}]": 0.0
+        for v in _INDEX_FORMS
+        for x in range(1, columns + 1)
+        for k, s in cells
+    }
+    lifted = evaluate_rhs(loaded, state, compiler=compiler)
+    host = load_fixture(FIXTURES / name)["models"]["Host"]["variables"]
+    for x in range(1, columns + 1):
+        column = load_fixture(FIXTURES / "index-forms-column.esm")
+        column["models"]["Col"]["variables"]["a"]["default"] = host["A"]["default"][x - 1]
+        column["models"]["Col"]["variables"]["b"]["default"] = host["B"]["default"][x - 1]
+        alone = evaluate_rhs(
+            load_document(column),
+            {f"Col.{v}[{k},{s}]": 0.0 for v in _INDEX_FORMS for k, s in cells},
+            compiler=compiler,
+        )
+        for v in _INDEX_FORMS:
+            for k, s in cells:
+                assert lifted[f"Col.{v}[{x},{k},{s}]"].hex() == alone[f"Col.{v}[{k},{s}]"].hex()
+
+
+def test_a_nested_makearray_of_another_rank_is_still_refused():
+    with pytest.raises(SubsystemRefError, match="nested makearray") as refused:
+        load_path(FIXTURES / "index-forms-refused-nested-rank-host.esm")
+    assert refused.value.code == "lift_over_unsupported"
+
+
+def test_lifted_shifted_computed_gather_keeps_its_zero_ghost():
+    alone = load_path(FIXTURES / "index-shift-column.esm")
+    lifted = load_path(FIXTURES / "index-shift-host.esm")
+    state = {f"Col.y[{k}]": 0.0 for k in (1, 2, 3)}
+    lifted_state = {f"Col.y[1,{k}]": 0.0 for k in (1, 2, 3)}
+    want = evaluate_rhs(alone, state, compiler="interpreter")
+    got = evaluate_rhs(lifted, lifted_state, compiler="interpreter")
+    assert [got[f"Col.y[1,{k}]"] for k in (1, 2, 3)] == [want[f"Col.y[{k}]"] for k in (1, 2, 3)]
+    assert got["Col.y[1,1]"] == 0
+
+
+def test_lifted_index_preserves_singleton_broadcast(tmp_path):
+    column = load_fixture(FIXTURES / "index-shift-column.esm")
+    expr = column["models"]["Col"]["equations"][0]["rhs"]["expr"]
+    expr["args"] = [
+        {
+            "op": "+",
+            "args": ["a", {"op": "makearray", "args": [], "regions": [[[1, 1]]], "values": [10]}],
+        },
+        "k",
+    ]
+    (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    lifted = load_document(host, base_path=tmp_path)
+    alone = load_document(column)
+    state = {f"Col.y[{k}]": 0.0 for k in (1, 2, 3)}
+    lifted_state = {f"Col.y[1,{k}]": 0.0 for k in (1, 2, 3)}
+    want = evaluate_rhs(alone, state, compiler="interpreter")
+    got = evaluate_rhs(lifted, lifted_state, compiler="interpreter")
+    assert list(got.values()) == list(want.values()) == [12, 14, 18]
+
+
+@pytest.mark.parametrize("operand", ["literal", "gather", "conditional_and_gather"])
+def test_lifted_index_into_explicit_broadcast_does_linear_work(tmp_path, monkeypatch, operand):
+    import numpy as np
+
+    from earthsci_ast import numpy_interpreter
+
+    # Count cells passed to the actual addition kernel for either spelling.
+    add = numpy_interpreter._fold_add
+    broadcast_add = numpy_interpreter._SCALAR_OP_APPLY["+"]
+    work = 0
+
+    def count(result):
+        nonlocal work
+        work += np.size(result)
+        return result
+
+    monkeypatch.setattr(numpy_interpreter, "_fold_add", lambda args: count(add(args)))
+    monkeypatch.setitem(
+        numpy_interpreter._SCALAR_OP_APPLY, "+", lambda args: count(broadcast_add(args))
+    )
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    for size in (8, 16):
+        column = load_fixture(FIXTURES / "index-shift-column.esm")
+        column["index_sets"]["lev"]["size"] = size
+        model = column["models"]["Col"]
+        model["variables"]["a"].update(type="unknown", default=0)
+        array = "a"
+        scalar = 1
+        if operand != "literal":
+            model["variables"]["b"] = dict(model["variables"]["a"])
+            model["equations"].append({"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": 0})
+            scalar = {"op": "index", "args": ["b", "k"]}
+        if operand == "conditional_and_gather":
+            array = {
+                "op": "ifelse",
+                "args": [{"op": ">", "args": ["a", 0]}, "a", {"op": "-", "args": ["a"]}],
+            }
+        model["equations"][0]["rhs"]["expr"]["args"] = [
+            {"op": "broadcast", "fn": "+", "args": [array, scalar]},
+            "k",
+        ]
+        model["equations"].append({"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": 0})
+        (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+        lifted = load_document(host, base_path=tmp_path)
+        state = {f"Col.{name}[1,{k}]": float(k) for k in range(1, size + 1) for name in ("y", "a")}
+        if operand == "conditional_and_gather":
+            state.update({f"Col.a[1,{k}]": float(-k) for k in range(1, size + 1, 2)})
+        if operand != "literal":
+            state.update({f"Col.b[1,{k}]": float(2 * k) for k in range(1, size + 1)})
+        work = 0
+        got = evaluate_rhs(lifted, state, compiler="interpreter")
+        expected = [k + 1 if operand == "literal" else 3 * k for k in range(1, size + 1)]
+        assert [got[f"Col.y[1,{k}]"] for k in range(1, size + 1)] == expected
+        assert work == size
+
+
+def test_lift_leaves_mismatched_named_axis_orders_to_broadcast(tmp_path):
+    column = load_fixture(FIXTURES / "index-shift-column.esm")
+    column["index_sets"]["sp"] = _interval(2)
+    model = column["models"]["Col"]
+    model["variables"]["a"].update(shape=["lev", "sp"], default=[[1, 10], [2, 20], [3, 30]])
+    model["variables"]["b"] = {
+        "type": "parameter",
+        "shape": ["sp", "lev"],
+        "default": [[10, 20, 30], [1, 2, 3]],
+    }
+    model["variables"]["y"]["shape"] = ["lev", "sp"]
+    rhs = model["equations"][0]["rhs"]
+    rhs["output_idx"].append("s")
+    rhs["ranges"]["s"] = {"from": "sp"}
+    rhs["expr"]["args"] = [{"op": "+", "args": ["a", "b"]}, "k", "s"]
+    (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    lifted = load_document(host, base_path=tmp_path)
+    equation = json.loads(to_json(lifted))["models"]["Col"]["equations"][0]
+    gather = equation["rhs"]["expr"]
+    assert gather["op"] == "index"
+    assert gather["args"][0]["op"] == "+"

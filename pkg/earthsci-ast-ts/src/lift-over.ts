@@ -403,6 +403,11 @@ function freshenFaqOutputs(faq: JsonObject, fresh: string[]): JsonObject {
 }
 
 /** Read an equation or a region value at one cell of the lift axes. */
+/** A component variable read as an array at the cell (`Cell.readArray`). */
+class ColumnVariable {
+  constructor(readonly name: string) {}
+}
+
 class Cell {
   private readonly at: Map<string, string>
 
@@ -458,21 +463,219 @@ class Cell {
     if (value.op === 'index') {
       const [base, ...subscripts] = array(value.args)
       if (base === undefined) return value
+      const distributed = this.distributeIndex(base, subscripts, bound)
+      if (distributed !== undefined) return this.rewrite(distributed, bound)
       const rewritten = subscripts.map((subscript) => this.rewrite(subscript, bound))
-      if (this.componentVariable(base, bound) !== undefined) {
-        return { ...value, args: [base, ...this.lift, ...rewritten] }
-      }
-      if (this.readsComponent(base, bound)) {
-        if (isArrayFaq(base) && array(base.output_idx).length === subscripts.length) {
-          return { ...value, args: [this.rewriteIndexedFaq(base, bound), ...rewritten] }
-        }
-        this.fail('an index into a component-dependent expression has no per-cell form')
-      }
-      return { ...value, args: [base, ...rewritten] }
+      // esm-spec §4.7 item 2: `index(E, s…)` at the cell is `E` with this
+      // cell's inputs, indexed on `E`'s own axes. A component variable keeps
+      // the direct form `index(v, q…, s…)`.
+      const read = this.readArray(base, bound)
+      return read instanceof ColumnVariable
+        ? { ...value, args: [read.name, ...this.lift, ...rewritten] }
+        : { ...value, args: [read, ...rewritten] }
     }
     const symbols = boundLoopSymbols(value)
     const inner = symbols.length > 0 ? new Set([...bound, ...symbols]) : bound
     return this.rewriteFields(value, expressionFields, inner)
+  }
+
+  /**
+   * `index(op(x…), s…)` for an elementwise `op` whose every array operand has
+   * the rank of the subscripts: `op(index(x, s…)…)`, each scalar operand as
+   * written, so each element is the column's own arithmetic. `undefined` for
+   * any other base, which is read as an array at the cell.
+   */
+  private distributeIndex(
+    base: unknown,
+    subscripts: unknown[],
+    bound: ReadonlySet<string>,
+  ): ExpressionNode | undefined {
+    if (!isObject(base) || typeof base.op !== 'string' || subscripts.length === 0) return undefined
+    if (!isElementwiseNode({ op: base.op })) return undefined
+    if (!this.readsComponent(base, bound)) return undefined
+    // Read operand by operand only where that keeps the operation's meaning:
+    // every array operand a component variable over the same interval index
+    // sets, one per subscript, and each subscript on its axis (the cell's own
+    // loop over it, or an integer literal on it). Otherwise an operand over
+    // other sets aligns by name, a singleton broadcasts, or a subscript off
+    // the axes reads the computed array's zero ghost (esm-spec §4.3.3,
+    // §4.3.4), and the base is read as an array at the cell.
+    const frame: { axes?: string[] } = {}
+    if (!this.pointwiseFrame(base, bound, frame)) return undefined
+    const axes = frame.axes
+    if (axes === undefined || axes.length !== subscripts.length) return undefined
+    const onAxis = axes.every((axis, d) => {
+      const decl = record(this.table.indexSets[axis])
+      if (decl.kind !== 'interval') return false
+      const s = subscripts[d]
+      if (typeof s === 'string') {
+        if (this.at.get(axis) !== s) return false
+        if (this.outputFaq === undefined || rangeAxis(this.outputFaq, s) === axis) return true
+        const bounds = array(record(this.outputFaq.ranges)[s])
+        if (bounds.length !== 2 && bounds.length !== 3) return false
+        const start = integer(bounds[0])
+        const stop = integer(bounds[bounds.length - 1])
+        const step = bounds.length === 3 ? integer(bounds[1]) : 1
+        if (
+          start === undefined ||
+          stop === undefined ||
+          step === undefined ||
+          step === 0 ||
+          typeof decl.size !== 'number'
+        )
+          return false
+        const steps = Math.floor((stop - start) / step)
+        if (steps < 0) return false
+        const last = start + steps * step
+        return Math.min(start, last) >= 1 && Math.max(start, last) <= decl.size
+      }
+      return (
+        typeof s === 'number' &&
+        Number.isInteger(s) &&
+        typeof decl.size === 'number' &&
+        s >= 1 &&
+        s <= decl.size
+      )
+    })
+    if (!onAxis) return undefined
+    return this.distributePointwise(base, subscripts, bound) as ExpressionNode
+  }
+
+  /** Whether `value` is elementwise with array leaves all component variables over one list of sets. */
+  private pointwiseFrame(
+    value: unknown,
+    bound: ReadonlySet<string>,
+    frame: { axes?: string[] },
+  ): boolean {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      const shape = key === undefined ? undefined : this.table.shapes.get(key)
+      if (shape === undefined || shape.length === 0) return true
+      if (frame.axes === undefined) frame.axes = shape
+      return frame.axes.length === shape.length && frame.axes.every((a, i) => a === shape[i])
+    }
+    if (typeof value === 'number') return true
+    if (!isObject(value) || typeof value.op !== 'string') return false
+    if (!isElementwiseNode({ op: value.op })) return this.arrayRank(value, bound) === undefined
+    return array(value.args).every((arg) => this.pointwiseFrame(arg, bound, frame))
+  }
+
+  /** `value` read operand by operand at `subscripts` ([`distributeIndex`]). */
+  private distributePointwise(
+    value: unknown,
+    subscripts: unknown[],
+    bound: ReadonlySet<string>,
+  ): unknown {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      const shape = key === undefined ? undefined : this.table.shapes.get(key)
+      return shape === undefined || shape.length === 0
+        ? value
+        : { op: 'index', args: [value, ...subscripts] }
+    }
+    if (!isObject(value) || typeof value.op !== 'string' || !isElementwiseNode({ op: value.op }))
+      return value
+    return {
+      ...value,
+      args: array(value.args).map((arg) => this.distributePointwise(arg, subscripts, bound)),
+    }
+  }
+
+  /**
+   * The rank of an array-valued expression over its own axes (`undefined` for
+   * a scalar). An elementwise operation's is its operands' largest (§4.3.4
+   * rule 2 pads the others).
+   */
+  private arrayRank(value: unknown, bound: ReadonlySet<string>): number | undefined {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      const shape = key === undefined ? undefined : this.table.shapes.get(key)
+      return shape !== undefined && shape.length > 0 ? shape.length : undefined
+    }
+    if (!isObject(value) || typeof value.op !== 'string') return undefined
+    const args = array(value.args)
+    switch (value.op) {
+      case 'faq':
+        return array(value.output_idx).length || undefined
+      case 'makearray': {
+        const first = array(value.regions)[0]
+        return first === undefined ? undefined : array(first).length
+      }
+      case 'index': {
+        const rank = args.length > 0 ? this.arrayRank(args[0], bound) : undefined
+        const rest = rank === undefined ? 0 : rank - (args.length - 1)
+        return rest > 0 ? rest : undefined
+      }
+      case 'transpose':
+      case 'concat':
+        return args.length > 0 ? this.arrayRank(args[0], bound) : undefined
+      case 'reshape':
+        return array(value.shape).length || undefined
+      case 'const':
+      case 'D':
+      case 'ic':
+      case 'Pre':
+      case 'apply_operator':
+        return undefined
+    }
+    const ranks = args
+      .map((arg) => this.arrayRank(arg, bound))
+      .filter((rank): rank is number => rank !== undefined)
+    return ranks.length > 0 ? Math.max(...ranks) : undefined
+  }
+
+  /**
+   * An array-valued expression read as an array at the cell (§4.7 item 2):
+   * the expression with this cell's inputs, over its own axes. A component
+   * variable is a `ColumnVariable`, read by the caller at the lift
+   * coordinates; an array-valued `faq` keeps its output loops with its body
+   * read at the cell; a `makearray` keeps its regions with each value read at
+   * the cell; any other operation keeps its op with each array operand read
+   * the same way and each scalar one read at the cell. A `reshape`,
+   * `transpose` or `concat` stays refused.
+   */
+  private readArray(value: unknown, bound: ReadonlySet<string>): unknown {
+    if (typeof value === 'string') {
+      return this.componentVariable(value, bound) !== undefined ? new ColumnVariable(value) : value
+    }
+    if (!isObject(value) || typeof value.op !== 'string' || !this.readsComponent(value, bound)) {
+      return value
+    }
+    if (value.op === 'faq') {
+      return isArrayFaq(value) ? this.rewriteIndexedFaq(value, bound) : this.rewrite(value, bound)
+    }
+    if (value.op === 'index') return this.rewrite(value, bound)
+    if (value.op === 'apply_operator') this.fail('a definition reference survived expansion')
+    // Read at the cell, the operand would read the enclosing lift loop; read
+    // over every column, the op's shape, perm or axis would need renumbering.
+    if (wholeArrayOps.has(value.op))
+      this.fail(`'${value.op}' consumes a whole array of the component`)
+    if (value.op === 'makearray') {
+      return { ...value, values: array(value.values).map((v) => this.arrayOperand(v, bound)) }
+    }
+    if (Array.isArray(value.args)) {
+      return { ...value, args: value.args.map((arg) => this.arrayOperand(arg, bound)) }
+    }
+    return value
+  }
+
+  /** `readArray` as a value: a variable becomes a `faq` over its own index sets at the cell. */
+  private arrayValue(value: unknown, bound: ReadonlySet<string>): unknown {
+    const read = this.readArray(value, bound)
+    if (!(read instanceof ColumnVariable)) return read
+    const shape = this.table.shapes.get(this.componentVariable(read.name, bound)!) ?? []
+    const loops = freshLoops(
+      new Set([...bound, ...this.lift, ...this.own, read.name]),
+      shape.length,
+    )
+    return query(loops, rangesFor(loops, shape), node('index', read.name, ...this.lift, ...loops))
+  }
+
+  /** An operand of an array read at the cell: an array one read as an array, a scalar one at the cell. */
+  private arrayOperand(value: unknown, bound: ReadonlySet<string>): unknown {
+    return this.arrayRank(value, bound) === undefined
+      ? this.rewrite(value, bound)
+      : this.arrayValue(value, bound)
   }
 
   rewriteFaq(faq: JsonObject, bound: ReadonlySet<string> = new Set()): JsonObject {

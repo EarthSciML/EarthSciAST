@@ -244,7 +244,7 @@ def _from_ranges(loops: list[str], axes: list[str]) -> dict[str, Any]:
     return {loop: {"from": axis} for loop, axis in zip(loops, axes, strict=True)}
 
 
-def _index(name: str, indices: list[Any]) -> dict[str, Any]:
+def _index(name: Any, indices: list[Any]) -> dict[str, Any]:
     return {"op": "index", "args": [name, *indices]}
 
 
@@ -382,6 +382,13 @@ def _preserve_integral_axes(
     return _unshadow_loops(node, {}, {}, index_sets, own_renames=aliases)
 
 
+@dataclass(frozen=True)
+class _Variable:
+    """A component variable read as an array at the cell (``_Cell.read_array``)."""
+
+    name: str
+
+
 @dataclass
 class _Cell:
     variables: _Variables
@@ -427,15 +434,17 @@ class _Cell:
             if not args:
                 return expr
             base, *subscripts = args
+            distributed = self.distribute_index(base, subscripts, bound)
+            if distributed is not None:
+                return self.rewrite(distributed, bound)
             rewritten = [self.rewrite(subscript, bound) for subscript in subscripts]
-            if self.reads_component(base, bound):
-                if isinstance(base, str):
-                    rewritten = [*self.lift_loops, *rewritten]
-                elif _op(base) == "faq" and _output(base) and len(_output(base)) == len(subscripts):
-                    base = self.indexed_faq(base, bound)
-                else:
-                    raise self.fail("cannot index an expression that reads the component")
-            return {**expr, "args": [base, *rewritten]}
+            # esm-spec §4.7 item 2: `index(E, s…)` at the cell is `E` with this
+            # cell's inputs, indexed on `E`'s own axes. A component variable
+            # keeps the direct form `index(v, q…, s…)`.
+            read = self.read_array(base, bound)
+            if isinstance(read, _Variable):
+                return {**expr, "args": [read.name, *self.lift_loops, *rewritten]}
+            return {**expr, "args": [read, *rewritten]}
         if op == "faq":
             return self.nested_faq(expr, bound)
         if op == "makearray":
@@ -453,6 +462,171 @@ class _Cell:
         for key in _value_fields(expr, self.variables.index_sets):
             out[key] = self.rewrite(expr[key], inner)
         return out
+
+    def distribute_index(self, base: Any, subscripts: list[Any], bound: set[str]) -> Any:
+        """Distribute a full, in-bounds gather over a common named axis frame."""
+        if not isinstance(base, dict) or not subscripts or not self.reads_component(base, bound):
+            return None
+
+        axes = None
+        has_gather = False
+        may_change_rank = False
+
+        def project(expr: Any, subs: list[Any], in_branch: bool = False) -> Any:
+            nonlocal axes, has_gather, may_change_rank
+            if isinstance(expr, str):
+                key = self.variables.resolve(self.path, expr) if expr not in bound else None
+                if key is None:
+                    return expr if expr in bound else None
+                shape = self.variables.shapes.get(key)
+                if shape is None:
+                    return None
+                if not shape:
+                    return expr
+                if len(shape) != len(subs) or (axes is not None and axes != shape):
+                    return None
+                axes = shape
+                return _index(expr, subs)
+            if isinstance(expr, (int, float)):
+                return expr
+            op = _op(expr)
+            if op == "index":
+                # A projected conditional can skip a gather in an untaken arm.
+                if in_branch:
+                    return None
+                args = expr.get("args", [])
+                if not args:
+                    return None
+                base, *indices = args
+                # A full gather of a named array is scalar if each index is scalar.
+                if (
+                    isinstance(base, str)
+                    and self.array_rank(base, bound) == len(indices)
+                    and all(project(index, []) is not None for index in indices)
+                ):
+                    has_gather = True
+                    return expr
+                return None
+            if op == "broadcast":
+                op = expr.get("fn")
+            if not isinstance(op, str) or op not in scalar_fn_names():
+                return None
+            args = expr.get("args", [])
+            conditional = bool(subs) and op == "ifelse"
+            if conditional and len(args) == 3:
+                cond, yes, no = (self.array_rank(arg, bound) for arg in args)
+                may_change_rank |= cond is None and yes != no
+            args = [
+                project(arg, subs, in_branch or (conditional and i > 0))
+                for i, arg in enumerate(args)
+            ]
+            if any(arg is None for arg in args):
+                return None
+            return {"op": op, "args": args}
+
+        projected = project(base, subscripts)
+        if projected is None or axes is None:
+            return None
+        # A scalar condition can select an arm with a different rank.
+        if has_gather and may_change_rank:
+            return None
+        for axis, sub in zip(axes, subscripts, strict=True):
+            decl = self.variables.index_sets.get(axis, {})
+            if decl.get("kind") != "interval":
+                return None
+            if type(sub) is int and type(decl.get("size")) is int and 1 <= sub <= decl["size"]:
+                continue
+            if (
+                self.output_faq is None
+                or not isinstance(sub, str)
+                or sub not in self.own_loops
+                or _range_axis(self.output_faq, sub) != axis
+            ):
+                return None
+        return projected
+
+    def array_rank(self, expr: Any, bound: set[str]) -> int | None:
+        """The rank of an array-valued expression over its own axes (``None`` for a
+        scalar). An elementwise operation's is its operands' largest (§4.3.4 rule 2
+        pads the others)."""
+        if isinstance(expr, str):
+            key = self.variables.resolve(self.path, expr) if expr not in bound else None
+            shape = self.variables.shapes.get(key) if key is not None else None
+            return len(shape) if shape else None
+        op = _op(expr)
+        if op is None:
+            return None
+        args = expr.get("args") or []
+        if op == "faq":
+            return len(_output(expr)) or None
+        if op == "makearray":
+            regions = expr.get("regions") or []
+            return len(regions[0]) if regions else None
+        if op == "index":
+            rank = self.array_rank(args[0], bound) if args else None
+            rest = None if rank is None else rank - (len(args) - 1)
+            return rest if rest and rest > 0 else None
+        if op in {"transpose", "concat"}:
+            return self.array_rank(args[0], bound) if args else None
+        if op == "reshape":
+            return len(expr.get("shape") or []) or None
+        if op in {"const", "D", "ic", "Pre", "apply_operator"}:
+            return None
+        ranks = [r for r in (self.array_rank(arg, bound) for arg in args) if r is not None]
+        return max(ranks) if ranks else None
+
+    def read_array(self, expr: Any, bound: set[str]) -> Any:
+        """An array-valued expression read as an array at the cell (§4.7 item 2):
+        the expression with this cell's inputs, over its own axes. A component
+        variable is returned as a ``_Variable``, read by the caller at the lift
+        coordinates; an array-valued ``faq`` keeps its output loops with its body
+        read at the cell; a ``makearray`` keeps its regions with each value read at
+        the cell; any other operation keeps its op with each array operand read the
+        same way and each scalar one read at the cell. A ``reshape``, ``transpose`` or
+        ``concat`` stays refused."""
+        if isinstance(expr, str):
+            if expr not in bound and self.variables.resolve(self.path, expr) is not None:
+                return _Variable(expr)
+            return expr
+        if not isinstance(expr, dict) or not self.reads_component(expr, bound):
+            return expr
+        op = _op(expr)
+        if op == "faq":
+            return self.indexed_faq(expr, bound) if _output(expr) else self.rewrite(expr, bound)
+        if op == "index":
+            return self.rewrite(expr, bound)
+        if op == "apply_operator":
+            raise self.fail("cannot read an unexpanded definition reference per cell")
+        if op in {"reshape", "transpose", "concat"}:
+            # Read at the cell, the operand would read the enclosing lift loop; read
+            # over every column, the op's shape, perm or axis would need renumbering.
+            raise self.fail(f"cannot read {op!r} of a component variable per cell")
+        if op == "makearray":
+            return {**expr, "values": [self.array_operand(v, bound) for v in expr["values"]]}
+        if "args" in expr:
+            return {**expr, "args": [self.array_operand(a, bound) for a in expr["args"]]}
+        return expr
+
+    def array_value(self, expr: Any, bound: set[str]) -> Any:
+        """``read_array`` as a value: a component variable becomes the array over its
+        own axes at the cell, a ``faq`` over its own index sets."""
+        read = self.read_array(expr, bound)
+        if not isinstance(read, _Variable):
+            return read
+        key = self.variables.resolve(self.path, read.name)
+        shape = self.variables.shapes[key]
+        used = set(bound) | set(self.lift_loops) | set(self.own_loops) | {read.name}
+        loops = _fresh(used, len(shape))
+        return _faq(
+            loops, _from_ranges(loops, shape), _index(read.name, [*self.lift_loops, *loops])
+        )
+
+    def array_operand(self, expr: Any, bound: set[str]) -> Any:
+        """An operand of an array read at the cell: an array one read as an array, a
+        scalar one read at the cell."""
+        if self.array_rank(expr, bound) is not None:
+            return self.array_value(expr, bound)
+        return self.rewrite(expr, bound)
 
     def faq_body(self, node: dict[str, Any], bound: set[str]) -> dict[str, Any]:
         inner = bound | _tpl_binders(node)
