@@ -199,19 +199,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-xla-
 
-      # The `xla` crate's build script runs bindgen over the extension headers,
-      # which needs libclang AND clang's own resource headers (stddef.h and
-      # friends live under the clang install, not in libclang-dev). On the
-      # cluster this repository is developed on these come from a module and
-      # need LIBCLANG_PATH / BINDGEN_EXTRA_CLANG_ARGS; on ubuntu-latest the
-      # distribution packages land where bindgen already looks, so neither
-      # variable is set here. No `continue-on-error` anywhere in this workflow:
-      # a missing tool must fail the job, never silently degrade it to a skip.
-      - name: Install libclang and a C++ toolchain
+      # The hosted image ships g++ and versioned Clang packages, including the
+      # libclang runtime and resource headers. Bindgen loads the shared library
+      # at runtime, so it can use the versioned library from that installation.
+      - name: Configure the runner's Clang and C++ toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libclang-dev clang g++
+          clang_path="$(realpath "$(command -v clang)")"
+          clang_lib="$(dirname "$(dirname "$clang_path")")/lib"
+          resource_headers="$("$clang_path" -print-resource-dir)/include"
+          libclang="$(find -L "$clang_lib" -maxdepth 1 -type f \
+            \( -name 'libclang.so*' -o -name 'libclang-[0-9]*.so*' \) -print -quit)"
+          test -n "$libclang" || { echo "::error::libclang missing from $clang_lib"; exit 1; }
+          test -r "$resource_headers/stddef.h"
+          g++ --version
+          {
+            echo "CLANG_PATH=$clang_path"
+            echo "LIBCLANG_PATH=$libclang"
+            echo "BINDGEN_EXTRA_CLANG_ARGS=-isystem $resource_headers"
+          } >> "$GITHUB_ENV"
 
       # Keyed on the fetch script itself: it pins both the release VERSION and
       # the SHA-256 of each archive, so any bump to either changes this key and
@@ -440,6 +445,9 @@ jobs:
         id: producer
         env:
           EARTHSCI_COMPILED_RHS_ADAPTER_JULIA: julia pkg/EarthSciAST.jl/scripts/compiled_rhs_adapter.jl --compiler native
+          # Setup already precompiled this project. The adapter still checks
+          # that its packages and artifacts are installed.
+          JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
           mkdir -p conformance-results/compiled_rhs
           python3 scripts/run-compiled-rhs-conformance.py \

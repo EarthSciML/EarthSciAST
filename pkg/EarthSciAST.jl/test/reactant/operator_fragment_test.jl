@@ -400,42 +400,54 @@ end
         seconds = [epoch, epoch + 11]
         row = _op("+", 1, _op("-", "k", epoch))
         integer = gather_sum(seconds, _ix("K", row))
-        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "u", 0), 1, 2)))
+        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "mixed", 0), 1, 2)))
         guarded = gather_sum(seconds, _op("ifelse", _op("<", "k", epoch), _ix("K", _op("+", 13, _op("-", "k", epoch - 1))), 0))
         compound_guard = _op("and", _op(">=", "k", epoch - 13), _op("<", "k", epoch))
         guarded_mixed = gather_sum(
             seconds, _op(
                 "ifelse", compound_guard,
-                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "u", 0), 1, 2)),
+                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "guarded_mixed", 0), 1, 2)),
                 0
             )
         )
+        # Compile all five independent tendencies together for each choice of
+        # parameter storage. Check each named output so one case cannot mask another.
+        cases = (
+            ("fractional", fractional, sum(2:13)),
+            ("integer", integer, sum(1:12)),
+            ("mixed", mixed, sum(1:12)),
+            ("guarded", guarded, 0),
+            ("guarded_mixed", guarded_mixed, 0),
+        )
         data = collect(1.0:13.0)
+        variables = Dict(
+            "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
+            "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
+        )
+        equations = [
+            Dict("lhs" => merge(_op("D", name), Dict("wrt" => "t")), "rhs" => rhs)
+                for (name, rhs, _) in cases
+        ]
+        for (name, _, _) in cases
+            variables[name] = Dict("type" => "unknown", "default" => 1.0)
+        end
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
             "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13), "col" => Dict("kind" => "interval", "size" => 2)),
-            "models" => Dict(
-                "M" => Dict(
-                    "variables" => Dict(
-                        "u" => Dict("type" => "unknown", "default" => 1.0),
-                        "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
-                        "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
-                    ),
-                    "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
-                )
-            )
+            "models" => Dict("M" => Dict("variables" => variables, "equations" => equations))
         )
-        cases = ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0), (guarded_mixed, 0))
-        for (rhs, expected) in cases, live in (false, true)
-            doc["models"]["M"]["equations"][1]["rhs"] = rhs
+        for live in (false, true)
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)
             frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
-            u, aux = ConcreteRArray(Float32[1]), ConcreteRArray(Float32[])
+            u, aux = ConcreteRArray(Float32.(prob.u0)), ConcreteRArray(Float32[])
             p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
             forcing = Tuple(ConcreteRArray(buf) for buf in default_forcing_set(prog).bufs)
             run = Reactant.@compile frag(u, aux, p, t, forcing)
-            @test Array(run(u, aux, p, t, forcing)) == Float32[expected]
+            got = Array(run(u, aux, p, t, forcing))
+            for (name, _, expected) in cases
+                @test got[prob.var_map["M.$name"]] == Float32(expected)
+            end
         end
     end
 
