@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest'
 import { flatten, CoupleMultiplicativeNoTendencyError, FlattenError } from './flatten.js'
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
-import { loadPath } from './parse.js'
+import { loadDocument, loadPath } from './parse.js'
 import { printMath } from './document/index.js'
 import type { EsmFile } from './types.js'
 
@@ -688,4 +688,40 @@ describe("the merged-away rename reaches a `join`'s plain STRINGS", () => {
     expect(clause.on).toEqual([['Chem.ozone', 'Consumer.col']])
     expect(clause.overlap).toEqual({ src_env: ['Chem.ozone'], tgt_env: ['Consumer.col'] })
   })
+})
+
+// An unknown defined twice — `D(x) ~ k` beside `x ~ k*3` — is reported as such,
+// naming the unknown and both equations, rather than by the bare count it
+// causes (esm-spec §4.9.4 item 2, CONFORMANCE_SPEC §5.52).
+it('names a doubly-defined unknown and both its equations', () => {
+  const file = loadDocument({
+    esm: '2.7.0',
+    metadata: { name: 'both' },
+    models: {
+      M: {
+        variables: {
+          x: { type: 'unknown', units: '1', default: 0.0 },
+          k: { type: 'parameter', units: '1/s', default: 1.0 },
+        },
+        equations: [
+          { lhs: { op: 'D', args: ['x'], wrt: 't' }, rhs: 'k' },
+          { lhs: 'x', rhs: { op: '*', args: ['k', 3.0] } },
+        ],
+      },
+    },
+  })
+  let error: unknown
+  try {
+    flatten(file)
+  } catch (e) {
+    error = e
+  }
+  expect(error).toBeInstanceOf(FlattenError)
+  const err = error as FlattenError
+  expect(err.code).toBe('equation_count_mismatch')
+  expect(err.details).toMatchObject({ overtargeted: ['M.x'] })
+  // Equations are quoted as Typst math, where `M.x` prints `M"."x`.
+  expect(err.message).toContain('M.x is targeted by')
+  expect(err.message).toContain('`(dif M"."x)/(dif t) ~ M"."k`')
+  expect(err.message).toContain('and by `M"."x ~ M"."k dot 3`')
 })

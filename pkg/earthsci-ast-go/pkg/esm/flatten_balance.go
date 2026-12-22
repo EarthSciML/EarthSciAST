@@ -87,7 +87,41 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		if len(missing) > 0 {
 			msg += "; no equation targets " + strings.Join(missing, ", ")
 		}
-		return newETErr(ErrorEquationCountMismatch, msg)
+		// A scalar unknown more than one equation targets — the doubly-defined
+		// unknown of CONFORMANCE_SPEC §5.52, `D(x) ~ f` beside `x ~ g` — is the
+		// cause the count is only the symptom of, so it is named with its
+		// equations (esm-spec §4.9.4 item 2).
+		names := make([]string, len(unknowns))
+		for i, v := range unknowns {
+			names[i] = v.Name
+		}
+		slices.Sort(names)
+		var overtargeted []string
+		for _, name := range names {
+			if arrayed[name] {
+				continue
+			}
+			var shown []string
+			for i, ts := range targets {
+				if slices.Contains(ts, name) {
+					eq := flat.Equations[i]
+					shown = append(shown, fmt.Sprintf("`%s ~ %s`", eq.LHSString(), eq.RHSString()))
+				}
+			}
+			if len(shown) > 1 {
+				overtargeted = append(overtargeted, name)
+				msg += fmt.Sprintf("; %s is targeted by %s", name, strings.Join(shown, " and by "))
+			}
+		}
+		err := newETErr(ErrorEquationCountMismatch, msg)
+		err.Details = map[string]any{"equations": equations, "unknowns": names}
+		if len(missing) > 0 {
+			err.Details["missing_equations_for"] = missing
+		}
+		if len(overtargeted) > 0 {
+			err.Details["overtargeted"] = overtargeted
+		}
+		return err
 	}
 
 	sizes := intervalSizes(flat.IndexSets)

@@ -496,3 +496,27 @@ func TestSubsystemsShareImplicitFlattenNames(t *testing.T) {
 		t.Fatalf("flatten emitted %d equations, want 128", len(flat.Equations))
 	}
 }
+
+// An unknown defined twice — `D(x) ~ k` beside `x ~ k*3` — is reported as such,
+// naming the unknown and both equations, rather than by the bare count it
+// causes (esm-spec §4.9.4 item 2, CONFORMANCE_SPEC §5.52).
+func TestFlattenDoublyDefinedUnknown(t *testing.T) {
+	file, err := LoadString(`{"esm": "2.7.0", "metadata": {"name": "both"}, "models": {"M": {
+		"variables": {"x": {"type": "unknown", "units": "1", "default": 0.0},
+			"k": {"type": "parameter", "units": "1/s", "default": 1.0}},
+		"equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "k"},
+			{"lhs": "x", "rhs": {"op": "*", "args": ["k", 3.0]}}]}}}`)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	_, err = Flatten(file)
+	// Equations are quoted as Typst math (PrintMath), where `M.x` prints `M"."x`.
+	wantCoverRefusal(t, err, "M.x is targeted by",
+		"`(dif M\".\"x)/(dif t) ~ M\".\"k`", "and by `M\".\"x ~ M\".\"k dot 3`")
+	var et *ExpressionTemplateError
+	if errors.As(err, &et) {
+		if got, _ := et.Details["overtargeted"].([]string); len(got) != 1 || got[0] != "M.x" {
+			t.Errorf("details.overtargeted = %v, want [M.x]", et.Details["overtargeted"])
+		}
+	}
+}

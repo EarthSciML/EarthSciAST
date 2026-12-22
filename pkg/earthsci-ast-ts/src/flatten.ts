@@ -97,6 +97,7 @@ import {
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import {
@@ -4035,19 +4036,41 @@ function checkFlattenedBalance(flat: FlattenedSystem): void {
     .map((v) => v.name)
   if (counted.length !== equationCount) {
     const untargeted = counted.filter((name) => !targeted.has(name)).sort()
+    // A scalar unknown more than one equation targets — the doubly-defined
+    // unknown of CONFORMANCE_SPEC §5.52, `D(x) ~ f` beside `x ~ g` — is the
+    // cause the count is only the symptom of, so it is named with its
+    // equations (esm-spec §4.9.4 item 2).
+    const overtargeted: string[] = []
+    let doubly = ''
+    for (const name of [...counted].sort()) {
+      if (arrayed.has(name)) continue
+      const shown = flat.equations
+        .filter((eq, i) => writes[i]?.target === name || name in countDerivatives(eq.lhs))
+        .map((eq) => `\`${showMath(eq.lhs)} ~ ${showMath(eq.rhs)}\``)
+      if (shown.length < 2) continue
+      overtargeted.push(name)
+      doubly += `; ${name} is targeted by ${shown.join(' and by ')}`
+    }
     throw new FlattenError(
       `The flattened system has ${equationCount} equation(s) for ${counted.length} ` +
         `unknown(s) (esm-spec §4.9.4)` +
-        (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : ''),
+        (untargeted.length > 0 ? `; no equation targets ${untargeted.join(', ')}` : '') +
+        doubly,
       ERROR_CODES.EQUATION_COUNT_MISMATCH,
       {
         unknowns: [...counted].sort(),
         equations: equationCount,
         ...(untargeted.length > 0 ? { missing_equations_for: untargeted } : {}),
+        ...(overtargeted.length > 0 ? { overtargeted } : {}),
       },
     )
   }
   checkArrayCovers(flat, unknowns, arrayed, writes)
+}
+
+/** An expression as Typst math, for a message (`printMath` under its own names). */
+function showMath(expr: Expression): string {
+  return printMath(expr, expressionNames(expr), 'typst')
 }
 
 /**
