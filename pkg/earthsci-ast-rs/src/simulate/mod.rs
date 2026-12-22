@@ -329,9 +329,24 @@ mod tests {
         assert!(msg.contains("'x'"), "{msg}");
         assert!(msg.contains("(dif x)/(dif t) = k"), "{msg}");
         assert!(msg.contains("x = k dot 2"), "{msg}");
-        // The array runtime refuses on its flattened entry too, not just through
-        // `esm_problem`.
-        let flat = crate::flatten(&file).expect("flatten fixture");
+        let err = crate::flatten(&file).expect_err("the document must fail flattening");
+        assert_eq!(
+            err.code(),
+            Some(crate::diagnostic::codes::EQUATION_COUNT_MISMATCH)
+        );
+
+        // Exercise the array compiler's flattened entry with the same two
+        // definitions by adding the competing equation after flattening.
+        let mut balanced = file.clone();
+        balanced.models.as_mut().unwrap()["M"].equations.truncate(1);
+        let mut flat = crate::flatten(&balanced).expect("flatten balanced fixture");
+        flat.equations.push(
+            serde_json::from_value(serde_json::json!({
+                "lhs": "M.x",
+                "rhs": {"op": "*", "args": ["M.k", 2.0]}
+            }))
+            .expect("namespaced competing equation"),
+        );
         let route = crate::simulate_array::ArrayCompiled::from_flattened(&flat)
             .err()
             .map(|e| e.to_string())
