@@ -407,17 +407,17 @@ end
             seconds, _op(
                 "ifelse", compound_guard,
                 _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "guarded_mixed", 0), 1, 2)),
-                0
+                1
             )
         )
         # Compile all five independent tendencies together for each choice of
-        # parameter storage. Check each named output so one case cannot mask another.
+        # parameter storage. The guarded tendencies use distinct fallbacks.
         cases = (
             ("fractional", fractional, sum(2:13)),
             ("integer", integer, sum(1:12)),
             ("mixed", mixed, sum(1:12)),
             ("guarded", guarded, 0),
-            ("guarded_mixed", guarded_mixed, 0),
+            ("guarded_mixed", guarded_mixed, 12),
         )
         data = collect(1.0:13.0)
         variables = Dict(
@@ -440,14 +440,21 @@ end
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)
             frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
-            u, aux = ConcreteRArray(Float32.(prob.u0)), ConcreteRArray(Float32[])
+            u0 = Float32.(prob.u0)
+            u, aux = ConcreteRArray(u0), ConcreteRArray(Float32[])
             p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
             forcing = Tuple(ConcreteRArray(buf) for buf in default_forcing_set(prog).bufs)
-            run = Reactant.@compile frag(u, aux, p, t, forcing)
+            run = Reactant.@compile donated_args = :none frag(u, aux, p, t, forcing)
             got = Array(run(u, aux, p, t, forcing))
             for (name, _, expected) in cases
                 @test got[prob.var_map["M.$name"]] == Float32(expected)
             end
+
+            # A negative mixed state selects column 2 of B, which differs from K.
+            u0[prob.var_map["M.mixed"]] = -1.0f0
+            got = Array(run(ConcreteRArray(u0), aux, p, t, forcing))
+            @test got[prob.var_map["M.mixed"]] == Float32(sum(21:32))
+            @test got[prob.var_map["M.integer"]] == Float32(sum(1:12))
         end
     end
 
