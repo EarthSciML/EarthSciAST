@@ -214,6 +214,13 @@ fn read_spans(prog: &TapeProgram) -> Vec<(u32, u32)> {
 }
 
 impl RowCodes {
+    /// Drop the worker call frames of a completed priming sweep.
+    pub(super) fn release_call_frames(&mut self, spec: usize) {
+        if let Some(Some(Ok(row))) = self.sweeps.get_mut(spec) {
+            row.share_funcs.clear();
+        }
+    }
+
     /// Run the sweep at `spc` row by row from recurrence step `from`.
     ///
     /// # Safety

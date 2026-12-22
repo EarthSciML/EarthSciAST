@@ -26,6 +26,7 @@
 //! the program as lowered, as does an observed read through the runtime map.
 
 use super::super::DimI;
+use super::const_pool::{self, PayloadHashes};
 use super::ir::*;
 use smallvec::SmallVec;
 
@@ -33,22 +34,22 @@ use smallvec::SmallVec;
 /// state layout gains from it and every instruction keeps its meaning;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
 /// then see an ordinary program.
-pub(super) fn align_state_layout(prog: &mut TapeProgram) {
+pub(super) fn align_state_layout(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
     if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !reversible(prog) {
         return;
     }
-    reverse(prog);
+    reverse(prog, payloads);
     prog.col_major = true;
 }
 
 /// Lay `prog` out axis-reversed whatever its state needs (a function
 /// program, laid out like the column-major program that calls it). `false`
 /// when some instruction has no reversed meaning.
-pub(super) fn reverse_forced(prog: &mut TapeProgram) -> bool {
+pub(super) fn reverse_forced(prog: &mut TapeProgram, payloads: &mut PayloadHashes) -> bool {
     if !reversible(prog) {
         return false;
     }
-    reverse(prog);
+    reverse(prog, payloads);
     prog.col_major = true;
     true
 }
@@ -118,16 +119,26 @@ fn reversed_flat(mut k: usize, shape: &[usize]) -> usize {
     out
 }
 
-/// `values` (row-major over `shape`) re-laid row-major over the reversed box.
-fn transpose_values(values: &[f64], shape: &[usize]) -> Vec<f64> {
-    if order_free(shape) {
-        return values.to_vec();
-    }
-    let mut out = vec![0.0f64; values.len()];
-    for (k, &v) in values.iter().enumerate() {
-        out[reversed_flat(k, shape)] = v;
-    }
-    out
+/// Column-major offsets in row-major visitation order. Advance the
+/// coordinates and offset together, without dividing for each element.
+fn reversed_offsets(shape: &[usize]) -> impl Iterator<Item = usize> + '_ {
+    let strides = cm_strides(shape);
+    let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, shape.len());
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let current = offset;
+        for d in (0..shape.len()).rev() {
+            let stride = strides[d] as usize;
+            if cell[d] + 1 < shape[d] {
+                cell[d] += 1;
+                offset += stride;
+                break;
+            }
+            offset -= cell[d] * stride;
+            cell[d] = 0;
+        }
+        Some(current)
+    })
 }
 
 fn src_shape<'a>(prog: &'a TapeProgram, src: &SrcRef) -> &'a [usize] {
@@ -190,7 +201,7 @@ pub(super) fn reversible(prog: &TapeProgram) -> bool {
 /// Reads only ORIGINAL shapes until the slot and state tables are reversed
 /// last. Every instruction and every table is named, so a new one has to
 /// say whether it carries axes.
-fn reverse(prog: &mut TapeProgram) {
+fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
     let TapeProgram {
         instrs,
         precision: _,
@@ -311,10 +322,10 @@ fn reverse(prog: &mut TapeProgram) {
         r.shape = rev(&r.shape);
     }
     for d in const_data.iter_mut() {
-        let shape = d.shape.to_vec();
-        if !order_free(&shape) {
-            d.values =
-                super::const_pool::transposed(&d.values, &shape, |v| transpose_values(v, &shape));
+        if !order_free(&d.shape) {
+            d.values = const_pool::transposed(&d.values, &d.shape, payloads, || {
+                reversed_offsets(&d.shape)
+            });
         }
         d.shape = rev(&d.shape);
     }
@@ -412,12 +423,14 @@ mod tests {
     #[test]
     fn reversed_flat_is_the_column_major_offset() {
         let shape = [2usize, 3, 4];
+        let mut offsets = reversed_offsets(&shape);
         // Row-major offset of (i, j, k) is 12i + 4j + k; column-major is
         // i + 2j + 6k.
         for i in 0..2 {
             for j in 0..3 {
                 for k in 0..4 {
                     assert_eq!(reversed_flat(12 * i + 4 * j + k, &shape), i + 2 * j + 6 * k);
+                    assert_eq!(offsets.next(), Some(i + 2 * j + 6 * k));
                 }
             }
         }
