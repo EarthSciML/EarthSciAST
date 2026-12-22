@@ -26,25 +26,47 @@ use std::collections::{HashMap, HashSet};
 /// inlined: a mounted file is held to its own declared version (esm-spec §4.7),
 /// and its bounds are judged when that file is loaded.
 pub(crate) fn first_bound_pointer(doc: &Value) -> Option<String> {
-    fn in_component(component: &Value, pointer: &str) -> Option<String> {
+    first_bound_pointer_where(doc, |_| true)
+}
+
+/// [`first_bound_pointer`] restricted to bounds in the expression form, a
+/// JSON object, which arrives at esm 2.7.0 (esm-spec §6.3.2 "Version gate");
+/// a number or a single name needs only 2.1.0.
+pub(crate) fn first_expression_bound_pointer(doc: &Value) -> Option<String> {
+    first_bound_pointer_where(doc, Value::is_object)
+}
+
+/// The pointer of the first `lb` / `ub`, in [`first_bound_pointer`]'s order,
+/// whose value satisfies `wanted`.
+fn first_bound_pointer_where(doc: &Value, wanted: fn(&Value) -> bool) -> Option<String> {
+    fn in_component(
+        component: &Value,
+        pointer: &str,
+        wanted: fn(&Value) -> bool,
+    ) -> Option<String> {
         if let Some(vars) = component.get("variables").and_then(Value::as_object) {
             for (name, var) in vars {
                 let Some(fields) = var.as_object() else {
                     continue;
                 };
-                if let Some(key) = fields.keys().find(|k| *k == "lb" || *k == "ub") {
+                if let Some(key) = fields
+                    .iter()
+                    .find(|(k, v)| (*k == "lb" || *k == "ub") && wanted(v))
+                    .map(|(k, _)| k)
+                {
                     return Some(format!("{pointer}/variables/{name}/{key}"));
                 }
             }
         }
         let subs = component.get("subsystems").and_then(Value::as_object)?;
-        subs.iter()
-            .find_map(|(name, sub)| in_component(sub, &format!("{pointer}/subsystems/{name}")))
+        subs.iter().find_map(|(name, sub)| {
+            in_component(sub, &format!("{pointer}/subsystems/{name}"), wanted)
+        })
     }
     let models = doc.get("models").and_then(Value::as_object)?;
     models
         .iter()
-        .find_map(|(name, model)| in_component(model, &format!("/models/{name}")))
+        .find_map(|(name, model)| in_component(model, &format!("/models/{name}"), wanted))
 }
 
 /// A bounded variable's declared shape, for comparison: `None` is scalar

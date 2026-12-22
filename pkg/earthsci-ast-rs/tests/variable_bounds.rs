@@ -1,5 +1,6 @@
 //! Variable bounds, `lb` / `ub` on a model variable (esm-spec §6.3.2):
-//! round-trip, the four `validate` rules, the esm 2.1.0 version gate, and
+//! round-trip, the four `validate` rules, the esm 2.1.0 and 2.7.0 version
+//! gates, and
 //! flattening's renaming of a reference bound (esm-libraries-spec §4.7.5).
 
 use earthsci_ast::{
@@ -199,8 +200,84 @@ fn version_gate_reads_each_files_own_version() {
     );
 }
 
+/// A bound in the expression form arrives at esm 2.7.0 (esm-spec §6.3.2
+/// "Version gate"): the shared fixture is refused at the expression's own
+/// pointer, while numbers and single names still need only 2.1.0.
+#[test]
+fn version_gate_rejects_expression_bounds_below_2_7_0() {
+    let err = load_path(tests_dir().join("invalid/variable_bound_expression_version_too_old.esm"))
+        .expect_err("a 2.6.0 document with an expression bound is refused");
+    let msg = err.to_string();
+    assert!(msg.contains("[variable_bounds_version_too_old]"), "{msg}");
+    assert!(msg.contains("/models/M/variables/x/ub"), "{msg}");
+    assert!(msg.contains("2.7.0"), "{msg}");
+
+    let models = |ub: Value| {
+        json!({"M": {
+            "variables": {
+                "x": {"type": "unknown", "default": 1.0, "ub": ub, "lb": 0},
+                "x_max": {"type": "parameter", "default": 2.0}
+            },
+            "equations": [decay("x")]
+        }})
+    };
+    load_string(&doc("2.6.0", models(json!("x_max"))))
+        .expect("a 2.6.0 document with number and name bounds loads");
+    let expr = json!({"op": "*", "args": [2, "x_max"]});
+    let err = load_string(&doc("2.6.0", models(expr.clone())))
+        .expect_err("2.6.0 expression bound refused");
+    assert!(
+        err.to_string().contains("/models/M/variables/x/ub"),
+        "{err}"
+    );
+    load_string(&doc("2.7.0", models(expr))).expect("2.7.0 loads an expression bound");
+}
+
+/// Each file is judged by its own version for the expression form too, and a
+/// resolved document that came to hold an expression bound through a mount
+/// is saved as 2.7.0 (esm-spec §4.7 "Save-time version floors").
+#[test]
+fn expression_bound_gate_reads_each_files_own_version_and_floors_the_save() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("variable_bound_expression_mount");
+    std::fs::create_dir_all(&dir).unwrap();
+    let leaf = doc(
+        "2.7.0",
+        json!({"Leaf": {"variables": {
+                "y": {"type": "unknown", "default": 1.0,
+                      "ub": {"op": "*", "args": [2, "y_max"]}},
+                "y_max": {"type": "parameter", "default": 2.0}
+            },
+            "equations": [decay("y")]}}),
+    );
+    std::fs::write(dir.join("leaf.esm"), &leaf).unwrap();
+    let root = doc(
+        "2.1.0",
+        json!({"M": {"variables": {"x": {"type": "unknown", "default": 1.0, "lb": 0}},
+            "equations": [decay("x")],
+            "subsystems": {"L": {"ref": "./leaf.esm"}}}}),
+    );
+    std::fs::write(dir.join("root.esm"), &root).unwrap();
+    let loaded = load_path(dir.join("root.esm"))
+        .expect("a 2.1.0 root mounts a 2.7.0 leaf with an expression bound");
+    let emitted = to_json(&loaded).unwrap();
+    let reloaded = load_string(&emitted).expect("the emitted resolved document reloads");
+    assert_eq!(reloaded.esm, "2.7.0");
+    assert_eq!(loaded.esm, "2.1.0", "emit does not change the loaded file");
+
+    std::fs::write(dir.join("leaf.esm"), leaf.replace("\"2.7.0\"", "\"2.6.0\"")).unwrap();
+    let root_new = root.replace("\"2.1.0\"", "\"2.7.0\"");
+    std::fs::write(dir.join("root.esm"), &root_new).unwrap();
+    let err = load_path(dir.join("root.esm"))
+        .expect_err("a 2.6.0 leaf with an expression bound is refused");
+    let msg = err.to_string();
+    assert!(msg.contains("variable_bounds_version_too_old"), "{msg}");
+    assert!(msg.contains("2.7.0"), "{msg}");
+}
+
+/// Validate `models` in a document at the current version, so every bound
+/// form loads (the expression form needs esm 2.7.0).
 fn validate_models(models: Value) -> Vec<StructuralError> {
-    let file = load_string(&doc("2.1.0", models)).expect("loads");
+    let file = load_string(&doc(earthsci_ast::SCHEMA_VERSION, models)).expect("loads");
     errors_of(&file)
 }
 
@@ -480,7 +557,7 @@ fn every_free_reference_of_an_expression_bound_is_checked() {
 fn an_expression_bound_into_a_shaped_variable_checks_its_shape() {
     let file = load_string(
         &json!({
-            "esm": "2.1.0",
+            "esm": "2.7.0",
             "metadata": {"name": "B"},
             "index_sets": {"salt": {"kind": "interval", "size": 2}},
             "models": {"M": {

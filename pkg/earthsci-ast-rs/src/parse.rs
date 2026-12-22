@@ -1930,6 +1930,11 @@ pub(crate) struct AuthoredFacts {
     /// Looked for only when the document declares esm below 2.1.0, the one
     /// case the gate can fire; `None` otherwise.
     pub(crate) variable_bound: Option<String>,
+    /// The pointer of the first model variable bound written in the
+    /// expression form (what the expression-bound version gate looks for).
+    /// Looked for only when the document declares esm below 2.7.0; `None`
+    /// otherwise.
+    pub(crate) expression_bound: Option<String>,
 }
 
 /// [`prepare_document_ops`], returning the [`AuthoredFacts`] its walk noted.
@@ -1940,7 +1945,9 @@ pub(crate) fn prepare_document_ops_scanned(
     // document: it finds the first removed op node and the first `faq` node
     // (looked for only when the declared version is below 1.1.0, the one case
     // the gate can fire), in pre-order.
-    use crate::version_gates::{FAQ, SPECIAL_FUNCTIONS, VARIABLE_BOUNDS, VERSIONED};
+    use crate::version_gates::{
+        EXPRESSION_BOUNDS, FAQ, SPECIAL_FUNCTIONS, VARIABLE_BOUNDS, VERSIONED,
+    };
     let faq_too_old = VERSIONED[FAQ].predates(value);
     let special_too_old = VERSIONED[SPECIAL_FUNCTIONS].predates(value);
     let esm_declared = value
@@ -1958,8 +1965,8 @@ pub(crate) fn prepare_document_ops_scanned(
     {
         scan.removed = Some(Removed::FunctionTables { path });
     }
-    // The bounds gate fires only below esm 2.1.0, so the variables are walked
-    // for a bound only then. It is read here, on the authored tree, because
+    // The bounds gates fire only below esm 2.1.0 (any bound) and 2.7.0 (an
+    // expression-form bound), so the variables are walked only then. It is read here, on the authored tree, because
     // the gate runs after ref resolution may have spliced a mounted file's
     // variables in (esm-spec §4.7 "Each file is held to its own declared
     // `esm` version").
@@ -1968,6 +1975,11 @@ pub(crate) fn prepare_document_ops_scanned(
         op_with_units: scan.op_with_units.take(),
         variable_bound: if bounds_too_old {
             crate::variable_bounds::first_bound_pointer(value)
+        } else {
+            None
+        },
+        expression_bound: if VERSIONED[EXPRESSION_BOUNDS].predates(value) {
+            crate::variable_bounds::first_expression_bound_pointer(value)
         } else {
             None
         },

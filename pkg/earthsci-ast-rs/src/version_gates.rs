@@ -108,6 +108,8 @@ pub(crate) const CONST_UNITS: usize = 6;
 pub(crate) const VARIABLE_BOUNDS: usize = 7;
 /// Index of the special-function (`gamma`, `loggamma`, `erf`, `erfc`) gate.
 pub(crate) const SPECIAL_FUNCTIONS: usize = 8;
+/// Index of the expression-form variable bound gate.
+pub(crate) const EXPRESSION_BOUNDS: usize = 9;
 
 /// The ops that arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
 pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", "erfc"];
@@ -125,11 +127,15 @@ pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", 
 /// | `units` on an expression node | 1.2.0 | yes | yes | yes | no | yes |
 /// | variable `lb` / `ub` | 2.1.0 | yes | yes | no | no | yes |
 /// | `gamma` / `loggamma` / `erf` / `erfc` op | 2.6.0 | yes | yes | yes | yes | yes |
+/// | variable `lb` / `ub` in the expression form | 2.7.0 | yes | yes | no | no | yes |
 ///
 /// `solver.external` and `solver.time_span` describe one run of the root, so
 /// a mounted document's are not refused for their version (esm-spec §2.2.6,
 /// §2.2.7 "Mounting"). A library holds no `solver` block and no variables.
-pub(crate) static VERSIONED: [VersionGate; 9] = [
+/// The two bound gates share one code: a document below 2.1.0 meets the
+/// first, one at 2.1.0 to below 2.7.0 that writes an expression bound the
+/// second (esm-spec §6.3.2 "Version gate").
+pub(crate) static VERSIONED: [VersionGate; 10] = [
     VersionGate {
         construct: "`faq` op",
         min: (1, 1),
@@ -272,6 +278,23 @@ pub(crate) static VERSIONED: [VersionGate; 9] = [
                 "special_function_version_too_old at {path}: the ops `gamma`, `loggamma`, \
                  `erf` and `erfc` arrive at esm 2.6.0; file declares {esm}. Raise the \
                  declared version."
+            )
+        },
+    },
+    VersionGate {
+        construct: "variable `lb` / `ub` in the expression form",
+        min: (2, 7),
+        code: codes::VARIABLE_BOUNDS_VERSION_TOO_OLD,
+        kinds: ROOT_LEAF,
+        group: Group::Content,
+        floor: true,
+        find: crate::variable_bounds::first_expression_bound_pointer,
+        from_facts: Some(|f| f.expression_bound.clone()),
+        message: |esm, path| {
+            format!(
+                "a variable bound (`lb` / `ub`) in the expression form requires esm >= 2.7.0; \
+                 file declares {esm} (a number or a single variable name needs only 2.1.0). \
+                 Offending path: {path}"
             )
         },
     },
@@ -467,6 +490,11 @@ mod tests {
             VERSIONED[SPECIAL_FUNCTIONS].code,
             codes::SPECIAL_FUNCTION_VERSION_TOO_OLD
         );
+        assert_eq!(
+            VERSIONED[EXPRESSION_BOUNDS].code,
+            codes::VARIABLE_BOUNDS_VERSION_TOO_OLD
+        );
+        assert_eq!(VERSIONED[EXPRESSION_BOUNDS].min, (2, 7));
     }
 
     /// Every construct that can reach a document through a mount — it is
@@ -581,6 +609,28 @@ mod tests {
         });
         raise_emit_floors(&mut plain);
         assert_eq!(plain["esm"], "2.5.0", "a variable named erf is not the op");
+    }
+
+    /// A document declaring esm below 2.7.0 that holds a bound in the
+    /// expression form is saved as 2.7.0; number and name bounds keep the
+    /// 2.1.0 floor.
+    #[test]
+    fn emit_floor_covers_expression_bounds() {
+        let mut doc = json!({
+            "esm": "2.1.0",
+            "models": { "M": { "variables": {
+                "x": { "type": "unknown", "lb": 0, "ub": { "op": "*", "args": [2, "y"] } }
+            } } }
+        });
+        raise_emit_floors(&mut doc);
+        assert_eq!(doc["esm"], "2.7.0");
+
+        let mut plain = json!({
+            "esm": "2.0.0",
+            "models": { "M": { "variables": { "x": { "type": "unknown", "lb": 0, "ub": "y" } } } }
+        });
+        raise_emit_floors(&mut plain);
+        assert_eq!(plain["esm"], "2.1.0");
     }
 
     /// Each of the four ops is refused below 2.6.0 at its own pointer, by every

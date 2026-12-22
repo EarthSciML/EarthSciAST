@@ -299,8 +299,8 @@ diagnostic_code_registry! {
     /// Declared `units` on an expression node in a document declaring `esm` <
     /// 1.2.0 (esm-spec §4.8.5).
     CONST_UNITS_VERSION_TOO_OLD = "const_units_version_too_old";
-    /// `lb` or `ub` on a model variable in a document declaring `esm` < 2.1.0
-    /// (esm-spec §6.3.2).
+    /// `lb` or `ub` on a model variable in a document declaring `esm` < 2.1.0,
+    /// or one in the expression form under `esm` < 2.7.0 (esm-spec §6.3.2).
     VARIABLE_BOUNDS_VERSION_TOO_OLD = "variable_bounds_version_too_old";
     /// A `gamma`, `loggamma`, `erf` or `erfc` node in a document declaring
     /// `esm` < 2.6.0 (esm-spec §4.2 "Version gate").
