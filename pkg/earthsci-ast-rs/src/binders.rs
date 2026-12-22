@@ -121,8 +121,19 @@ pub(crate) fn collect_binders<S: BuildHasher>(
     kinds: Binders,
     out: &mut HashSet<String, S>,
 ) {
+    collect_binders_with(expr, kinds, out, |_| {});
+}
+
+/// Collect binders and inspect each distinct operator in the same traversal.
+pub(crate) fn collect_binders_with<S: BuildHasher>(
+    expr: &Expr,
+    kinds: Binders,
+    out: &mut HashSet<String, S>,
+    mut visit: impl FnMut(&ExpressionNode),
+) {
     for_each_distinct_expr(expr, &mut |expr| {
         if let Expr::Operator(node) = expr {
+            visit(node);
             node.for_each_binder(kinds, |n| {
                 if !out.contains(n) {
                     out.insert(n.to_string());
