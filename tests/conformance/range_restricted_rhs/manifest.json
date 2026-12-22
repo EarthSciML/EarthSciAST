@@ -6861,6 +6861,173 @@
    ]
   },
   {
+   "id": "lanes_index_elementwise_cells",
+   "kind": "lanes",
+   "document": "fixtures/lanes_index_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "cells",
+   "lane_sets": [
+    "lon",
+    "lev"
+   ],
+   "capacity": 8,
+   "batches": [
+    {
+     "id": "permutation",
+     "cells": [
+      [
+       3,
+       2
+      ],
+      [
+       1,
+       1
+      ],
+      [
+       4,
+       3
+      ],
+      [
+       2,
+       2
+      ],
+      [
+       1,
+       3
+      ],
+      [
+       4,
+       1
+      ],
+      [
+       2,
+       1
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "n": 8
+    },
+    {
+     "id": "padded",
+     "cells": [
+      [
+       2,
+       3
+      ],
+      [
+       4,
+       2
+      ],
+      [
+       1,
+       2
+      ],
+      [
+       3,
+       1
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ],
+      [
+       2,
+       3
+      ]
+     ],
+     "n": 4
+    }
+   ],
+   "negative_control": {
+    "batch": "permutation",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "index_of_elementwise_operation"
+   ]
+  },
+  {
+   "id": "lanes_index_elementwise_columns",
+   "kind": "lanes",
+   "document": "fixtures/lanes_index_elementwise.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lon"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "permutation",
+     "cells": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       4
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       4
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "permutation",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "index_of_elementwise_operation"
+   ]
+  },
+  {
    "id": "lanes_refuse_stencil",
    "kind": "lanes_error",
    "document": "fixtures/stencil_1d_centered.esm",
