@@ -115,6 +115,39 @@ fn expands_an_import_into_library_edges_with_roles_substituted() {
     );
 }
 
+/// Inside an Expression only a SCOPED reference is a role site (esm-spec
+/// §10.10.2): a bare operand spelled like a role is neither a use of the role
+/// nor substituted, while the scoped references beside it are.
+#[test]
+fn a_bare_expression_operand_named_like_a_role_survives_expansion() {
+    let lib = json!({
+        "esm": "2.0.0",
+        "metadata": { "name": "BareOperand" },
+        "coupling_roles": { "Fuel": {}, "Spread": {} },
+        "coupling": [{
+            "type": "couple",
+            "systems": ["Fuel", "Spread"],
+            "connector": { "equations": [{
+                "from": "Fuel.sigma",
+                "to": "Spread.sigma",
+                "transform": "additive",
+                "expression": { "op": "*", "args": ["Fuel", "Fuel.sigma"] }
+            }]}
+        }]
+    });
+    let file = assembly(import_entry(
+        json!({ "Fuel": "FuelModelLookup", "Spread": "RothermelFireSpread" }),
+    ));
+    let expanded = expand_coupling_imports(&file, &opts_for(lib))
+        .expect("expansion succeeds")
+        .expect("some coupling");
+    let got = serde_json::to_value(&expanded).unwrap();
+    assert_eq!(
+        got[0]["connector"]["equations"][0]["expression"]["args"],
+        json!(["Fuel", "FuelModelLookup.sigma"])
+    );
+}
+
 #[test]
 fn leaves_a_file_without_import_entries_untouched() {
     let inline = json!([
@@ -486,6 +519,38 @@ fn a_relative_import_resolves_against_the_importing_document_not_the_working_dir
     assert_eq!(
         serde_json::to_value(&imported).unwrap(),
         serde_json::to_value(&expected).unwrap()
+    );
+}
+
+/// A bare `translate` endpoint and a bare `_var` value are not role sites
+/// (esm-spec §10.10.2, formal question Q-147): the library validates clean on
+/// its own, and the import flattens like its substituted form apart from
+/// `metadata.coupling_rules_applied`, which records each entry as authored.
+#[test]
+fn a_bare_translate_endpoint_is_not_a_role_site() {
+    let lib = earthsci_ast::load_path(coupling_corpus("lib_bare_translate.esm"))
+        .expect("lib_bare_translate.esm loads");
+    let result = earthsci_ast::validate(&lib);
+    assert!(
+        result.structural_errors.is_empty(),
+        "{:?}",
+        result.structural_errors
+    );
+
+    let flat_value = |name: &str| {
+        let file = earthsci_ast::load_path(coupling_corpus(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut v =
+            serde_json::to_value(flatten(&file).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap();
+        v["metadata"]
+            .as_object_mut()
+            .expect("flattened metadata")
+            .remove("coupling_rules_applied");
+        v
+    };
+    assert_eq!(
+        flat_value("assembly_bare_translate.esm"),
+        flat_value("assembly_bare_translate_inline.esm")
     );
 }
 

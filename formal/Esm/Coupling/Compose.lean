@@ -29,14 +29,17 @@ structure Entry (F : Type) where
 /-- The name contains a `.`. -/
 def hasDot (name : String) : Bool := name.toList.contains '.'
 
-/-- The placeholder, bare or written under its system (`"_var"`, `"B._var"`). -/
-def isPlaceholder (name : String) : Bool :=
-  name.toList == "_var".toList || "._var".toList.isSuffixOf name.toList
+/-- §10.2: the placeholder as a `translate` value is `"_var"` or `"B._var"`,
+`B` being `systems[1]`, and nothing else. Any other name ending in `._var` is
+an ordinary scoped name, which names no variable since `_var` is reserved. -/
+def isPlaceholder (b name : String) : Bool :=
+  name == "_var" || name == b ++ "._var"
 
 /-- §10.2: a bare endpoint is resolved against its own system; one that
-already contains a `.` is taken as written; `_var` is never namespaced. -/
+already contains a `.` is taken as written; the bare `_var` is never
+namespaced. -/
 def qualify (system name : String) : String :=
-  if isPlaceholder name || hasDot name then name else system ++ "." ++ name
+  if name == "_var" || hasDot name then name else system ++ "." ++ name
 
 variable {F : Type}
 
@@ -45,7 +48,7 @@ qualified, then moved through `rename` (the spellings earlier merges kept),
 placeholder values dropped. -/
 def inverse (a b : String) (rename : String → String) (entries : List (Entry F)) :
     List (String × String × F) :=
-  (entries.filter fun entry => !isPlaceholder entry.value).map fun entry =>
+  (entries.filter fun entry => !isPlaceholder b entry.value).map fun entry =>
     (rename (qualify b entry.value), rename (qualify a entry.key), entry.factor)
 
 /-- What one of `B`'s dependent variables matched. -/
@@ -114,15 +117,20 @@ def report (requireMatch : RequireMatch) (authored matched : Nat) : Report :=
 /-! ## `translate` respellings never change the plan -/
 
 theorem inverse_placeholder (a b : String) (rename : String → String) (before after : List (Entry F))
-    (entry : Entry F) (placeholder : isPlaceholder entry.value = true) :
+    (entry : Entry F) (placeholder : isPlaceholder b entry.value = true) :
     inverse a b rename (before ++ entry :: after) = inverse a b rename (before ++ after) := by
   simp [inverse, List.filter_append, placeholder]
 
-theorem isPlaceholder_scoped (b : String) : isPlaceholder (b ++ "._var") = true := by
-  simp only [isPlaceholder, Bool.or_eq_true]
-  right
-  rw [List.isSuffixOf_iff_suffix, String.toList_append]
-  exact List.suffix_append _ _
+/-- **Only `_var` and `B._var` are dropped.** A `translate` entry whose value
+is any other name, such as `A._var`, enters the map `findMatch` consults, as
+an ordinary endpoint. -/
+theorem inverse_ordinary (a b : String) (rename : String → String) (before after : List (Entry F))
+    (entry : Entry F) (notVar : entry.value ≠ "_var") (notScopedVar : entry.value ≠ b ++ "._var") :
+    inverse a b rename (before ++ entry :: after) =
+      inverse a b rename before ++
+        (rename (qualify b entry.value), rename (qualify a entry.key), entry.factor) ::
+          inverse a b rename after := by
+  simp [inverse, List.filter_append, isPlaceholder, notVar, notScopedVar]
 
 /-- **A `translate` value of `_var` or `B._var` is redundant.** Inserting such
 an entry anywhere in the map leaves every matching decision unchanged, for
@@ -131,89 +139,62 @@ theorem plan_placeholder_redundant (a b : String) (rename : String → String) (
     (before after : List (Entry F)) (entry : Entry F) (bDeps : List String)
     (placeholder : entry.value = "_var" ∨ entry.value = b ++ "._var") :
     plan a b rename aDeps (before ++ entry :: after) bDeps = plan a b rename aDeps (before ++ after) bDeps := by
-  have : isPlaceholder entry.value = true := by
-    rcases placeholder with h | h
-    · rw [h]; decide
-    · rw [h]; exact isPlaceholder_scoped b
+  have : isPlaceholder b entry.value = true := by
+    rcases placeholder with h | h <;> simp [isPlaceholder, h]
   simp only [plan, inverse_placeholder a b rename before after entry this]
 
 theorem hasDot_scoped (system name : String) : hasDot (system ++ "." ++ name) = true := by
   simp [hasDot, String.toList_append]
 
 /-- A bare endpoint and its spelling under its own system qualify alike. -/
-theorem qualify_bare (system name : String) (bare : hasDot name = false)
-    (notPlaceholder : isPlaceholder name = false) :
+theorem qualify_bare (system name : String) (bare : hasDot name = false) (notVar : name ≠ "_var") :
     qualify system (system ++ "." ++ name) = qualify system name := by
-  simp [qualify, notPlaceholder, bare, hasDot_scoped]
+  simp [qualify, notVar, bare, hasDot_scoped]
 
-/-- `"._var"` is a suffix of `b ++ "." ++ v` only when `v` is `"_var"` or
-contains a `.`. -/
-private theorem not_placeholder_suffix (b v : List Char) (bare : '.' ∉ v)
-    (notVar : v ≠ "_var".toList) : ¬ ("._var".toList <:+ b ++ '.' :: v) := by
-  intro suffix
-  rw [← List.reverse_prefix] at suffix
-  simp only [List.reverse_append, List.reverse_cons, List.append_assoc, List.singleton_append] at suffix
-  have chars : "._var".toList = ['.', '_', 'v', 'a', 'r'] := by decide
-  rw [chars] at suffix
-  simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append] at suffix
-  match hv : v.reverse with
-  | [] => rw [hv] at suffix; simp at suffix
-  | [c1] => rw [hv] at suffix; simp at suffix
-  | [c1, c2] => rw [hv] at suffix; simp at suffix
-  | [c1, c2, c3] => rw [hv] at suffix; simp at suffix
-  | [c1, c2, c3, c4] =>
-    rw [hv] at suffix
-    simp only [List.cons_append, List.cons_prefix_cons, List.nil_append] at suffix
-    obtain ⟨h1, h2, h3, h4, -⟩ := suffix
-    subst h1 h2 h3 h4
-    apply notVar
-    rw [← List.reverse_reverse v, hv]
-    decide
-  | c1 :: c2 :: c3 :: c4 :: c5 :: rest =>
-    rw [hv] at suffix
-    simp only [List.cons_append, List.cons_prefix_cons] at suffix
-    obtain ⟨-, -, -, -, h5, -⟩ := suffix
-    subst h5
-    apply bare
-    rw [← List.mem_reverse, hv]
-    simp
+private theorem dot_not_mem_var : '.' ∉ "_var".toList := by decide
 
-theorem isPlaceholder_qualified (b v : String) (bare : hasDot v = false)
-    (notPlaceholder : isPlaceholder v = false) : isPlaceholder (b ++ "." ++ v) = false := by
-  have noDot : '.' ∉ v.toList := by simpa [hasDot] using bare
-  have notVar : v.toList ≠ "_var".toList := by
-    intro h
-    simp [isPlaceholder, h] at notPlaceholder
-  simp only [isPlaceholder, Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-  refine ⟨?_, ?_⟩
-  · intro h
-    have : '.' ∈ (b ++ "." ++ v).toList := by simp [String.toList_append]
-    rw [h] at this
-    exact absurd this (by decide)
-  · rw [Bool.eq_false_iff, ne_eq, List.isSuffixOf_iff_suffix, String.toList_append,
-      String.toList_append]
-    simpa using not_placeholder_suffix b.toList v.toList noDot notVar
+/-- A bare name is the placeholder only when it is `_var`. -/
+theorem isPlaceholder_bare (b v : String) (bare : hasDot v = false) (notVar : v ≠ "_var") :
+    isPlaceholder b v = false := by
+  simp only [isPlaceholder, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+  refine ⟨notVar, fun same => ?_⟩
+  have : '.' ∈ v.toList := by rw [same]; simp [String.toList_append]
+  simp [hasDot, this] at bare
+
+/-- `B.v` is the placeholder only when `v` is `_var`. -/
+theorem isPlaceholder_qualified (b v : String) (notVar : v ≠ "_var") :
+    isPlaceholder b (b ++ "." ++ v) = false := by
+  simp only [isPlaceholder, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+  refine ⟨fun same => ?_, fun same => notVar ?_⟩
+  · have : '.' ∈ (b ++ "." ++ v).toList := by simp [String.toList_append]
+    rw [same] at this
+    exact dot_not_mem_var this
+  · have lists := congrArg String.toList same
+    have dotVar : "._var".toList = '.' :: "_var".toList := by decide
+    have dot : ".".toList = ['.'] := by decide
+    simp only [String.toList_append, dotVar, dot, List.append_assoc, List.singleton_append,
+      List.append_cancel_left_eq, List.cons.injEq, true_and] at lists
+    exact String.toList_inj.mp lists
 
 /-- **A bare `translate` endpoint means its fully scoped spelling.** Writing an
 entry's key `k` as `A.k`, or its value `v` as `B.v` (`k`, `v` with no `.`
-and not the placeholder), leaves every matching decision unchanged. -/
+and not `_var`), leaves every matching decision unchanged. -/
 theorem plan_bare_scoped_equivalent (a b : String) (rename : String → String)
     (aDeps : List String) (before after : List (Entry F)) (entry : Entry F) (bDeps : List String) :
-    (hasDot entry.key = false → isPlaceholder entry.key = false →
+    (hasDot entry.key = false → entry.key ≠ "_var" →
       plan a b rename aDeps (before ++ { entry with key := a ++ "." ++ entry.key } :: after) bDeps =
         plan a b rename aDeps (before ++ entry :: after) bDeps) ∧
-    (hasDot entry.value = false → isPlaceholder entry.value = false →
+    (hasDot entry.value = false → entry.value ≠ "_var" →
       plan a b rename aDeps (before ++ { entry with value := b ++ "." ++ entry.value } :: after) bDeps =
         plan a b rename aDeps (before ++ entry :: after) bDeps) := by
   constructor
-  · intro bare notPlaceholder
-    by_cases dropped : isPlaceholder entry.value = true
+  · intro bare notVar
+    by_cases dropped : isPlaceholder b entry.value = true
     · simp [plan, inverse, List.filter_append, dropped]
-    · simp [plan, inverse, List.filter_append, dropped, qualify_bare a entry.key bare notPlaceholder]
-  · intro bare notPlaceholder
-    simp [plan, inverse, List.filter_append, notPlaceholder,
-      isPlaceholder_qualified b entry.value bare notPlaceholder,
-      qualify_bare b entry.value bare notPlaceholder]
+    · simp [plan, inverse, List.filter_append, dropped, qualify_bare a entry.key bare notVar]
+  · intro bare notVar
+    simp [plan, inverse, List.filter_append, isPlaceholder_bare b entry.value bare notVar,
+      isPlaceholder_qualified b entry.value notVar, qualify_bare b entry.value bare notVar]
 
 private theorem lookup_skip {α β : Type} [BEq α] [LawfulBEq α] (key : α) :
     ∀ (before : List (α × β)) (rest : List (α × β)), (∀ p ∈ before, p.1 ≠ key) →
@@ -231,8 +212,8 @@ it, it merges into the equation of `A` named by that entry's qualified key,
 with that entry's factor, whenever `A` has one (renames being the identity). -/
 theorem findMatch_translate (a b : String) (aDeps : List String) (before after : List (Entry F))
     (entry : Entry F) (dep : String)
-    (first : ∀ e ∈ before, isPlaceholder e.value = false → qualify b e.value ≠ dep)
-    (notPlaceholder : isPlaceholder entry.value = false) (named : qualify b entry.value = dep)
+    (first : ∀ e ∈ before, isPlaceholder b e.value = false → qualify b e.value ≠ dep)
+    (notPlaceholder : isPlaceholder b entry.value = false) (named : qualify b entry.value = dep)
     (notDirect : dep ∉ aDeps) (target : qualify a entry.key ∈ aDeps) :
     findMatch aDeps (inverse a b id (before ++ entry :: after)) dep =
       some ⟨qualify a entry.key, some entry.factor, false⟩ := by
@@ -255,8 +236,8 @@ the equation of `A` named by that entry's renamed, qualified key, with that
 entry's factor, whenever `A` has one. -/
 theorem findMatch_translate_renamed (a b : String) (rename : String → String) (aDeps : List String)
     (before after : List (Entry F)) (entry : Entry F) (dep : String)
-    (first : ∀ e ∈ before, isPlaceholder e.value = false → rename (qualify b e.value) ≠ dep)
-    (notPlaceholder : isPlaceholder entry.value = false) (named : rename (qualify b entry.value) = dep)
+    (first : ∀ e ∈ before, isPlaceholder b e.value = false → rename (qualify b e.value) ≠ dep)
+    (notPlaceholder : isPlaceholder b entry.value = false) (named : rename (qualify b entry.value) = dep)
     (notDirect : dep ∉ aDeps) (target : rename (qualify a entry.key) ∈ aDeps) :
     findMatch aDeps (inverse a b rename (before ++ entry :: after)) dep =
       some ⟨rename (qualify a entry.key), some entry.factor, false⟩ := by
@@ -371,18 +352,18 @@ equations, renames and merge operation, writing an entry's bare key `k` as
 theorem compose_bare_scoped_equivalent {m : Type → Type} [Monad m] {E : Type}
     (dep : E → Option String) (absorb : E → E → String → Target F → m E) (a b : String)
     (rename : String → String) (aEqs bEqs : List E) (before after : List (Entry F)) (entry : Entry F) :
-    (hasDot entry.key = false → isPlaceholder entry.key = false →
+    (hasDot entry.key = false → entry.key ≠ "_var" →
       compose dep absorb a b rename (before ++ { entry with key := a ++ "." ++ entry.key } :: after)
           aEqs bEqs =
         compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧
-    (hasDot entry.value = false → isPlaceholder entry.value = false →
+    (hasDot entry.value = false → entry.value ≠ "_var" →
       compose dep absorb a b rename (before ++ { entry with value := b ++ "." ++ entry.value } :: after)
           aEqs bEqs =
         compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) :=
-  ⟨fun bare notPlaceholder => compose_of_plan dep absorb a b rename aEqs bEqs _ _
-      ((plan_bare_scoped_equivalent a b rename _ before after entry _).1 bare notPlaceholder),
-    fun bare notPlaceholder => compose_of_plan dep absorb a b rename aEqs bEqs _ _
-      ((plan_bare_scoped_equivalent a b rename _ before after entry _).2 bare notPlaceholder)⟩
+  ⟨fun bare notVar => compose_of_plan dep absorb a b rename aEqs bEqs _ _
+      ((plan_bare_scoped_equivalent a b rename _ before after entry _).1 bare notVar),
+    fun bare notVar => compose_of_plan dep absorb a b rename aEqs bEqs _ _
+      ((plan_bare_scoped_equivalent a b rename _ before after entry _).2 bare notVar)⟩
 
 /-! ## The same merge through hash tables
 

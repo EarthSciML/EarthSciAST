@@ -154,6 +154,21 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
     expect(imported.metadata.couplingRules).toHaveLength(5)
   })
 
+  it('equivalence: bare translate endpoints and `_var` pass through expansion untouched (§10.10.2)', () => {
+    // Only a SCOPED translate endpoint is a role site, so `"O3"`, `"ozone"` and
+    // `"_var"` are neither checked against the roles nor substituted. The
+    // coupling-rule descriptions name the authored ref, so they are compared
+    // apart from the rest.
+    const imported = flatten(loadPath(cl('assembly_bare_translate.esm')), { basePath: dir })
+    const inline = flatten(loadPath(cl('assembly_bare_translate_inline.esm')))
+    const withoutRules = (f: typeof imported) => ({
+      ...f,
+      metadata: { ...f.metadata, couplingRules: [] },
+    })
+    expect(withoutRules(imported)).toEqual(withoutRules(inline))
+    expect(validate(loadPath(cl('lib_bare_translate.esm'))).structural_errors).toEqual([])
+  })
+
   // --- Ref resolution base: the importing document, not the cwd (§10.10 -> §4.7)
 
   it('a relative coupling_import ref resolves against the importing document, not the working directory', () => {

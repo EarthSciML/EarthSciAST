@@ -133,9 +133,17 @@ fn rewrite_expr(expr: &mut Value, f: &dyn Fn(&str) -> String) {
     }
 }
 
-/// Apply `struct_fn` to every structural system/scoped reference of a coupling
-/// entry and `expr_fn` to every scoped reference inside its Expression fields
-/// (esm-spec §10.10.2). Mutates `entry` in place (callers pass a clone).
+/// Visit every reference of a coupling entry at the esm-spec §10.10.2 sites,
+/// rewriting each in place (callers pass a clone).
+///
+/// `struct_fn` gets the sites whose WHOLE string always names a component: the
+/// `systems[]` elements and the `from` / `to` endpoints. `expr_fn` gets every
+/// string that is a role site only when SCOPED (dotted): each Expression
+/// operand, each `translate` key and value, and each event affect's `lhs`. There
+/// a bare string (`"t"`, a bare translate endpoint resolved against its own
+/// system per §10.2, the `_var` placeholder) is not a role occurrence, so a
+/// role-aware `expr_fn` must leave it alone; see [`collect_role_segments`] and
+/// the expansion in `expand_one`.
 pub(crate) fn rewrite_entry_in_place(
     entry: &mut Value,
     struct_fn: &dyn Fn(&str) -> String,
@@ -178,12 +186,12 @@ pub(crate) fn rewrite_entry_in_place(
             if let Some(Value::Object(tr)) = translate {
                 let mut next = serde_json::Map::new();
                 for (k, v) in tr {
-                    let nk = struct_fn(&k);
+                    let nk = expr_fn(&k);
                     let nv = match v {
-                        Value::String(s) => Value::String(struct_fn(&s)),
+                        Value::String(s) => Value::String(expr_fn(&s)),
                         Value::Object(mut o) => {
                             if let Some(Value::String(var)) = o.get_mut("var") {
-                                *var = struct_fn(var);
+                                *var = expr_fn(var);
                             }
                             Value::Object(o)
                         }
@@ -208,7 +216,7 @@ pub(crate) fn rewrite_entry_in_place(
                         if !a.is_object() {
                             continue;
                         }
-                        rewrite_string_field(a, "lhs", struct_fn);
+                        rewrite_string_field(a, "lhs", expr_fn);
                         if let Some(rhs) = a.get_mut("rhs") {
                             rewrite_expr(rhs, expr_fn);
                         }
@@ -250,10 +258,11 @@ fn rewrite_string_array(obj: &mut Value, key: &str, f: &dyn Fn(&str) -> String) 
     }
 }
 
-/// Collect the top-level role segments a library edge references. Structural
-/// ref fields (systems[], from/to, translate keys, event var lists) always name
-/// a role; Expression strings name a role only when they are scoped references
-/// (contain a dot) — bare Expression operands like `"t"` are incidental.
+/// Collect the top-level role segments a library edge references. The
+/// whole-name sites (`systems[]`, `from` / `to`) always name a role; every other
+/// site names one only when it is a scoped reference (contains a dot), so a bare
+/// Expression operand like `"t"`, a bare `translate` endpoint or a `_var`
+/// affect `lhs` is not a use of a role (esm-spec §10.10.2).
 pub(crate) fn collect_role_segments(edge: &Value) -> HashSet<String> {
     use std::cell::RefCell;
     let seen: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -567,11 +576,21 @@ fn expand_one(
     }
 
     // Expand: substitute bound actuals for role names, one simultaneous rewrite.
+    // At a scoped-only site a bare string is not a role occurrence, so it is
+    // left as written even when it is spelled like a role (esm-spec §10.10.2);
+    // this is the same rule `collect_role_segments` checked above.
     let rw = |r: &str| -> String { rewrite_scoped_ref(r, bind) };
+    let rw_scoped = |r: &str| -> String {
+        if r.contains('.') {
+            rewrite_scoped_ref(r, bind)
+        } else {
+            r.to_string()
+        }
+    };
     let mut expanded: Vec<CouplingEntry> = Vec::with_capacity(edges.len());
     for edge in &edges {
         let mut clone = edge.clone();
-        rewrite_entry_in_place(&mut clone, &rw, &rw);
+        rewrite_entry_in_place(&mut clone, &rw, &rw_scoped);
         let entry: CouplingEntry = serde_json::from_value(clone).map_err(|e| {
             err(
                 codes::COUPLING_IMPORT_UNRESOLVED,

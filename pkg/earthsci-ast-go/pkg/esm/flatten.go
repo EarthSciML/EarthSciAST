@@ -1780,13 +1780,17 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 // endpoint that already carries a dot is left ALONE: it is either already
 // namespaced or names a subsystem path, and re-prefixing it would break it.
 //
-// `_var` is exempt in either position. It is a GLOBAL sentinel (esm-spec §6.4),
-// never namespaced; a value of "B._var" is the redundant spelling §10.2
-// requires to stay harmless, and it stays harmless here because placeholder
-// expansion has already turned that equation into a DIRECT match, which takes
-// precedence over this map.
+// The bare `_var` is exempt in either position. It is a GLOBAL sentinel
+// (esm-spec §6.4), never namespaced. The placeholder spellings of a translate
+// VALUE are exactly `_var` and `B._var`, where B is systems[1] (§10.2 calls
+// both redundant). `B._var` already carries a dot, so it is returned unchanged
+// like any scoped name, and it stays harmless because placeholder expansion
+// runs first (esm-libraries-spec §4.7.1): the expanded equation is a DIRECT
+// match, which takes precedence over this map. Any other `X._var` is an
+// ordinary scoped name; since `_var` is reserved it names nothing, so it
+// matches nothing.
 func qualifyTranslateEndpoint(name, system string) string {
-	if name == "" || name == operatorPlaceholderVar || strings.HasSuffix(name, "."+operatorPlaceholderVar) {
+	if name == "" || name == operatorPlaceholderVar {
 		return name
 	}
 	if system == "" || strings.Contains(name, ".") {

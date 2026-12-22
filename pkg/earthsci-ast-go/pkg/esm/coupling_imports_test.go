@@ -124,6 +124,43 @@ func TestExpandCouplingImports_SubstitutesRoles(t *testing.T) {
 	expectVarMap(t, expanded[1], "FuelModelLookup.w_0", "RothermelFireSpread.w0")
 }
 
+// A bare Expression operand spelled like a role is not a role site (esm-spec
+// §10.10.2): only the top-level segment of a SCOPED reference is. Expansion
+// must leave the bare `Fuel` alone while it substitutes `Fuel.h`, matching
+// validation, which does not count the bare operand as a use of the role.
+func TestExpandCouplingImports_BareExpressionOperandNotSubstituted(t *testing.T) {
+	lib := couplingLibView(t, `{
+  "esm": "0.8.0",
+  "metadata": {"name": "BareOperand"},
+  "coupling_roles": {"Fuel": {"description": "source"}, "Spread": {"description": "sink"}},
+  "coupling": [
+    {"type": "couple", "systems": ["Fuel", "Spread"], "connector": {"equations": [
+      {"from": "Fuel.h", "to": "Spread.h", "transform": "additive",
+       "expression": {"op": "*", "args": ["Fuel.h", "Fuel"]}}
+    ]}}
+  ]
+}`)
+	loadRef := func(ref, basePath string) (map[string]any, error) { return lib, nil }
+	file := couplingAssembly([]CouplingEntry{
+		couplingImportEntry(map[string]string{"Fuel": "FuelModelLookup", "Spread": "RothermelFireSpread"}),
+	})
+	expanded, err := expandCouplingImports(file, CouplingImportOptions{LoadRef: loadRef})
+	if err != nil {
+		t.Fatalf("expandCouplingImports: %v", err)
+	}
+	couple, ok := expanded[0].(CouplingCouple)
+	if !ok {
+		t.Fatalf("expanded edge is %T, want CouplingCouple", expanded[0])
+	}
+	got, err := json.Marshal(couple.Connector.Equations[0].Expression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"args":["FuelModelLookup.h","Fuel"],"op":"*"}`; string(got) != want {
+		t.Errorf("expanded expression = %s, want %s", got, want)
+	}
+}
+
 func TestExpandCouplingImports_NoImportsUntouched(t *testing.T) {
 	inline := []CouplingEntry{
 		VariableMapCoupling{Type: "variable_map", From: "FuelModelLookup.sigma", To: "RothermelFireSpread.sigma", Transform: "param_to_var"},
@@ -400,6 +437,30 @@ func TestCouplingImportRefResolvesAgainstImportingDocument(t *testing.T) {
 	}
 	if !reflect.DeepEqual(imported, inline) {
 		t.Errorf("import-expanded flatten != inline flatten")
+	}
+}
+
+// A translate map written with bare endpoints and a bare `_var` value
+// (lib_bare_translate.esm) is not a role site (esm-spec §10.10.2, formal
+// question Q-147): the import expands with those endpoints unchanged and
+// flattens like its hand-substituted form. Only metadata.coupling_rules
+// differs, since it describes the authored `coupling_import` entry.
+func TestCouplingImportBareTranslateEndpointsMatchInline(t *testing.T) {
+	corpus := filepath.Join("..", "..", "..", "..", "tests", "coupling_libraries")
+	flat := func(name string) *FlattenedSystem {
+		file, err := LoadPath(filepath.Join(corpus, name))
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		out, err := Flatten(file)
+		if err != nil {
+			t.Fatalf("flatten %s: %v", name, err)
+		}
+		out.Metadata.CouplingRules = nil
+		return out
+	}
+	if imported, inline := flat("assembly_bare_translate.esm"), flat("assembly_bare_translate_inline.esm"); !reflect.DeepEqual(imported, inline) {
+		t.Errorf("import-expanded flatten != inline flatten apart from coupling_rules:\n got %+v\nwant %+v", imported, inline)
 	}
 }
 

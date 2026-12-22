@@ -1311,13 +1311,13 @@ order; the application sequence and the reporting sequence are separate.
 
    **The redundancy invariant.** esm-spec §10.2 states that `translate` "is only needed when two
    non-placeholder systems have differently-named variables", because `_var` expansion (step 3) is
-   automatic. A `translate` entry whose value is `"B._var"` is therefore **redundant by
-   construction**, and adding it MUST NOT change the result of the composition. In particular it
-   must not be consulted with B's *post-expansion* dependent variable: after step 3 substitutes
-   `_var`, B's equation carries A's own variable name, so a map keyed by A's names will hit
-   spuriously and redirect the match to a target that does not exist — turning a working
-   composition into an over-determination error. Translation lookup MUST use B's dependent
-   variable **as authored**, before placeholder expansion.
+   automatic. A `translate` entry whose value is `"_var"` or `"B._var"` (`B` being `systems[1]`)
+   is therefore **redundant by construction**, and adding it MUST NOT change the result of the
+   composition. Those two are the only placeholder spellings: any other value ending in `._var`
+   (`A._var`, `Other._var`) is an ordinary scoped reference, which names no variable because
+   `_var` is reserved (esm-spec §6.4). Step 3 expands placeholders **before** it matches, so a
+   cloned equation already carries A's own variable name and is a **direct** match, which takes
+   precedence over a translation; a `translate` entry therefore cannot redirect it.
 
    **Endpoints are matched in namespaced form.** A `translate` endpoint may be authored either
    bare (`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); esm-spec §10.10.2 lists both key and
@@ -1333,14 +1333,21 @@ order; the application sequence and the reporting sequence are separate.
    misses; the bare-name fallback then searches A for B's short name and misses too, and the entry
    silently no-ops. Direction and name-form must BOTH be right for the branch to run at all.
 
-   `_var` is exempt in either position: it is a global sentinel (esm-spec §6.4), never namespaced,
-   and a value of `"B._var"` is the redundant spelling the invariant above requires to stay
-   harmless.
+   A bare `_var` is exempt in either position: it is a global sentinel (esm-spec §6.4), never
+   namespaced. A value of `"B._var"` already carries a dot and is left alone like any other; it is
+   the redundant spelling the invariant above requires to stay harmless.
 
-3. **Match equations.** For each equation in system A, find a matching equation in system B by comparing dependent variables:
-   - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
-   - **Translation match:** The translate map maps A's variable to B's variable.
+3. **Expand placeholders, then match equations.** Placeholder expansion (the first bullet below)
+   runs first, over all of B's equations; then each of B's equations, clones included, is matched
+   against A's equations by comparing dependent variables, trying the match kinds in the order
+   listed: direct, then translation, then the bare-name fallback.
    - **Placeholder expansion:** If system B's equation uses the `_var` placeholder (e.g., `D(_var, t) = ...`), it matches _every_ state variable in system A. The placeholder equation is cloned once per matched variable, with `_var` substituted for the actual variable name. An initial-condition definition `ic(_var) ~ e` in B is a placeholder equation too, and MUST be cloned the same way: one `ic(x) ~ e` per state `x` of A, `_var` in `e` substituted as well. These clones are classified out into `field_ics` at step 4, so `field_ics` holds one entry per state of A, keyed by that state, and never an entry for `_var`. A clone is an initial condition like any authored one, so a state that already has its own `ic(x)`, or that a second `ic(_var)` definition also reaches, has two; flatten MUST refuse that with `ConflictingDerivativeError` rather than keep both or let one win (step 4, `field_ics`; pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic_conflict.esm`). A clone of a lifted state reaches `field_ics` as written; the pointwise lift does not rewrite it. Pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic.esm`.
+   - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
+   - **Translation match:** The translate map maps A's variable to B's variable. When the
+     `translate` map names B's dependent variable, the translation decides: if the A-side endpoint
+     names no equation of A (a parameter, say, or a variable with no equation), B's equation is
+     **unmatched**, and the bare-name fallback below is **not** tried. Pinned by the flatten case
+     `operator_compose_translate_target_without_equation`.
    - **Bare-name fallback:** B's dependent variable `B.x` matches A's equation for any `A.x` with
      the same LOCAL name. This is a name-based translation, so a hit renames like one (step 4's
      "the merged-away name does not survive").

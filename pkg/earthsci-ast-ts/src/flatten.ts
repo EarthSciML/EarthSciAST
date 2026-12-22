@@ -1473,14 +1473,18 @@ function collectReactionSystem(
  * endpoint that already carries a dot is left ALONE — it is either already
  * namespaced or names a subsystem path, and re-prefixing it would break it.
  *
- * `_var` is exempt in both forms. It is a GLOBAL sentinel (esm-spec §6.4), never
- * namespaced; a value of `"B._var"` is the redundant spelling §10.2 requires to
- * stay harmless, and it stays harmless here because placeholder expansion has
- * already turned that equation into a DIRECT match, which takes precedence over
- * this map.
+ * Only the BARE `_var` is exempt from namespacing: it is a GLOBAL sentinel
+ * (esm-spec §6.4). The placeholder spellings of a translate VALUE are exactly
+ * `_var` and `B._var`, where B is `systems[1]` (§10.2). Any other `X._var` is an
+ * ordinary name; since `_var` is reserved it names nothing and so matches
+ * nothing. Every dotted name, `B._var` included, is returned unchanged by the
+ * rule above, so no separate clause is needed for it. `B._var` stays harmless
+ * because placeholder expansion runs FIRST (esm-libraries-spec §4.7.1)
+ * and has already turned that equation into a DIRECT match, which takes
+ * precedence over this map.
  */
 function qualifyTranslateEndpoint(name: string, system: string): string {
-  if (name === '' || name === PLACEHOLDER_VAR || name.endsWith(`.${PLACEHOLDER_VAR}`)) return name
+  if (name === '' || name === PLACEHOLDER_VAR) return name
   if (name.includes('.') || system === '') return name
   return `${system}.${name}`
 }

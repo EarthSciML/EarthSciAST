@@ -760,6 +760,7 @@ with a pending question among its own clauses.
 - Readings: (a) refuse either with `coupling_library_illegal_payload` (as now); (b) allow both: an empty library imports nothing; (c) refuse an empty `coupling_roles` only, since a library with no roles names no components.
 - Recommendation: (a), and say so in §10.9: an import of an empty library is almost certainly a mistake.
 
+- Ruling: Ruled 2026-12-21: refuse both, as recommended. DONE in PR #1129: esm-spec §10.9 says an empty `coupling_roles` or an empty `coupling` is `coupling_library_illegal_payload`, checked before the role checks (so not also `coupling_role_unused` or `coupling_edge_unknown_role`). All five bindings and the Lean adapter already refused both; the shared fail fixtures `tests/coupling_libraries/lib_empty_roles.esm` and `lib_empty_coupling.esm` pin it.
 ## Q-143 esm-libraries-spec §4.7.1 step 3: a translation that names no equation of `A`
 - Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
 - Phase: 5
@@ -768,6 +769,7 @@ with a pending question among its own clauses.
 - Readings: (a) unmatched, no fallback (as now); (b) fall through to the bare-name fallback; (c) refuse the entry (a `translate` endpoint naming no equation is an authoring error).
 - Recommendation: (a) or (c). An authored translation states intent, and a silent fallback to a different variable would override it; (c) is louder but needs a new code.
 
+- Ruling: Ruled 2026-12-21: unmatched, no fallback, as recommended. DONE in PR #1129: esm-libraries-spec §4.7.1 step 3's translation bullet says so. All five bindings and the Lean adapter already behaved this way (`Esm.Coupling.Compose.findMatchWith`); the shared flatten case `operator_compose_translate_target_without_equation` (fixture `tests/coupling/compose_translate_target_without_equation.esm`, run by the five bindings and the Lean conformance script) pins it: `B.x` translates to the parameter `A.k`, stays unmatched, and is not merged into `A.x`.
 ## Q-144 esm-spec.md §10.2: which spellings of the placeholder a `translate` value may use
 - Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
 - Phase: 5
@@ -776,6 +778,7 @@ with a pending question among its own clauses.
 - Readings: (a) only `_var` and `B._var` are the placeholder; any other `X._var` is an ordinary name (and so unresolved, since `_var` is reserved); (b) any `X._var` is the placeholder (as now).
 - Recommendation: (a). `A._var` names nothing, and silently dropping it hides the mistake.
 
+- Ruling: Ruled 2026-12-21: only `_var` and `B._var` (B = `systems[1]`), as recommended. DONE in PR #1129: esm-spec §10.2 and esm-libraries-spec §4.7.1 step 2 name the two spellings and say any other `X._var` is an ordinary scoped reference that names no variable. Lean `Compose.isPlaceholder` now takes `B` and is exactly these two, and `qualify` exempts only the bare `_var`; the statements that mentioned the old `isPlaceholder` are retired and restated (see `formal/properties/coupling.json`). The five bindings' translate-endpoint qualifiers drop their redundant `._var` suffix test; no binding dropped an `X._var` value, so their behaviour does not change. No document is newly refused: an `X._var` value enters the translate map as an ordinary name and, like any translate endpoint that names nothing, matches nothing. Open: no binding or the Lean adapter refuses an unresolved translate endpoint at all, although `tests/invalid/expected_errors.json` pins `unresolved_scoped_ref` for one in three fixtures (reported to the coordinator, not filed).
 ## Q-145 esm-libraries-spec §4.7.1: does the plan run before or after placeholder expansion?
 - Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
 - Phase: 5
@@ -784,6 +787,7 @@ with a pending question among its own clauses.
 - Readings: (a) expand, then match (as the bindings do), and renumber the steps; (b) match, then expand, as written.
 - Recommendation: (a): it is what every binding does, and under (b) a clone has no match decision at all.
 
+- Ruling: Ruled 2026-12-21: expand, then match, as recommended. DONE in PR #1129: esm-libraries-spec §4.7.1 step 3 is now "Expand placeholders, then match equations", placeholder expansion is its first bullet, and step 2's redundancy paragraph, which required translation on B's dependent variable as authored, before expansion, now says the opposite: a clone is a direct match, and a direct match takes precedence over a translation. Steps are not renumbered. The bindings and Lean already expanded first.
 ## Q-146 esm-spec.md §10.2: what "the same flattened system" means for two `translate` maps
 - Clauses: `spec.10.2.translate-var-redundant`, `spec.10.2.translate-bare-scoped-equivalent`
 - Phase: 5
@@ -800,6 +804,7 @@ with a pending question among its own clauses.
 - Readings: (a) as the adapter: the table's "each key and each value" means the top-level segment of each scoped one; (b) literal: a library must write every endpoint scoped.
 - Recommendation: (a), with the table row reworded to "the top-level segment of each scoped key and value".
 
+- Ruling: Ruled 2026-12-21: scoped endpoints only, as recommended. DONE in PR #1129: the esm-spec §10.10.2 table rows for `translate` and for affect left sides say only the top-level segment of a scoped key, value or left side is an occurrence, and a paragraph after the table says a bare name (a `translate` endpoint, `_var`, a bare Expression operand or affect left side) is neither checked against the roles, counted as a use, nor rewritten. The Lean adapter already treated bare translate endpoints and expression operands this way; it now treats a bare affect left side the same. All five bindings now agree. Before this change Python, TypeScript and Go refused a bare translate endpoint with `coupling_edge_unknown_role`. Pinned by the shared pass fixtures `tests/coupling_libraries/lib_bare_translate.esm`, `assembly_bare_translate.esm` and `assembly_bare_translate_inline.esm` (import and inline flatten alike) and `formal/scripts/test_coupling_libraries.py`.
 ## Q-148 esm-spec.md §10.3, esm-libraries-spec §4.7.2: a `replacement` onto an unknown defined only implicitly
 - Clauses: `spec.10.3.replacement-needs-algebraic-table`, `spec.10.3.replacement-not-algebraic`
 - Phase: 5
@@ -809,6 +814,7 @@ with a pending question among its own clauses.
 - Readings: (a) as now: add `to ~ e`, and let the equation-count check refuse the result later, if it runs; (b) refuse with `couple_replacement_not_algebraic` when `to` appears in any equation other than a bare definition `to ~ …` that determines it (an unknown whose value comes from an implicit equation is not an algebraic definition a connector can replace); (c) replace the implicit equation by `to ~ e`.
 - Recommendation: (b), as the reviewer suggests: refuse whenever the unknown has any defining equation other than a bare definition. Reading (c) needs a rule for which implicit equation defines `to`, which the format does not have.
 
+- Ruling: Ruled 2026-12-21: refuse with `couple_replacement_not_algebraic`. NOT YET DONE, held for an exact rule for which equations count. "`to` occurs in an equation other than its tendency or bare definition" refuses the ordinary case: another equation reading `to` on its right side is why a connector supplies `to`. "`to` is on the left of another equation" misses the motivating `0 ~ f(to)`. A crisp candidate: refuse when `to` occurs anywhere in an implicit equation, one whose left side is not a bare name, `D(name)`, `ic(…)`, an `index(…)` element or a `faq` definition. It would also refuse `0 ~ z - g(to)` where that equation is meant to determine `z`. In `tests/`, about 26 equations have such a left side (a literal, or `+`, `*` or `-` at the top), and no document with a `replacement` connector has one.
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`
 - Phase: 7

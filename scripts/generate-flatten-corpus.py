@@ -218,6 +218,14 @@ CASES: list[tuple[str, str, str]] = [
         "operator_compose_translate",
         "coupling/operator_compose_resolution_fixtures.esm",
     ),
+    # A translation whose A-side endpoint (`A.k`, a parameter) names no equation of
+    # A leaves `B.x` unmatched: the bare-name fallback, which would find `A.x`, is
+    # not tried (esm-libraries-spec 4.7.1 step 3; formal question Q-143).
+    (
+        "operator_compose",
+        "operator_compose_translate_target_without_equation",
+        "coupling/compose_translate_target_without_equation.esm",
+    ),
     # --- arrayed model exercising index_sets ---------------------------------
     (
         "arrayed",

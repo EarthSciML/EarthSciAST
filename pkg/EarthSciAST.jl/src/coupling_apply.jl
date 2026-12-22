@@ -734,17 +734,25 @@ An endpoint that ALREADY carries a dot is left exactly as written: it is either
 already namespaced or names a subsystem path, and re-prefixing it would break a
 map that was spelled correctly.
 
-`_var` is exempt in either position. It is a GLOBAL sentinel (esm-spec §6.4),
-never namespaced; a value of `"B._var"` is the redundant spelling §10.2 requires
-to stay harmless, and it stays harmless because placeholder expansion has by
-then made that equation a DIRECT match, which takes precedence over this map.
+Only the BARE `_var` is exempt from qualification, in either position. It is a
+GLOBAL sentinel (esm-spec §6.4), never namespaced. The placeholder spellings of
+a translate VALUE are exactly `_var` and `B._var`, `B` being `systems[1]`
+(esm-spec §10.2); `B._var` already carries a dot, so it is left as written by
+the rule above. Any other `X._var` is an ordinary name, and since `_var` is
+reserved it names nothing and matches nothing. `B._var` is the redundant
+spelling §10.2 requires to stay harmless, and it does: placeholder expansion
+runs FIRST and then matching (esm-libraries-spec §4.7.1), so each clone is
+already a DIRECT match, which takes precedence over this map.
+
+This is not [`is_placeholder`](@ref), which also accepts any `<prefix>._var`:
+that test finds an equation's own placeholder left-hand side for expansion, a
+different site.
 """
 function _qualify_translate_endpoint(
         name::AbstractString,
         system::AbstractString
     )::String
-    isempty(name) && return String(name)
-    is_placeholder(name) && return String(name)
+    (isempty(name) || name == PLACEHOLDER_VAR) && return String(name)
     (occursin('.', name) || isempty(system)) && return String(name)
     return string(system, ".", name)
 end

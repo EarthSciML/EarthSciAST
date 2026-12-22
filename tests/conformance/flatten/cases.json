@@ -4262,6 +4262,111 @@
       "lifted_shapes": {}
     },
     {
+      "id": "operator_compose_translate_target_without_equation",
+      "tier": "operator_compose",
+      "fixture": "coupling/compose_translate_target_without_equation.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "A.x",
+          "role": "state",
+          "units": null,
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "B.x",
+          "role": "state",
+          "units": null,
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "B"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "A.k",
+          "role": "parameter",
+          "units": null,
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["A.x"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [{"op": "-", "args": ["A.k"]}, "A.x"]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["A.k"]}, "A.x"]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["B.x"], "wrt": "t"},
+          "rhs": 1,
+          "source_system": "B",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A",
+          "B"
+        ],
+        "coupling_rules": [
+          "operator_compose(A + B) [translate: A.k->B.x]"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "edge_enumeration_area_eff",
       "tier": "arrayed",
       "fixture": "valid/faq/edge_enumeration_area_eff.esm",

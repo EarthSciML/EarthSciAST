@@ -145,9 +145,10 @@ func mapStringArrayRaw(v any, fn refFn) any {
 }
 
 // rewriteEntryInPlace applies structFn to every structural system/scoped
-// reference of a coupling edge and exprFn to every scoped reference inside its
-// Expression fields (esm-spec §10.10.2). Mutates `entry` in place (callers pass
-// a clone).
+// reference of a coupling edge and exprFn to every string inside its
+// Expression fields (esm-spec §10.10.2). Translate keys and values and event
+// affect left sides get structFn only when scoped: a bare endpoint is not a
+// role site. Mutates `entry` in place (callers pass a clone).
 func rewriteEntryInPlace(entry map[string]any, structFn, exprFn refFn) {
 	t, _ := entry["type"].(string)
 	switch t {
@@ -192,17 +193,20 @@ func rewriteEntryInPlace(entry map[string]any, structFn, exprFn refFn) {
 		if sys, ok := entry["systems"]; ok {
 			entry["systems"] = mapStringArrayRaw(sys, structFn)
 		}
+		// A translate endpoint may be bare (`"O3"`, or the `_var` placeholder,
+		// esm-spec §10.2); only a SCOPED one has a top-level role segment.
+		endpointFn := scopedOnly(structFn)
 		if tr, ok := entry["translate"].(map[string]any); ok {
 			next := make(map[string]any, len(tr))
 			for k, v := range tr {
-				nk := structFn(k)
+				nk := endpointFn(k)
 				switch vv := v.(type) {
 				case string:
-					next[nk] = structFn(vv)
+					next[nk] = endpointFn(vv)
 				case map[string]any:
 					m, _ := deepCopyJSON(vv).(map[string]any)
 					if s, ok := m["var"].(string); ok {
-						m["var"] = structFn(s)
+						m["var"] = endpointFn(s)
 					}
 					next[nk] = m
 				default:
@@ -218,13 +222,16 @@ func rewriteEntryInPlace(entry map[string]any, structFn, exprFn refFn) {
 				conds[i] = rewriteExprRaw(c, exprFn)
 			}
 		}
+		// An affect's left side may be the bare `_var` placeholder, which names
+		// no role; only a scoped left side has a role segment.
+		lhsFn := scopedOnly(structFn)
 		rewriteAffect := func(a any) any {
 			am, ok := a.(map[string]any)
 			if !ok {
 				return a
 			}
 			if s, ok := am["lhs"].(string); ok {
-				am["lhs"] = structFn(s)
+				am["lhs"] = lhsFn(s)
 			}
 			if r, ok := am["rhs"]; ok && r != nil {
 				am["rhs"] = rewriteExprRaw(r, exprFn)
@@ -256,11 +263,25 @@ func rewriteEntryInPlace(entry map[string]any, structFn, exprFn refFn) {
 	}
 }
 
+// scopedOnly applies fn to a scoped (dotted) reference and returns a bare name
+// unchanged. A bare name has no top-level system segment, so it is not a role
+// occurrence (esm-spec §10.10.2): it is neither checked against the declared
+// roles nor substituted, and it does not count as a use of a role.
+func scopedOnly(fn refFn) refFn {
+	return func(ref string) string {
+		if strings.Contains(ref, ".") {
+			return fn(ref)
+		}
+		return ref
+	}
+}
+
 // collectRoleSegments collects the top-level role segments a library edge
-// references. Structural ref fields (systems[], from/to, translate keys, event
-// var lists) always name a role; Expression strings name a role only when they
-// are scoped references (contain a dot) — bare Expression operands like `"t"`
-// are incidental.
+// references. `systems[]` entries and variable_map/connector `from`/`to`
+// always name a role. Translate keys and values, event affect left sides and
+// Expression strings name a role only when they are scoped references (contain
+// a dot): a bare translate endpoint (`"O3"`), the `_var` placeholder and a bare
+// Expression operand like `"t"` are not role sites (esm-spec §10.10.2).
 func collectRoleSegments(edge map[string]any) map[string]bool {
 	seen := map[string]bool{}
 	clone, _ := deepCopyJSON(edge).(map[string]any)
@@ -268,13 +289,7 @@ func collectRoleSegments(edge map[string]any) map[string]bool {
 		seen[headSegment(ref)] = true
 		return ref
 	}
-	exprFn := func(ref string) string {
-		if strings.Contains(ref, ".") {
-			seen[headSegment(ref)] = true
-		}
-		return ref
-	}
-	rewriteEntryInPlace(clone, structFn, exprFn)
+	rewriteEntryInPlace(clone, structFn, scopedOnly(structFn))
 	return seen
 }
 
@@ -418,7 +433,7 @@ func expandCouplingImportEntry(lib map[string]any, ref string, bind map[string]s
 			continue
 		}
 		clone, _ := deepCopyJSON(edge).(map[string]any)
-		rewriteEntryInPlace(clone, rw, rw)
+		rewriteEntryInPlace(clone, rw, scopedOnly(rw))
 		ce, err := rawEdgeToCouplingEntry(clone)
 		if err != nil {
 			return nil, err

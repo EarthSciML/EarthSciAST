@@ -11,16 +11,6 @@
    "theorem": "Esm.Coupling.Compose.plan_placeholder_redundant"
   },
   {
-   "id": "P-translate-bare-endpoint-means-scoped",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not the placeholder) as A.k, or its bare value v as B.v, leaves every operator_compose matching decision unchanged.",
-   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent"
-  },
-  {
    "id": "P-coupling-library-accepted-iff-pure",
    "clauses": [
     "spec.10.9.coupling-library-payload",
@@ -142,16 +132,6 @@
    "theorem": "Esm.Coupling.Couple.replacement_sets_value"
   },
   {
-   "id": "P-translate-consulted-by-b-name-renamed",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any rename of endpoints (the spellings earlier merges kept): when a dependent variable of B has no direct match and is the renamed, qualified value of the first non-placeholder entry naming it, and that entry's renamed key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
-   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → rename (Esm.Coupling.Compose.qualify b e.value) ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → rename (Esm.Coupling.Compose.qualify b entry.value) = dep → dep ∉ aDeps → rename (Esm.Coupling.Compose.qualify a entry.key) ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after)) dep = some ⟨rename (Esm.Coupling.Compose.qualify a entry.key), some entry.factor, false⟩",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Compose.findMatch_translate_renamed"
-  },
-  {
    "id": "P-compose-merge-reads-translate-through-plan",
    "clauses": [
     "spec.10.2.translate-var-redundant",
@@ -171,16 +151,6 @@
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (entry.value = \"_var\" ∨ entry.value = b ++ \"._var\") → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ after) aEqs bEqs",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.compose_placeholder_redundant"
-  },
-  {
-   "id": "P-compose-bare-endpoint-same-merge",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k as A.k, or its bare value v as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
-   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent"
   },
   {
    "id": "P-coupling-bind-value-names-component",
@@ -213,6 +183,46 @@
    "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (entries : List (Esm.Coupling.Compose.Entry F)) (aEqs bEqs : List E), Esm.Coupling.Compose.composeTables dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.composeTables_eq_compose"
+  },
+  {
+   "id": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not _var) as A.k, or its bare value v (no '.', not _var) as B.v, leaves every operator_compose matching decision unchanged.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → entry.key ≠ \"_var\" → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → entry.value ≠ \"_var\" → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent"
+  },
+  {
+   "id": "P-compose-bare-endpoint-same-merge-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k (no '.', not _var) as A.k, or its bare value v (no '.', not _var) as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → entry.key ≠ \"_var\" → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → entry.value ≠ \"_var\" → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent"
+  },
+  {
+   "id": "P-translate-consulted-by-b-name-renamed-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any rename of endpoints (the spellings earlier merges kept): when a dependent variable of B has no direct match and is the renamed, qualified value of the first entry naming it whose value is neither _var nor B._var, and that entry's renamed key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder b e.value = false → rename (Esm.Coupling.Compose.qualify b e.value) ≠ dep) → Esm.Coupling.Compose.isPlaceholder b entry.value = false → rename (Esm.Coupling.Compose.qualify b entry.value) = dep → dep ∉ aDeps → rename (Esm.Coupling.Compose.qualify a entry.key) ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after)) dep = some ⟨rename (Esm.Coupling.Compose.qualify a entry.key), some entry.factor, false⟩",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.findMatch_translate_renamed"
+  },
+  {
+   "id": "P-translate-only-exact-placeholder-dropped",
+   "clauses": [
+    "spec.10.2.translate-var-redundant"
+   ],
+   "statement": "For any systems, renames and translate map, an entry whose value is neither _var nor B._var (for instance A._var) is not dropped as the placeholder: it enters the map that matching consults as an ordinary endpoint, qualified and renamed like any other.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), entry.value ≠ \"_var\" → entry.value ≠ b ++ \"._var\" → Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after) = Esm.Coupling.Compose.inverse a b rename before ++ (rename (Esm.Coupling.Compose.qualify b entry.value), rename (Esm.Coupling.Compose.qualify a entry.key), entry.factor) :: Esm.Coupling.Compose.inverse a b rename after",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.inverse_ordinary"
   }
  ],
  "superseded_properties": [
@@ -287,6 +297,42 @@
     "P-coupling-bind-value-names-component"
    ],
    "reason": "The hollow-proof review of PR #1122 found it nearly circular: it counted the root's empty path as a component, was not tied to the Esm.Scoping document model, and assumed distinct keys without saying where they come from. The new statement is about non-empty bind values in a valid Esm.Scoping.Document."
+  },
+  {
+   "id": "P-translate-bare-endpoint-means-scoped",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not the placeholder) as A.k, or its bare value v as B.v, leaves every operator_compose matching decision unchanged.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
+   "previous_theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent",
+   "superseded_by": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
+   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
+   "previous_status": "proven"
+  },
+  {
+   "id": "P-compose-bare-endpoint-same-merge",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k as A.k, or its bare value v as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
+   "previous_theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent",
+   "superseded_by": "P-compose-bare-endpoint-same-merge-exact-placeholder",
+   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
+   "previous_status": "proven"
+  },
+  {
+   "id": "P-translate-consulted-by-b-name-renamed",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any rename of endpoints (the spellings earlier merges kept): when a dependent variable of B has no direct match and is the renamed, qualified value of the first non-placeholder entry naming it, and that entry's renamed key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → rename (Esm.Coupling.Compose.qualify b e.value) ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → rename (Esm.Coupling.Compose.qualify b entry.value) = dep → dep ∉ aDeps → rename (Esm.Coupling.Compose.qualify a entry.key) ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after)) dep = some ⟨rename (Esm.Coupling.Compose.qualify a entry.key), some entry.factor, false⟩",
+   "previous_theorem": "Esm.Coupling.Compose.findMatch_translate_renamed",
+   "superseded_by": "P-translate-consulted-by-b-name-renamed-exact-placeholder",
+   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
+   "previous_status": "proven"
   }
  ]
 }

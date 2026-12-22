@@ -59,11 +59,13 @@ private def mapArray (f : Json → Json) : Json → Json
 
 /-- §10.10.2: rewrite the structural references of an edge with `structural`,
 the `translate` endpoints with `endpoint`, and the references inside its
-expressions with `expression`. A `translate` endpoint may be bare (§10.2), and
-a bare one is relative to `systems[0]` or `systems[1]`, not a role. -/
+expressions and on an affect's left side with `expression`. A `translate`
+endpoint may be bare (§10.2), and a bare one is relative to `systems[0]` or
+`systems[1]`, not a role; a bare affect left side or expression operand, `_var`
+included, is not a system reference. -/
 private def mapEdge (structural endpoint expression : String → String) (edge : Json) : Json :=
   let affect (node : Json) : Json :=
-    mapField (mapField node "lhs" (mapString structural)) "rhs" (mapExpr expression)
+    mapField (mapField node "lhs" (mapString expression)) "rhs" (mapExpr expression)
   match get edge "type" >>= string? with
   | some "variable_map" =>
     let edge := mapField (mapField edge "from" (mapString structural)) "to" (mapString structural)
@@ -112,8 +114,8 @@ private def roleSite (scopedOnly : Bool) (ref : String) : Bool :=
   ref != "_var" && (!scopedOnly || ref.contains '.')
 
 /-- The top-level segment at each occurrence site: every structural
-reference, and each `translate` endpoint and expression reference that is
-scoped; never `_var`. `mapEdge` visits exactly the sites, so the segments are
+reference, and each `translate` endpoint, affect left side and expression
+reference that is scoped; never `_var`. `mapEdge` visits exactly the sites, so the segments are
 read back from a rewrite that marks each one. -/
 private def segments (edge : Json) : List String :=
   let mark (scopedOnly : Bool) (ref : String) : String :=

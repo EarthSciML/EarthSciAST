@@ -866,6 +866,7 @@ def main():
         "operator_compose_merges_several_species",
         "term_provenance_translate_factor",
         "term_provenance_couple_multiplicative",
+        "operator_compose_translate_target_without_equation",
     ):
         check_shared_case(args.adapter, case)
     print("Lean scalar flattening conformance passed")

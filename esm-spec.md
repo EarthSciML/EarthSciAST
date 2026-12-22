@@ -6960,18 +6960,22 @@ VALUE names a variable of `B` (`systems[1]`), as both examples above show. `esm-
 equations, so an implementation that looks up `B`'s dependent variable in a map keyed by `A`'s names
 consults it backwards, and a correctly spelled `translate` map then matches nothing at all.
 
-**A `translate` value of `"B._var"` is redundant, and must stay harmless.** Placeholder expansion
-(§6.4) is automatic, so naming `_var` explicitly asks for something that already happens. Writing it
-MUST produce the same flattened system as omitting it — see §4.7.1 step 2's redundancy invariant for
-the specific way this goes wrong when translation is applied after expansion rather than before.
+**A `translate` value of `"_var"` or `"B._var"` is redundant, and must stay harmless.** Here `B` is
+`systems[1]`; these two are the only spellings of the placeholder in a `translate` map. Placeholder
+expansion (§6.4) is automatic, so naming `_var` explicitly asks for something that already happens.
+Writing it MUST produce the same flattened system as omitting it — see `esm-libraries-spec.md`
+§4.7.1 step 3, where expansion runs before matching and a direct match takes precedence over a
+translation. Any other name ending in `._var`, such as `A._var` or `Other._var`, is not the
+placeholder: it is an ordinary scoped reference, and since `_var` is reserved (§6.4) and declared
+by no component, it names no variable.
 
 **Either name form is admitted, and both mean the scoped name.** An endpoint may be written bare
 (`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); §10.10.2 lists both key and value as
 scoped-reference sites. A bare endpoint is resolved against the system it belongs to under the
 direction rule above — a key against `systems[0]`, a value against `systems[1]` — so the two
 spellings denote the same variable and MUST produce the same flattened system. An endpoint that
-already contains a `.` is taken as written. `_var` is exempt in either position, being a global
-sentinel (§6.4) that is never namespaced.
+already contains a `.` is taken as written. A bare `_var` is exempt in either position, being a
+global sentinel (§6.4) that is never namespaced.
 
 **"The same flattened system" means the same equations and declarations.** Both invariants above
 compare the flattened system's equations (with their contributions) and its variable declarations.
@@ -7184,6 +7188,11 @@ A coupling-library file is a valid ESM document (`esm`, `metadata`) whose payloa
   fields are written against **role names** as their top-level system segment (§10.10.2 enumerates
   every such site).
 
+An empty `coupling_roles` map or an empty `coupling` array is `coupling_library_illegal_payload`.
+This payload check comes before the role checks below, so an empty `coupling` is not also reported
+as `coupling_role_unused`, nor an edge under an empty `coupling_roles` as
+`coupling_edge_unknown_role`.
+
 A coupling-library file **MUST NOT** declare `models`, `reaction_systems`, `data_sources`,
 `domain`, `index_sets`, `metaparameters`, or `operators` (`coupling_library_illegal_payload`).
 Purity keeps the three reference mechanisms disjoint: a §4.7 subsystem file is not importable as a
@@ -7322,10 +7331,16 @@ is rewritten, at exactly these sites of a library edge:
 | `connector.equations[].expression` | top-level segment of every scoped reference in the Expression | `couple` |
 | `transform` (Expression form) | top-level segment of every scoped reference in the Expression | `variable_map` |
 | `apply_operator` node `bindings` **values** | top-level segment of each bound scoped reference; occurs inside **any** Expression above — a `transform`, a `connector` expression, or any `event` Expression | `variable_map`, `couple`, `event` |
-| `translate` map | each **key** and each **value** | `operator_compose` |
+| `translate` map | top-level segment of each **scoped** key and each **scoped** value; a bare endpoint (no `.`, §10.2) and `_var` are not occurrences | `operator_compose` |
 | `conditions[]` | top-level segment of every scoped reference in each condition Expression | `event` |
-| `affects[]`, `affect_neg[]` | top-level segment of `.lhs` and of every scoped reference in `.rhs` | `event` |
+| `affects[]`, `affect_neg[]` | top-level segment of a scoped `.lhs` (a bare left side, `_var` included, is not an occurrence) and of every scoped reference in `.rhs` | `event` |
 | `trigger.expression` | top-level segment of every scoped reference in the Expression (`condition` trigger form only) | `event` |
+
+Only scoped references carry a role. A bare `translate` endpoint is resolved against its own system
+after binding (§10.2), `_var` is the global placeholder (§6.4), and any other bare name in an
+Expression or on an affect's left side is not a system reference. None of them names a role: none is
+checked against `coupling_roles` (`coupling_edge_unknown_role`), counted as a use of a role
+(`coupling_role_unused`), or rewritten.
 
 Non-reference fields (`transform` string values, `factor`, `lifting`, `description`, `event_type`,
 `name`, `handler_id`, `root_find`, `reinitialize`, literal Expression operands) copy unchanged. An

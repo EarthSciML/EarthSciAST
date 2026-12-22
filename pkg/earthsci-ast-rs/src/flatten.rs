@@ -4770,18 +4770,16 @@ fn build_translate_map(
 /// An endpoint that already carries a dot is left ALONE: it is either already
 /// namespaced or names a subsystem path, and re-prefixing it would break it.
 ///
-/// `_var` is exempt in both positions. It is a GLOBAL sentinel (esm-spec §6.4),
-/// never namespaced; a value of `"B._var"` is the redundant spelling §10.2
-/// requires to stay harmless, and it stays harmless because placeholder
-/// expansion has already turned that equation into a DIRECT match, which takes
-/// precedence over this map.
+/// Only the BARE `_var` is exempt: it is a GLOBAL sentinel (esm-spec §6.4),
+/// never namespaced. The placeholder spellings of a translate VALUE are exactly
+/// `_var` and `B._var`, with `B` the edge's `systems[1]`; a dotted name is left
+/// alone anyway, so `B._var` needs no case of its own. Any other `X._var` is an
+/// ordinary name, which names nothing because `_var` is reserved, so it matches
+/// nothing. `B._var` stays harmless (§10.2's redundancy invariant) because
+/// placeholder expansion runs first (esm-libraries-spec §4.7.1) and turns that
+/// equation into a DIRECT match, which takes precedence over this map.
 fn qualify_translate_endpoint(name: &str, system: &str) -> String {
-    if name.is_empty()
-        || name == VAR_PLACEHOLDER
-        || name.ends_with(&format!(".{VAR_PLACEHOLDER}"))
-        || name.contains('.')
-        || system.is_empty()
-    {
+    if name.is_empty() || name == VAR_PLACEHOLDER || name.contains('.') || system.is_empty() {
         return name.to_string();
     }
     format!("{system}.{name}")

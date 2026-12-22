@@ -240,8 +240,11 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // a mean `variable_map` into a component another read lifts, and a mean
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
-    // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
-    expect(corpus.cases.length).toBe(71)
+    // plus `coupling_transform_time_dependent`, a transform reading `t` bare,
+    // plus `operator_compose_translate_target_without_equation`, a translation
+    // whose A-side endpoint has no equation and so leaves B's variable
+    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
+    expect(corpus.cases.length).toBe(72)
     // 16 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

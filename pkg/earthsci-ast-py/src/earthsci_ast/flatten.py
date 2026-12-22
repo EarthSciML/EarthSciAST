@@ -1841,13 +1841,17 @@ def _qualify_translate_endpoint(name: str, system: str) -> str:
     An endpoint that already carries a dot is left ALONE -- it is either already
     namespaced or names a subsystem path, and re-prefixing it would break it.
 
-    ``_var`` is exempt in both forms. It is a GLOBAL sentinel (esm-spec §6.4),
-    never namespaced; a value of ``"B._var"`` is the redundant spelling §10.2
-    requires to stay harmless, and it stays harmless here because placeholder
-    expansion has already turned that equation into a DIRECT match, which takes
-    precedence over this map.
+    Only the BARE ``_var`` is exempt from namespacing: it is a GLOBAL sentinel
+    (esm-spec §6.4). The placeholder spellings of a translate VALUE are exactly
+    ``_var`` and ``"B._var"`` (B is ``systems[1]``). Any other ``X._var``
+    (``A._var``, ``Other._var``) is an ordinary dotted name, returned unchanged
+    like every dotted name; since ``_var`` is reserved it names nothing, so it
+    matches nothing. ``"B._var"`` is the redundant spelling §10.2 requires to
+    stay harmless, and it does: placeholder expansion runs BEFORE translate
+    matching (esm-libraries-spec §4.7.1), so that equation is already a DIRECT
+    match, which takes precedence over this map.
     """
-    if not name or name == PLACEHOLDER_VAR or name.endswith("." + PLACEHOLDER_VAR):
+    if not name or name == PLACEHOLDER_VAR:
         return name
     if "." in name or not system:
         return name
