@@ -46,7 +46,8 @@ function _compile_derivative_equations(
         # stand for something that is not an equation of the document (a
         # materialized observed's fill is labelled by the observed's name);
         # `nothing` labels each by its derivative target (`_faq_debug_label`).
-        rule_label::Union{Nothing, String} = nothing
+        rule_label::Union{Nothing, String} = nothing,
+        scan_fill::Bool = false
     )
     scalar_inline = scalar_obs_inline === nothing ? resolved_obs : scalar_obs_inline
     scalar_entries = Tuple{Int, ASTExpr}[]
@@ -68,7 +69,7 @@ function _compile_derivative_equations(
     pooled_cells = _cross_eq_class_emit_enabled() ? Tuple{Int, _Node}[] : nothing
     var_map = cs.var_map
     faq_scope = _FaqScope(
-        resolved_obs, cs, xeq, pooled_cells, rhs_list_compiled, obs_nst,
+        resolved_obs, cs, xeq, pooled_cells, rhs_list_compiled, obs_nst, scan_fill,
         percell_scalar, acc_kernels, scan_folds, array_contractions, covered
     )
 
@@ -190,7 +191,9 @@ function _compile_fill_level(
         end
         ce = _compile_derivative_equations(
             fill_equations(name), resolved_obs, cs, n_total;
-            rule_label = label_by_name ? String(name) : nothing, kw...
+            rule_label = label_by_name ? String(name) : nothing,
+            # A fill also in the substitution map has structural readers.
+            scan_fill = _array_obs_inline_forced() && haskey(resolved_obs, name), kw...
         )
         for (slot, ex) in ce.scalar_entries
             push!(lv.scalars, (slot, _compile_in(cs, ex)))
@@ -937,6 +940,8 @@ struct _FaqScope{O, S <: _CompileScope}
     # The state length of the two-buffer slot space the in-place RHS runs on
     # (`_ObsSplitVec`), or 0; the contraction nests address by it.
     obs_nst::Int
+    # Share forward prefix terms when the interpreter fills a structural observed.
+    scan_fill::Bool
     # The products.
     percell_scalar::Vector{Tuple{Int, _Node}}
     acc_kernels::Vector{_AccKernel}
@@ -2093,6 +2098,12 @@ function _compile_faq_percell!(
     inline(e) = isempty(resolved_obs) ? e : _sub_preserving(e, resolved_obs, obs_memo)
     rhs_body = inline(a.rhs_body)
     filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
+    scan = sc.scan_fill ? _detect_prefix_scan(
+            idx_names, a.range_iters, contract_names, a.contract_const,
+            agg_gates, filter_body, rhs_body
+        ) : nothing
+    # A reverse window would first reach its terms in a different order.
+    scan_axis = scan === nothing || scan[5] ? 0 : scan[1]
     reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
     fold_op = Symbol(rhs_oplus)
     # The in-place walker can fix admission after substituting both indices.
@@ -2105,7 +2116,7 @@ function _compile_faq_percell!(
     var_map = cs.var_map
     const_registry = cs.const_registry
     covered = sc.covered
-    contract_const = _contract_lists(a.contract_const)
+    contract_const = scan_axis == 0 ? _contract_lists(a.contract_const) : nothing
     cell_entries = Tuple{Int, _Node}[]
     cell_memo = _BuildMemo()
     # A scalar aggregate NESTED in this array-equation cell body must keep
@@ -2133,11 +2144,20 @@ function _compile_faq_percell!(
                 push!(cell_entries, (idx, _compile_in(cs, NumExpr(rhs_zerobar), cell_memo)))
                 continue
             end
+            cell_body = rhs_body
+            if scan_axis != 0
+                # The strict window never reads the final term of a lane.
+                if !scan[2] && idx_tuple[scan_axis] == last(a.range_iters[scan_axis])
+                    cell_body = NumExpr(rhs_zerobar)
+                else
+                    idx_exprs[scan[3]] = idx_exprs[idx_names[scan_axis]]
+                end
+            end
             # Substitute output loop vars into the RHS body.
-            sub_rhs_outer = _sub_preserving(rhs_body, idx_exprs)
+            sub_rhs_outer = _sub_preserving(cell_body, idx_exprs)
 
-            if isempty(contract_names)
-                # No contracted indices — standard unrolled-body path.
+            if isempty(contract_names) || scan_axis != 0
+                # A pointwise body or a single term for the scan fold.
                 rhs_r = _resolve_in(cs, sub_rhs_outer, cell_memo)
                 push!(cell_entries, (idx, _compile_in(cs, rhs_r, cell_memo)))
             elseif contraction_loop
@@ -2233,6 +2253,14 @@ function _compile_faq_percell!(
         end
     finally
         cell_state.array_cell_depth -= 1
+    end
+    if scan_axis != 0
+        push!(
+            sc.scan_folds, _build_scan_fold(
+                scan_axis, scan[2], idx_names, a.range_iters, a.lhs_body,
+                var_map, rhs_oplus, rhs_zerobar
+            )
+        )
     end
     if contraction_loop || _stencil_disabled() ||
             _anyof(e -> _acc_scalar_only(e[2]), cell_entries)
