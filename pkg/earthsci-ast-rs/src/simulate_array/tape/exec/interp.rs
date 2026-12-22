@@ -85,6 +85,9 @@ pub(super) fn run_range(
     // The open recurrence sweep, if any: the `Sweep` instruction's position
     // and the 0-based frame cell its body is evaluating.
     let mut sweep: Option<(usize, SmallVec<[usize; 4]>)> = None;
+    // Priming calls can repeat at every cell in a sweep. Keep their frames
+    // until the sweep ends, separate from the continuous section's cache.
+    let mut sweep_funcs = Vec::new();
     // The open sweep runs scalar for one recurrence step, a row having
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
@@ -137,7 +140,11 @@ pub(super) fn run_range(
                                 env,
                                 slab,
                                 cell[sw.axis as usize],
-                                &mut scratch.funcs,
+                                if keeps_frames(prog, *spc) {
+                                    &mut scratch.funcs
+                                } else {
+                                    &mut sweep_funcs
+                                },
                                 row_threads,
                             )
                         };
@@ -164,7 +171,14 @@ pub(super) fn run_range(
             }
         }
         if sweep_done {
-            sweep = None;
+            let (spc, _) = sweep.take().unwrap();
+            if !keeps_frames(prog, spc) {
+                sweep_funcs.clear();
+                let Instr::Sweep { spec } = &prog.instrs[spc] else {
+                    unreachable!("an open sweep starts at a Sweep")
+                };
+                rows.release_call_frames(*spec as usize);
+            }
             rows_resume = false;
         }
         if pc >= range.end {
@@ -267,6 +281,7 @@ pub(super) fn run_range(
             && rows::enabled()
             && prog.tables.sweeps[*spec as usize].n_cells() > 0
         {
+            let keep = keeps_frames(prog, pc);
             // SAFETY: every instruction before the sweep has run, and this
             // thread alone runs the loop.
             match unsafe {
@@ -277,11 +292,19 @@ pub(super) fn run_range(
                     env,
                     slab,
                     0,
-                    &mut scratch.funcs,
+                    if keep {
+                        &mut scratch.funcs
+                    } else {
+                        &mut sweep_funcs
+                    },
                     row_threads,
                 )
             } {
                 rows::Outcome::Done => {
+                    if !keep {
+                        sweep_funcs.clear();
+                        rows.release_call_frames(*spec as usize);
+                    }
                     pc += 1 + prog.tables.sweeps[*spec as usize].body_len as usize;
                     continue;
                 }
@@ -391,7 +414,14 @@ pub(super) fn run_range(
                 // execution. SAFETY: as for the instruction loop: this thread
                 // alone runs the calls now.
                 let n = calls_at(prog, pc).min(range.end - pc);
-                unsafe { exec_calls(env, slab, pc, n, &mut scratch.funcs, call_split) };
+                let keep = keeps_frames(prog, pc);
+                let in_sweep = sweep.is_some();
+                let funcs = if in_sweep && !keep {
+                    &mut sweep_funcs
+                } else {
+                    &mut scratch.funcs
+                };
+                unsafe { exec_calls(env, slab, pc, n, funcs, call_split, keep || in_sweep) };
                 pc += n;
                 continue;
             }
@@ -1311,6 +1341,7 @@ pub(super) unsafe fn exec_calls(
     n: usize,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
     ways: usize,
+    keep: bool,
 ) {
     let prog = env.prog;
     let calls = &prog.instrs[pc..pc + n];
@@ -1331,18 +1362,18 @@ pub(super) unsafe fn exec_calls(
             unsafe { std::ptr::copy_nonoverlapping(ff.result(k), slab.slot(out), len) };
         }
     }
-    if keeps_frames(prog, pc) {
+    if keep {
         funcs[func_of(prog, pc)] = Some(ff);
     }
 }
 
-/// Whether the context of the call at `pc` outlives it. Only a call in the
+/// Whether the context of the call or sweep at `pc` outlives it. A call in the
 /// CONTINUOUS section, which runs again at every call of `prog`, keeps its
 /// function's context (its slab, its frames, its primed CONST values and
 /// the contexts of the calls inside it) for the next run. A call in the
 /// CONST or SEGMENT section runs again only when the parameters or the
 /// forcing set change, and once it returns its result is in the caller's
-/// slot, so its context is dropped as it returns, as a stack frame is.
+/// slot, so its context is dropped as it returns or as its sweep ends.
 /// Kept, every function a priming run calls would hold its whole slab,
 /// times the frames of its batch, for as long as the caller's context
 /// lives: a build-time regridding over a fine source grid kept gigabytes of

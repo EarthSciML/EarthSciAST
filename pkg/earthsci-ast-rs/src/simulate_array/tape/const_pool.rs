@@ -12,39 +12,83 @@
 //! allocation for as long as any program holds it. Equal means equal bit
 //! for bit: the pool never changes a value.
 //!
-//! The axis-reversed copy of a payload ([`transposed`]) is kept the same
-//! way, by the payload it was made from, so a payload bound by many
-//! functions of one build is transposed once.
+//! The axis-reversed copy of a payload ([`transposed`]) is also shared
+//! across builds while a program holds the output.
 
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, Weak};
 
 /// Payloads shorter than this are not pooled: a lookup costs more than the
 /// copy it saves.
 const MIN_POOLED: usize = 1 << 12;
+const MIN_SWEEP_INTERVAL: usize = 256;
 
 type Payload = Arc<Vec<f64>>;
+type WeakPayload = Weak<Vec<f64>>;
+type TransposeKey = (u128, Vec<usize>);
+
+struct Transpose {
+    // Live source identities keep repeat lookups cheap across builds.
+    sources: SmallVec<[WeakPayload; 1]>,
+    output: WeakPayload,
+}
 
 #[derive(Default)]
 struct Pool {
-    /// By (length, hash of the bits): the payloads seen, weakly.
-    by_content: HashMap<(usize, u64), Vec<Weak<Vec<f64>>>>,
-    /// By the source payload and its shape: the transposed payload, weakly,
-    /// with the source held weakly so its address is not reused meanwhile.
-    transposed: HashMap<(usize, Vec<usize>), (Weak<Vec<f64>>, Weak<Vec<f64>>)>,
-    /// Inserts since the last sweep of dead entries.
+    by_content: HashMap<u128, Vec<WeakPayload>>,
+    transposed: HashMap<TransposeKey, Vec<Transpose>>,
     since_sweep: usize,
+    sweep_interval: usize,
 }
 
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 
-fn content_key(v: &[f64]) -> (usize, u64) {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for x in v {
-        x.to_bits().hash(&mut h);
+/// The hash of each constant payload's bits, by the payload's address (the
+/// weak reference prevents address reuse).
+#[derive(Default)]
+pub(super) struct PayloadHashes {
+    entries: FxHashMap<usize, HashedPayload>,
+    #[cfg(test)]
+    scans: usize,
+}
+
+struct HashedPayload {
+    _source: WeakPayload,
+    key: u128,
+    interned: WeakPayload,
+}
+
+impl PayloadHashes {
+    pub(super) fn of(&mut self, values: &Payload) -> u128 {
+        self.entry(values).key
     }
-    (v.len(), h.finish())
+
+    fn entry(&mut self, values: &Payload) -> &mut HashedPayload {
+        use std::hash::Hasher;
+        self.entries
+            .entry(Arc::as_ptr(values) as usize)
+            .or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    self.scans += 1;
+                }
+                let mut a = std::collections::hash_map::DefaultHasher::default();
+                let mut b = std::collections::hash_map::DefaultHasher::default();
+                a.write_usize(values.len());
+                b.write_usize(values.len());
+                for v in values.iter() {
+                    a.write_u64(v.to_bits());
+                    b.write_u64(v.to_bits() ^ 0x5bd1_e995);
+                }
+                HashedPayload {
+                    _source: Arc::downgrade(values),
+                    key: (u128::from(a.finish()) << 64) | u128::from(b.finish()),
+                    interned: Weak::new(),
+                }
+            })
+    }
 }
 
 fn same_bits(a: &[f64], b: &[f64]) -> bool {
@@ -52,9 +96,9 @@ fn same_bits(a: &[f64], b: &[f64]) -> bool {
 }
 
 impl Pool {
-    fn sweep(&mut self) {
+    fn inserted(&mut self) {
         self.since_sweep += 1;
-        if self.since_sweep < 256 {
+        if self.since_sweep < self.sweep_interval.max(MIN_SWEEP_INTERVAL) {
             return;
         }
         self.since_sweep = 0;
@@ -62,67 +106,132 @@ impl Pool {
             v.retain(|w| w.strong_count() > 0);
             !v.is_empty()
         });
-        self.transposed
-            .retain(|_, (src, out)| src.strong_count() > 0 && out.strong_count() > 0);
+        self.transposed.retain(|_, v| {
+            v.retain(|t| t.output.strong_count() > 0);
+            !v.is_empty()
+        });
+        // A full scan costs at least the number of buckets visited. Wait
+        // proportionally longer when many entries survive each sweep.
+        if self.by_content.capacity() / 4 > self.by_content.len() {
+            self.by_content.shrink_to_fit();
+        }
+        if self.transposed.capacity() / 4 > self.transposed.len() {
+            self.transposed.shrink_to_fit();
+        }
+        self.sweep_interval = self.by_content.capacity() + self.transposed.capacity();
     }
 
-    fn intern(&mut self, values: Payload) -> Payload {
-        let key = content_key(&values);
+    fn intern(&mut self, values: &Payload, key: u128) -> Payload {
         let held = self.by_content.entry(key).or_default();
         for w in held.iter() {
             if let Some(p) = w.upgrade() {
-                if Arc::ptr_eq(&p, &values) || same_bits(&p, &values) {
+                if Arc::ptr_eq(&p, values) || same_bits(&p, values) {
                     return p;
                 }
             }
         }
-        held.push(Arc::downgrade(&values));
-        self.sweep();
-        values
+        held.push(Arc::downgrade(values));
+        self.inserted();
+        Arc::clone(values)
     }
-}
 
-/// The pool's payload equal to `values` (bit for bit), or `values` itself,
-/// which the pool then hands to later equal payloads.
-pub(super) fn intern(values: Payload) -> Payload {
-    if values.len() < MIN_POOLED {
-        return values;
-    }
-    let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(Pool::default).intern(values)
-}
-
-/// `make(values)`, the axis-reversed copy of `values` over `shape`, made once
-/// per payload and shape while both are held, and pooled by its contents.
-pub(super) fn transposed(
-    values: &Payload,
-    shape: &[usize],
-    make: impl FnOnce(&[f64]) -> Vec<f64>,
-) -> Payload {
-    if values.len() < MIN_POOLED {
-        return Arc::new(make(values));
-    }
-    let key = (Arc::as_ptr(values) as usize, shape.to_vec());
-    {
-        let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        let pool = g.get_or_insert_with(Pool::default);
-        if let Some((src, out)) = pool.transposed.get(&key) {
-            // The weak source keeps its allocation, so a live one at this
-            // address is this payload.
-            if let (Some(s), Some(o)) = (src.upgrade(), out.upgrade()) {
-                if Arc::ptr_eq(&s, values) {
-                    return o;
-                }
+    fn remember_transpose(&mut self, key: TransposeKey, source: &Payload, output: &Payload) {
+        let held = self.transposed.entry(key).or_default();
+        let source = Arc::downgrade(source);
+        let output = Arc::downgrade(output);
+        if let Some(entry) = held.iter_mut().find(|t| t.output.ptr_eq(&output)) {
+            entry.sources.retain(|src| src.strong_count() > 0);
+            if !entry.sources.iter().any(|src| src.ptr_eq(&source)) {
+                entry.sources.push(source);
             }
+        } else {
+            held.push(Transpose {
+                sources: smallvec::smallvec![source],
+                output,
+            });
+            self.inserted();
         }
     }
-    // Transposed outside the lock: it is the long part.
-    let out = Arc::new(make(values));
+}
+
+/// The pool's payload equal to `values` (bit for bit), or `values` itself.
+pub(super) fn intern(values: &Payload, hashes: &mut PayloadHashes) -> Payload {
+    if values.len() < MIN_POOLED {
+        return Arc::clone(values);
+    }
+    let entry = hashes.entry(values);
+    if let Some(interned) = entry.interned.upgrade() {
+        return interned;
+    }
+    let key = entry.key;
     let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let pool = g.get_or_insert_with(Pool::default);
-    let out = pool.intern(out);
-    pool.transposed
-        .insert(key, (Arc::downgrade(values), Arc::downgrade(&out)));
+    let interned = g.get_or_insert_with(Pool::default).intern(values, key);
+    drop(g);
+    entry.interned = Arc::downgrade(&interned);
+    // Later programs may already hold the allocation returned here.
+    if !Arc::ptr_eq(&interned, values) {
+        hashes
+            .entries
+            .entry(Arc::as_ptr(&interned) as usize)
+            .or_insert_with(|| HashedPayload {
+                _source: Arc::downgrade(&interned),
+                key,
+                interned: Weak::new(),
+            })
+            .interned = Arc::downgrade(&interned);
+    }
+    interned
+}
+
+/// The axis-reversed copy of `values` over `shape`, pooled by its contents.
+/// `offsets` visits the output positions in source order.
+pub(super) fn transposed<I: Iterator<Item = usize>>(
+    values: &Payload,
+    shape: &[usize],
+    hashes: &mut PayloadHashes,
+    offsets: impl Fn() -> I,
+) -> Payload {
+    let make = || {
+        let mut out = vec![0.0; values.len()];
+        for (&v, k) in values.iter().zip(offsets()) {
+            out[k] = v;
+        }
+        Arc::new(out)
+    };
+    if values.len() < MIN_POOLED {
+        return make();
+    }
+    let key = (hashes.of(values), shape.to_vec());
+    let candidates: SmallVec<[WeakPayload; 1]> = {
+        let g = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let held = g
+            .as_ref()
+            .and_then(|pool| pool.transposed.get(&key))
+            .map_or(&[][..], Vec::as_slice);
+        if let Some(out) = held.iter().find_map(|t| {
+            t.sources
+                .iter()
+                .any(|src| std::ptr::eq(src.as_ptr(), Arc::as_ptr(values)))
+                .then(|| t.output.upgrade())
+                .flatten()
+        }) {
+            return out;
+        }
+        held.iter().map(|t| t.output.clone()).collect()
+    };
+    // Compare in reversed coordinates to resolve hash collisions even if
+    // the original source is gone. The lookup needs no second array copy.
+    let hit = candidates.iter().filter_map(Weak::upgrade).find(|out| {
+        out.len() == values.len()
+            && values
+                .iter()
+                .zip(offsets())
+                .all(|(v, k)| out[k].to_bits() == v.to_bits())
+    });
+    let out = hit.unwrap_or_else(|| intern(&make(), hashes));
+    let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(Pool::default)
+        .remember_transpose(key, values, &out);
     out
 }
 
@@ -132,40 +241,88 @@ mod tests {
 
     #[test]
     fn equal_payloads_share_one_allocation() {
+        let mut hashes = PayloadHashes::default();
         let a = Arc::new((0..MIN_POOLED).map(|i| i as f64).collect::<Vec<_>>());
         let b = Arc::new((0..MIN_POOLED).map(|i| i as f64).collect::<Vec<_>>());
-        let a = intern(a);
-        let b = intern(b);
+        let a = intern(&a, &mut hashes);
+        let b = intern(&b, &mut hashes);
         assert!(Arc::ptr_eq(&a, &b));
-        let mut c: Vec<f64> = (0..MIN_POOLED).map(|i| i as f64).collect();
-        c[7] = -0.0 * c[7];
-        // 7.0 vs -0.0 differ; a negative zero is not a zero bit for bit.
-        let c = intern(Arc::new(c));
+        let mut c = a.as_ref().clone();
+        c[7] = -0.0;
+        let c = intern(&Arc::new(c), &mut hashes);
         assert!(!Arc::ptr_eq(&a, &c));
+
         let mut z: Vec<f64> = vec![0.0; MIN_POOLED];
-        let zp = intern(Arc::new(z.clone()));
+        let zp = intern(&Arc::new(z.clone()), &mut hashes);
         z[0] = -0.0;
-        let zn = intern(Arc::new(z));
+        let zn = intern(&Arc::new(z), &mut hashes);
         assert!(!Arc::ptr_eq(&zp, &zn));
         assert_eq!(zn[0].to_bits(), (-0.0f64).to_bits());
     }
 
     #[test]
-    fn a_payload_is_transposed_once() {
-        let a = Arc::new((0..2 * MIN_POOLED).map(|i| i as f64).collect::<Vec<_>>());
-        let mut made = 0;
-        let t1 = transposed(&a, &[2, MIN_POOLED], |v| {
-            made += 1;
-            v.iter().rev().copied().collect()
-        });
-        let t2 = transposed(&a, &[2, MIN_POOLED], |v| {
-            made += 1;
-            v.iter().rev().copied().collect()
-        });
-        assert_eq!(made, 1);
+    fn separate_sources_reuse_a_live_transpose() {
+        let source = || Arc::new((0..2 * MIN_POOLED).map(|i| i as f64).collect());
+        let a = source();
+        let shape = [2, MIN_POOLED];
+        let offsets = || (0..2 * MIN_POOLED).map(|i| 2 * (i % MIN_POOLED) + i / MIN_POOLED);
+        let t1 = transposed(&a, &shape, &mut PayloadHashes::default(), offsets);
+        let weak = Arc::downgrade(&a);
+        drop(a);
+        assert!(
+            weak.upgrade().is_none(),
+            "the source can die before the output"
+        );
+
+        let mut hashes = PayloadHashes::default();
+        let b = source();
+        let t2 = transposed(&b, &shape, &mut hashes, offsets);
+        // Creating a replacement would also hash its output before interning.
+        assert_eq!(hashes.scans, 1);
         assert!(Arc::ptr_eq(&t1, &t2));
-        // Another shape of the same payload is another copy.
-        let t3 = transposed(&a, &[MIN_POOLED, 2], |v| v.to_vec());
+
+        let t3 = transposed(&b, &[MIN_POOLED, 2], &mut hashes, || {
+            (0..2 * MIN_POOLED).map(|i| MIN_POOLED * (i % 2) + i / 2)
+        });
         assert!(!Arc::ptr_eq(&t1, &t3));
+    }
+
+    #[test]
+    fn interning_reuses_the_fingerprints_payload_hash() {
+        let values = Arc::new(vec![42.0; MIN_POOLED]);
+        let canonical = intern(
+            &Arc::new(values.as_ref().clone()),
+            &mut PayloadHashes::default(),
+        );
+        let mut hashes = PayloadHashes::default();
+        hashes.of(&values);
+        for _ in 0..8 {
+            assert!(Arc::ptr_eq(
+                &intern(&Arc::clone(&values), &mut hashes),
+                &canonical
+            ));
+        }
+        assert_eq!(hashes.scans, 1);
+    }
+
+    #[test]
+    fn sweeps_space_out_as_live_entries_accumulate() {
+        let mut pool = Pool::default();
+        let payloads: Vec<_> = (0..4 * MIN_SWEEP_INTERVAL)
+            .map(|i| {
+                let values = Arc::new(vec![i as f64]);
+                pool.intern(&values, i as u128)
+            })
+            .collect();
+        assert!(pool.sweep_interval >= MIN_SWEEP_INTERVAL * 2);
+        let dead = Arc::downgrade(&payloads[0]);
+        drop(payloads);
+        assert_eq!(dead.strong_count(), 0);
+        let insertions = pool.sweep_interval - pool.since_sweep;
+        for i in 0..insertions {
+            pool.intern(&Arc::new(vec![0.0]), (4 * MIN_SWEEP_INTERVAL + i) as u128);
+        }
+        assert_eq!(pool.since_sweep, 0);
+        assert!(!pool.by_content.contains_key(&0));
     }
 }

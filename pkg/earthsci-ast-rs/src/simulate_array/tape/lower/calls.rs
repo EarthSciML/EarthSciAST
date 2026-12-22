@@ -47,6 +47,7 @@
 //! parameter resolving to what it stands for, so the function computes the
 //! same values with the same kernels in the same order.
 
+use super::super::const_pool::{self, PayloadHashes};
 use super::*;
 use crate::operator_refs::{CallInstance, Instances, Reference};
 use std::cell::RefCell;
@@ -152,7 +153,7 @@ pub(super) struct FuncTable {
     /// alone does not tell two precisions apart.
     by_program: FxHashMap<(u128, crate::precision::Precision), (u32, FuncResult)>,
     /// The bits of each constant payload a function holds ([`fingerprint`]).
-    payloads: PayloadHashes,
+    pub(super) payloads: PayloadHashes,
     /// What the lowering-time passes (value numbering, the count fold) did
     /// inside the function bodies, added by each function's builder.
     pub(super) lowering: PassCounts,
@@ -226,32 +227,6 @@ fn fingerprint(prog: &TapeProgram, payloads: &mut PayloadHashes) -> u128 {
     (u128::from(h.0.finish()) << 64) | u128::from(h.1.finish())
 }
 
-/// The hash of each constant payload's bits, by the payload's address (the
-/// payload is held, so the address is not reused).
-#[derive(Default)]
-pub(super) struct PayloadHashes(FxHashMap<usize, (Arc<Vec<f64>>, u128)>);
-
-impl PayloadHashes {
-    fn of(&mut self, values: &Arc<Vec<f64>>) -> u128 {
-        use std::hash::Hasher;
-        let key = Arc::as_ptr(values) as usize;
-        if let Some((_, bits)) = self.0.get(&key) {
-            return *bits;
-        }
-        let mut a = std::collections::hash_map::DefaultHasher::default();
-        let mut b = std::collections::hash_map::DefaultHasher::default();
-        a.write_usize(values.len());
-        b.write_usize(values.len());
-        for v in values.iter() {
-            a.write_u64(v.to_bits());
-            b.write_u64(v.to_bits() ^ 0x5bd1_e995);
-        }
-        let bits = (u128::from(a.finish()) << 64) | u128::from(b.finish());
-        self.0.insert(key, (Arc::clone(values), bits));
-        bits
-    }
-}
-
 pub(super) type SharedFuncs = Rc<RefCell<FuncTable>>;
 
 /// A call's identity: its function, its array arguments' sources, its
@@ -310,6 +285,7 @@ impl FuncTable {
                 cfg,
                 &faults,
                 counts,
+                &mut self.payloads,
             )?;
             faults.push(prog.can_fault_with(&faults));
             done.push(Arc::new(prog));
@@ -342,6 +318,7 @@ pub(super) fn finish_program(
     cfg: super::super::fuse::SuperopCfg,
     funcs_fault: &[bool],
     counts: &mut PassCounts,
+    payloads: &mut PayloadHashes,
 ) -> Result<(), String> {
     if passes.on(Pass::ConstDedup) {
         counts.note(Pass::ConstDedup, super::super::dedup::dedup_const(prog));
@@ -352,12 +329,12 @@ pub(super) fn finish_program(
     }
     match layout {
         Layout::Chosen(true) => {
-            super::super::layout::align_state_layout(prog);
+            super::super::layout::align_state_layout(prog, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
         }
         Layout::Chosen(false) | Layout::Forced(false) => {}
         Layout::Forced(true) => {
-            if !super::super::layout::reverse_forced(prog) {
+            if !super::super::layout::reverse_forced(prog, payloads) {
                 return Err(
                     "an operator definition's body cannot be laid out as its caller's \
                      column-major program"
@@ -431,7 +408,7 @@ pub(super) fn finish_program(
     }
     // Equal payloads, in this program and every other one, share one copy.
     for d in prog.tables.const_data.iter_mut() {
-        d.values = super::super::const_pool::intern(std::mem::take(&mut d.values));
+        d.values = const_pool::intern(&d.values, payloads);
     }
     Ok(())
 }
