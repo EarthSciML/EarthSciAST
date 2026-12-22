@@ -252,12 +252,7 @@ function regionValueAxes(rank: number, singleton: boolean[]): number[] {
  * over the region's one position there, so the value is read at the cell on
  * every axis (§4.7, item 2) and its box is the region's.
  */
-function coverRegion(
-  faq: JsonObject,
-  region: unknown[],
-  fresh: string[],
-  fail: Fail,
-): JsonObject {
+function coverRegion(faq: JsonObject, region: unknown[], fresh: string[], fail: Fail): JsonObject {
   let slots = array(faq.output_idx)
   const bounds = region.map((dim) => array(dim).map(integer))
   const singleton = bounds.map(([lo, hi]) => lo !== undefined && lo === hi)
