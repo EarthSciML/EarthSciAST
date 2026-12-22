@@ -183,6 +183,7 @@ function _compile_fill_level(
         n_total::Int; label_by_name::Bool = false, kw...
     )
     lv = _LevelParts(cadence)
+    scan_fill = _array_obs_inline_forced()
     for name in names
         sw = recurrence(name)
         if sw !== nothing
@@ -192,8 +193,7 @@ function _compile_fill_level(
         ce = _compile_derivative_equations(
             fill_equations(name), resolved_obs, cs, n_total;
             rule_label = label_by_name ? String(name) : nothing,
-            # A fill also in the substitution map has structural readers.
-            scan_fill = _array_obs_inline_forced() && haskey(resolved_obs, name), kw...
+            scan_fill, kw...
         )
         for (slot, ex) in ce.scalar_entries
             push!(lv.scalars, (slot, _compile_in(cs, ex)))
@@ -940,7 +940,7 @@ struct _FaqScope{O, S <: _CompileScope}
     # The state length of the two-buffer slot space the in-place RHS runs on
     # (`_ObsSplitVec`), or 0; the contraction nests address by it.
     obs_nst::Int
-    # Share forward prefix terms when the interpreter fills a structural observed.
+    # Share scan terms when the interpreter fills a whole observed array.
     scan_fill::Bool
     # The products.
     percell_scalar::Vector{Tuple{Int, _Node}}
@@ -2098,13 +2098,21 @@ function _compile_faq_percell!(
     inline(e) = isempty(resolved_obs) ? e : _sub_preserving(e, resolved_obs, obs_memo)
     rhs_body = inline(a.rhs_body)
     filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
+    reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
     scan = sc.scan_fill ? _detect_prefix_scan(
             idx_names, a.range_iters, contract_names, a.contract_const,
             agg_gates, filter_body, rhs_body
         ) : nothing
-    # A reverse window would first reach its terms in a different order.
-    scan_axis = scan === nothing || scan[5] ? 0 : scan[1]
-    reverse_window = _reverse_window(agg_filter, contract_names, idx_names)
+    # The fold expects an ascending output range and the per-cell fold's direction.
+    if scan !== nothing
+        axis_range = a.range_iters[scan[1]]
+        (isempty(axis_range) || first(axis_range) > last(axis_range) || scan[5] != reverse_window) &&
+            (scan = nothing)
+    end
+    scan_axis = scan === nothing ? 0 : scan[1]
+    unused_endpoint = if scan !== nothing && !scan[2]
+        scan[5] ? first(a.range_iters[scan_axis]) : last(a.range_iters[scan_axis])
+    end
     fold_op = Symbol(rhs_oplus)
     # The in-place walker can fix admission after substituting both indices.
     # The out-of-place IR is also consumed by Reactant, which uses the public reducers.
@@ -2147,7 +2155,7 @@ function _compile_faq_percell!(
             cell_body = rhs_body
             if scan_axis != 0
                 # The strict window never reads the final term of a lane.
-                if !scan[2] && idx_tuple[scan_axis] == last(a.range_iters[scan_axis])
+                if idx_tuple[scan_axis] === unused_endpoint
                     cell_body = NumExpr(rhs_zerobar)
                 else
                     idx_exprs[scan[3]] = idx_exprs[idx_names[scan_axis]]
@@ -2258,7 +2266,7 @@ function _compile_faq_percell!(
         push!(
             sc.scan_folds, _build_scan_fold(
                 scan_axis, scan[2], idx_names, a.range_iters, a.lhs_body,
-                var_map, rhs_oplus, rhs_zerobar
+                var_map, rhs_oplus, rhs_zerobar; reverse = scan[5]
             )
         )
     end

@@ -136,39 +136,50 @@ end
         end
     end
 
-    @testset "the interpreter shares prefix terms in a structural-subscript fill" begin
+    @testset "the interpreter shares scan terms in whole-range fills" begin
         reduction_terms(node) =
             (node.op === :* ? 1 : 0) + sum(reduction_terms, node.children; init = 0)
-        for n in (16, 64), inclusive in (true, false)
+        for n in (16, 64), inclusive in (true, false), descending in (false, true), structural in (false, true)
+            weights = [1.0, 1.0e16, -1.0e16, 2.0, fill(3.0, n - 4)...]
+            descending && reverse!(weights, 1, n - Int(!inclusive))
             vars = Dict(
                 "s" => Dict("type" => "unknown", "default" => 0.0),
                 "prefix" => Dict("type" => "unknown", "shape" => ["nodes"]),
                 "p" => Dict("type" => "parameter", "default" => 2.0),
                 "weights" => Dict(
                     "type" => "parameter", "shape" => ["nodes"],
-                    "default" => [1.0, 1.0e16, -1.0e16, 2.0, fill(3.0, n - 4)...]
+                    "default" => weights
                 ),
                 "tbl" => Dict("type" => "parameter", "shape" => ["rows"], "default" => [10.0, 20.0])
             )
+            cmp = descending ? (inclusive ? ">=" : ">") : (inclusive ? "<=" : "<")
+            # A strict suffix never reads j = 1, where this subscript would fault.
+            weight_index = descending && !inclusive ? jop("-", "j", 1) : "j"
             prefix = jfaq(
-                jop("*", "p", jidx("weights", "j")), ("i",),
+                jop("*", "p", jidx("weights", weight_index)), ("i",),
                 Dict("i" => Dict("from" => "nodes"), "j" => Dict("from" => "nodes"));
-                filter = jop(inclusive ? "<=" : "<", "j", "i")
+                filter = jop(cmp, "j", "i")
             )
+            cell = descending ? (inclusive ? n : n - 1) : (inclusive ? 1 : 2)
+            read_prefix = jidx("prefix", cell)
+            rhs = structural ? jidx("tbl", read_prefix) : read_prefix
             doc = jdoc(
                 vars, [
                     Dict("lhs" => "prefix", "rhs" => prefix),
-                    Dict("lhs" => jD("s"), "rhs" => jidx("tbl", jidx("prefix", inclusive ? 1 : 2))),
+                    Dict("lhs" => jD("s"), "rhs" => rhs),
                 ]; index_sets = Dict(
                     "nodes" => Dict("kind" => "interval", "size" => n),
                     "rows" => Dict("kind" => "interval", "size" => 2)
                 )
             )
             b, du = _aow_du(doc, :interpreter)
-            @test du == [20.0]
-            @test b.report.stats.n_fill_only_array_obs == 1
+            @test du == [structural ? 20.0 : 2.0]
+            @test b.report.stats.n_mat_array_obs == Int(!structural)
+            @test b.report.stats.n_fill_only_array_obs == Int(structural)
             expected = [2.0, 2.0e16, 0.0, (4.0 + 6.0 * k for k in 0:(n - 4))...]
-            @test b.f!.observed.ext.f64 == (inclusive ? expected : [0.0; expected[1:(end - 1)]])
+            inclusive || (expected = [0.0; expected[1:(end - 1)]])
+            descending && reverse!(expected)
+            @test bitsame(b.f!.observed.ext.f64, expected)
             fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
             @test sum(reduction_terms, fills) == (inclusive ? n : n - 1)
         end
