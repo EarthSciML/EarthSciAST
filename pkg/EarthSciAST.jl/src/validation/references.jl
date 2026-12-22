@@ -821,33 +821,65 @@ function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer
     return errors
 end
 
+# Each scope stores only the names added at that level. The walk maintains
+# one active set for membership tests and uses (size, fingerprint) to find
+# candidate scopes with the same names, regardless of binder order.
+struct _DottedRefScope
+    parent::Union{Nothing, _DottedRefScope}
+    bound::Vector{String}
+    fingerprint::UInt
+    seen::Base.IdSet{OpExpr}
+end
+
+function _dotted_scope_matches(scope::_DottedRefScope, active::Set{String})
+    # The caller already matched cardinalities, so a subset check suffices
+    # to resolve fingerprint collisions.
+    while scope !== nothing
+        all(in(active), scope.bound) || return false
+        scope = scope.parent
+    end
+    return true
+end
+
 function _dotted_free_reads(expr::ASTExpr)::Set{String}
     reads = Set{String}()
-    empty_scope = Set{String}()
-    pending = Tuple{ASTExpr, Set{String}, Base.IdSet{OpExpr}}[(expr, empty_scope, Base.IdSet{OpExpr}())]
-    seen_by_scope = Dict{Set{String}, Base.IdSet{OpExpr}}()
+    active = Set{String}()
+    scope = _DottedRefScope(nothing, String[], UInt(0), Base.IdSet{OpExpr}())
+    pending = Union{ASTExpr, _DottedRefScope}[expr]
+    scopes_by_key = Dict{Tuple{Int, UInt}, Vector{_DottedRefScope}}()
     while !isempty(pending)
-        node, scope, seen = pop!(pending)
-        if node isa VarExpr
-            occursin('.', node.name) && !(node.name in scope) && push!(reads, node.name)
+        node = pop!(pending)
+        if node isa _DottedRefScope
+            # The children have finished. Restore the enclosing scope.
+            setdiff!(active, node.bound)
+            scope = node.parent::_DottedRefScope
+        elseif node isa VarExpr
+            occursin('.', node.name) && !(node.name in active) && push!(reads, node.name)
         elseif node isa OpExpr
-            node in seen && continue
-            push!(seen, node)
+            node in scope.seen && continue
+            push!(scope.seen, node)
             # As in free_variables, a node's own binders apply to its
             # children, while its wrt is read in the enclosing scope.
             wrt = node.wrt
-            if wrt !== nothing && occursin('.', wrt) && !(wrt in scope)
+            if wrt !== nothing && occursin('.', wrt) && !(wrt in active)
                 push!(reads, wrt)
             end
-            bound = filter!(name -> occursin('.', name) && !(name in scope), _bound_symbols(node))
-            child_scope, child_seen = scope, seen
+            bound = filter!(_bound_symbols(node)) do name
+                occursin('.', name) && !(name in active) || return false
+                push!(active, name)
+                return true
+            end
             if !isempty(bound)
-                # Scope keys are sets of bound dotted names and are never mutated.
-                child_scope = union(scope, bound)
-                child_seen = get!(Base.IdSet{OpExpr}, seen_by_scope, child_scope)
+                fingerprint = mapreduce(hash, xor, bound; init = scope.fingerprint)
+                candidates = get!(Vector{_DottedRefScope}, scopes_by_key, (length(active), fingerprint))
+                matching = findfirst(candidate -> _dotted_scope_matches(candidate, active), candidates)
+                seen = matching === nothing ? Base.IdSet{OpExpr}() : candidates[matching].seen
+                scope = _DottedRefScope(scope, bound, fingerprint, seen)
+                matching === nothing && push!(candidates, scope)
+                push!(pending, scope)
             end
             foreach_child(node) do child
-                push!(pending, (child, child_scope, child_seen))
+                push!(pending, child)
             end
         end
     end

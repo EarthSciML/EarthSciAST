@@ -179,6 +179,21 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         @test alloc(expr) < 8 * alloc(small)
     end
 
+    @testset "dotted reference scan shares storage across distinct axis binders" begin
+        function nested_integrals(depth)
+            expr = _op("+", _v("mesh.x1"), _v("source.k"))
+            for i in depth:-1:1
+                expr = _op("integral", expr; int_var = "mesh.x$i", lower = _n(0), upper = _n(1))
+            end
+            return expr
+        end
+        alloc(e) = @allocated ESM._dotted_free_reads(e)
+        small, large = nested_integrals(256), nested_integrals(1024)
+        @test ESM._dotted_free_reads(small) == ESM._dotted_free_reads(large) == Set(["source.k"])
+        alloc(small)
+        @test alloc(large) < 8 * alloc(small)
+    end
+
     @testset "wide expressions do not retain subtree name sets" begin
         body = _op("+", (_v("x$i") for i in 1:4096)...)
         for _ in 1:40
