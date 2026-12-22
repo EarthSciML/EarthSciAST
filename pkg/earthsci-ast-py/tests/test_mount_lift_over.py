@@ -8,7 +8,7 @@ from itertools import product
 import pytest
 from conftest import CONFORMANCE_DIR, load_fixture
 
-from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, to_json
+from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, mount_lift, to_json
 from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.parse import SubsystemRefError
 
@@ -400,3 +400,71 @@ def test_a_gathered_faq_preserves_its_dependent_range_parents(tmp_path, explicit
     rhs = loaded.models["Leaf"].equations[0].rhs
     assert rhs.expr.ranges == {"n": {"from": "neighbors", "of": ["j"]}}
     assert rhs.expr.expr.args == ["neighbors", rhs.output_idx[0], "j", "n"]
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize("columns", [1, 3])
+def test_lifted_region_values_of_both_section_4_3_2_forms_are_read_per_column(compiler, columns):
+    """A ``makearray`` region value of lower rank than its region, and one with a
+    literal output index, both in one variable too (esm-spec §4.3.2), lifted over
+    1 and 3 columns each fed its own ``a``: the shared assertions hold, and each
+    column's right-hand side is bit for bit the column's alone on its input."""
+    name = f"region-forms-host-{columns}.esm"
+    loaded = load_path(FIXTURES / name)
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 4 * 6 * columns
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
+
+    cells = list(product(range(1, 4), range(1, 3)))
+    states = ("ym", "yf", "yc", "yg")
+    state = {
+        f"Col.{v}[{x},{k},{s}]": 0.0
+        for v in states
+        for x in range(1, columns + 1)
+        for k, s in cells
+    }
+    lifted = evaluate_rhs(loaded, state, compiler=compiler)
+    inputs = load_fixture(FIXTURES / name)["models"]["Host"]["variables"]["A"]["default"]
+    for x in range(1, columns + 1):
+        column = load_fixture(FIXTURES / "region-forms-column.esm")
+        column["models"]["Col"]["variables"]["a"]["default"] = inputs[x - 1]
+        alone = evaluate_rhs(
+            load_document(column),
+            {f"Col.{v}[{k},{s}]": 0.0 for v in states for k, s in cells},
+            compiler=compiler,
+        )
+        for v in states:
+            for k, s in cells:
+                assert lifted[f"Col.{v}[{x},{k},{s}]"].hex() == alone[f"Col.{v}[{k},{s}]"].hex()
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_lifted_single_species_region_values(compiler, monkeypatch):
+    # Count visits to each makearray root to catch a whole-RHS scan per region.
+    strings = mount_lift._strings
+    visits = []
+
+    def count_makearray(expr):
+        if isinstance(expr, dict) and expr.get("op") == "makearray":
+            visits.append(expr)
+        return strings(expr)
+
+    monkeypatch.setattr(mount_lift, "_strings", count_makearray)
+    loaded = load_path(FIXTURES / "region-forms-single-species-host.esm")
+    assert len(visits) == 2  # The whole RHS of f and the makearray nested in g.
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 12
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("higher-rank", "rank 3 fills a region of rank 2"),
+        ("count-mismatch", "2 non-singleton axes"),
+    ],
+)
+def test_lifted_region_values_that_do_not_fit_are_refused(name, reason):
+    with pytest.raises(SubsystemRefError, match=reason) as refused:
+        load_path(FIXTURES / f"region-forms-refused-{name}-host.esm")
+    assert refused.value.code == "lift_over_unsupported"

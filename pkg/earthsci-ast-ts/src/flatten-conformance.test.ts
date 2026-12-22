@@ -210,9 +210,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // system's own `continuous_events` / `discrete_events`, which the schema
     // grants on the same footing as a model's and which Julia's and Rust's
     // flatten used to drop — and the three right-hand-side `D` resolution cases,
-    // plus the thirteen `term_provenance` cases (one per row of §4.7.5's
-    // per-term provenance table, and the multiplicative couple whose target
-    // also has a later bare algebraic equation), plus
+    // plus the twelve `term_provenance` cases covering §4.7.5, plus
     // `index_symbol_shadows_variable` and `loop_binder_shadowing_edges` — loop
     // symbols spelled like the model's own parameters, which must stay bare
     // (esm-spec §4.3), plus the five `pointwise_lift` cases — the index sets
@@ -244,9 +242,15 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // `variable_map_named_targets`, which removes targets of named maps.
     // plus `coupling_transform_time_dependent`, a transform reading `t` bare,
     // plus `array_region_cover_exact`, an arrayed unknown whose stencil and two
-    // ends cover its extent exactly once (esm-spec §4.9.4, Q-149).
-    expect(corpus.cases.length).toBe(70)
-    // 18 = template_import_lib, couple_multiplicative_no_tendency, the
+    // ends cover its extent exactly once (esm-spec §4.9.4, Q-149),
+    // plus `operator_compose_translate_target_without_equation`, a translation
+    // whose A-side endpoint has no equation and so leaves B's variable
+    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
+    expect(corpus.cases.length).toBe(72)
+    // 23 = template_import_lib, couple_multiplicative_no_tendency,
+    // couple_additive_no_tendency (an observed target),
+    // couple_additive_unknown_no_tendency (an unknown with no equation),
+    // couple_replacement_not_algebraic (a target with a tendency), the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
     // `lift_synthetic_name_clash`, a declared index set that takes the
@@ -258,13 +262,11 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose candidates name different index sets, with `lift_two_grids_late`
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
-    // §10.4 transform that never reads its `from`, and the `cover_gap` and
-    // `cover_overlap` region covers (esm-spec §4.9.4, Q-149), and three
-    // references that resolve nowhere — `undefined_bound_reference` and
-    // `undefined_subsystem_bound_reference` in a bound, and
-    // `undefined_equation_reference` in a top-level equation (esm-spec §4.6,
-    // §6.3.2).
-    expect(corpus.refusals.length).toBe(18)
+    // §10.4 transform that never reads its `from`. The remaining cases cover
+    // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
+    // array cover gaps and overlaps (Q-149), and unresolved bound and equation
+    // references (esm-spec §4.6, §6.3.2).
+    expect(corpus.refusals.length).toBe(23)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -467,7 +469,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   // the corpus cannot go unchecked.
   const REFUSAL_CODES: Record<string, string | undefined> = {
     // A `FlattenError` carrying the code.
+    CoupleAdditiveNoTendencyError: 'couple_additive_no_tendency',
+    CoupleReplacementNotAlgebraicError: 'couple_replacement_not_algebraic',
     EquationCountMismatchError: 'equation_count_mismatch',
+    OperatorComposeUnresolvedTranslateError: 'unresolved_scoped_ref',
     VariableMapTransformError: 'variable_map_transform_missing_from',
     // Each pins its code, checked by 'refuses %s with the pinned code' above.
     StructuralValidationError: undefined,
@@ -524,12 +529,16 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
   })
 
-  it('creates an additive connector tendency with the renamed clock', () => {
-    const result = flatten(load('valid/coupling_connector_renamed_clock.esm'))
+  it('adds an additive connector term that reads the renamed clock', () => {
+    // `B.v` has the tendency `D(v, clock) ~ 0`, so the connector term is appended
+    // to it (esm-spec §10.3).
+    const file = load('valid/coupling_connector_renamed_clock.esm')
+    const result = flatten(file as unknown as EsmFile)
     expect(result.equations).toHaveLength(2)
-    expect(result.equations[1]).toMatchObject({
-      lhs: { op: 'D', args: ['B.v'], wrt: 'clock' },
-      rhs: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+    expect(result.equations[1]).toMatchObject({ lhs: { op: 'D', args: ['B.v'] } })
+    expect(result.equations[1].contributions?.[1]).toEqual({
+      expr: { op: '*', args: ['A.u', { op: 'sin', args: ['clock'] }] },
+      origins: [{ coupling: 0 }],
     })
   })
 

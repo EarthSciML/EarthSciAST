@@ -650,17 +650,7 @@
         "AtmosphereTransport"
       ],
       "require_match": false,
-      "translate": {
-        "DIC": {
-          "var": "CO2_dissolved",
-          "factor": 1.0
-        },
-        "O2": {
-          "var": "O2_dissolved",
-          "factor": 1.0
-        }
-      },
-      "description": "STEP 10: Apply transport to dissolved ocean tracers (creates new variables)"
+      "description": "STEP 10: Apply transport to dissolved ocean tracers. Its translate map onto AtmosphereTransport.CO2_dissolved and O2_dissolved, which AtmosphereTransport does not declare, is gone: those entries matched nothing, and an endpoint that names no variable is now refused (esm-spec 10.2)."
     },
     {
       "type": "variable_map",

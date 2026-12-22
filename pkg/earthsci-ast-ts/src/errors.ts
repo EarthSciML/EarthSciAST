@@ -53,13 +53,24 @@ export const ERROR_CODES = {
   //   library MUST raise rather than silently drop the connector equation —
   //   dropping it is a wrong answer delivered quietly: the document declares a
   //   coupling, the flattened system carries no trace of it, and nothing
-  //   downstream can tell "applied" from "ignored". `additive` deliberately has
-  //   NO counterpart code, and the asymmetry is intentional: zero is the
-  //   additive identity, so an additive term against an absent tendency simply
-  //   BECOMES the tendency; no multiplicative identity gives the degenerate
-  //   case a corresponding meaning. Raised from flatten.ts as
+  //   downstream can tell "applied" from "ignored". `additive` is refused the
+  //   same way, with `couple_additive_no_tendency`. Raised from flatten.ts as
   //   CoupleMultiplicativeNoTendencyError.
   COUPLE_MULTIPLICATIVE_NO_TENDENCY: 'couple_multiplicative_no_tendency',
+  // `couple_additive_no_tendency` — a `couple` connector equation whose
+  //   `transform` is `additive` (or absent) names a `to` target with no `D(to)`
+  //   tendency: a parameter, an observed, an algebraic unknown, an unknown with
+  //   no equation, or an undefined name. esm-spec §10.3 and esm-libraries-spec
+  //   §4.7.2 define `additive` against an EXISTING tendency; the term neither
+  //   creates one nor is dropped. Raised from flatten.ts as
+  //   CoupleAdditiveNoTendencyError.
+  COUPLE_ADDITIVE_NO_TENDENCY: 'couple_additive_no_tendency',
+  // `couple_replacement_not_algebraic` — a `couple` connector equation whose
+  //   `transform` is `replacement` names a `to` target that is not an unknown
+  //   (state or observed) without a tendency: a parameter, an undeclared name,
+  //   or an unknown with a `D(to)` equation (esm-spec §10.3, esm-libraries-spec
+  //   §4.7.2). Raised from flatten.ts as CoupleReplacementNotAlgebraicError.
+  COUPLE_REPLACEMENT_NOT_ALGEBRAIC: 'couple_replacement_not_algebraic',
   // `operator_compose_no_merge` — ERROR (esm-libraries-spec §4.7.1 step 5). An
   //   `operator_compose` entry merged NONE of the equations `systems[1]`
   //   authored, which makes it indistinguishable from an entry that is not

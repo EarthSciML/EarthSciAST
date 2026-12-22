@@ -1511,16 +1511,6 @@
         }
       },
       {
-        "path": "/coupling/2",
-        "code": "unresolved_scoped_ref",
-        "message": "Scoped reference 'temperature' in operator_compose translate cannot be resolved \u2014 must be fully scoped",
-        "details": {
-          "reference": "temperature",
-          "coupling_type": "operator_compose",
-          "location": "translate"
-        }
-      },
-      {
         "path": "/coupling/3",
         "code": "unresolved_scoped_ref",
         "message": "Scoped reference 'temperature' in coupling event condition cannot be resolved \u2014 bare references not allowed in coupling context",

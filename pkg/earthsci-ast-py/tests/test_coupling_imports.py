@@ -5,6 +5,8 @@ detection, expansion, import-vs-inline flatten equivalence, multiple
 instantiation, the §4.2 substitution surface, and each §10.11 diagnostic code.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -27,9 +29,11 @@ from earthsci_ast.coupling_imports import (
     expand_coupling_imports,
 )
 from earthsci_ast.esm_types import CouplingImport, VariableMapCoupling
-from earthsci_ast.flatten import VariableMapUnresolvedEndpointError
+from earthsci_ast.flatten import (
+    OperatorComposeUnresolvedTranslateError,
+    VariableMapUnresolvedEndpointError,
+)
 from earthsci_ast.lower_expression_templates import ExpressionTemplateError
-
 
 # A coupling-library file: roles + role-scoped edges, no models/data sources.
 LIB = {
@@ -91,7 +95,7 @@ def _err_code(fn):
     try:
         fn()
         return "NO_ERROR"
-    except ExpressionTemplateError as e:
+    except (ExpressionTemplateError, OperatorComposeUnresolvedTranslateError) as e:
         return e.code
     except Exception:  # noqa: BLE001
         return "NON_CODE_ERROR"
@@ -125,6 +129,52 @@ def test_expand_substitutes_roles_into_library_edges():
         ("FuelModelLookup.sigma", "RothermelFireSpread.sigma", "param_to_var"),
         ("FuelModelLookup.w_0", "RothermelFireSpread.w0", "param_to_var"),
     ]
+
+
+def test_bare_expression_operand_spelled_like_a_role_survives_expansion():
+    """esm-spec §10.10.2: inside an Expression only the top-level segment of a
+    SCOPED reference is a role site. A bare operand spelled like a role name is
+    neither substituted nor counted as a use, so validation and expansion agree."""
+    lib = {
+        "esm": "1.0.0",
+        "metadata": {"name": "BareOperand"},
+        "coupling_roles": {"Fuel": {}, "Spread": {}},
+        "coupling": [
+            {
+                "type": "couple",
+                "systems": ["Fuel", "Spread"],
+                "connector": {
+                    "equations": [
+                        {
+                            "from": "Fuel.sigma",
+                            "to": "Spread.sigma",
+                            "transform": "additive",
+                            "expression": {"op": "*", "args": ["Fuel", "Fuel.sigma"]},
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    f = _assembly(_import_entry({"Fuel": "FuelModelLookup", "Spread": "RothermelFireSpread"}))
+    [edge] = expand_coupling_imports(f, load_ref=lambda ref, base: lib)
+    expr = edge.connector.equations[0].expression
+    assert [str(a) for a in expr.args] == ["Fuel", "FuelModelLookup.sigma"]
+
+
+def test_bare_event_affect_lhs_is_not_a_role_site():
+    """esm-spec §10.10.2: an affect's ``lhs`` is a role site only when scoped.
+    A bare left side, ``_var`` included, is neither checked nor substituted."""
+    from earthsci_ast.coupling_imports import _collect_role_segments
+
+    event = {
+        "type": "event",
+        "conditions": [{"op": ">", "args": ["Fuel.sigma", 1]}],
+        "affects": [{"lhs": "_var", "rhs": 0}, {"lhs": "Spread.sigma", "rhs": 0}],
+    }
+    assert _collect_role_segments(event) == {"Fuel", "Spread"}
+    _rewrite_entry_in_place(event, lambda r: "X" + r, lambda r: r)
+    assert [a["lhs"] for a in event["affects"]] == ["_var", "XSpread.sigma"]
 
 
 def test_expand_leaves_file_without_import_untouched():
@@ -551,6 +601,38 @@ def test_relative_import_resolves_against_importing_document(monkeypatch, tmp_pa
     assert imported == inline
 
 
+def test_bare_translate_endpoints_are_not_role_sites():
+    """esm-spec §10.10.2 (formal question Q-147): only the top-level segment of
+    a SCOPED translate key or value is a role site. A bare endpoint (``"O3"``)
+    and the placeholder ``_var`` are neither checked against the roles nor
+    substituted, so the import flattens like its hand-substituted form. The two
+    differ only in ``metadata.coupling_rules``, which records each edge as
+    written (bare in the library, scoped inline)."""
+    imported = flatten(load_path(os.path.join(_CORPUS, "assembly_bare_translate.esm")))
+    inline = flatten(load_path(os.path.join(_CORPUS, "assembly_bare_translate_inline.esm")))
+    imported.metadata.coupling_rules = inline.metadata.coupling_rules = []
+    assert imported == inline
+
+
+def test_bare_translate_endpoint_is_not_a_role_use():
+    """A bare translate endpoint that happens to spell a role name does not
+    count as a use of that role, so the role is still reported unused."""
+    lib = {
+        "esm": "2.6.0",
+        "metadata": {"name": "L"},
+        "coupling_roles": {"Gas": {}, "Sink": {}, "O3": {}},
+        "coupling": [
+            {"type": "operator_compose", "systems": ["Gas", "Sink"], "translate": {"O3": "_var"}}
+        ],
+    }
+    harness = json.loads((Path(_CORPUS) / "assembly_import.esm").read_text())
+    harness["coupling"][0]["ref"] = "./lib.esm"
+    file = load_document(harness, base_path=_CORPUS)
+    assert (
+        _err_code(lambda: flatten(file, load_ref=lambda ref, base: lib)) == "coupling_role_unused"
+    )
+
+
 def test_loaded_base_wins_and_ref_round_trips_verbatim():
     """The document's own base wins over an unrelated ``base_path``, and the
     authored ``ref`` round-trips verbatim (§10.10.3): the base is recorded beside
@@ -713,3 +795,86 @@ def test_coupling_library_corpus_validates_standalone():
         assert "not a declared role" in str(exc)
     else:
         raise AssertionError("lib_unknown_role_edge.esm must be rejected standalone")
+
+
+def test_validate_reports_dangling_imported_translate_at_the_import():
+    esm = load_path(os.path.join(_CORPUS, "import_misbind_translate.esm"))
+    result = validate(esm)
+    (error,) = [
+        e
+        for e in result.structural_errors
+        if e.code == "unresolved_scoped_ref" and (e.details or {}).get("location") == "translate"
+    ]
+    assert not result.is_valid
+    assert error.path == "/coupling/0"
+    assert error.details["reference"] == "Dep.ozone"
+    assert error.details["role"] == "Sink"
+
+
+def test_validate_sorts_only_the_roles_used_in_import_diagnostics(monkeypatch, tmp_path):
+    from earthsci_ast import validation
+
+    forcing_roles = ["Forcing3", "Forcing1", "Forcing2"]
+    bind = {
+        "Source": "Chem",
+        "Sink": "Dep",
+        "Alias": "Dep",
+        **dict.fromkeys(forcing_roles, "Shared"),
+    }
+    library = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Forcing"},
+        "coupling_roles": {role: {} for role in bind},
+        "coupling": [
+            {
+                "type": "operator_compose",
+                "systems": ["Source", "Sink"],
+                "translate": {"Source.O3": "Sink.ozone", "Source.NO2": "Sink.no2"},
+            },
+            *[{"type": "operator_compose", "systems": [role, "Alias"]} for role in forcing_roles],
+        ],
+    }
+    _write(tmp_path, "forcing.esm", library)
+    assembly = json.loads((Path(_CORPUS) / "import_misbind_translate.esm").read_text())
+    assembly["models"]["Shared"] = _param_model()
+    assembly["coupling"][0].update(ref="./forcing.esm", bind=bind)
+    esm = load_document(assembly, base_path=str(tmp_path))
+
+    sorted_groups = []
+
+    def record_sort(values):
+        values = list(values)
+        # Validation also sorts declaration names. Track only sorts of import roles.
+        if any(value in bind for value in values):
+            sorted_groups.append(set(values))
+        return sorted(values)
+
+    monkeypatch.setattr(validation, "sorted", record_sort, raising=False)
+    findings = [e for e in validate(esm).structural_errors if (e.details or {}).get("role")]
+    assert [(e.details["reference"], e.details["role"]) for e in findings] == [
+        ("Dep.ozone", "Alias, Sink"),
+        ("Dep.no2", "Alias, Sink"),
+    ]
+    assert sorted_groups == [{"Alias", "Sink"}]
+
+
+def test_missing_translate_endpoints_deduplicate_without_pairwise_comparisons():
+    from earthsci_ast.flatten import unresolved_translate_endpoints
+
+    comparisons = 0
+
+    class Endpoint(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    missing = [Endpoint(f"B.cell{i}") for i in range(128)]
+    values = [*missing, Endpoint("B.cell0")]
+    translate = {f"cell{i}": endpoint for i, endpoint in enumerate(values)}
+    declared = {f"A.{cell}" for cell in translate}
+
+    assert unresolved_translate_endpoints(["A", "B"], translate, declared) == missing
+    assert comparisons <= 2 * len(values)

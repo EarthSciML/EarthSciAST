@@ -2400,7 +2400,7 @@ The two cases are told apart by name, not by position: a name in both the refere
 *What it denotes (normative).* Let `H` be the edge's `lift_over` list, in order, and `S` a variable's own shape. After the lift:
 
 1. **Variables.** Every variable of the mounted component and of its subsystems, of every type, has the shape `H ++ S`; a scalar has the shape `H`. A variable declared without a `shape` takes `H` followed by the index sets its definition spans (§4.3.4). A scalar `default` gives its value to every cell. An array `default` over `S` is replicated over `H` when the mounting document declares each lift axis with a size that folds to an integer, and is refused with `lift_over_unsupported` otherwise.
-2. **Equations.** Every equation is read at the cell. Its right-hand side becomes a `faq` whose `output_idx` is fresh loop symbols over `H` (each `{"from": <set>}`) followed by the variable's own loop symbols — the right-hand side's own output loops when it is already a `faq` with an output, fresh ones over `S` otherwise. Inside it, every read of a variable of the component is read at the cell: `index(v, s…)` becomes `index(v, q…, s…)`, a bare scalar `v` becomes `index(v, q…)`, and a bare shaped `v` is gathered by index-set name at the cell's loops (§4.3.4). An array-valued `faq` in a value position is gathered at the cell; a reduction (`faq` with no output index) keeps its loops. Reductions, gathers and causal recurrences (§4.3.1.1) over the component's own axes therefore stay inside one column, and a recurrence's self-read has lag 0 on every lift axis. A `D(x)` equation takes the pointwise lift's form (esm-libraries-spec §4.7.5): the derivative of `index(x, q…, ℓ…)` inside the same `faq`. A `makearray` that is a whole right-hand side gains the region `[1, size]` for each lift axis in front of each of its regions, and each region value is read at the cell; a scalar region value (a reduction, say) is lifted there only over a region that is one element on each of the variable's own axes. A `makearray` nested inside a larger expression is anonymous, so it is read positionally at the result's own loops: the element at the cell is the value of the last region containing it (§4.3.2's overwrite rule), a region value `faq` read at the cell's offset within its region, an element no region covers 0. (An implementation may spell that as a chain of `ifelse` on region membership; every element is computed by the same arithmetic as before the lift.)
+2. **Equations.** Every equation is read at the cell. Its right-hand side becomes a `faq` whose `output_idx` is fresh loop symbols over `H` (each `{"from": <set>}`) followed by the variable's own loop symbols — the right-hand side's own output loops when it is already a `faq` with an output, fresh ones over `S` otherwise. Inside it, every read of a variable of the component is read at the cell: `index(v, s…)` becomes `index(v, q…, s…)`, a bare scalar `v` becomes `index(v, q…)`, and a bare shaped `v` is gathered by index-set name at the cell's loops (§4.3.4). An array-valued `faq` in a value position is gathered at the cell; a reduction (`faq` with no output index) keeps its loops. Reductions, gathers and causal recurrences (§4.3.1.1) over the component's own axes therefore stay inside one column, and a recurrence's self-read has lag 0 on every lift axis. A `D(x)` equation takes the pointwise lift's form (esm-libraries-spec §4.7.5): the derivative of `index(x, q…, ℓ…)` inside the same `faq`. A `makearray` that is a whole right-hand side gains the region `[1, size]` for each lift axis in front of each of its regions, and each region value is read at the cell; a scalar region value (a reduction, say) is lifted there only over a region that is one element on each of the variable's own axes. An array-valued region value is placed by §4.3.2's rule, the same one an evaluator places it by: a value of the region's rank covers its axes in order, a literal output index (`1`) counting as an axis, and a value of lower rank covers the region's non-singleton axes in order; a literal or an omitted axis is the region's one position there. A value that fits neither way is refused with `lift_over_unsupported`. A `makearray` nested inside a larger expression is anonymous, so it is read positionally at the result's own loops: the element at the cell is the value of the last region containing it (§4.3.2's overwrite rule), a region value `faq` read at the cell's offset within its region, an element no region covers 0. (An implementation may spell that as a chain of `ifelse` on region membership; every element is computed by the same arithmetic as before the lift.)
 3. **References.** The mounted component is lifted with its definition references expanded (§9.6.4 rule 2: a reference denotes its expansion), so that a definition body's `index` of an array-role parameter reads the column of the lifted array. An application the leaf relied on §9.6.11 to make elementwise expands to a bare shaped read in a value position, which item 2 gathers at the cell — the elementwise meaning. This fixes what a lifted reference *denotes*, not that the lift must write the expansion: an implementation MAY keep a reference as a call of a *lifted twin*, a definition it adds to the component's `operators` block whose parameters are the original ones followed by the cell's lift coordinates (and, for an array-valued body read in a value position, the element's own coordinates), and whose body is the original body read at those coordinates by item 2. A twin denotes exactly the lift of the expansion, so the two forms are interchangeable, and keeping the definition graph keeps a large rule (a sedimentation flux, say) one compiled body instead of one copy per region and per call site. A reference whose body the twin cannot read that way is expanded.
 4. **Couplings.** A coupling to or from a lifted variable binds the `H ++ S` field like any other: a `variable_map` into a lifted parameter takes a source over `H ++ S` (a source over fewer index sets is written through an `H ++ S` variable of the host, which replicates it by §4.3.4), and a host reading `C.x` reads the `H ++ S` array.
 5. **Tests.** The mounted component's own `tests` and `examples` do not cross a lifting edge at either mount form: they assert column shapes.
@@ -7046,18 +7046,34 @@ VALUE names a variable of `B` (`systems[1]`), as both examples above show. `esm-
 equations, so an implementation that looks up `B`'s dependent variable in a map keyed by `A`'s names
 consults it backwards, and a correctly spelled `translate` map then matches nothing at all.
 
-**A `translate` value of `"B._var"` is redundant, and must stay harmless.** Placeholder expansion
-(§6.4) is automatic, so naming `_var` explicitly asks for something that already happens. Writing it
-MUST produce the same flattened system as omitting it — see §4.7.1 step 2's redundancy invariant for
-the specific way this goes wrong when translation is applied after expansion rather than before.
+**A `translate` value of `"_var"` or `"B._var"` is redundant, and must stay harmless.** Here `B` is
+`systems[1]`; these two are the only spellings of the placeholder in a `translate` map. Placeholder
+expansion (§6.4) is automatic, so naming `_var` explicitly asks for something that already happens.
+Writing it MUST produce the same flattened system as omitting it — see `esm-libraries-spec.md`
+§4.7.1 step 3, where expansion runs before matching and a direct match takes precedence over a
+translation. Any other name ending in `._var`, such as `A._var` or `Other._var`, is not the
+placeholder: it is an ordinary scoped reference, and since `_var` is reserved (§6.4) and declared
+by no component, it names no variable and is refused as below.
 
 **Either name form is admitted, and both mean the scoped name.** An endpoint may be written bare
 (`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); §10.10.2 lists both key and value as
 scoped-reference sites. A bare endpoint is resolved against the system it belongs to under the
 direction rule above — a key against `systems[0]`, a value against `systems[1]` — so the two
 spellings denote the same variable and MUST produce the same flattened system. An endpoint that
-already contains a `.` is taken as written. `_var` is exempt in either position, being a global
-sentinel (§6.4) that is never namespaced.
+already contains a `.` is taken as written. A bare `_var`, a global sentinel (§6.4), is never
+namespaced in either position; as a key it names no variable and is refused below.
+
+**Every endpoint names a variable.** Once qualified, each key and each value names a variable a
+component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
+An endpoint that names no variable — a misspelling, say, or `A._var` — MUST be refused with
+`unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
+entry that matches nothing indistinguishable from one that was never written.
+
+**"The same flattened system" means the same equations and declarations.** Both invariants above
+compare the flattened system's equations (with their contributions) and its variable declarations.
+`metadata.coupling_rules` records each coupling entry as authored, `translate` spelling included,
+so it is excluded from the comparison: two spellings of one map produce the same flattened system
+and may produce different `coupling_rules` text.
 
 **A translation match consumes the merged-away name.** Because a `translate` pair names one physical
 quantity under two spellings, only `A`'s spelling survives the composition: `B`'s declaration of the
@@ -7071,16 +7087,26 @@ For `couple`, `connector` defines the `ConnectorSystem` — the set of equations
 
 | Transform | Description |
 |---|---|
-| `additive` | Add expression as source/sink term. If `to` has no tendency, the expression becomes it |
+| `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
 | `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the variable value entirely |
+| `replacement` | Replace the algebraic value of `to`: its last defining equation `to ~ g` becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
 
-`multiplicative` is defined against an **existing** tendency. When `to` names something with no
-`D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or an
-undefined name — there is nothing to multiply, and a library MUST raise
-`couple_multiplicative_no_tendency` rather than silently dropping the connector equation
-(`esm-libraries-spec.md` §4.7.2). `additive` has no such requirement because zero is the additive
-identity; there is no multiplicative counterpart that would give the degenerate case a meaning.
+`additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
+the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`
+equation — a parameter, an observed, an algebraic unknown, or an undefined name — there is no
+tendency to add to or to multiply, and a library MUST raise `couple_additive_no_tendency` or
+`couple_multiplicative_no_tendency` respectively, naming the target, rather than silently dropping
+the connector equation or creating a tendency for it (`esm-libraries-spec.md` §4.7.2).
+
+`replacement` is defined against the **algebraic value** of `to`. When `to` has a `D(to)` equation
+(its value is the integrator's, not an expression's), is a parameter, names nothing, or occurs in an
+implicit equation, a library MUST raise `couple_replacement_not_algebraic` naming the target.
+An **implicit equation** is one whose left-hand side is not a bare name, `D(…)`, `ic(…)`, an
+`index(…)` element or a `faq` definition — `0 ~ f(to)` or `g(to) ~ h(to)`, say. `to` occurs in one when either side mentions `to` anywhere. Such an
+equation may be the one that determines `to`, and which unknown an implicit equation determines
+cannot be read from its syntax, so a new `to ~ expression` could determine `to` twice. An unknown
+with no defining equation, occurring in no implicit equation, takes `to ~ expression` as its
+definition.
 
 **Names in a connector expression.** A connector equation's `expression` reads
 the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a
@@ -7259,6 +7285,11 @@ A coupling-library file is a valid ESM document (`esm`, `metadata`) whose payloa
   fields are written against **role names** as their top-level system segment (§10.10.2 enumerates
   every such site).
 
+An empty `coupling_roles` map or an empty `coupling` array is `coupling_library_illegal_payload`.
+This payload check comes before the role checks below, so an empty `coupling` is not also reported
+as `coupling_role_unused`, nor an edge under an empty `coupling_roles` as
+`coupling_edge_unknown_role`.
+
 A coupling-library file **MUST NOT** declare `models`, `reaction_systems`, `data_sources`,
 `domain`, `index_sets`, `metaparameters`, or `operators` (`coupling_library_illegal_payload`).
 Purity keeps the three reference mechanisms disjoint: a §4.7 subsystem file is not importable as a
@@ -7397,10 +7428,16 @@ is rewritten, at exactly these sites of a library edge:
 | `connector.equations[].expression` | top-level segment of every scoped reference in the Expression | `couple` |
 | `transform` (Expression form) | top-level segment of every scoped reference in the Expression | `variable_map` |
 | `apply_operator` node `bindings` **values** | top-level segment of each bound scoped reference; occurs inside **any** Expression above — a `transform`, a `connector` expression, or any `event` Expression | `variable_map`, `couple`, `event` |
-| `translate` map | each **key** and each **value** | `operator_compose` |
+| `translate` map | top-level segment of each **scoped** key and each **scoped** value; a bare endpoint (no `.`, §10.2) and `_var` are not occurrences | `operator_compose` |
 | `conditions[]` | top-level segment of every scoped reference in each condition Expression | `event` |
-| `affects[]`, `affect_neg[]` | top-level segment of `.lhs` and of every scoped reference in `.rhs` | `event` |
+| `affects[]`, `affect_neg[]` | top-level segment of a scoped `.lhs` (a bare left side, `_var` included, is not an occurrence) and of every scoped reference in `.rhs` | `event` |
 | `trigger.expression` | top-level segment of every scoped reference in the Expression (`condition` trigger form only) | `event` |
+
+Only scoped references carry a role. A bare `translate` endpoint is resolved against its own system
+after binding (§10.2), `_var` is the global placeholder (§6.4), and any other bare name in an
+Expression or on an affect's left side is not a system reference. None of them names a role: none is
+checked against `coupling_roles` (`coupling_edge_unknown_role`), counted as a use of a role
+(`coupling_role_unused`), or rewritten.
 
 Non-reference fields (`transform` string values, `factor`, `lifting`, `description`, `event_type`,
 `name`, `handler_id`, `root_find`, `reinitialize`, literal Expression operands) copy unchanged. An

@@ -1686,12 +1686,23 @@ fn check_coupling_role_references(
     if !crate::coupling_imports::is_coupling_library_obj(obj) {
         return;
     }
-    let Some(coupling) = obj.get("coupling").and_then(|v| v.as_array()) else {
+    let coupling = obj
+        .get("coupling")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let roles = obj.get("coupling_roles").and_then(Value::as_object);
+    let role_count = roles.map_or(0, serde_json::Map::len);
+    if let Some(finding) = crate::coupling_imports::empty_coupling_library_payload(
+        role_count,
+        coupling.len(),
+        "<root>",
+    ) {
+        errors.push(finding.message.clone());
+        findings.push(finding);
         return;
-    };
-    let roles: std::collections::HashSet<&str> = obj
-        .get("coupling_roles")
-        .and_then(|v| v.as_object())
+    }
+    let roles: std::collections::HashSet<&str> = roles
         .map(|o| o.keys().map(String::as_str).collect())
         .unwrap_or_default();
     for (i, c) in coupling.iter().enumerate() {

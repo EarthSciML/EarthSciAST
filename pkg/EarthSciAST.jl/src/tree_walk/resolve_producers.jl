@@ -342,9 +342,7 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
             throw(
             TreeWalkError(
                 "E_TREEWALK_MAKEARRAY_VALUE_RANK",
-                "makearray region value produces a rank-$(rank) array " *
-                    "but the region has $(length(axes)) non-singleton " *
-                    "axis/axes of $(ndim) total"
+                _region_value_misfit(rank, ndim, axes)
             )
         )
         sel_exprs = _region_faq_positions(re, ASTExpr[IntExpr(v) for v in k_vals], result_region, axes)
@@ -477,9 +475,7 @@ function _resolve_index_of_makearray_symbolic(
                 throw(
                 TreeWalkError(
                     "E_TREEWALK_MAKEARRAY_VALUE_RANK",
-                    "makearray region value produces a rank-$(rank) array " *
-                        "but the region has $(length(sel)) non-singleton " *
-                        "axis/axes of $(ndim) total"
+                    _region_value_misfit(rank, ndim, sel)
                 )
             )
             branch = OpExpr("index", ASTExpr[re; _region_faq_positions(re, idx_args, region, sel)])

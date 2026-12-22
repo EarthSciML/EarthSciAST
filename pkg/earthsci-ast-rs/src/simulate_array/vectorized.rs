@@ -276,12 +276,14 @@ pub(super) fn nested_aggregate_capture<'n>(
 /// elements are placed in row-major order, so the singleton axes are simply
 /// inserted.
 pub(super) fn region_value_axes(value: &[usize], region: &[usize]) -> Option<SmallVec<[bool; 4]>> {
-    if value == region {
-        return Some(SmallVec::from_elem(true, region.len()));
-    }
-    let covered: SmallVec<[bool; 4]> = region.iter().map(|&n| n != 1).collect();
-    let extents: SmallVec<[usize; 4]> = region.iter().copied().filter(|&n| n != 1).collect();
-    (value.len() < region.len() && value == extents.as_slice()).then_some(covered)
+    let singleton: SmallVec<[bool; 4]> = region.iter().map(|&n| n == 1).collect();
+    let covered = crate::types::region_value_cover(value.len(), &singleton).ok()?;
+    let extents = region
+        .iter()
+        .zip(&covered)
+        .filter(|(_, c)| **c)
+        .map(|(n, _)| n);
+    extents.eq(value.iter()).then_some(covered)
 }
 
 /// `value` viewed at the region's rank: the singleton axes

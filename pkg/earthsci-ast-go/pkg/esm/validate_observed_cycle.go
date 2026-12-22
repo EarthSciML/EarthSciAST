@@ -329,7 +329,7 @@ func (ix *scopedNameIndex) addModel(prefix string, m *Model) {
 	for v := range m.Variables {
 		ix.declared[prefix+"."+v] = true
 	}
-	ix.addSubsystems(prefix, m.Subsystems)
+	ix.addSubsystems(prefix, m.Subsystems, false)
 }
 
 func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) {
@@ -339,36 +339,48 @@ func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) 
 	for v := range rs.Parameters {
 		ix.declared[prefix+"."+v] = true
 	}
-	ix.addSubsystems(prefix, rs.Subsystems)
+	ix.addSubsystems(prefix, rs.Subsystems, true)
 }
 
 // addSubsystems indexes inline subsystems. One still held as a `{"ref": …}` is
 // unresolved (validateSubsystemRefs reports it) and declares nothing here.
-func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any) {
+func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any, reactionChildren bool) {
 	for name, raw := range subsystems {
-		ix.subsystems[prefix+"."+name] = true
-		if _, _, isRef := extractRefWithBindings(raw); isRef {
-			continue
-		}
+		path := prefix + "." + name
+		ix.subsystems[path] = true
 		switch typed := raw.(type) {
 		case ReactionSystem:
-			ix.addReactionSystem(prefix+"."+name, &typed)
+			ix.addReactionSystem(path, &typed)
 			continue
 		case *ReactionSystem:
 			if typed != nil {
-				ix.addReactionSystem(prefix+"."+name, typed)
+				ix.addReactionSystem(path, typed)
 			}
 			continue
-		case map[string]any:
-			if isReactionSystemMap(typed) {
-				if rs, ok := decodeSubsystemAs[ReactionSystem](typed); ok {
-					ix.addReactionSystem(prefix+"."+name, &rs)
-				}
-				continue
+		case Model:
+			ix.addModel(path, &typed)
+			continue
+		case *Model:
+			if typed != nil {
+				ix.addModel(path, typed)
 			}
+			continue
 		}
-		if m, ok := decodeSubsystemAs[Model](raw); ok {
-			ix.addModel(prefix+"."+name, &m)
+		// Normalize custom Go values once, then classify the same object we index.
+		object := subsystemObject(raw)
+		if object == nil {
+			continue
+		}
+		if _, _, isRef := extractRefWithBindings(object); isRef {
+			continue
+		}
+		_, hasVariables := object["variables"]
+		if isReactionSystemMap(object) || (reactionChildren && !hasVariables) {
+			if rs, ok := decodeSubsystemAs[ReactionSystem](object); ok {
+				ix.addReactionSystem(path, &rs)
+			}
+		} else if model, ok := decodeSubsystemAs[Model](object); ok {
+			ix.addModel(path, &model)
 		}
 	}
 }

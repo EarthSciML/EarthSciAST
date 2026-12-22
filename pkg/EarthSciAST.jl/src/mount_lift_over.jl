@@ -472,7 +472,7 @@ end
 
 # The output symbols are inserted into nested FAQs when their arrays are
 # gathered. Alpha-rename any output that a nested range would capture.
-function _lift_uncaptured_faq(node, used)
+function _lift_uncaptured_faq(node, fresh)
     outputs = _lift_outputs(node)
     captures = Set{String}()
     _visit_json(node) do _, child
@@ -483,8 +483,6 @@ function _lift_uncaptured_faq(node, used)
     end
     isempty(captures) && return node
     shadowed = filter(in(captures), outputs)
-    fresh = _fresh_loops(used, length(shadowed))
-    union!(used, fresh)
     renamed = Dict{String, String}(zip(shadowed, fresh))
     out = copy(node)
     out["output_idx"] = Any[name isa AbstractString ? get(renamed, name, name) : name for name in _lift_output_slots(node)]
@@ -587,15 +585,57 @@ function _lift_nested_faq(cell, node, bound)
     outputs = _lift_outputs(node)
     isempty(outputs) && return _lift_faq_body(cell, node, bound)
     substitution = Dict{String, Any}()
-    for (i, loop) in enumerate(outputs)
+    # A literal output index is a dimension too: positions count it.
+    slots = _lift_output_slots(node)
+    for (i, loop) in enumerate(slots)
+        loop isa AbstractString || continue
         axis = _lift_from(node, loop)
         target = axis !== nothing ? get(cell.at, axis, nothing) :
-            length(outputs) == length(cell.own_loops) ? cell.own_loops[i] : nothing
+            length(slots) == length(cell.own_loops) ? cell.own_loops[i] : nothing
         target === nothing && _mount_lift_fail(cell.where, "cannot gather an array-valued `faq` without a corresponding result axis")
         substitution[loop] = axis === nothing ?
             _lift_inline_coordinate(cell, node, loop, _lift_position(cell, target), 1) : target
     end
     return _lift_gather_faq(cell, node, outputs, substitution, bound)
+end
+
+# A `faq` region value of a `makearray` region (one bound pair per axis of the
+# variable), with one named output loop per axis. Which axes the value covers
+# is the evaluator's rule (`_region_value_axes`, esm-spec §4.3.2): every axis
+# in order at the region's rank, else the region's non-singleton axes in order.
+# An axis a named output loop covers keeps it; any other axis (a literal output
+# index, or a singleton axis the value leaves out) gets a fresh loop over the
+# region's one position there, so the value is read at the cell on every axis
+# (§4.7, item 2) and its box is the region's.
+function _lift_cover_region(cell, node, region, fresh)
+    slots = _lift_output_slots(node)
+    n = length(region)
+    single(d) = length(region[d]) == 2 && first(region[d]) isa Integer && first(region[d]) == last(region[d])
+    if length(slots) != n || any(d -> !(slots[d] isa AbstractString) && !single(d), 1:n)
+        # Keep the evaluator's squeezed placement when authored slots do not fit.
+        slots = _lift_outputs(node)
+    end
+    axes = _region_value_axes(length(slots), n, single)
+    length(axes) == length(slots) ||
+        _mount_lift_fail(cell.where, _region_value_misfit(length(slots), n, axes))
+    ranges = OrderedDict{String, Any}(_lift_ranges(node))
+    loops = String[]
+    for d in 1:n
+        i = findfirst(==(d), axes)
+        if i !== nothing && slots[i] isa AbstractString
+            push!(loops, slots[i])
+        else
+            single(d) || _mount_lift_fail(
+                cell.where, "a literal output index fills axis $d of a region of more than one element there (esm-spec §4.3.2)"
+            )
+            ranges[fresh[d]] = Any[first(region[d]), last(region[d])]
+            push!(loops, fresh[d])
+        end
+    end
+    out = copy(node)
+    out["output_idx"] = loops
+    out["ranges"] = ranges
+    return out
 end
 
 # A nested makearray is read positionally. Later regions take precedence,
@@ -622,8 +662,10 @@ function _lift_nested_makearray(cell, node, bound)
         element = if isempty(outputs)
             _lift_at_cell(cell, filling, bound)
         else
-            length(outputs) == length(region) ||
-                _mount_lift_fail(cell.where, "nested `makearray` region FAQ rank differs from the result rank")
+            used = _mount_lift_names!(Set{String}(), filling)
+            union!(used, cell.own_loops, cell.lift_loops, bound)
+            filling = _lift_cover_region(cell, filling, region, _fresh_loops(used, length(region)))
+            outputs = _lift_outputs(filling)
             substitution = Dict{String, Any}()
             for (sym, coordinate, bounds) in zip(outputs, coordinates, region)
                 substitution[sym] = _lift_inline_coordinate(cell, filling, sym, coordinate, first(bounds))
@@ -656,6 +698,9 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
     end
     out = copy(node)
     out["regions"] = [vcat(lift_bounds, region) for region in regions]
+    # The output aliases and singleton loops are distinct within each FAQ.
+    # Sibling FAQs reuse the same names.
+    fresh = _fresh_loops(used, count)
     out["values"] = map(regions, node["values"]) do region, filling
         filling isa Number && return filling
         # An empty region stays empty with the lift axes prepended; its value is
@@ -663,10 +708,9 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
         _makearray_region_empty(region) && return 0
         outputs = _lift_op(filling) == "faq" ? _lift_outputs(filling) : String[]
         if !isempty(outputs)
-            filling = _lift_uncaptured_faq(filling, used)
+            filling = _lift_uncaptured_faq(filling, cell.own_loops)
+            filling = _lift_cover_region(cell, filling, region, fresh)
             outputs = _lift_outputs(filling)
-            length(outputs) == count ||
-                _mount_lift_fail(cell.where, "whole `makearray` region FAQ must have one output loop per result axis")
             region_cell = _mount_lift_cell(
                 cell.shapes, cell.path, cell.lift_loops, outputs, own_axes, cell.where, cell.index_sets, filling;
                 refs = cell.refs, params = cell.params, ctx = cell.ctx
@@ -713,7 +757,7 @@ function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes,
     lift_loops, own_loops = loops[1:length(axes)], loops[(length(axes) + 1):end]
     lifted_ranges = OrderedDict{String, Any}(l => _lift_range(a) for (l, a) in zip(lift_loops, axes))
     lifted_rhs = if _lift_op(faq) == "faq" && !isempty(_lift_outputs(faq))
-        faq = _lift_uncaptured_faq(faq, used)
+        faq = _lift_uncaptured_faq(faq, own_loops)
         own_loops = _lift_outputs(faq)
         length(own_loops) == length(own_axes) ||
             _mount_lift_fail(where, "right-hand-side FAQ output rank differs from the result rank")

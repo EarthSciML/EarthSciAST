@@ -7421,8 +7421,10 @@ malformed origin or a repeated one.
 
 **Fixtures.** `tests/conformance/term_provenance/` holds one fixture per row of
 the §4.7.5 provenance table (README there): the `systems`-order pair,
-`_var` placeholder expansion, `couple` additive onto an existing and onto an
-absent tendency, `couple` multiplicative (collapse to the union of origins),
+`_var` placeholder expansion, `couple` additive onto an existing tendency (an
+additive connector onto an absent tendency is a refusal case of the flatten
+corpus), `couple` replacement of an observed's definition and of an undefined
+unknown, `couple` multiplicative (collapse to the union of origins),
 `variable_map` substitution and Expression transform, the pointwise lift, a
 definition reference inside a contribution, a deposition-sink-shaped term that
 reads two components, the `translate` factor over a one- and a two-contribution

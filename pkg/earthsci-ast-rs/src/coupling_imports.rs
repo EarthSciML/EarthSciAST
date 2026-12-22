@@ -133,9 +133,17 @@ fn rewrite_expr(expr: &mut Value, f: &dyn Fn(&str) -> String) {
     }
 }
 
-/// Apply `struct_fn` to every structural system/scoped reference of a coupling
-/// entry and `expr_fn` to every scoped reference inside its Expression fields
-/// (esm-spec §10.10.2). Mutates `entry` in place (callers pass a clone).
+/// Visit every reference of a coupling entry at the esm-spec §10.10.2 sites,
+/// rewriting each in place (callers pass a clone).
+///
+/// `struct_fn` gets the sites whose WHOLE string always names a component: the
+/// `systems[]` elements and the `from` / `to` endpoints. `expr_fn` gets every
+/// string that is a role site only when SCOPED (dotted): each Expression
+/// operand, each `translate` key and value, and each event affect's `lhs`. There
+/// a bare string (`"t"`, a bare translate endpoint resolved against its own
+/// system per §10.2, the `_var` placeholder) is not a role occurrence, so a
+/// role-aware `expr_fn` must leave it alone; see [`collect_role_segments`] and
+/// the expansion in `expand_one`.
 pub(crate) fn rewrite_entry_in_place(
     entry: &mut Value,
     struct_fn: &dyn Fn(&str) -> String,
@@ -178,12 +186,12 @@ pub(crate) fn rewrite_entry_in_place(
             if let Some(Value::Object(tr)) = translate {
                 let mut next = serde_json::Map::new();
                 for (k, v) in tr {
-                    let nk = struct_fn(&k);
+                    let nk = expr_fn(&k);
                     let nv = match v {
-                        Value::String(s) => Value::String(struct_fn(&s)),
+                        Value::String(s) => Value::String(expr_fn(&s)),
                         Value::Object(mut o) => {
                             if let Some(Value::String(var)) = o.get_mut("var") {
-                                *var = struct_fn(var);
+                                *var = expr_fn(var);
                             }
                             Value::Object(o)
                         }
@@ -208,7 +216,7 @@ pub(crate) fn rewrite_entry_in_place(
                         if !a.is_object() {
                             continue;
                         }
-                        rewrite_string_field(a, "lhs", struct_fn);
+                        rewrite_string_field(a, "lhs", expr_fn);
                         if let Some(rhs) = a.get_mut("rhs") {
                             rewrite_expr(rhs, expr_fn);
                         }
@@ -250,10 +258,11 @@ fn rewrite_string_array(obj: &mut Value, key: &str, f: &dyn Fn(&str) -> String) 
     }
 }
 
-/// Collect the top-level role segments a library edge references. Structural
-/// ref fields (systems[], from/to, translate keys, event var lists) always name
-/// a role; Expression strings name a role only when they are scoped references
-/// (contain a dot) — bare Expression operands like `"t"` are incidental.
+/// Collect the top-level role segments a library edge references. The
+/// whole-name sites (`systems[]`, `from` / `to`) always name a role; every other
+/// site names one only when it is a scoped reference (contains a dot), so a bare
+/// Expression operand like `"t"`, a bare `translate` endpoint or a `_var`
+/// affect `lhs` is not a use of a role (esm-spec §10.10.2).
 pub(crate) fn collect_role_segments(edge: &Value) -> HashSet<String> {
     use std::cell::RefCell;
     let seen: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -349,6 +358,41 @@ pub(crate) fn unknown_coupling_role(index: usize, role: &str) -> crate::validate
     }
 }
 
+/// Check the required payload before inspecting any role references (§10.9).
+pub(crate) fn empty_coupling_library_payload(
+    role_count: usize,
+    edge_count: usize,
+    ref_str: &str,
+) -> Option<crate::validate::StructuralError> {
+    use crate::validate::{StructuralError, StructuralErrorCode};
+
+    let (path, message) = if role_count == 0 {
+        (
+            "/coupling_roles",
+            format!(
+                "coupling-library '{ref_str}' declares no roles (esm-spec §10.9: `coupling_roles` \
+                 is required, non-empty)"
+            ),
+        )
+    } else if edge_count == 0 {
+        (
+            "/coupling",
+            format!(
+                "coupling-library '{ref_str}' has an empty `coupling` array (esm-spec §10.9: \
+                 required, non-empty)"
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some(StructuralError {
+        path: path.to_string(),
+        code: StructuralErrorCode::CouplingLibraryIllegalPayload,
+        message,
+        details: serde_json::Value::Null,
+    })
+}
+
 /// The role references and declarations of a standalone library (esm-spec §10.9).
 pub(crate) fn coupling_library_role_errors(
     file: &EsmFile,
@@ -358,9 +402,13 @@ pub(crate) fn coupling_library_role_errors(
     let Some(roles) = &file.coupling_roles else {
         return Vec::new();
     };
+    let edges = file.coupling.as_deref().unwrap_or_default();
+    if let Some(error) = empty_coupling_library_payload(roles.len(), edges.len(), "<root>") {
+        return vec![error];
+    }
     let mut errors = Vec::new();
     let mut used = HashSet::new();
-    for (i, entry) in file.coupling.iter().flatten().enumerate() {
+    for (i, entry) in edges.iter().enumerate() {
         let Ok(edge) = serde_json::to_value(entry) else {
             continue;
         };
@@ -443,34 +491,19 @@ fn expand_one(
         .and_then(|v| v.as_object())
         .map(|o| o.keys().cloned().collect())
         .unwrap_or_default();
-    if roles.is_empty() {
-        return Err(err(
-            codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-            format!(
-                "coupling-library '{ref_str}' declares no roles (esm-spec §10.9: `coupling_roles` \
-                 is required, non-empty)"
-            ),
-        ));
-    }
-    let edges: Vec<Value> = doc
+    let edges = doc
         .get("coupling")
         .and_then(|v| v.as_array())
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    if edges.is_empty() {
-        return Err(err(
-            codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-            format!(
-                "coupling-library '{ref_str}' has an empty `coupling` array (esm-spec §10.9: \
-                 required, non-empty)"
-            ),
-        ));
+    if let Some(error) = empty_coupling_library_payload(roles.len(), edges.len(), ref_str) {
+        return Err(err(error.code.as_str(), error.message));
     }
 
     // Edge-type + role-scope checks over the declared roles.
     let role_set: HashSet<&str> = roles.iter().map(String::as_str).collect();
     let mut used_roles: HashSet<String> = HashSet::new();
-    for edge in &edges {
+    for edge in edges {
         if !is_object(edge) {
             continue;
         }
@@ -567,11 +600,21 @@ fn expand_one(
     }
 
     // Expand: substitute bound actuals for role names, one simultaneous rewrite.
+    // At a scoped-only site a bare string is not a role occurrence, so it is
+    // left as written even when it is spelled like a role (esm-spec §10.10.2);
+    // this is the same rule `collect_role_segments` checked above.
     let rw = |r: &str| -> String { rewrite_scoped_ref(r, bind) };
+    let rw_scoped = |r: &str| -> String {
+        if r.contains('.') {
+            rewrite_scoped_ref(r, bind)
+        } else {
+            r.to_string()
+        }
+    };
     let mut expanded: Vec<CouplingEntry> = Vec::with_capacity(edges.len());
-    for edge in &edges {
+    for edge in edges {
         let mut clone = edge.clone();
-        rewrite_entry_in_place(&mut clone, &rw, &rw);
+        rewrite_entry_in_place(&mut clone, &rw, &rw_scoped);
         let entry: CouplingEntry = serde_json::from_value(clone).map_err(|e| {
             err(
                 codes::COUPLING_IMPORT_UNRESOLVED,

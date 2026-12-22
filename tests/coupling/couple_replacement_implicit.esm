@@ -1,0 +1,85 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CoupleReplacementImplicit",
+    "description": "A `couple` replacement connector onto Atm.c, an unknown determined only by the implicit equation 0 ~ c - k (a left side that is not a bare name, D, ic, index or faq). Which unknown an implicit equation determines cannot be read from its syntax, so adding Atm.c ~ expression could define Atm.c twice; flatten MUST refuse with couple_replacement_not_algebraic naming Atm.c (esm-spec 10.3, formal question Q-148). Refused at FLATTEN, so it lives in tests/coupling/."
+  },
+  "models": {
+    "Atm": {
+      "variables": {
+        "c": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0
+        },
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": 0,
+          "rhs": {
+            "op": "-",
+            "args": [
+              "c",
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "c",
+              "x"
+            ]
+          }
+        }
+      ]
+    },
+    "Ocean": {
+      "variables": {
+        "f": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "Atm",
+        "Ocean"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "Ocean.f",
+            "to": "Atm.c",
+            "transform": "replacement",
+            "expression": "Ocean.f"
+          }
+        ]
+      }
+    }
+  ]
+}

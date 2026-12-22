@@ -215,6 +215,69 @@ fn faq_rank(o: &Map<String, Value>) -> usize {
         .map_or(0, Vec::len)
 }
 
+/// A `faq` region value of a `makearray` region `dims` (one bound pair per
+/// axis of the variable), with one named output loop per axis. Which of the
+/// region's axes the value covers is §4.3.2's rule, shared with the
+/// evaluators ([`crate::types::region_value_cover`]): every axis in order
+/// for a value of the region's rank (a literal output index counts), the
+/// non-singleton axes in order for one of lower rank. An axis a named output
+/// loop covers keeps it; any other axis — a literal output index, or a
+/// singleton axis the value leaves out — gets a fresh loop over the region's
+/// one position there, so the value is read at the cell on every axis
+/// (§4.7, item 2) and its box is the region's.
+fn cover_region(
+    faq: &Map<String, Value>,
+    dims: &[Value],
+    fresh: &[String],
+) -> Result<Map<String, Value>, String> {
+    let entries: Vec<Value> = faq
+        .get("output_idx")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let pair = |d: &Value| -> Option<(i64, i64)> {
+        let b = d.as_array()?;
+        Some((b.first()?.as_i64()?, b.get(1)?.as_i64()?))
+    };
+    let singleton: Vec<bool> = dims
+        .iter()
+        .map(|d| pair(d).is_some_and(|(lo, hi)| lo == hi))
+        .collect();
+    let covered = crate::types::region_value_cover(entries.len(), &singleton)?;
+    let mut entry = entries.iter();
+    let mut ranges = faq
+        .get("ranges")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut out_idx = Vec::with_capacity(dims.len());
+    for (d, dim) in dims.iter().enumerate() {
+        let named = if covered[d] {
+            entry.next().and_then(Value::as_str)
+        } else {
+            None
+        };
+        match named {
+            Some(sym) => out_idx.push(json!(sym)),
+            None => {
+                if !singleton[d] {
+                    return Err(format!(
+                        "a literal output index fills axis {} of a region of more than one \
+                         element there (§4.3.2)",
+                        d + 1
+                    ));
+                }
+                ranges.insert(fresh[d].clone(), dim.clone());
+                out_idx.push(json!(fresh[d]));
+            }
+        }
+    }
+    let mut out = faq.clone();
+    out.insert("output_idx".to_string(), Value::Array(out_idx));
+    out.insert("ranges".to_string(), Value::Object(ranges));
+    Ok(out)
+}
+
 /// The index set a `ranges` entry iterates, when it is `{"from": <set>}`.
 fn range_from(o: &Map<String, Value>, sym: &str) -> Option<String> {
     o.get("ranges")?
@@ -554,15 +617,20 @@ impl Cell<'_> {
         if outs.is_empty() {
             return Ok(Value::Object(self.rewrite_faq_fields(o, bound)?));
         }
+        // A literal output index is a dimension too: positions count it.
+        let rank = faq_rank(o);
+        let positions = o
+            .get("output_idx")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(d, e)| e.as_str().map(|_| d));
         let mut substitutions = HashMap::new();
-        for (d, sym) in outs.iter().enumerate() {
+        for (d, sym) in positions.zip(&outs) {
             let target = match range_from(o, sym) {
                 Some(axis) => self.at.get(&axis).cloned(),
-                None => self
-                    .own
-                    .get(d)
-                    .cloned()
-                    .filter(|_| outs.len() == self.own.len()),
+                None => self.own.get(d).cloned().filter(|_| rank == self.own.len()),
             };
             let target = target.ok_or_else(|| {
                 self.fail(format!(
@@ -713,10 +781,7 @@ impl Cell<'_> {
             }
             let val = match v {
                 Value::Number(_) => v.clone(),
-                Value::Object(vo)
-                    if vo.get("op").and_then(Value::as_str) == Some("faq")
-                        && !output_idx(vo).is_empty() =>
-                {
+                Value::Object(vo) if faq_rank(vo) > 0 => {
                     self.gather_region_faq(vo, &coordinates, bounds, bound)?
                 }
                 _ => self.rewrite(v, bound)?,
@@ -739,14 +804,14 @@ impl Cell<'_> {
         bounds: &[(i64, i64)],
         bound: &HashSet<String>,
     ) -> Result<Value, DiagnosticError> {
+        let dims: Vec<Value> = bounds.iter().map(|&(lo, hi)| json!([lo, hi])).collect();
+        let mut used = bound.clone();
+        names_in(&Value::Object(o.clone()), &mut used);
+        used.extend(self.own.iter().cloned());
+        used.extend(self.q.iter().cloned());
+        let fresh = fresh_loops(&used, dims.len());
+        let o = &cover_region(o, &dims, &fresh).map_err(|why| self.fail(why))?;
         let outs = output_idx(o);
-        if outs.len() != self.own.len() {
-            return Err(self.fail(format!(
-                "a nested `makearray` region value `faq` with output {outs:?} where the result \
-                 has rank {}",
-                self.own.len()
-            )));
-        }
         let mut subst: HashMap<String, Value> = HashMap::new();
         for ((sym, coordinate), &(start, _)) in outs.iter().zip(coordinates).zip(bounds) {
             subst.insert(
@@ -1284,7 +1349,9 @@ fn lift_equation(
     } else if op_of(&rhs) == Some("makearray") {
         (
             Vec::new(),
-            lift_makearray(&rhs, path, table, axes, q, &own_shape, host, &what)?,
+            lift_makearray(
+                &rhs, path, table, axes, q, &own_shape, fresh_own, host, &what,
+            )?,
         )
     } else {
         let own: Vec<String> = fresh_own.to_vec();
@@ -1353,6 +1420,7 @@ fn lift_makearray(
     axes: &[String],
     q: &[String],
     own_shape: &[String],
+    fresh_own: &[String],
     host: &LiftHost<'_>,
     what: &str,
 ) -> Result<Value, DiagnosticError> {
@@ -1396,6 +1464,7 @@ fn lift_makearray(
         nr.extend(dims);
         new_regions.push(Value::Array(nr));
     }
+    // Sibling region values are separate scopes and reuse the equation's fresh own loops.
     let mut new_values = Vec::with_capacity(values.len());
     for (ri, v) in values.iter().enumerate() {
         if regions
@@ -1413,18 +1482,11 @@ fn lift_makearray(
         }
         let nv = match v {
             Value::Number(_) => v.clone(),
-            Value::Object(vo)
-                if vo.get("op").and_then(Value::as_str) == Some("faq")
-                    && !output_idx(vo).is_empty() =>
-            {
+            Value::Object(vo) if faq_rank(vo) > 0 => {
+                let dims = regions[ri].as_array().cloned().unwrap_or_default();
+                let covered = cover_region(vo, &dims, fresh_own).map_err(fail)?;
+                let vo = &covered;
                 let outs = output_idx(vo);
-                if outs.len() != own_shape.len() {
-                    return Err(fail(
-                        "a `makearray` region value `faq` must have one output index per axis \
-                         of the variable"
-                            .to_string(),
-                    ));
-                }
                 let mut at: HashMap<String, String> = HashMap::new();
                 for (d, sym) in outs.iter().enumerate() {
                     at.insert(own_shape[d].clone(), sym.clone());
@@ -1492,20 +1554,16 @@ fn lift_makearray(
                 // One output loop per own axis too, each over the region's
                 // single element, so the value's box is the region's exactly
                 // (a strict compiler matches boxes; the body does not read them).
-                let mut used = HashSet::new();
-                names_in(rhs, &mut used);
-                used.extend(q.iter().cloned());
                 let dims = regions[ri].as_array().cloned().unwrap_or_default();
-                let unit = fresh_loops(&used, dims.len());
                 let mut r = Map::new();
                 for (l, a) in q.iter().zip(axes) {
                     r.insert(l.clone(), from_range(a));
                 }
-                for (l, d) in unit.iter().zip(&dims) {
+                for (l, d) in fresh_own.iter().zip(&dims) {
                     r.insert(l.clone(), d.clone());
                 }
                 let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
-                idx.extend(unit.iter().map(|l| json!(l)));
+                idx.extend(fresh_own.iter().map(|l| json!(l)));
                 json!({
                     "op": "faq",
                     "args": [],

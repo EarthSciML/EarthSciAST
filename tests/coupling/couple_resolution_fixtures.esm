@@ -145,13 +145,7 @@
           }
         },
         {
-          "lhs": {
-            "op": "D",
-            "args": [
-              "heat_flux"
-            ],
-            "wrt": "t"
-          },
+          "lhs": "heat_flux",
           "rhs": {
             "op": "*",
             "args": [

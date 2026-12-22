@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
-from .index_ranges import is_empty_region
+from .index_ranges import is_empty_region, region_value_axes
 from .json_walk import _walk_json
 from .lower_expression_templates import _tpl_binders
 from .op_registry import scalar_fn_names
@@ -83,6 +83,41 @@ def _target(lhs: Any, rhs: Any) -> tuple[str, str] | None:
 
 def _output(node: dict[str, Any]) -> list[str]:
     return node.get("output_idx") or []
+
+
+def _cover_region(node: dict[str, Any], region: list[Any], fresh: list[str]) -> dict[str, Any]:
+    """A ``faq`` region value of a ``makearray`` region (one bound pair per
+    axis of the variable), with one named output loop per axis. Which axes
+    the value covers follows esm-spec §4.3.2 (``region_value_axes``): every
+    axis in order at the region's rank, else its non-singleton axes in order.
+    A named output loop keeps its axis. A literal slot or an omitted singleton
+    axis gets a fresh loop over the region's one position there, so the value
+    is read at the cell on every axis (§4.7, item 2) and its box is the region's.
+    Raises ``ValueError`` when the value does not fit."""
+    slots = _output(node)
+    singleton = [type(lo) is int and type(hi) is int and lo == hi for lo, hi in region]
+    if len(slots) != len(region) or any(
+        not isinstance(slot, str) and not singleton[d] for d, slot in enumerate(slots)
+    ):
+        # Keep the interpreter's squeezed placement when authored slots do not fit.
+        slots = [slot for slot in slots if isinstance(slot, str)]
+    covered = region_value_axes(len(slots), singleton)
+    by_axis = dict(zip(covered, slots, strict=True))
+    ranges = dict(node.get("ranges", {}))
+    output: list[str] = []
+    for d, bounds in enumerate(region):
+        symbol = by_axis.get(d)
+        if isinstance(symbol, str):
+            output.append(symbol)
+            continue
+        if not singleton[d]:
+            raise ValueError(
+                f"a literal output index fills axis {d + 1} of a region of more than one "
+                "element there (§4.3.2)"
+            )
+        ranges[fresh[d]] = list(bounds)
+        output.append(fresh[d])
+    return {**node, "output_idx": output, "ranges": ranges}
 
 
 def _range_axis(node: dict[str, Any], symbol: str) -> str | None:
@@ -502,6 +537,8 @@ class _Cell:
             return self.faq_body(node, bound)
         substitutions = {}
         for position, symbol in enumerate(outputs):
+            if not isinstance(symbol, str):
+                continue  # a literal output index: a dimension with no loop to gather
             axis = _range_axis(node, symbol)
             if axis is not None:
                 loop = self.at_axis.get(axis)
@@ -582,9 +619,12 @@ class _Cell:
     def region_faq(
         self, node: dict[str, Any], region: list[list[int]], coordinates: list[Any], bound: set[str]
     ) -> Any:
+        used = set(_strings(node)) | set(self.own_loops) | set(self.lift_loops) | bound
+        try:
+            node = _cover_region(node, region, _fresh(used, len(region)))
+        except ValueError as why:
+            raise self.fail(str(why)) from None
         outputs = _output(node)
-        if len(outputs) != len(self.own_loops):
-            raise self.fail("requires one nested makearray region faq output per result axis")
         substitutions = {}
         for symbol, coordinate, (lower, upper) in zip(outputs, coordinates, region, strict=True):
             # ifelse evaluates both branches in the array interpreter. Use a
@@ -619,6 +659,8 @@ def _lift_makearray(
     lift_ranges = _from_ranges(cell.lift_loops, axes)
     regions = []
     values = []
+    # Each sibling region can use the same fresh own loops.
+    reserved = set(cell.own_loops)
     for region, value in zip(rhs["regions"], rhs["values"], strict=True):
         if len(region) != len(own_shape):
             raise cell.fail(f"cannot lift a makearray region of rank {len(region)} for {own_shape}")
@@ -628,10 +670,14 @@ def _lift_makearray(
         elif isinstance(value, (int, float)):
             values.append(value)
         elif _op(value) == "faq" and _output(value):
-            value = _preserve_integral_axes(value, cell.lift_loops, cell.variables.index_sets)
+            value = _preserve_integral_axes(
+                value, cell.lift_loops, cell.variables.index_sets, reserved
+            )
+            try:
+                value = _cover_region(value, region, cell.own_loops)
+            except ValueError as why:
+                raise cell.fail(str(why)) from None
             outputs = _output(value)
-            if len(outputs) != len(own_shape):
-                raise cell.fail("requires one makearray region faq output per result axis")
             region_cell = _Cell(
                 cell.variables,
                 cell.path,
@@ -645,13 +691,11 @@ def _lift_makearray(
         else:
             if any(lower != upper or type(lower) is not int for lower, upper in region):
                 raise cell.fail("can lift a scalar makearray region only over singleton own axes")
-            used = set(_strings(rhs)) | set(cell.lift_loops)
-            singleton = _fresh(used, len(own_shape))
-            region_ranges = dict(zip(singleton, region, strict=True))
+            region_ranges = dict(zip(cell.own_loops, region, strict=True))
             scalar_cell = _Cell(cell.variables, cell.path, cell.lift_loops, [], {}, cell.where)
             values.append(
                 _faq(
-                    [*cell.lift_loops, *singleton],
+                    [*cell.lift_loops, *cell.own_loops],
                     {**lift_ranges, **region_ranges},
                     scalar_cell.rewrite(value, set()),
                 )

@@ -492,3 +492,93 @@ fn indexed_faq_keeps_reverse_scan_order_and_zero_ghosts() {
         assert_eq!(du["Col.ghost"], [0.0; 2], "{compiler:?}");
     }
 }
+
+/// esm-spec §4.3.2 lets a `makearray` region value be a `faq` of lower rank
+/// than its region (it covers the region's non-singleton axes) or one with a
+/// literal output index; `region-forms-column.esm` has both, and both in one
+/// variable. Lifted over 1 and over 3 columns, each column fed its own
+/// `a[lev, sp]`, every column's right-hand side (`D(yX) = X` for each such
+/// observed `X`) is bit for bit the column's alone on that input, under both
+/// compilers.
+#[test]
+fn region_values_of_both_forms_are_read_per_column() {
+    for n in [1usize, 3] {
+        let name = format!("region-forms-host-{n}.esm");
+        let host: Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture(&name)).unwrap()).unwrap();
+        let a = &host["models"]["Host"]["variables"]["A"]["default"];
+        let lifted_file = load_path(fixture(&name)).expect("lifted region forms load");
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let lifted = rhs(&lifted_file, compiler);
+            for x in 0..n {
+                let mut col: Value = serde_json::from_str(
+                    &std::fs::read_to_string(fixture("region-forms-column.esm")).unwrap(),
+                )
+                .unwrap();
+                col["models"]["Col"]["variables"]["a"]["default"] = a[x].clone();
+                let alone = rhs(
+                    &load_string(&col.to_string()).expect("column loads alone"),
+                    compiler,
+                );
+                for v in ["ym", "yf", "yc", "yg"] {
+                    let key = format!("Col.{v}");
+                    let (got, want) = (&lifted[&key], &alone[&key]);
+                    assert_eq!(got.len(), 6 * n, "{name} {key}");
+                    for k in 0..3 {
+                        for s in 0..2 {
+                            let g = got[x + n * (k + 3 * s)];
+                            let w = want[k + 3 * s];
+                            assert_eq!(
+                                g.to_bits(),
+                                w.to_bits(),
+                                "{name} {compiler:?} {key}[{x},{k},{s}]: {g} vs {w}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let results = earthsci_ast::run_inline_tests(
+            &lifted_file,
+            Some("Host"),
+            &earthsci_ast::SolveOptions::default(),
+        );
+        assert_eq!(results.len(), 4 * 6 * n, "{name}");
+        for r in &results {
+            assert!(r.passed, "{name}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn single_species_region_values() {
+    let lifted = load_path(fixture("region-forms-single-species-host.esm")).unwrap();
+    let results = earthsci_ast::run_inline_tests(
+        &lifted,
+        Some("Host"),
+        &earthsci_ast::SolveOptions::default(),
+    );
+    assert_eq!(results.len(), 12);
+    for result in &results {
+        assert!(result.passed, "{result:?}");
+    }
+}
+
+/// A region value of higher rank than its region, and one of lower rank whose
+/// dimension count is not the region's count of non-singleton axes, do not
+/// fit (§4.3.2); the lift refuses both, with the evaluator's reason.
+#[test]
+fn region_values_that_do_not_fit_are_refused() {
+    for (name, reason) in [
+        ("higher-rank", "rank 3 fills a region of rank 2"),
+        ("count-mismatch", "2 non-singleton axes"),
+    ] {
+        let err = load_path(fixture(&format!("region-forms-refused-{name}-host.esm")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("lift_over_unsupported") && err.contains(reason),
+            "{name}: {err}"
+        );
+    }
+}

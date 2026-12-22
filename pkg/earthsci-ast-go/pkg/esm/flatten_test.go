@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -415,7 +416,70 @@ func TestFlattenOperatorCompose_DirectMatchBeatsTranslate(t *testing.T) {
 	}
 }
 
-// --- §10.3 / §4.7.2 `couple` multiplicative-without-tendency ----------------
+// TestOperatorCompose_UnresolvedTranslateEndpointIsRefused pins esm-spec §10.2
+// "Every endpoint names a variable": a key (qualified against systems[0]) or a
+// value (against systems[1]) naming nothing is `unresolved_scoped_ref`, at
+// validate and at flatten, naming the endpoint. A bare value and `B._var` are
+// fine; a bare `_var` KEY is not exempt.
+func TestOperatorCompose_UnresolvedTranslateEndpointIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		translate map[string]any
+		bad       string
+	}{
+		{"misspelled bare key", map[string]any{"xx": "y"}, "A.xx"},
+		{"misspelled bare value", map[string]any{"x": "yy"}, "B.yy"},
+		{"empty bare value", map[string]any{"x": ""}, ""},
+		{"empty object var", map[string]any{"x": map[string]any{"var": ""}}, ""},
+		{"misspelled object var", map[string]any{"A.x": map[string]any{"var": "B.nope", "factor": 2.0}}, "B.nope"},
+		{"other system's placeholder", map[string]any{"A.x": "A._var"}, "A._var"},
+		{"bare _var key", map[string]any{"_var": "B.y"}, "_var"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := twoSystemComposeFile(tc.translate)
+			entry := file.Coupling[0].(OperatorComposeCoupling)
+			requireMatch := false
+			entry.RequireMatch = &requireMatch
+			file.Coupling[0] = entry
+			_, err := Flatten(file)
+			var de DiagnosticError
+			if !errors.As(err, &de) || de.DiagnosticCode() != ErrorUnresolvedScopedRef ||
+				!strings.Contains(err.Error(), "'"+tc.bad+"'") {
+				t.Fatalf("Flatten error = %v; want %s naming %q", err, ErrorUnresolvedScopedRef, tc.bad)
+			}
+			found := false
+			for _, se := range collectStructuralErrors(file) {
+				if se.Code == ErrorUnresolvedScopedRef && se.Path == "/coupling/0" && se.Details["variable"] == tc.bad {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("validate did not report %s for %q at /coupling/0", ErrorUnresolvedScopedRef, tc.bad)
+			}
+		})
+	}
+	for _, ok := range []map[string]any{
+		{"x": "y"},
+		{"A.x": "_var"},
+		{"A.x": "B._var"},
+	} {
+		// The placeholder entries merge nothing here (B has no `_var`
+		// equation), which is a different refusal; only the endpoint check is
+		// under test.
+		file := twoSystemComposeFile(ok)
+		var de DiagnosticError
+		if _, err := Flatten(file); errors.As(err, &de) && de.DiagnosticCode() == ErrorUnresolvedScopedRef {
+			t.Errorf("translate %v: Flatten: %v", ok, err)
+		}
+		for _, se := range collectStructuralErrors(file) {
+			if se.Code == ErrorUnresolvedScopedRef {
+				t.Errorf("translate %v: validate reported %v", ok, se)
+			}
+		}
+	}
+}
+
+// --- §10.3 / §4.7.2 `couple` transforms and their refusals ----------------
 
 // coupleTransformFile targets `to` with one connector equation of the given
 // transform. `A.x` has a tendency; `A.c` is a bare PARAMETER with none.
@@ -575,13 +639,211 @@ func TestFlattenVariableMap_UnresolvedEndpointIsAnError(t *testing.T) {
 	}
 }
 
-// TestFlattenCouple_AdditiveWithoutTendencyIsNotAnError pins the DELIBERATE
-// asymmetry of §4.7.2: zero is the additive identity, so an additive term
-// against an absent tendency is well defined and there is no counterpart error.
-func TestFlattenCouple_AdditiveWithoutTendencyIsNotAnError(t *testing.T) {
-	if _, err := Flatten(coupleTransformFile("A.c", "additive")); err != nil {
-		t.Fatalf("additive onto a target with no tendency must NOT raise: %v", err)
+// withObserved declares `A.obs` as an unknown with no equation, and, when
+// defined, gives it the defining equation `obs ~ 3`.
+func withObserved(file *ESMFile, defined bool) *ESMFile {
+	m := file.Models["A"]
+	m.Variables["obs"] = ModelVariable{Type: "unknown"}
+	if defined {
+		m.Equations = append(m.Equations, Equation{LHS: "obs", RHS: 3.0})
 	}
+	file.Models["A"] = m
+	return file
+}
+
+// TestFlattenCouple_AdditiveWithoutTendencyIsAnError pins esm-spec §10.3 and
+// §4.7.2: `additive` (also the default when `transform` is absent) is defined
+// against the target's EXISTING tendency, exactly as `multiplicative`. A term
+// against a target with none neither creates `D(to) ~ e` nor is dropped.
+func TestFlattenCouple_AdditiveWithoutTendencyIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name, to, transform string
+		defined             bool
+	}{
+		{"parameter", "A.c", "additive", false},
+		{"observed", "A.obs", "additive", true},
+		{"unknown without an equation", "A.obs", "additive", false},
+		{"undeclared name", "A.nope", "additive", false},
+		{"default transform", "A.c", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Flatten(withObserved(coupleTransformFile(tc.to, tc.transform), tc.defined))
+			var de *CoupleAdditiveNoTendencyError
+			if !errors.As(err, &de) {
+				t.Fatalf("error = %v (%T), want *CoupleAdditiveNoTendencyError", err, err)
+			}
+			if de.Target != tc.to {
+				t.Errorf("Target = %q, want %q (the error must NAME the target)", de.Target, tc.to)
+			}
+			if de.DiagnosticCode() != CodeCoupleAdditiveNoTendency ||
+				!strings.Contains(err.Error(), CodeCoupleAdditiveNoTendency) {
+				t.Errorf("code = %q, Error() = %q; want %q in both",
+					de.DiagnosticCode(), err, CodeCoupleAdditiveNoTendency)
+			}
+		})
+	}
+}
+
+func TestFlattenCouple_WrappedTendency(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoTestsDir(t), "coupling", "couple_wrapped_tendency.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := LoadString(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Equations) != 1 {
+		t.Fatalf("got %d equations, want one", len(flat.Equations))
+	}
+	contributions := flat.Equations[0].Contributions
+	if len(contributions) != 2 || contributions[1].Expr != "B.source" {
+		t.Fatalf("unexpected contributions: %v", contributions)
+	}
+	file, err = LoadString(strings.Replace(string(raw), `"additive"`, `"replacement"`, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusal *CoupleReplacementNotAlgebraicError
+	if _, err := Flatten(file); !errors.As(err, &refusal) || refusal.Target != "A.u" {
+		t.Fatalf("got %v, want CoupleReplacementNotAlgebraicError for A.u", err)
+	}
+}
+
+// TestFlattenCouple_ReplacementNotAlgebraicIsAnError pins esm-spec §10.3 and
+// §4.7.2: `replacement` replaces an algebraic value, so `to` must be an unknown
+// of some component with no tendency.
+func TestFlattenCouple_ReplacementNotAlgebraicIsAnError(t *testing.T) {
+	for _, tc := range []struct{ name, to string }{
+		{"state with a tendency", "A.x"},
+		{"parameter", "A.c"},
+		{"undeclared name", "A.nope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Flatten(coupleTransformFile(tc.to, "replacement"))
+			var de *CoupleReplacementNotAlgebraicError
+			if !errors.As(err, &de) {
+				t.Fatalf("error = %v (%T), want *CoupleReplacementNotAlgebraicError", err, err)
+			}
+			if de.Target != tc.to {
+				t.Errorf("Target = %q, want %q (the error must NAME the target)", de.Target, tc.to)
+			}
+			if de.DiagnosticCode() != CodeCoupleReplacementNotAlgebraic ||
+				!strings.Contains(err.Error(), CodeCoupleReplacementNotAlgebraic) {
+				t.Errorf("code = %q, Error() = %q; want %q in both",
+					de.DiagnosticCode(), err, CodeCoupleReplacementNotAlgebraic)
+			}
+		})
+	}
+}
+
+// TestFlattenCouple_ReplacementImplicitIsAnError pins esm-spec §10.3 (Q-148):
+// a `replacement` target that occurs in an implicit equation (`0 ~ c - k`) is
+// refused, since that equation may already determine it.
+func TestFlattenCouple_ReplacementImplicitIsAnError(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoTestsDir(t), "coupling", "couple_replacement_implicit.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := LoadString(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Flatten(file)
+	var de *CoupleReplacementNotAlgebraicError
+	if !errors.As(err, &de) || de.Target != "Atm.c" {
+		t.Fatalf("got %v, want CoupleReplacementNotAlgebraicError naming Atm.c", err)
+	}
+	if !strings.Contains(err.Error(), CodeCoupleReplacementNotAlgebraic) {
+		t.Errorf("Error() = %q, want the %q code", err, CodeCoupleReplacementNotAlgebraic)
+	}
+}
+
+// coupleOnly returns the single equation defining `lhs`, failing otherwise.
+func coupleOnly(t *testing.T, flat *FlattenedSystem, lhs any) FlattenedEquation {
+	t.Helper()
+	var found []FlattenedEquation
+	for _, eq := range flat.Equations {
+		if sameExpression(eq.LHS, lhs) {
+			found = append(found, eq)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d equations define %s, want 1", len(found), showJSON(lhs))
+	}
+	return found[0]
+}
+
+// wantCouplingOnly asserts eq carries exactly one contribution, authored by
+// coupling entry 0, whose expression is the connector's `2 * B.s`.
+func wantCouplingOnly(t *testing.T, eq FlattenedEquation) {
+	t.Helper()
+	want := ExprNode{Op: "*", Args: []any{2.0, "B.s"}}
+	if !sameExpression(eq.RHS, want) {
+		t.Errorf("RHS = %s, want %s", showJSON(eq.RHS), showJSON(want))
+	}
+	cs := eq.contributionList()
+	if len(cs) != 1 || len(cs[0].Origins) != 1 || cs[0].Origins[0].Component != "" ||
+		cs[0].Origins[0].Coupling == nil || *cs[0].Origins[0].Coupling != 0 {
+		t.Errorf("contributions = %+v, want one authored by {coupling: 0}", cs)
+	}
+}
+
+// TestFlattenCouple_ReplacementReplacesTheObservedDefinition: an observed's
+// definition becomes the connector expression, with one contribution whose
+// origin is the coupling entry.
+func TestFlattenCouple_ReplacementReplacesTheObservedDefinition(t *testing.T) {
+	flat, err := Flatten(withObserved(coupleTransformFile("A.obs", "replacement"), true))
+	if err != nil {
+		t.Fatalf("Flatten: %v", err)
+	}
+	wantCouplingOnly(t, coupleOnly(t, flat, "A.obs"))
+}
+
+// TestFlattenCouple_ReplacementDefinesAnUndefinedUnknown: an unknown with no
+// equation takes `to ~ expression`, appended to its component, and becomes an
+// observed rather than a state.
+func TestFlattenCouple_ReplacementDefinesAnUndefinedUnknown(t *testing.T) {
+	flat, err := Flatten(withObserved(coupleTransformFile("A.obs", "replacement"), false))
+	if err != nil {
+		t.Fatalf("Flatten: %v", err)
+	}
+	eq := coupleOnly(t, flat, "A.obs")
+	wantCouplingOnly(t, eq)
+	if eq.SourceSystem != "A" {
+		t.Errorf("SourceSystem = %q, want %q", eq.SourceSystem, "A")
+	}
+	named := func(vs []FlattenedVariable) bool {
+		return slices.ContainsFunc(vs, func(v FlattenedVariable) bool { return v.Name == "A.obs" })
+	}
+	if named(flat.StateVariables) {
+		t.Error("a scalar unknown the connector defines must leave the state vector")
+	}
+	if !named(flat.ObservedVariables) {
+		t.Error("a scalar unknown the connector defines must become an observed")
+	}
+}
+
+// TestFlattenCouple_ReplacementSeesAnEarlierConnectorDefinition: the definition
+// one connector equation creates is the target of the next, which replaces it
+// rather than adding a second `to ~ e`.
+func TestFlattenCouple_ReplacementSeesAnEarlierConnectorDefinition(t *testing.T) {
+	file := withObserved(coupleTransformFile("A.obs", "replacement"), false)
+	cp := file.Coupling[0].(CouplingCouple)
+	first := cp.Connector.Equations[0]
+	first.Expression = "B.s"
+	cp.Connector.Equations = append([]ConnectorEquation{first}, cp.Connector.Equations...)
+	file.Coupling[0] = cp
+
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatalf("Flatten: %v", err)
+	}
+	wantCouplingOnly(t, coupleOnly(t, flat, "A.obs"))
 }
 
 // TestFlattenCouple_MultiplicativeWithTendencyScalesIt is the positive control:
@@ -621,53 +883,54 @@ func TestFlattenCouple_MultiplicativeOntoAnObservedIsAnError(t *testing.T) {
 	}
 }
 
-// TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic pins
-// that `multiplicative` scales the LAST `D(to)` equation, even when a bare
-// `to ~ g` defining equation comes after it: the presence check and the
-// equation scaled are the same lookup. Such a document defines `x` twice, so
-// the finished flatten refuses it on the balance count (esm-spec §4.9.4); the
-// coupling step is checked on its own.
-func TestFlattenCouple_MultiplicativeScalesTheTendencyNotALaterAlgebraic(t *testing.T) {
-	file := coupleTransformFile("A.x", "multiplicative")
-	m := file.Models["A"]
-	m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
-	file.Models["A"] = m
+// Both transforms act on the last D(to), even when a bare to ~ g follows it.
+// The full flatten refuses the duplicate definition under esm-spec §4.9.4,
+// so check the transformed equations at the coupling step.
+func TestFlattenCouple_UsesTendencyBeforeBareDefinition(t *testing.T) {
+	for _, transform := range []string{"additive", "multiplicative"} {
+		t.Run(transform, func(t *testing.T) {
+			file := coupleTransformFile("A.x", transform)
+			m := file.Models["A"]
+			m.Equations = append(m.Equations, Equation{LHS: "x", RHS: 3.0})
+			file.Models["A"] = m
 
-	_, err := Flatten(file)
-	var coded DiagnosticError
-	if !errors.As(err, &coded) || coded.DiagnosticCode() != ErrorEquationCountMismatch {
-		t.Fatalf("Flatten error = %v, want equation_count_mismatch for the doubly defined A.x", err)
-	}
+			_, err := Flatten(file)
+			var coded DiagnosticError
+			if !errors.As(err, &coded) || coded.DiagnosticCode() != ErrorEquationCountMismatch {
+				t.Fatalf("Flatten error = %v, want equation_count_mismatch for the doubly defined A.x", err)
+			}
 
-	coupling, err := expandCouplingImports(file, CouplingImportOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	components, order, err := collectComponents(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
-		t.Fatalf("applyCouplings: %v", err)
-	}
-	var sawTendency, sawAlgebraic bool
-	for _, eq := range components["A"].equations {
-		switch {
-		case sameExpression(eq.LHS, timeDerivative("A.x")):
-			sawTendency = true
-			if !slices.Contains(ExpressionNames(eq.RHS), "B.s") {
-				t.Errorf("D(A.x) RHS = %s; the multiplicative factor must scale the tendency", showJSON(eq.RHS))
+			coupling, err := expandCouplingImports(file, CouplingImportOptions{})
+			if err != nil {
+				t.Fatal(err)
 			}
-		case sameExpression(eq.LHS, "A.x"):
-			sawAlgebraic = true
-			if slices.Contains(ExpressionNames(eq.RHS), "B.s") {
-				t.Errorf("A.x RHS = %s; the algebraic equation must not be scaled", showJSON(eq.RHS))
+			components, order, err := collectComponents(file)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if !sawTendency || !sawAlgebraic {
-		t.Fatalf("expected both D(A.x) and A.x equations, tendency=%v algebraic=%v",
-			sawTendency, sawAlgebraic)
+			if err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
+				t.Fatalf("applyCouplings: %v", err)
+			}
+			var sawTendency, sawAlgebraic bool
+			for _, eq := range components["A"].equations {
+				switch {
+				case sameExpression(eq.LHS, timeDerivative("A.x")):
+					sawTendency = true
+					if !slices.Contains(ExpressionNames(eq.RHS), "B.s") {
+						t.Errorf("D(A.x) RHS = %s; the connector must modify the tendency", showJSON(eq.RHS))
+					}
+				case sameExpression(eq.LHS, "A.x"):
+					sawAlgebraic = true
+					if slices.Contains(ExpressionNames(eq.RHS), "B.s") {
+						t.Errorf("A.x RHS = %s; the algebraic equation must stay unchanged", showJSON(eq.RHS))
+					}
+				}
+			}
+			if !sawTendency || !sawAlgebraic {
+				t.Fatalf("expected both D(A.x) and A.x equations, tendency=%v algebraic=%v",
+					sawTendency, sawAlgebraic)
+			}
+		})
 	}
 }
 
@@ -949,5 +1212,36 @@ func TestFlatten_InheritsRecordShapeFromMountedModel(t *testing.T) {
 	if len(flat.LoaderFields) != 1 || flat.LoaderFields[0].Name != "Met.T" ||
 		flat.LoaderFields[0].RecordsPerSample != 2 {
 		t.Errorf("loader fields = %+v, want Met.T with two records per sample", flat.LoaderFields)
+	}
+}
+
+type countedTranslateSubsystem struct {
+	model   Model
+	encodes *int
+}
+
+func (sub countedTranslateSubsystem) MarshalJSON() ([]byte, error) {
+	*sub.encodes++
+	return json.Marshal(sub.model)
+}
+
+func TestOperatorCompose_TranslateIndexesInlineSubsystemOnce(t *testing.T) {
+	file := twoSystemComposeFile(map[string]any{"x": "B.Column.y", "k": "B.Column.d"})
+	file.ReactionSystems = map[string]ReactionSystem{"Chem": {
+		Subsystems: map[string]any{"Child": ReactionSystem{Species: map[string]Species{"O": {}}}},
+	}}
+	b := file.Models["B"]
+	encodes := 0
+	b.Subsystems = map[string]any{"Column": countedTranslateSubsystem{model: b, encodes: &encodes}}
+	b.Variables, b.Equations = nil, nil
+	file.Models["B"] = b
+
+	scan := structuralScan{file: file}
+	scan.validateTranslateEndpoints(file.Coupling[0].(OperatorComposeCoupling), "/coupling/0", 0)
+	scan.validateTranslateEndpoints(OperatorComposeCoupling{
+		Systems: [2]string{"A", "Chem"}, Translate: map[string]any{"k": "Chem.Child.O"},
+	}, "/coupling/1", 1)
+	if len(scan.errors) != 0 || encodes != 1 {
+		t.Fatalf("expected one subsystem decode and no errors, got %d decodes and %+v", encodes, scan.errors)
 	}
 }

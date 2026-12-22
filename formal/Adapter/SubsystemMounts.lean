@@ -117,6 +117,30 @@ def checkComponentKeys (document : Json) : Except Failure Unit := do
     let token := (name.replace "~" "~0").replace "/" "~1"
     throw ⟨"duplicate_component_key", s!"/reaction_systems/{token}"⟩
 
+/-- §4.9.1.3 (Q-124) and §4.9.1.6: a key that scoped references walk never
+contains `.` and is never empty. -/
+def checkWalkedKeys (path field : String) (decls : Entries) : Except Failure Unit := do
+  if decls.any (fun (key, _) => key.isEmpty) then
+    throw ⟨"empty_declaration_key", s!"{path}/{field}/"⟩
+  if let some (key, _) := decls.find? (fun (key, _) => key.contains '.') then
+    throw ⟨"dotted_declaration_key", s!"{path}/{field}/{key}"⟩
+
+private partial def checkDottedKeysIn (path : String) (node : Json) : Except Failure Unit := do
+  for field in ["variables", "species", "parameters"] do
+    checkWalkedKeys path field (entries node field)
+  let subsystems := entries node "subsystems"
+  checkWalkedKeys path "subsystems" subsystems
+  for (name, child) in subsystems do
+    checkDottedKeysIn s!"{path}.{name}" child
+
+/-- Check the authored keys before coupling injection paths are split on dots.
+Flattening checks map shapes on the resolved document. -/
+def checkDottedDeclarationKeys (document : Json) : Except Failure Unit := do
+  for field in ["models", "reaction_systems", "coupling_roles"] do
+    checkWalkedKeys "" field (entries document field)
+  for (name, node) in CouplingRewrite.components document do
+    checkDottedKeysIn name node
+
 private def readDocument (source : Source) : IO (Except Failure Json) := do
   try
     let input ← IO.FS.readFile source.path
@@ -127,6 +151,7 @@ private def readDocument (source : Source) : IO (Except Failure Json) := do
     return do
       let raw ← parsed.mapError (fun error => readError s!"{source.path}: {error}")
       checkComponentKeys raw
+      checkDottedDeclarationKeys raw
       pure (Doc.spellRules false raw (omitFaqDefaults := false))
   catch error => return .error (readError s!"{source.path}: {error}")
 
@@ -572,7 +597,8 @@ each external file and the coupling roots it receives in its lexical
 vocabulary before splicing a selected component. -/
 def resolve (source : FilePath) (document : Json) (lowerMounted : Option LowerMounted := none)
     (additions : Additions := []) : IO (Except Failure Json) := do
-  if let .error error := checkComponentKeys document then return .error error
+  if let .error error := checkComponentKeys document *> checkDottedDeclarationKeys document then
+    return .error error
   let path ← try IO.FS.realPath source
     catch error => return .error (readError s!"{source}: {error}")
   let action : Loader Json := do

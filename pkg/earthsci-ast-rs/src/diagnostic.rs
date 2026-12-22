@@ -332,7 +332,7 @@ diagnostic_code_registry! {
     /// A `coupling_imports` `ref` that does not resolve.
     COUPLING_IMPORT_UNRESOLVED = "coupling_import_unresolved";
     /// A coupling library carrying payload a coupling library may not hold.
-    COUPLING_LIBRARY_ILLEGAL_PAYLOAD = "coupling_library_illegal_payload";
+    COUPLING_LIBRARY_ILLEGAL_PAYLOAD = "coupling_library_illegal_payload" => CouplingLibraryIllegalPayload;
     /// A coupling library that itself declares an import (nesting is not
     /// permitted).
     COUPLING_LIBRARY_NESTED_IMPORT = "coupling_library_nested_import";

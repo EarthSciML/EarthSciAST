@@ -1,0 +1,16 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "EmptyCoupling",
+    "description": "INVALID coupling library: `coupling` is empty (esm-spec 10.9: required, non-empty). Expected: coupling_library_illegal_payload, before the unused-role check."
+  },
+  "coupling_roles": {
+    "Fuel": {
+      "description": "fuel-property source"
+    },
+    "Spread": {
+      "description": "spread model"
+    }
+  },
+  "coupling": []
+}

@@ -531,11 +531,19 @@ end
 function _build_setup_env(
         model, const_arrays_kw;
         param_overrides = Dict{String, Float64}(),
-        const_obs_arrays = nothing, vi_maps = nothing
+        const_obs_arrays = nothing, vi_maps = nothing,
+        const_array_boundaries = Dict{String, Any}()
     )
     env = Dict{String, Any}()
+    boundaries = Dict{String, Any}(String(k) => v for (k, v) in const_array_boundaries)
+    function setup_array(name, v)
+        arr = _dynamic(Array{Float64}, v)::Array{Float64}
+        bnd = get(boundaries, name, nothing)
+        return bnd === nothing ? arr : _wrap_bounded_const(arr, bnd, name)
+    end
     for (k, v) in const_arrays_kw
-        env[String(k)] = v isa AbstractArray ? _dynamic(Array{Float64}, v)::Array{Float64} : v
+        name = String(k)
+        env[name] = v isa AbstractArray ? setup_array(name, v) : v
     end
     for (n, defn) in observed_definitions(model)
         v = model.variables[n]
@@ -557,7 +565,8 @@ function _build_setup_env(
         # esm-spec §6.6.2: a SHAPED parameter's override is INLINE ARRAY DATA —
         # build-time data the setup evaluator gathers, exactly like a `const`-op
         # array observed above, not a scalar to coerce.
-        env[String(k)] = v isa AbstractArray ? _dynamic(Array{Float64}, v)::Array{Float64} : Float64(v)
+        name = String(k)
+        env[name] = v isa AbstractArray ? setup_array(name, v) : Float64(v)
     end
     if vi_maps !== nothing
         for (name, buf) in vi_maps
@@ -587,14 +596,16 @@ function _materialize_geometry_setup(
         index_sets, derived_extents;
         vi_maps = Dict{String, Any}(),
         param_overrides = Dict{String, Float64}(),
-        const_obs_arrays = Dict{String, Array{Float64}}()
+        const_obs_arrays = Dict{String, Array{Float64}}(),
+        const_array_boundaries = Dict{String, Any}()
     )
     out = Dict{String, AbstractArray{Float64}}()
     isempty(setup) && return out
     env = _build_setup_env(
         model, const_arrays_kw;
         param_overrides = param_overrides,
-        const_obs_arrays = const_obs_arrays, vi_maps = vi_maps
+        const_obs_arrays = const_obs_arrays, vi_maps = vi_maps,
+        const_array_boundaries = const_array_boundaries
     )
     var_shapes = _declared_var_shapes(model)
     # One broad-phase candidate index per distinct `overlap` clause, shared

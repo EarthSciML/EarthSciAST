@@ -95,18 +95,18 @@
     }
   },
   "counts": {
-    "symbols": 1092,
+    "symbols": 1096,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 385,
-      "typescript": 242,
-      "python": 279,
+      "julia": 387,
+      "typescript": 244,
+      "python": 281,
       "rust": 460,
-      "go": 483
+      "go": 487
     },
     "by_tier": {
-      "extension": 773,
-      "stable": 319
+      "extension": 775,
+      "stable": 321
     }
   },
   "planned": [
@@ -1170,11 +1170,27 @@
       }
     },
     {
+      "name": "code_couple_additive_no_tendency",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeCoupleAdditiveNoTendency"
+      }
+    },
+    {
       "name": "code_couple_multiplicative_no_tendency",
       "kind": "constant",
       "tier": "extension",
       "bindings": {
         "go": "CodeCoupleMultiplicativeNoTendency"
+      }
+    },
+    {
+      "name": "code_couple_replacement_not_algebraic",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeCoupleReplacementNotAlgebraic"
       }
     },
     {
@@ -2473,6 +2489,17 @@
       }
     },
     {
+      "name": "couple_additive_no_tendency_error",
+      "kind": "error",
+      "tier": "stable",
+      "bindings": {
+        "go": "CoupleAdditiveNoTendencyError",
+        "julia": "CoupleAdditiveNoTendencyError",
+        "python": "CoupleAdditiveNoTendencyError",
+        "typescript": "CoupleAdditiveNoTendencyError"
+      }
+    },
+    {
       "name": "couple_multiplicative_no_tendency_error",
       "kind": "error",
       "tier": "stable",
@@ -2481,6 +2508,17 @@
         "julia": "CoupleMultiplicativeNoTendencyError",
         "python": "CoupleMultiplicativeNoTendencyError",
         "typescript": "CoupleMultiplicativeNoTendencyError"
+      }
+    },
+    {
+      "name": "couple_replacement_not_algebraic_error",
+      "kind": "error",
+      "tier": "stable",
+      "bindings": {
+        "go": "CoupleReplacementNotAlgebraicError",
+        "julia": "CoupleReplacementNotAlgebraicError",
+        "python": "CoupleReplacementNotAlgebraicError",
+        "typescript": "CoupleReplacementNotAlgebraicError"
       }
     },
     {
@@ -3612,19 +3650,19 @@
       }
     },
     {
-      "name": "error_empty_declaration_key",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "ErrorEmptyDeclarationKey"
-      }
-    },
-    {
       "name": "error_duplicate_node_id",
       "kind": "constant",
       "tier": "extension",
       "bindings": {
         "go": "ErrorDuplicateNodeID"
+      }
+    },
+    {
+      "name": "error_empty_declaration_key",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorEmptyDeclarationKey"
       }
     },
     {

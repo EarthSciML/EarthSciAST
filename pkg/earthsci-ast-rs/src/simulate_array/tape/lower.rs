@@ -1603,7 +1603,7 @@ impl<'m> TapeBuilder<'m> {
         self.track_known(&instr);
         self.track_range(&instr);
         if self.rule.sweep.is_some() {
-            if self.reads_body(&instr) || (self.in_branch() && !Self::hoistable(&instr)) {
+            if self.reads_body(&instr) || (self.in_branch() && !self.hoistable(&instr)) {
                 self.mark_body_defs(&instr);
                 self.push_body(instr, prec);
             } else {
@@ -1615,7 +1615,7 @@ impl<'m> TapeBuilder<'m> {
             // A pure instruction that cannot fault and whose operands are
             // available in an earlier section runs there, unconditionally:
             // computing it where the branch is not taken only costs work.
-            if section < self.home && Self::hoistable(&instr) {
+            if section < self.home && self.hoistable(&instr) {
                 self.push_stream(instr, prec, section);
                 return;
             }
@@ -1811,8 +1811,15 @@ impl<'m> TapeBuilder<'m> {
     /// An instruction that computes a pure map of its operands and can
     /// neither fault nor touch anything outside its own slot, so it may run
     /// where its operands are available rather than where it was lowered.
-    fn hoistable(instr: &Instr) -> bool {
-        instr.effect() == Effect::Pure
+    fn hoistable(&self, instr: &Instr) -> bool {
+        match instr {
+            // A call's effect depends on the callee, including nested calls.
+            Instr::Call { call, .. } => !self
+                .funcs
+                .borrow()
+                .call_can_fault(self.tables.calls[*call as usize].func),
+            _ => instr.effect() == Effect::Pure,
+        }
     }
 
     // -- LV helpers -----------------------------------------------------------
