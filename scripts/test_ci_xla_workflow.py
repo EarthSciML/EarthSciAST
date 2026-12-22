@@ -27,7 +27,12 @@ class XLAWorkflow(unittest.TestCase):
         cases = (
             ("exact PR restore", prefix + "2026-W52", "false", "restored"),
             ("same-project PR restore", prefix + "2026-W51", "false", "restored"),
-            ("cross-project PR restore", prefix.replace("current", "older") + "2026-W51", "false", "missing"),
+            (
+                "cross-project PR restore",
+                prefix.replace("current", "older") + "2026-W51",
+                "false",
+                "missing",
+            ),
             ("main refresh", prefix + "2026-W51", "true", "missing"),
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -36,22 +41,30 @@ class XLAWorkflow(unittest.TestCase):
             manifest.parent.mkdir(parents=True)
             julia = root / "julia"
             julia.write_text(
-                '#!/bin/bash\n'
-                'set -eu\n'
+                "#!/bin/bash\n"
+                "set -eu\n"
                 '[[ "$1" == --project=* ]]\n'
                 'manifest="${1#--project=}/Manifest.toml"\n'
                 'if [[ -f "$manifest" ]]; then\n'
                 '    cat "$manifest"\n'
-                'else\n'
-                '    echo missing\n'
-                'fi\n'
+                "else\n"
+                "    echo missing\n"
+                "fi\n"
             )
             julia.chmod(0o755)
             for name, cache_key, refresh, expected in cases:
                 with self.subTest(name=name):
                     manifest.write_text("restored\n")
                     result = subprocess.run(
-                        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.setup_shell],
+                        [
+                            "bash",
+                            "--noprofile",
+                            "--norc",
+                            "-eo",
+                            "pipefail",
+                            "-c",
+                            self.setup_shell,
+                        ],
                         cwd=root,
                         env={
                             **os.environ,
