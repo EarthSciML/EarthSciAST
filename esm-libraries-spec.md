@@ -929,6 +929,12 @@ removes a negation, so this ends. An `index` base keeps its computed-array
 category when a rewrite would otherwise expose a bare name or inline constant.
 That distinction controls out-of-extent reads. The pass applies the same
 restriction at operator binding roots, which can be substituted as gather bases.
+A quotient `/(a, b)` that is the operand of `floor` or `ceil` is rewritten only
+to another quotient. An integer subscript reads `floor(a / b)` and `ceil(a / b)`
+as one rounded division of `a` by `b`, and a bare quotient in a subscript must be
+exact, so moving a negation out of the quotient (`floor(-(i) / 2)` to
+`floor(-(i / 2))`) or folding it to a fractional literal would refuse a
+subscript that was valid.
 
 | # | Node | Rewrite |
 |---|---|---|

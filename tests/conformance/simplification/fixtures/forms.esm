@@ -1210,6 +1210,129 @@
             ],
             "op": "ifelse"
           }
+        },
+        {
+          "lhs": "rounded_quotient_kept",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        2,
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "args": [
+                                    "i"
+                                  ],
+                                  "op": "-"
+                                },
+                                2
+                              ],
+                              "op": "/"
+                            }
+                          ],
+                          "op": "floor"
+                        }
+                      ],
+                      "op": "+"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "rounded_quotient_negations",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                "i"
+                              ],
+                              "op": "-"
+                            },
+                            {
+                              "args": [
+                                "i"
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "/"
+                        }
+                      ],
+                      "op": "floor"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
         }
       ],
       "operators": {
@@ -1443,6 +1566,16 @@
         },
         "repeated_condition": {
           "description": "ifelse(c > 0, ifelse(c > 0, a, b), ifelse(c > 0, b, c)): ifelse(c > 0, a, c).",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_quotient_kept": {
+          "description": "In a gather's subscript, floor(-(i) / 2) is kept: an integer subscript reads floor(a / b) as one rounded division, and moving the negation out would leave the inexact bare quotient i / 2 under the floor.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_quotient_negations": {
+          "description": "In a gather's subscript, floor(-(i) / -(i)) is floor(i / i): the rewrite keeps a quotient under the floor.",
           "type": "unknown",
           "units": "1"
         },

@@ -36,10 +36,10 @@ const _SIMP_FAULT_FREE = union(_SIMP_ELEMENTWISE, Set(["true", "false"]))
 
 mutable struct _Simplifier{T}
     fired::Int
-    # (position kind, scope) => (node => result); the kind is `:shape` (shape
-    # may be required), `:scalar` (scalar FAQ position) or `:base` (gather base
-    # or binding).
-    memos::Dict{Tuple{Symbol, Int}, IdDict{Any, Any}}
+    # (site, value path, scope) => (node => result); the site is `:plain`,
+    # `:base` (a gather base or binding) or `:rounded` (the operand of `floor`
+    # or `ceil`), and the value path says whether shape may be required.
+    memos::Dict{Tuple{Symbol, Bool, Int}, IdDict{Any, Any}}
     fault_free::IdDict{Any, Bool}
     # The loop symbols and integration variables enclosing nodes bind around
     # the node being simplified (each one number), as an index into `scopes`.
@@ -49,7 +49,7 @@ mutable struct _Simplifier{T}
     scalars::Dict{Int, IdDict{Any, Bool}} # scope => (node => one number)
 end
 _Simplifier{T}() where {T} = _Simplifier{T}(
-    0, Dict{Tuple{Symbol, Int}, IdDict{Any, Any}}(), IdDict{Any, Bool}(),
+    0, Dict{Tuple{Symbol, Bool, Int}, IdDict{Any, Any}}(), IdDict{Any, Bool}(),
     1, [Set{String}()], Dict(String[] => 1), Dict{Int, IdDict{Any, Bool}}()
 )
 
@@ -196,33 +196,45 @@ end
 
 # ---- the walk ----
 
-function _simp_walk(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
+# The site of an operand: `:base` for a gather base or binding (its
+# computed-array category decides out-of-extent reads, so it never becomes a
+# bare name or a `const`), `:rounded` for the operand of `floor` or `ceil` (an
+# integer subscript reads `floor(a / b)` as one rounded division and a bare
+# quotient there must be exact, so a quotient stays a quotient: no negation
+# moved out of it, no fold to a fractional literal), and
+# `:plain` otherwise.
+function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     _simp_isnode(s, e) || return e
-    kind = gather_base ? :base : vp ? :shape : :scalar
-    memo = get!(() -> IdDict{Any, Any}(), s.memos, (kind, s.scope))
+    memo = get!(() -> IdDict{Any, Any}(), s.memos, (site, vp, s.scope))
     return get!(memo, e) do
         op = _simp_op(s, e)
         args_vp = vp || !(op in _SIMP_ELEMENTWISE)
         outer = s.scope
         s.scope = _simp_scope_with(s, _simp_binds(s, e))
         mapped = try
-            _simp_map_operands(s, e, args_vp, op == "faq", op == "index")
+            arg_site = op == "index" ? :base : op in ("floor", "ceil") ? :rounded : :plain
+            _simp_map_operands(s, e, args_vp, op == "faq", arg_site)
         finally
             s.scope = outer
         end
-        _simp_at(s, mapped, vp, gather_base)
+        _simp_at(s, mapped, vp, site)
     end
 end
 
-function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, index)
+# The site of argument `i` of a node whose arguments have site `arg_site`: an
+# `index`'s base is its first argument alone.
+_simp_arg_site(arg_site::Symbol, i::Int) =
+    arg_site === :base ? (i == 1 ? :base : :plain) : arg_site
+
+function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, arg_site)
     out = OrderedDict{String, Any}(e)
     for (k, v) in e
         if k == "args" && v isa AbstractVector
-            out[k] = Any[_simp_walk(s, x, args_vp, index && i == 1) for (i, x) in enumerate(v)]
+            out[k] = Any[_simp_walk(s, x, args_vp, _simp_arg_site(arg_site, i)) for (i, x) in enumerate(v)]
         elseif k == "values" && v isa AbstractVector
             out[k] = Any[_simp_walk(s, x, true) for x in v]
         elseif k == "bindings" && v isa AbstractDict
-            out[k] = OrderedDict{String, Any}(name => _simp_walk(s, x, true, true) for (name, x) in v)
+            out[k] = OrderedDict{String, Any}(name => _simp_walk(s, x, true, :base) for (name, x) in v)
         elseif k in ("expr", "filter", "lower", "upper", "key")
             out[k] = _simp_walk(s, v, !(faq && k in ("expr", "filter")))
         end
@@ -230,9 +242,9 @@ function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, index)
     return out
 end
 
-function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, index)
-    args = if index
-        mapped = ASTExpr[_simp_walk(s, x, args_vp, i == 1) for (i, x) in enumerate(e.args)]
+function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, arg_site)
+    args = if arg_site !== :plain
+        mapped = ASTExpr[_simp_walk(s, x, args_vp, _simp_arg_site(arg_site, i)) for (i, x) in enumerate(e.args)]
         all(x === y for (x, y) in zip(mapped, e.args)) ? e.args : mapped
     else
         _map_child_vec(c -> _simp_walk(s, c, args_vp), e.args)
@@ -245,7 +257,7 @@ function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, ind
     expr_body = _simp_walk(s, e.expr_body, !faq)
     filter = _simp_walk(s, e.filter, !faq)
     bindings = e.bindings === nothing ? nothing :
-        typeof(e.bindings)(k => _simp_walk(s, x, true, true) for (k, x) in e.bindings)
+        typeof(e.bindings)(k => _simp_walk(s, x, true, :base) for (k, x) in e.bindings)
     stripped = reconstruct(e; args = ASTExpr[], expr_body = nothing, filter = nothing, bindings = nothing)
     mapped = map_children(c -> _simp_walk(s, c, true), stripped)
     if mapped === stripped && args === e.args && expr_body === e.expr_body && filter === e.filter &&
@@ -256,13 +268,18 @@ function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, ind
 end
 
 # The rules at `e`, whose operands are simplified, until none applies.
-function _simp_at(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
+function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     while _simp_plain(s, e)
         fired = s.fired
         r = _simp_rule(s, e, vp)
         r === nothing && break
-        if gather_base && _simp_op(s, e) != "const" &&
-                (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
+        if (
+                site === :base && _simp_op(s, e) != "const" &&
+                    (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
+            ) || (
+                site === :rounded && _simp_op(s, e) == "/" &&
+                    !(_simp_isnode(s, r) && _simp_op(s, r) == "/")
+            )
             s.fired = fired
             break
         end

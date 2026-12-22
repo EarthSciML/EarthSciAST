@@ -40,6 +40,10 @@ _COMPARISONS = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<
 # condition can also contain the nullary true and false operators.
 _ELEMENTWISE = frozenset(scalar_fn_names() | {"ifelse"})
 _FAULT_FREE = _ELEMENTWISE | {"true", "false"}
+# The rounding operators whose quotient operand an integer subscript reads as
+# one rounded division: `floor(a / b)` is `fld(a, b)`, while a bare quotient in
+# a subscript must be exact.
+_ROUNDING = frozenset({"floor", "ceil"})
 
 
 def _is_literal(x: Any) -> bool:
@@ -223,11 +227,13 @@ class _Simplifier:
         self.scalars: dict[tuple[int, frozenset[str]], tuple[Any, bool]] = {}
 
     # ---- the walk ----
-    def walk(self, e: Any, shape_required: bool, gather_base: bool = False) -> Any:
+    def walk(
+        self, e: Any, shape_required: bool, gather_base: bool = False, rounded: bool = False
+    ) -> Any:
         t = self.t
         if not t.is_node(e):
             return e
-        key = (id(e), shape_required, gather_base, self.scope)
+        key = (id(e), shape_required, gather_base, rounded, self.scope)
         hit = self.memo.get(key)
         if hit is not None and hit[0] is e:
             return hit[1]
@@ -240,18 +246,19 @@ class _Simplifier:
                 not shape_required and op in _ELEMENTWISE and field == "args"
             )
             base = (op == "index" and field == "args" and position == 0) or field == "bindings"
+            rounds = op in _ROUNDING and field == "args"
             self.scope = inner
             try:
-                return self.walk(c, not scalar, base)
+                return self.walk(c, not scalar, base, rounds)
             finally:
                 self.scope = outer
 
         mapped = t.map_operands(e, child)
-        out = self.at(mapped, shape_required, gather_base)
+        out = self.at(mapped, shape_required, gather_base, rounded)
         self.memo[key] = (e, out)
         return out
 
-    def at(self, e: Any, value_path: bool, gather_base: bool = False) -> Any:
+    def at(self, e: Any, value_path: bool, gather_base: bool = False, rounded: bool = False) -> Any:
         """The rules at ``e``, whose operands are simplified, until none applies."""
         t = self.t
         while t.plain(e):
@@ -261,6 +268,14 @@ class _Simplifier:
                 break
             # A call or reference can also expand to a const or a bare name.
             if gather_base and (not t.is_node(r) or t.op(r) == "const" or not _is_core_op(t.op(r))):
+                self.fired = fired
+                break
+            # `floor(a / b)` and `ceil(a / b)` round the exact quotient as one
+            # operation in an integer subscript, where a bare quotient must be
+            # exact. A quotient under the rounding stays a quotient: a negation
+            # moved out of it, or a fold to a fractional literal, would leave a
+            # bare quotient or a fraction there.
+            if rounded and t.op(e) == "/" and not (t.is_node(r) and t.op(r) == "/"):
                 self.fired = fired
                 break
             self.fired += 1

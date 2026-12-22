@@ -16,7 +16,7 @@
       "id": "simplification/forms",
       "input": "conformance/simplification/fixtures/forms.esm",
       "golden": "conformance/simplification/golden/forms.simplified.json",
-      "fired": 51,
+      "fired": 52,
       "tags": ["core", "simplification", "every_rule", "value_path", "operator_body", "faq", "ifelse", "id"]
     },
     {

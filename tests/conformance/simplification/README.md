@@ -26,7 +26,9 @@ description saying what the rule makes of it), the cases each rule leaves as
 written (an inexact literal fold, an `ifelse` in a shape-sensitive position, a
 dropped branch holding an `id`, a condition that can fault), a conditional
 in a gather's subscript, decided because every operand is a loop symbol or a
-literal and kept when one is a name that could be an array, and an operator
+literal and kept when one is a name that could be an array, a quotient under
+`floor` in a gather's subscript that keeps its negation (an integer subscript
+reads `floor(a / b)` as one rounded division), and an operator
 call whose definition body is simplified while its binding retains its
 computed form. `keeps.esm` holds rewrites the pass
 does not make because they would change a value at some input (`x + 0`,

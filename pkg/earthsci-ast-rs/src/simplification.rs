@@ -133,9 +133,23 @@ fn elementwise(op: &str) -> bool {
 /// field and its position in that field.
 type OperandFn<'a, E> = dyn FnMut(&E, &str, usize) -> E + 'a;
 
-/// A walk's memo key: the node, whether it is on the value path, whether it
-/// is a gather base, and its scope.
-type WalkKey = (usize, bool, bool, usize);
+/// Where an operand sits, for the rules whose result depends on its parent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Site {
+    Plain,
+    /// An `index`'s base or a binding: its computed-array category decides
+    /// out-of-extent reads, so it never becomes a bare name or a `const`.
+    GatherBase,
+    /// The operand of `floor` or `ceil`: an integer subscript reads
+    /// `floor(a / b)` as one rounded division and a bare quotient there must
+    /// be exact, so a quotient stays a quotient (no negation moved out of it,
+    /// no fold to a fractional literal).
+    Rounded,
+}
+
+/// A walk's memo key: the node, whether it is on the value path, its site,
+/// and its scope.
+type WalkKey = (usize, bool, Site, usize);
 
 /// How the rules read and build the nodes of one representation.
 trait Tree {
@@ -207,14 +221,14 @@ impl<T: Tree> Simplifier<T> {
     }
 
     fn walk(&mut self, e: &T::E, vp: bool) -> T::E {
-        self.walk_operand(e, vp, false)
+        self.walk_operand(e, vp, Site::Plain)
     }
 
-    fn walk_operand(&mut self, e: &T::E, vp: bool, gather_base: bool) -> T::E {
+    fn walk_operand(&mut self, e: &T::E, vp: bool, site: Site) -> T::E {
         let Some(op) = T::op(e) else {
             return e.clone();
         };
-        let key = T::memo_key(e).map(|k| (k, vp, gather_base, self.scope));
+        let key = T::memo_key(e).map(|k| (k, vp, site, self.scope));
         if let Some(k) = key
             && let Some((_, out)) = self.memo.get(&k)
         {
@@ -225,13 +239,20 @@ impl<T: Tree> Simplifier<T> {
         let mapped = T::map_operands(e, &mut |c, field, position| {
             let scalar = (op == "faq" && matches!(field, "expr" | "filter"))
                 || (!vp && elementwise(op) && field == "args");
-            let base = (op == "index" && field == "args" && position == 0) || field == "bindings";
+            let site = if (op == "index" && field == "args" && position == 0) || field == "bindings"
+            {
+                Site::GatherBase
+            } else if matches!(op, "floor" | "ceil") && field == "args" {
+                Site::Rounded
+            } else {
+                Site::Plain
+            };
             self.scope = inner;
-            let out = self.walk_operand(c, !scalar, base);
+            let out = self.walk_operand(c, !scalar, site);
             self.scope = outer;
             out
         });
-        let out = self.at(mapped, vp, gather_base);
+        let out = self.at(mapped, vp, site);
         if let Some(k) = key {
             self.memo.insert(k, (e.clone(), out.clone()));
         }
@@ -239,14 +260,17 @@ impl<T: Tree> Simplifier<T> {
     }
 
     /// The rules at `e`, whose operands are simplified, until none applies.
-    fn at(&mut self, mut e: T::E, vp: bool, gather_base: bool) -> T::E {
+    fn at(&mut self, mut e: T::E, vp: bool, site: Site) -> T::E {
         while T::plain(&e) {
             let fired = self.fired;
             match self.rule(&e, vp) {
                 Some(ref r)
-                    if gather_base
+                    if (site == Site::GatherBase
                         && T::op(&e) != Some("const")
-                        && matches!(T::op(r), None | Some("const")) =>
+                        && matches!(T::op(r), None | Some("const")))
+                        || (site == Site::Rounded
+                            && T::op(&e) == Some("/")
+                            && T::op(r) != Some("/")) =>
                 {
                     self.fired = fired;
                     break;
@@ -263,7 +287,7 @@ impl<T: Tree> Simplifier<T> {
 
     /// A node a rule builds, simplified.
     fn node(&mut self, op: &str, args: Vec<T::E>, vp: bool) -> T::E {
-        self.at(T::make(op, args), vp, false)
+        self.at(T::make(op, args), vp, Site::Plain)
     }
 
     fn neg(&mut self, x: T::E, vp: bool) -> T::E {
