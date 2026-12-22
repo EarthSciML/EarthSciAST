@@ -725,3 +725,78 @@ fn a_nested_makearray_of_another_rank_is_still_refused() {
         "{err}"
     );
 }
+
+#[test]
+fn lifted_shifted_computed_gather_keeps_its_zero_ghost() {
+    let alone = load_path(fixture("index-shift-column.esm")).unwrap();
+    let lifted = load_path(fixture("index-shift-host.esm")).unwrap();
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        assert_eq!(rhs(&alone, compiler)["Col.y"], [0.0, 3.0, 5.0]);
+        assert_eq!(rhs(&lifted, compiler)["Col.y"], [0.0, 3.0, 5.0]);
+    }
+}
+
+#[test]
+fn indexed_makearray_keeps_region_coordinates_and_scopes() {
+    let column: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-shift-column.esm")).unwrap())
+            .unwrap();
+    let mut host: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-shift-host.esm")).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf = dir.path().join("index-shift-column.esm");
+    host["models"]["Col"]["ref"] = json!(leaf.to_string_lossy());
+
+    let fill = json!({
+        "op": "faq", "args": ["a"], "output_idx": ["j"], "ranges": {"j": [1, 3]},
+        "expr": {"op": "index", "args": ["a", "j"]}
+    });
+    let mut reduced = fill.clone();
+    reduced["expr"] = json!({
+        "op": "faq", "args": ["a"], "output_idx": [], "ranges": {"i": [1, 2]},
+        "expr": {"op": "*", "args": [{"op": "index", "args": ["a", "j"]}, "i"]}
+    });
+    for (base, subs, expected, shadows) in [
+        (
+            json!({"op": "makearray", "args": [], "regions": [[[1, 3], [1, 1]], [[2, 1], [1, 3]]],
+                   "values": [fill, fill]}),
+            vec![json!("k"), json!(1)],
+            vec![2.0, 4.0, 8.0],
+            false,
+        ),
+        (
+            json!({"op": "makearray", "args": [], "regions": [[[1, 3]], [[4, 6]]],
+                   "values": [fill, "a"]}),
+            vec![json!("k")],
+            vec![2.0, 4.0, 8.0, 2.0, 4.0, 8.0],
+            false,
+        ),
+        (
+            json!({"op": "makearray", "args": [], "regions": [[[1, 3]]], "values": [reduced]}),
+            vec![json!("i")],
+            vec![42.0, 42.0, 42.0],
+            true,
+        ),
+    ] {
+        let mut column = column.clone();
+        column["index_sets"]["out"] = json!({"kind": "interval", "size": expected.len()});
+        let model = &mut column["models"]["Col"];
+        model["variables"]["y"]["shape"] = json!(["out"]);
+        let rhs_expr = &mut model["equations"][0]["rhs"];
+        rhs_expr["ranges"]["k"]["from"] = json!("out");
+        if shadows {
+            rhs_expr["ranges"]["i"] = json!([1, 3]);
+        }
+        let args: Vec<_> = std::iter::once(base).chain(subs).collect();
+        rhs_expr["expr"] = json!({"op": "index", "args": args});
+
+        std::fs::write(&leaf, column.to_string()).unwrap();
+        let alone = load_string(&column.to_string()).unwrap();
+        let lifted = load_string(&host.to_string()).unwrap();
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            assert_eq!(rhs(&alone, compiler)["Col.y"], expected);
+            assert_eq!(rhs(&lifted, compiler)["Col.y"], expected);
+        }
+    }
+}

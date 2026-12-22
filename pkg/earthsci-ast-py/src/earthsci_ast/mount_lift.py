@@ -464,23 +464,56 @@ class _Cell:
         return out
 
     def distribute_index(self, base: Any, subscripts: list[Any], bound: set[str]) -> Any:
-        """``index(op(x…), s…)`` for an elementwise ``op`` whose every array operand has
-        the rank of the subscripts: ``op(index(x, s…)…)``, each scalar operand as
-        written, so each element is the column's own arithmetic. ``None`` for any
-        other base, which is read as an array at the cell."""
-        op = base.get("op") if isinstance(base, dict) else None
-        if op not in scalar_fn_names() or not subscripts or not self.reads_component(base, bound):
+        """Distribute a full, in-bounds gather over a common named axis frame."""
+        if not isinstance(base, dict) or not subscripts or not self.reads_component(base, bound):
             return None
-        args = []
-        for arg in base.get("args", []):
-            rank = self.array_rank(arg, bound)
-            if rank is None:
-                args.append(arg)
-            elif rank == len(subscripts):
-                args.append({"op": "index", "args": [arg, *subscripts]})
-            else:
+
+        axes = None
+
+        def project(expr: Any) -> Any:
+            nonlocal axes
+            if isinstance(expr, str):
+                key = self.variables.resolve(self.path, expr) if expr not in bound else None
+                if key is None:
+                    return expr if expr in bound else None
+                shape = self.variables.shapes.get(key)
+                if shape is None:
+                    return None
+                if not shape:
+                    return expr
+                if len(shape) != len(subscripts) or (axes is not None and axes != shape):
+                    return None
+                axes = shape
+                return _index(expr, subscripts)
+            if isinstance(expr, (int, float)):
+                return expr
+            op = _op(expr)
+            if op == "broadcast":
+                op = expr.get("fn")
+            if not isinstance(op, str) or op not in scalar_fn_names():
                 return None
-        return {**base, "args": args}
+            args = [project(arg) for arg in expr.get("args", [])]
+            if any(arg is None for arg in args):
+                return None
+            return {"op": op, "args": args}
+
+        projected = project(base)
+        if projected is None or axes is None:
+            return None
+        for axis, sub in zip(axes, subscripts, strict=True):
+            decl = self.variables.index_sets.get(axis, {})
+            if decl.get("kind") != "interval":
+                return None
+            if type(sub) is int and type(decl.get("size")) is int and 1 <= sub <= decl["size"]:
+                continue
+            if (
+                self.output_faq is None
+                or not isinstance(sub, str)
+                or sub not in self.own_loops
+                or _range_axis(self.output_faq, sub) != axis
+            ):
+                return None
+        return projected
 
     def array_rank(self, expr: Any, bound: set[str]) -> int | None:
         """The rank of an array-valued expression over its own axes (``None`` for a

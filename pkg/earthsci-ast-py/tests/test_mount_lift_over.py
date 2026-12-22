@@ -515,3 +515,98 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     with pytest.raises(SubsystemRefError, match="nested makearray") as refused:
         load_path(FIXTURES / "index-forms-refused-nested-rank-host.esm")
     assert refused.value.code == "lift_over_unsupported"
+
+
+def test_lifted_shifted_computed_gather_keeps_its_zero_ghost():
+    alone = load_path(FIXTURES / "index-shift-column.esm")
+    lifted = load_path(FIXTURES / "index-shift-host.esm")
+    state = {f"Col.y[{k}]": 0.0 for k in (1, 2, 3)}
+    lifted_state = {f"Col.y[1,{k}]": 0.0 for k in (1, 2, 3)}
+    want = evaluate_rhs(alone, state, compiler="interpreter")
+    got = evaluate_rhs(lifted, lifted_state, compiler="interpreter")
+    assert [got[f"Col.y[1,{k}]"] for k in (1, 2, 3)] == [want[f"Col.y[{k}]"] for k in (1, 2, 3)]
+    assert got["Col.y[1,1]"] == 0
+
+
+def test_lifted_index_preserves_singleton_broadcast(tmp_path):
+    column = load_fixture(FIXTURES / "index-shift-column.esm")
+    expr = column["models"]["Col"]["equations"][0]["rhs"]["expr"]
+    expr["args"] = [
+        {
+            "op": "+",
+            "args": ["a", {"op": "makearray", "args": [], "regions": [[[1, 1]]], "values": [10]}],
+        },
+        "k",
+    ]
+    (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    lifted = load_document(host, base_path=tmp_path)
+    alone = load_document(column)
+    state = {f"Col.y[{k}]": 0.0 for k in (1, 2, 3)}
+    lifted_state = {f"Col.y[1,{k}]": 0.0 for k in (1, 2, 3)}
+    want = evaluate_rhs(alone, state, compiler="interpreter")
+    got = evaluate_rhs(lifted, lifted_state, compiler="interpreter")
+    assert list(got.values()) == list(want.values()) == [12, 14, 18]
+
+
+def test_lifted_index_into_explicit_broadcast_does_linear_work(tmp_path, monkeypatch):
+    import numpy as np
+
+    from earthsci_ast import numpy_interpreter
+
+    # Count cells passed to the actual addition kernel for either spelling.
+    add = numpy_interpreter._fold_add
+    broadcast_add = numpy_interpreter._SCALAR_OP_APPLY["+"]
+    work = 0
+
+    def count(result):
+        nonlocal work
+        work += np.size(result)
+        return result
+
+    monkeypatch.setattr(numpy_interpreter, "_fold_add", lambda args: count(add(args)))
+    monkeypatch.setitem(
+        numpy_interpreter._SCALAR_OP_APPLY, "+", lambda args: count(broadcast_add(args))
+    )
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    for size in (8, 16):
+        column = load_fixture(FIXTURES / "index-shift-column.esm")
+        column["index_sets"]["lev"]["size"] = size
+        model = column["models"]["Col"]
+        model["variables"]["a"].update(type="unknown", default=0)
+        model["equations"][0]["rhs"]["expr"]["args"] = [
+            {"op": "broadcast", "fn": "+", "args": ["a", 1]},
+            "k",
+        ]
+        model["equations"].append({"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": 0})
+        (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+        lifted = load_document(host, base_path=tmp_path)
+        state = {f"Col.{name}[1,{k}]": float(k) for k in range(1, size + 1) for name in ("y", "a")}
+        work = 0
+        got = evaluate_rhs(lifted, state, compiler="interpreter")
+        assert [got[f"Col.y[1,{k}]"] for k in range(1, size + 1)] == list(range(2, size + 2))
+        assert work == size
+
+
+def test_lift_leaves_mismatched_named_axis_orders_to_broadcast(tmp_path):
+    column = load_fixture(FIXTURES / "index-shift-column.esm")
+    column["index_sets"]["sp"] = _interval(2)
+    model = column["models"]["Col"]
+    model["variables"]["a"].update(shape=["lev", "sp"], default=[[1, 10], [2, 20], [3, 30]])
+    model["variables"]["b"] = {
+        "type": "parameter",
+        "shape": ["sp", "lev"],
+        "default": [[10, 20, 30], [1, 2, 3]],
+    }
+    model["variables"]["y"]["shape"] = ["lev", "sp"]
+    rhs = model["equations"][0]["rhs"]
+    rhs["output_idx"].append("s")
+    rhs["ranges"]["s"] = {"from": "sp"}
+    rhs["expr"]["args"] = [{"op": "+", "args": ["a", "b"]}, "k", "s"]
+    (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
+    host = load_fixture(FIXTURES / "index-shift-host.esm")
+    lifted = load_document(host, base_path=tmp_path)
+    equation = json.loads(to_json(lifted))["models"]["Col"]["equations"][0]
+    gather = equation["rhs"]["expr"]
+    assert gather["op"] == "index"
+    assert gather["args"][0]["op"] == "+"
