@@ -22,6 +22,14 @@ fn fixture(name: &str) -> PathBuf {
 /// The right-hand side at the initial state, by state name, in layout order
 /// (column-major over each state's shape, first index fastest).
 fn rhs(file: &earthsci_ast::EsmFile, compiler: Compiler) -> HashMap<String, Vec<f64>> {
+    rhs_with_inputs(file, compiler, &[])
+}
+
+fn rhs_with_inputs(
+    file: &earthsci_ast::EsmFile,
+    compiler: Compiler,
+    inputs: &[(&str, &[f64])],
+) -> HashMap<String, Vec<f64>> {
     let opts = ProblemOptions {
         compiler: Some(compiler),
         ..Default::default()
@@ -33,9 +41,12 @@ fn rhs(file: &earthsci_ast::EsmFile, compiler: Compiler) -> HashMap<String, Vec<
     // Problem's `var_map`, which need not be the program's block order.)
     let mut u = vec![0.0; prog.n_states()];
     for b in prog.state_layout() {
-        if b.name == "Col.y" {
-            let n: usize = b.shape.iter().product::<usize>().max(1);
-            u[b.flat_offset..b.flat_offset + n].fill(1.0);
+        let n: usize = b.shape.iter().product::<usize>().max(1);
+        let block = &mut u[b.flat_offset..b.flat_offset + n];
+        if let Some((_, values)) = inputs.iter().find(|(name, _)| *name == b.name) {
+            block.copy_from_slice(values);
+        } else if b.name == "Col.y" {
+            block.fill(1.0);
         }
     }
     let p = prog.parameter_vector(&HashMap::new()).expect("parameters");
@@ -674,9 +685,11 @@ fn an_index_into_an_expression_costs_what_the_column_costs() {
             .unwrap()
             .push(json!({"lhs": {"op": "D", "args": [v], "wrt": "t"}, "rhs": 0.0}));
     }
-    // Add a scalar gather from the differently ordered state b to a * a.
-    model["equations"][1]["rhs"]["expr"]["args"][0]["args"][1] =
-        json!({"op": "index", "args": ["b", "s", "k"]});
+    let gather = json!({"op": "index", "args": ["b", "s", "k"]});
+    model["equations"][1]["rhs"]["expr"]["args"][0]["args"][1] = gather.clone();
+    // The scalar gather is unconditional even though its sibling is an ifelse.
+    let conditional = &mut model["equations"][2]["rhs"]["expr"]["args"][0];
+    *conditional = json!({"op": "+", "args": [conditional.take(), gather]});
     let dir = tempfile::tempdir().expect("tempdir");
     let leaf = dir.path().join("index-forms-states.esm");
     std::fs::write(&leaf, col.to_string()).unwrap();
@@ -693,10 +706,12 @@ fn an_index_into_an_expression_costs_what_the_column_costs() {
     let lifted_file = load_string(&host.to_string()).expect("lifted column loads");
     let lifted_json: Value =
         serde_json::from_str(&earthsci_ast::to_json(&lifted_file).unwrap()).unwrap();
-    assert_eq!(
-        lifted_json["models"]["Col"]["equations"][1]["rhs"]["expr"]["op"],
-        "+"
-    );
+    for equation in [1, 2] {
+        assert_eq!(
+            lifted_json["models"]["Col"]["equations"][equation]["rhs"]["expr"]["op"],
+            "+"
+        );
+    }
     let lifted = census(&lifted_file);
     let alone = census(&load_string(&col.to_string()).expect("column loads alone"));
     eprintln!(
@@ -743,6 +758,68 @@ fn lifted_shifted_computed_gather_keeps_its_zero_ghost() {
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         assert_eq!(rhs(&alone, compiler)["Col.y"], [0.0, 3.0, 5.0]);
         assert_eq!(rhs(&lifted, compiler)["Col.y"], [0.0, 3.0, 5.0]);
+    }
+}
+
+#[test]
+fn lifted_shifted_computed_gather_with_scalar_gather_does_linear_work() {
+    let mut column: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-shift-column.esm")).unwrap())
+            .unwrap();
+    let mut host: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-shift-host.esm")).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let leaf = dir.path().join("index-shift-column.esm");
+    host["models"]["Col"]["ref"] = json!(leaf.to_string_lossy());
+    let model = &mut column["models"]["Col"];
+    for name in ["a", "b"] {
+        model["variables"][name] = json!({"type": "unknown", "shape": ["lev"], "default": 0});
+        model["equations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": 0}));
+    }
+    model["equations"][0]["rhs"]["expr"]["args"][0]["args"][1] =
+        json!({"op": "index", "args": ["b", "k"]});
+
+    for size in [8, 16] {
+        column["index_sets"]["lev"]["size"] = json!(size);
+        std::fs::write(&leaf, column.to_string()).unwrap();
+        let lifted = load_string(&host.to_string()).unwrap();
+        let lifted_json: Value =
+            serde_json::from_str(&earthsci_ast::to_json(&lifted).unwrap()).unwrap();
+        let body = &lifted_json["models"]["Col"]["equations"][0]["rhs"]["expr"];
+        // The interpreter sees two direct scalar reads and a fixed-size mask per level.
+        assert_eq!(body["op"], "ifelse");
+        let mask = &body["args"][0]["args"][0];
+        assert_eq!(mask["op"], "makearray");
+        assert_eq!(mask["regions"].as_array().unwrap().len(), 1);
+        let sum = &body["args"][1];
+        assert_eq!(sum["op"], "+");
+        for (operand, name) in ["a", "b"].iter().enumerate() {
+            assert_eq!(sum["args"][operand]["op"], "index");
+            assert_eq!(sum["args"][operand]["args"][0], *name);
+        }
+        let a: Vec<_> = (1..=size).map(f64::from).collect();
+        let b: Vec<_> = a.iter().map(|k| 2.0 * k).collect();
+        let expected: Vec<_> = std::iter::once(0.0)
+            .chain(a.iter().zip(&b[1..]).map(|(a, b)| a + b))
+            .collect();
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let got = rhs_with_inputs(&lifted, compiler, &[("Col.a", &a), ("Col.b", &b)]);
+            assert_eq!(got["Col.y"], expected);
+        }
+        let opts = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        };
+        let prob = esm_problem(&lifted, (0.0, 1.0), opts).unwrap();
+        let census = rhs_program(&prob).unwrap().tape_census().unwrap();
+        assert!(
+            ((size - 1) as u64..=size as u64).contains(&census.operations["Add"]),
+            "{size} levels: {census:?}"
+        );
     }
 }
 

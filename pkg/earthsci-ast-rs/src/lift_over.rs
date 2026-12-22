@@ -360,7 +360,18 @@ struct Cell<'a> {
     /// reads of an anonymous `makearray`).
     own: &'a [String],
     output_faq: Option<&'a Map<String, Value>>,
+    /// Equation target, for explicit gathers in the ordinary equation FAQ.
+    /// Region fills do not use the bounds proof for masked scalar gathers.
+    target: Option<&'a str>,
     what: &'a str,
+}
+
+#[derive(Default)]
+struct PointwiseProjection<'a> {
+    frame: Option<&'a [String]>,
+    has_gather: bool,
+    may_change_rank: bool,
+    may_fault_gather: bool,
 }
 
 impl Cell<'_> {
@@ -677,41 +688,18 @@ impl Cell<'_> {
         {
             return None;
         }
-        let mut frame = None;
-        let mut has_gather = false;
-        let mut has_conditional = false;
-        let projected = self.project_pointwise(
-            base,
-            subs,
-            bound,
-            &mut frame,
-            &mut has_gather,
-            &mut has_conditional,
-        )?;
-        let axes = frame?;
+        let mut projection = PointwiseProjection::default();
+        let projected = self.project_pointwise(base, subs, bound, &mut projection, false)?;
+        let axes = projection.frame?;
         // A scalar condition can choose a branch with a different rank.
-        if has_gather && has_conditional {
+        if projection.has_gather && projection.may_change_rank {
             return None;
         }
-        let direct = axes.iter().zip(subs).all(|(axis, sub)| {
-            if let Some(index) = sub.as_i64() {
-                return self.table.index_sets[axis]
-                    .get("size")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|size| (1..=size).contains(&index));
-            }
-            self.output_faq.is_some_and(|faq| {
-                sub.as_str().is_some_and(|sym| {
-                    self.own.iter().any(|own| own == sym)
-                        && range_from(faq, sym).as_ref() == Some(axis)
-                })
-            })
-        });
-        if direct {
+        if self.subscripts_in_bounds(axes, subs) {
             return Some(projected);
         }
         // A mask could skip a scalar operand's gather and suppress its fault.
-        if has_gather {
+        if projection.may_fault_gather {
             return None;
         }
         let regions: Vec<_> = axes
@@ -728,14 +716,36 @@ impl Cell<'_> {
         Some(json!({"op": "ifelse", "args": [inside, projected, 0]}))
     }
 
+    fn subscripts_in_bounds(&self, axes: &[String], subs: &[Value]) -> bool {
+        axes.iter().zip(subs).all(|(axis, sub)| {
+            let Some(decl) = self.table.index_sets.get(axis) else {
+                return false;
+            };
+            if decl.get("kind").and_then(Value::as_str) != Some("interval") {
+                return false;
+            }
+            if let Some(index) = sub.as_i64() {
+                return decl
+                    .get("size")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|size| (1..=size).contains(&index));
+            }
+            self.output_faq.is_some_and(|faq| {
+                sub.as_str().is_some_and(|sym| {
+                    self.own.iter().any(|own| own == sym)
+                        && range_from(faq, sym).as_ref() == Some(axis)
+                })
+            })
+        })
+    }
+
     fn project_pointwise<'a>(
         &'a self,
         expr: &Value,
         subs: &[Value],
         bound: &HashSet<String>,
-        frame: &mut Option<&'a [String]>,
-        has_gather: &mut bool,
-        has_conditional: &mut bool,
+        projection: &mut PointwiseProjection<'a>,
+        in_branch: bool,
     ) -> Option<Value> {
         match expr {
             Value::String(name) if !bound.contains(name) => {
@@ -745,7 +755,7 @@ impl Cell<'_> {
                     return Some(expr.clone());
                 }
                 if shape.len() != subs.len()
-                    || frame.is_some_and(|axes| axes != shape)
+                    || projection.frame.is_some_and(|axes| axes != shape)
                     || !shape.iter().all(|axis| {
                         self.table
                             .index_sets
@@ -757,7 +767,7 @@ impl Cell<'_> {
                 {
                     return None;
                 }
-                *frame = Some(shape);
+                projection.frame = Some(shape);
                 Some(index_of(expr.clone(), subs.iter().cloned()))
             }
             Value::String(_) | Value::Number(_) => Some(expr.clone()),
@@ -765,22 +775,26 @@ impl Cell<'_> {
                 let op = op_of(expr)?;
                 let args = node.get("args")?.as_array()?;
                 if op == "index" {
+                    // Projection can skip a gather in an untaken arm.
+                    if in_branch {
+                        return None;
+                    }
                     let (base, indices) = args.split_first()?;
                     // A full gather of a named array with scalar indices stays scalar.
-                    if !base.is_string() || self.array_rank(base, bound) != Some(indices.len()) {
+                    let name = base.as_str().filter(|name| !bound.contains(*name))?;
+                    let key = self.table.resolve(self.path, name)?;
+                    let shape = self.table.shapes.get(&key)?;
+                    if shape.is_empty() || shape.len() != indices.len() {
                         return None;
                     }
                     for index in indices {
-                        self.project_pointwise(
-                            index,
-                            &[],
-                            bound,
-                            frame,
-                            has_gather,
-                            has_conditional,
-                        )?;
+                        self.project_pointwise(index, &[], bound, projection, false)?;
                     }
-                    *has_gather = true;
+                    projection.has_gather = true;
+                    // Even an in-bounds recurrence read can fault before its cell exists.
+                    projection.may_fault_gather |= !self.target.is_some_and(|target| {
+                        target != key && self.subscripts_in_bounds(shape, indices)
+                    });
                     return Some(expr.clone());
                 }
                 let op = if op == "broadcast" {
@@ -791,13 +805,22 @@ impl Cell<'_> {
                 if !crate::op_registry::is_scalar_operator(op) {
                     return None;
                 }
-                if !subs.is_empty() && op == "ifelse" {
-                    *has_conditional = true;
+                let conditional = !subs.is_empty() && op == "ifelse";
+                if conditional && let [cond, yes, no] = args.as_slice() {
+                    projection.may_change_rank |= self.array_rank(cond, bound).is_none()
+                        && self.array_rank(yes, bound) != self.array_rank(no, bound);
                 }
                 let args = args
                     .iter()
-                    .map(|arg| {
-                        self.project_pointwise(arg, subs, bound, frame, has_gather, has_conditional)
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        self.project_pointwise(
+                            arg,
+                            subs,
+                            bound,
+                            projection,
+                            in_branch || (conditional && i > 0),
+                        )
                     })
                     .collect::<Option<Vec<_>>>()?;
                 Some(json!({"op": op, "args": args}))
@@ -1812,6 +1835,7 @@ fn lift_equation(
             at: &at,
             own: &outs,
             output_faq: Some(&o),
+            target: Some(&key),
             what: &what,
         };
         let mut out = cell.rewrite_faq_fields(&o, &HashSet::new())?;
@@ -1850,6 +1874,7 @@ fn lift_equation(
             at: &at,
             own: &own,
             output_faq: None,
+            target: None,
             what: &what,
         };
         let body = cell.rewrite(&rhs, &HashSet::new())?;
@@ -1978,6 +2003,7 @@ fn lift_makearray(
                     at: &at,
                     own: &outs,
                     output_faq: Some(vo),
+                    target: None,
                     what,
                 };
                 let mut out = cell.rewrite_faq_fields(vo, &HashSet::new())?;
@@ -2028,6 +2054,7 @@ fn lift_makearray(
                     at: &none,
                     own: &[],
                     output_faq: None,
+                    target: None,
                     what,
                 };
                 let body = cell.rewrite(v, &HashSet::new())?;

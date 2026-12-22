@@ -470,10 +470,10 @@ class _Cell:
 
         axes = None
         has_gather = False
-        has_conditional = False
+        may_change_rank = False
 
-        def project(expr: Any, subs: list[Any]) -> Any:
-            nonlocal axes, has_gather, has_conditional
+        def project(expr: Any, subs: list[Any], in_branch: bool = False) -> Any:
+            nonlocal axes, has_gather, may_change_rank
             if isinstance(expr, str):
                 key = self.variables.resolve(self.path, expr) if expr not in bound else None
                 if key is None:
@@ -491,6 +491,9 @@ class _Cell:
                 return expr
             op = _op(expr)
             if op == "index":
+                # A projected conditional can skip a gather in an untaken arm.
+                if in_branch:
+                    return None
                 args = expr.get("args", [])
                 if not args:
                     return None
@@ -508,9 +511,15 @@ class _Cell:
                 op = expr.get("fn")
             if not isinstance(op, str) or op not in scalar_fn_names():
                 return None
-            if subs and op == "ifelse":
-                has_conditional = True
-            args = [project(arg, subs) for arg in expr.get("args", [])]
+            args = expr.get("args", [])
+            conditional = bool(subs) and op == "ifelse"
+            if conditional and len(args) == 3:
+                cond, yes, no = (self.array_rank(arg, bound) for arg in args)
+                may_change_rank |= cond is None and yes != no
+            args = [
+                project(arg, subs, in_branch or (conditional and i > 0))
+                for i, arg in enumerate(args)
+            ]
             if any(arg is None for arg in args):
                 return None
             return {"op": op, "args": args}
@@ -518,8 +527,8 @@ class _Cell:
         projected = project(base, subscripts)
         if projected is None or axes is None:
             return None
-        # An indexed conditional can skip gathers in an untaken branch.
-        if has_gather and has_conditional:
+        # A scalar condition can select an arm with a different rank.
+        if has_gather and may_change_rank:
             return None
         for axis, sub in zip(axes, subscripts, strict=True):
             decl = self.variables.index_sets.get(axis, {})
