@@ -900,9 +900,16 @@ operand. Structural equality distinguishes `+0` and `-0`, including in
 nested operands. A *scalar FAQ position* is a `faq`'s per-cell `expr` or
 `filter`, or an operand reached from it through elementwise `args`. The
 elementwise operators are `broadcast`'s scalar operators (esm-spec §4.3.4) and
-`ifelse`. Rules 9–11 require a scalar FAQ position. Other positions can
-observe the shape contributed by a discarded operand, including inside a
-shape operator. A *fault-free* expression is built from
+`ifelse`. A *scalar* expression is one number wherever it is evaluated: a
+literal, a name that an enclosing node binds (a `faq` or `makearray` loop
+symbol, from its `output_idx` or a `ranges` key, or an `integral`'s
+integration variable), or a plain elementwise operator, `true` or `false` node
+whose operands are all scalar. Rules 9–11 apply to an `ifelse` in a scalar FAQ
+position, or to one whose condition and both branches are scalar (a gather's
+subscript `ifelse(true, i, 1)` over a loop symbol `i` is `i`). Elsewhere a
+discarded operand can give the result its shape, including inside a shape
+operator, and any other name may be an array, so the rules do not apply. A
+*fault-free* expression is built from
 names, literals and elementwise operators alone (no `index`, `faq`,
 `apply_operator` or other node that can raise an error). The *exact fold* of two
 literals `a` and `b` under `+`, `-`, `*` or `/` exists when both are finite and
@@ -933,9 +940,9 @@ restriction at operator binding roots, which can be substituted as gather bases.
 | 6 | `==`, `!=`, `<`, `<=`, `>`, `>=` with two operands | Both operands negations: the mirrored comparison of their operands. One a negation `-(y)` and the other a literal `c`: the mirrored comparison of `y` and `-c` (a zero literal is kept as written), in the same operand order. The mirror of `<` is `>`, of `<=` is `>=` and back; `==` and `!=` are their own. |
 | 7 | `abs(-(x))` | `abs(x)` |
 | 8 | `ifelse(not(d), a, b)` (a plain `not` with one operand) | `ifelse(d, b, a)` |
-| 9 | `ifelse(c, a, b)` in a scalar FAQ position, `c` a literal, a `true` or `false` node, or a comparison of two literals. Numeric predicates are folded only when their literals are exactly representable in binary32 | the branch `c` selects (a literal selects `a` when it is nonzero), unless the other branch holds a node with an `id` |
-| 10 | `ifelse(c, a, b)` in a scalar FAQ position, `a` (or `b`) a plain `ifelse` whose condition equals `c` | that inner `ifelse` replaced by its first (for `b`: its second) branch, unless what is dropped holds a node with an `id` |
-| 11 | `ifelse(c, a, b)` in a scalar FAQ position, `a` equal to `b`, `c` fault-free and holding no node with an `id` | `a` |
+| 9 | `ifelse(c, a, b)` in a scalar FAQ position or with `c`, `a` and `b` scalar, `c` a literal, a `true` or `false` node, or a comparison of two literals. Numeric predicates are folded only when their literals are exactly representable in binary32 | the branch `c` selects (a literal selects `a` when it is nonzero), unless the other branch holds a node with an `id` |
+| 10 | `ifelse(c, a, b)` in a scalar FAQ position or with `c`, `a` and `b` scalar, `a` (or `b`) a plain `ifelse` whose condition equals `c` | that inner `ifelse` replaced by its first (for `b`: its second) branch, unless what is dropped holds a node with an `id` |
+| 11 | `ifelse(c, a, b)` in a scalar FAQ position or with `c`, `a` and `b` scalar, `a` equal to `b`, `c` fault-free and holding no node with an `id` | `a` |
 | 12 | `ifelse(c, -(a), -(b))` | `-(ifelse(c, a, b))` |
 
 Why each rule is exact. Negation flips the sign bit, and IEEE 754 rounds to

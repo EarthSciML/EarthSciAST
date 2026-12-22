@@ -24,7 +24,9 @@ For each entry of `manifest.json`:
 `forms.esm` holds every rule (one equation per case, named for it, its
 description saying what the rule makes of it), the cases each rule leaves as
 written (an inexact literal fold, an `ifelse` in a shape-sensitive position, a
-dropped branch holding an `id`, a condition that can fault), and an operator
+dropped branch holding an `id`, a condition that can fault), a conditional
+in a gather's subscript, decided because every operand is a loop symbol or a
+literal and kept when one is a name that could be an array, and an operator
 call whose definition body is simplified while its binding retains its
 computed form. `keeps.esm` holds rewrites the pass
 does not make because they would change a value at some input (`x + 0`,

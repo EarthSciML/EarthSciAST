@@ -484,3 +484,67 @@ fn build_passes_inspect_shared_operands_once() {
         assert_eq!(initial_state(&prob).unwrap(), [7.0]);
     }
 }
+
+/// A per-cell `makearray` read through `index(makearray(…), ifelse(true, i,
+/// 1))` in a `faq` over `k, i`: the subscript's condition and branches are a
+/// loop symbol and literals, so the pass decides it (`i`) even though the
+/// subscript is not a scalar FAQ position, and the native tape lowers the read
+/// as an affine one.
+#[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn a_scalar_subscript_conditional_is_decided_for_the_native_tape() {
+    use earthsci_ast::{Compiler, PassSwitches, ProblemOptions, esm_problem, rhs_program};
+    let cell = |c: i64| json!({"op": "index", "args": ["u", "k", c]});
+    let read = |subscript: Value| {
+        json!({"op": "index", "args": [
+            {"op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 2]]],
+             "values": [cell(1), cell(2)]},
+            subscript
+        ]})
+    };
+    let faq = |expr: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["k", "i"],
+        "ranges": {"k": {"from": "lev"}, "i": {"from": "comp"}}, "expr": expr})
+    };
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "ScalarSubscript"},
+        "index_sets": {"lev": {"kind": "interval", "size": 3},
+                       "comp": {"kind": "interval", "size": 2}},
+        "models": {"P": {
+            "variables": {"u": {"type": "unknown", "shape": ["lev", "comp"], "default": 1.0}},
+            "equations": [{
+                "lhs": faq(json!({"op": "D", "args": [{"op": "index", "args": ["u", "k", "i"]}], "wrt": "t"})),
+                "rhs": faq(json!({"op": "*", "args": [-0.5, read(json!(
+                    {"op": "ifelse", "args": [{"op": "true", "args": []}, "i", 1]}
+                ))]}))
+            }]
+        }}
+    });
+    let prob = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            passes: PassSwitches::new().with("simplification", true).unwrap(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(prob.compiler_report().pass("simplification").unwrap().fired > 0);
+    let prog = rhs_program(&prob).expect("the native tape lowers the read");
+    let u: Vec<f64> = (0..prog.n_states()).map(|i| 1.0 + i as f64).collect();
+    let mut du = vec![f64::NAN; u.len()];
+    prog.eval_into(
+        &u,
+        &[],
+        &prog.parameter_vector(&Default::default()).unwrap(),
+        0.0,
+        &prog.default_forcing(),
+        &mut du,
+        &mut prog.new_workspace(),
+    )
+    .unwrap();
+    let expected: Vec<f64> = u.iter().map(|x| -0.5 * x).collect();
+    assert_eq!(du, expected);
+}

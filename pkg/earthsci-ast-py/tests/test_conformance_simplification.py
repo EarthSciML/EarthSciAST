@@ -356,3 +356,72 @@ def test_build_preserves_conditional_and_gather_semantics(rhs, expected):
         evaluate, state, _ = _rhs_of(problem)
         with np.errstate(divide="ignore"):
             assert _same(evaluate(0.0, state)[0], expected)
+
+
+def _subscript_document(subscript):
+    cell = lambda c: {"op": "index", "args": ["u", "k", c]}  # noqa: E731
+    read = {
+        "op": "index",
+        "args": [
+            {
+                "op": "makearray",
+                "args": [],
+                "regions": [[[1, 1]], [[2, 2]]],
+                "values": [cell(1), cell(2)],
+            },
+            subscript,
+        ],
+    }
+
+    def faq(expr):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["k", "i"],
+            "ranges": {"k": {"from": "lev"}, "i": {"from": "comp"}},
+            "expr": expr,
+        }
+
+    lhs = faq({"op": "D", "args": [{"op": "index", "args": ["u", "k", "i"]}], "wrt": "t"})
+    return {
+        "esm": "2.6.0",
+        "metadata": {"name": "ScalarSubscript"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": 3},
+            "comp": {"kind": "interval", "size": 2},
+        },
+        "models": {
+            "P": {
+                "variables": {"u": {"type": "unknown", "shape": ["lev", "comp"], "default": 1.0}},
+                "equations": [{"lhs": lhs, "rhs": faq({"op": "*", "args": [-0.5, read]})}],
+            }
+        },
+    }
+
+
+def test_scalar_subscript_conditional_is_decided():
+    # A gather's subscript is not a scalar FAQ position, but a conditional
+    # over loop symbols and literals is one number whatever it keeps.
+    true = {"op": "true", "args": []}
+    doc = _subscript_document({"op": "ifelse", "args": [true, "i", 1]})
+    out, fired = simplify_expressions(doc)
+    rhs = out["models"]["P"]["equations"][0]["rhs"]
+    assert fired == 1
+    assert rhs["expr"]["args"][1]["args"][1] == "i"
+    # A name no enclosing node binds may be an array: kept.
+    kept = _subscript_document({"op": "ifelse", "args": [true, "i", "w"]})
+    assert simplify_expressions(kept) == (kept, 0)
+    # Outside the faq, i is not a loop symbol.
+    loose = {"op": "index", "args": ["A", {"op": "ifelse", "args": [true, "i", 1]}]}
+    assert simplify_expressions(loose) == (loose, 0)
+    # The build decides it too and gives the same derivatives.
+    results = []
+    for passes in ("simplification=off", "simplification=on"):
+        problem = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes=passes)
+        record = next(r for r in problem.compiler_report.passes if r.name == "simplification")
+        assert (record.fired > 0) == (passes == "simplification=on")
+        evaluate, state, _ = _rhs_of(problem)
+        state[:] = np.arange(1.0, 1.0 + len(state))
+        results.append(evaluate(0.0, state))
+    assert np.array_equal(results[0], results[1])
+    assert np.array_equal(results[1], -0.5 * state)

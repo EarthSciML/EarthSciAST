@@ -88,6 +88,17 @@ class _Tree:
     def map_operands(self, e: Any, fn: Callable[[Any, str, int], Any]) -> Any:
         """``e`` with ``fn(child, field, position)`` applied to every child."""
 
+    def binds(self, e: Any) -> frozenset[str]:
+        """The names node ``e`` binds for its subtree: a ``faq`` or
+        ``makearray`` loop symbol (``output_idx``, a ``ranges`` key) and an
+        ``integral``'s integration variable."""
+        if isinstance(e, dict):
+            output_idx, ranges, var = e.get("output_idx"), e.get("ranges"), e.get("var")
+        else:
+            output_idx, ranges, var = e.output_idx, e.ranges, getattr(e, "var", None)
+        names = [*(output_idx or []), *(ranges or {}), var if self.op(e) == "integral" else None]
+        return frozenset(n for n in names if isinstance(n, str))
+
 
 def _literal_equal(a: Any, b: Any) -> bool:
     if _is_literal(a) and _is_literal(b):
@@ -206,24 +217,34 @@ class _Simplifier:
         self.memo: dict[tuple[int, bool, bool], tuple[Any, Any]] = {}
         self.ids: dict[int, tuple[Any, bool]] = {}
         self.faults: dict[int, tuple[Any, bool]] = {}
+        # The loop symbols and integration variables enclosing nodes bind
+        # around the node being simplified: each is one number.
+        self.scope: frozenset[str] = frozenset()
+        self.scalars: dict[tuple[int, frozenset[str]], tuple[Any, bool]] = {}
 
     # ---- the walk ----
     def walk(self, e: Any, shape_required: bool, gather_base: bool = False) -> Any:
         t = self.t
         if not t.is_node(e):
             return e
-        key = (id(e), shape_required, gather_base)
+        key = (id(e), shape_required, gather_base, self.scope)
         hit = self.memo.get(key)
         if hit is not None and hit[0] is e:
             return hit[1]
         op = t.op(e)
+        outer = self.scope
+        inner = outer | t.binds(e)
 
         def child(c, field, position):
             scalar = (op == "faq" and field in ("expr", "filter")) or (
                 not shape_required and op in _ELEMENTWISE and field == "args"
             )
             base = (op == "index" and field == "args" and position == 0) or field == "bindings"
-            return self.walk(c, not scalar, base)
+            self.scope = inner
+            try:
+                return self.walk(c, not scalar, base)
+            finally:
+                self.scope = outer
 
         mapped = t.map_operands(e, child)
         out = self.at(mapped, shape_required, gather_base)
@@ -450,12 +471,37 @@ class _Simplifier:
         self.faults[id(e)] = (e, result)
         return result
 
+    def scalar(self, e: Any) -> bool:
+        """Whether ``e`` is one number wherever it is evaluated: a literal, a
+        name an enclosing node binds as a loop symbol or integration
+        variable, or an elementwise operator, ``true`` or ``false`` over such
+        operands alone."""
+        t = self.t
+        if _is_literal(e):
+            return True
+        if isinstance(e, str):
+            return e in self.scope
+        if not t.plain(e):
+            return False
+        key = (id(e), self.scope)
+        hit = self.scalars.get(key)
+        if hit is not None and hit[0] is e:
+            return hit[1]
+        op, a = t.op(e), t.args(e)
+        result = (op in ("true", "false") and not a) or (
+            op in _ELEMENTWISE and bool(a) and all(self.scalar(x) for x in a)
+        )
+        self.scalars[key] = (e, result)
+        return result
+
     def ifelse(self, a: list, vp: bool) -> Any:
         t = self.t
         c, x, y = a
         if t.plain(c) and t.op(c) == "not" and len(t.args(c)) == 1:  # rule 8
             return t.make("ifelse", [t.args(c)[0], y, x])
-        if not vp:
+        # Rules 9-11 drop operands: in a scalar FAQ position, or where the
+        # conditional is one number whatever it keeps.
+        if not vp or (self.scalar(c) and self.scalar(x) and self.scalar(y)):
             truth = self.truth(c)  # rule 9
             if truth is not None and not self.has_id(y if truth else x):
                 return x if truth else y

@@ -36,14 +36,73 @@ const _SIMP_FAULT_FREE = union(_SIMP_ELEMENTWISE, Set(["true", "false"]))
 
 mutable struct _Simplifier{T}
     fired::Int
-    memo::IdDict{Any, Any}        # node => result, shape may be required
-    memo_scalar::IdDict{Any, Any} # node => result, scalar FAQ position
-    memo_base::IdDict{Any, Any}   # node => result, gather base or binding
+    # (position kind, scope) => (node => result); the kind is `:shape` (shape
+    # may be required), `:scalar` (scalar FAQ position) or `:base` (gather base
+    # or binding).
+    memos::Dict{Tuple{Symbol, Int}, IdDict{Any, Any}}
     fault_free::IdDict{Any, Bool}
+    # The loop symbols and integration variables enclosing nodes bind around
+    # the node being simplified (each one number), as an index into `scopes`.
+    scope::Int
+    scopes::Vector{Set{String}}
+    scope_ids::Dict{Vector{String}, Int}
+    scalars::Dict{Int, IdDict{Any, Bool}} # scope => (node => one number)
 end
 _Simplifier{T}() where {T} = _Simplifier{T}(
-    0, IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Bool}()
+    0, Dict{Tuple{Symbol, Int}, IdDict{Any, Any}}(), IdDict{Any, Bool}(),
+    1, [Set{String}()], Dict(String[] => 1), Dict{Int, IdDict{Any, Bool}}()
 )
+
+# The names node `e` binds for its subtree: a `faq` or `makearray` loop symbol
+# (`output_idx`, a `ranges` key) and an `integral`'s integration variable.
+function _simp_binds(s::_Simplifier{:json}, e)
+    names = String[]
+    oi = get(e, "output_idx", nothing)
+    oi isa AbstractVector && append!(names, String(x) for x in oi if x isa AbstractString)
+    r = get(e, "ranges", nothing)
+    r isa AbstractDict && append!(names, String(k) for k in keys(r))
+    v = get(e, "var", nothing)
+    _simp_op(s, e) == "integral" && v isa AbstractString && push!(names, String(v))
+    return names
+end
+function _simp_binds(::_Simplifier{:typed}, e::OpExpr)
+    names = String[]
+    e.output_idx === nothing || append!(names, String(x) for x in e.output_idx if x isa AbstractString)
+    e.ranges === nothing || append!(names, keys(e.ranges))
+    e.int_var === nothing || push!(names, e.int_var)
+    return names
+end
+
+# The scope `names` adds to the current one.
+function _simp_scope_with(s::_Simplifier, names)
+    cur = s.scopes[s.scope]
+    all(n -> n in cur, names) && return s.scope
+    set = union(cur, names)
+    key = sort!(collect(set))
+    return get!(s.scope_ids, key) do
+        push!(s.scopes, set)
+        length(s.scopes)
+    end
+end
+
+_simp_name(::_Simplifier{:json}, e) = e isa AbstractString ? String(e) : nothing
+_simp_name(::_Simplifier{:typed}, e) = e isa VarExpr ? e.name : nothing
+
+# Whether `e` is one number wherever it is evaluated: a literal, a name an
+# enclosing node binds as a loop symbol or integration variable, or an
+# elementwise operator, `true` or `false` over such operands alone.
+function _simp_scalar(s::_Simplifier, e)
+    _simp_lit(s, e) === nothing || return true
+    name = _simp_name(s, e)
+    name === nothing || return name in s.scopes[s.scope]
+    _simp_plain(s, e) || return false
+    memo = get!(() -> IdDict{Any, Bool}(), s.scalars, s.scope)
+    return get!(memo, e) do
+        op, a = _simp_op(s, e), _simp_args(s, e)
+        (op in ("true", "false") && isempty(a)) ||
+            (op in _SIMP_ELEMENTWISE && !isempty(a) && all(x -> _simp_scalar(s, x), a))
+    end
+end
 
 # ---- the exact fold of two literals ----
 
@@ -139,11 +198,18 @@ end
 
 function _simp_walk(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
     _simp_isnode(s, e) || return e
-    memo = gather_base ? s.memo_base : vp ? s.memo : s.memo_scalar
+    kind = gather_base ? :base : vp ? :shape : :scalar
+    memo = get!(() -> IdDict{Any, Any}(), s.memos, (kind, s.scope))
     return get!(memo, e) do
         op = _simp_op(s, e)
         args_vp = vp || !(op in _SIMP_ELEMENTWISE)
-        mapped = _simp_map_operands(s, e, args_vp, op == "faq", op == "index")
+        outer = s.scope
+        s.scope = _simp_scope_with(s, _simp_binds(s, e))
+        mapped = try
+            _simp_map_operands(s, e, args_vp, op == "faq", op == "index")
+        finally
+            s.scope = outer
+        end
         _simp_at(s, mapped, vp, gather_base)
     end
 end
@@ -403,7 +469,9 @@ function _simp_ifelse(s::_Simplifier, a, vp::Bool)
     if _simp_plain(s, c) && _simp_op(s, c) == "not" && length(_simp_args(s, c)) == 1  # rule 8
         return _simp_make(s, "ifelse", Any[_simp_args(s, c)[1], y, x])
     end
-    if !vp  # rules that drop operands require a scalar FAQ position
+    # Rules 9-11 drop operands: in a scalar FAQ position, or where the
+    # conditional is one number whatever it keeps.
+    if !vp || (_simp_scalar(s, c) && _simp_scalar(s, x) && _simp_scalar(s, y))
         truth = _simp_truth(s, c)  # rule 9
         truth !== nothing && !_simp_has_id(s, truth ? y : x) && return truth ? x : y
         for k in (2, 3)  # rule 10

@@ -532,15 +532,23 @@ differentiated into each term. Sharing definitions between documents, not
 simplification, is what shrinks those.
 
 **End to end.** The Rust integrator ran the ReSEACT plan (an 1,800 s window,
-8 threads) with the pass on and off. Both runs took the same 143 accepted and 19
-rejected steps, and the objective and every component of the parameter and
-initial-state gradients (52 and 85,176 values) have the same bits. The pass
-fired 6,684 times over the 16 builds. Loading the plan, which builds every
-document, took 124.4 s with the pass and 123.1 s without, a difference within
-the run-to-run noise; `simplify_expressions` on the largest document (62,065
-nodes) takes 0.24 s in Rust. The forward run took 26.6 s against 27.5 s and the
-gradient 97.8 s against 115.5 s; one run of each, so read these as "not
-slower", not as a measured speedup.
+8 threads) with the pass on and off, twice: once at the pass's first version
+and once after the first review round (`ce0eb242a`). Every run took the same
+143 accepted and 19 rejected steps, and the objective and every component of
+the parameter and initial-state gradients (52 and 85,176 values) have the same
+bits in all four. The pass fired 6,684 times over the 16 builds.
+`simplify_expressions` on the largest document (62,065 nodes) takes 0.24 s in
+Rust. The timings, first pair then second:
+
+| | pass on | pass off |
+|---|---|---|
+| load (builds every document) | 124.4 s, 128.8 s | 123.1 s, 129.8 s |
+| forward run | 26.6 s, 28.3 s | 27.5 s, 28.5 s |
+| gradient | 97.8 s, 102.9 s | 115.5 s, 103.3 s |
+
+The first pair's gradient gap did not repeat in the second pair, where the two
+are 0.4 s apart. Every difference is within the run-to-run noise: the pass
+neither slows the load nor speeds up the run.
 
 ## 5. Tests
 
