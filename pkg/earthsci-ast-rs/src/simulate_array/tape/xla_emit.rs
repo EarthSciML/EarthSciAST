@@ -1064,11 +1064,14 @@ impl RuntimeCheck {
         &self.rule
     }
 
-    /// The fault the tape would latch first among the values `out` (this
-    /// check's slice of the output), as the tape latches it. A recurrence
-    /// sweep's check can also find that the compiled walk itself failed
-    /// ([`CheckLatch::Runtime`]).
-    pub(crate) fn latch_of(&self, out: &[f64]) -> Option<CheckLatch> {
+    /// The fault to offer to the tape latch from this check's slice of the
+    /// output. A sweep may use the rule of an earlier ordered fault to pick
+    /// a replacement. It can also report failure of the compiled walk itself.
+    pub(crate) fn latch_of(
+        &self,
+        out: &[f64],
+        latched_rule: impl FnOnce() -> Option<u32>,
+    ) -> Option<CheckLatch> {
         let out = if self.guarded {
             // Not taken: the tape never ran the instruction.
             if out.first().is_none_or(|&g| g == 0.0) {
@@ -1082,7 +1085,7 @@ impl RuntimeCheck {
             FaultCheckKind::Raise(rule, key, msg) => {
                 Some(CheckLatch::Ordered((*rule, key.clone(), msg.clone())))
             }
-            FaultCheckKind::Sweep(check) => check.first(out).map(|f| match f {
+            FaultCheckKind::Sweep(check) => check.first(out, latched_rule).map(|f| match f {
                 sweep::SweepFault::Ordered(rule, key, msg) => CheckLatch::Ordered((rule, key, msg)),
                 sweep::SweepFault::Plain(msg) => CheckLatch::Plain(msg),
                 sweep::SweepFault::Runtime(msg) => CheckLatch::Runtime(msg),
@@ -1103,7 +1106,7 @@ impl RuntimeCheck {
     /// Faults without a position carry rule ordinal `u32::MAX` and an empty
     /// key. [`Self::latch_of`] preserves their latch kind.
     pub(crate) fn first_fault(&self, out: &[f64]) -> Option<CheckedFault> {
-        self.latch_of(out).map(|l| match l {
+        self.latch_of(out, || None).map(|l| match l {
             CheckLatch::Ordered(f) => f,
             CheckLatch::Plain(msg) | CheckLatch::Runtime(msg) => {
                 (u32::MAX, FaultOrderKey::new(), msg)

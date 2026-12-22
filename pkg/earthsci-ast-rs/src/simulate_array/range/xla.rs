@@ -36,7 +36,7 @@
 //! `Send + Sync`); a workspace holds only its host buffers.
 
 use super::super::ArrayCompiled;
-use super::super::eval::{latch_gather_fault, latch_ordered_fault};
+use super::super::eval::{latch_gather_fault, latch_ordered_fault, latched_fault_rule};
 use super::super::tape::xla_emit::{self, CheckLatch, RuntimeCheck};
 use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
 use super::model::ProgramModel;
@@ -348,7 +348,7 @@ impl XlaRhs {
         // smaller evaluation-order key wins.
         for check in &self.checks {
             let n = check.len();
-            match check.latch_of(&ws.out[at..at + n]) {
+            match check.latch_of(&ws.out[at..at + n], latched_fault_rule) {
                 None => {}
                 Some(CheckLatch::Ordered((rule, key, msg))) => {
                     latch_ordered_fault(rule, &key, || msg)

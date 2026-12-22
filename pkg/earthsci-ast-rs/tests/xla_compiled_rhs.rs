@@ -1507,30 +1507,86 @@ fn xla_program_returns_the_native_fault() {
     }
 }
 
-/// A faulting evaluation leaves the `du` the native program leaves: `NaN`
-/// where a faulting gather's value reaches `du`, not the clamped element the
-/// compiled gather reads to stay in bounds (`Instr::DataGather`: where the
-/// policy is `error`, `NaN` and the fault).
+/// The checked fragment emits NaNs where a faulting gather feeds a tendency.
+/// In-range entries retain their exact values.
 #[test]
-fn a_faulting_evaluation_leaves_the_native_du() {
+fn a_faulting_fragment_gather_emits_nan() {
+    use earthsci_ast::{FragmentArgs, StateBinding, xla_runtime::client};
+    use xla::{ElementType, Literal, XlaBuilder};
+
     if !runtime_available() {
         return;
     }
-    for (two_d, k) in [(false, 2.0), (true, 2.0)] {
-        let (native, xla) = native_and_xla(&shifted_gather_doc(4, two_d));
-        let (rn, want) = eval_at_k(&native, k);
-        let (rx, got) = eval_at_k(&xla, k);
-        assert!(rn.is_err() && rx.is_err(), "two_d={two_d}: both fault");
-        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert!(
-            want.iter().any(|x| x.is_nan()),
-            "two_d={two_d}: native du {want:?}"
-        );
-        assert_eq!(
-            bits(&got),
-            bits(&want),
-            "two_d={two_d}: xla {got:?} vs native {want:?}"
-        );
+    for two_d in [false, true] {
+        let (_, prog) = native_and_xla(&shifted_gather_doc(4, two_d));
+        assert!(matches!(
+            eval_at_k(&prog, 2.0).0,
+            Err(earthsci_ast::RhsError::Fault {
+                code: "E_TREEWALK_CONSTARRAY_OOB",
+                ..
+            })
+        ));
+
+        let fragment = prog.xla_fragment().unwrap();
+        let b = XlaBuilder::new("faulting_gather_values");
+        let slots = [
+            b.parameter(0, ElementType::F64, &[prog.n_states() as i64], "u")
+                .unwrap(),
+            b.c1::<f64>(&[]).unwrap(),
+        ];
+        let p = b.parameter(1, ElementType::F64, &[1], "p").unwrap();
+        assert_eq!(prog.parameters().len(), 1);
+        let out = fragment
+            .emit(
+                &b,
+                &StateBinding::program(prog.layout(), 0, 1),
+                FragmentArgs {
+                    slots: &slots,
+                    p,
+                    t: b.c0(0.0f64).unwrap(),
+                    forcing: None,
+                },
+            )
+            .unwrap();
+        assert!(!out.checks.is_empty());
+        assert_eq!(out.blocks.len(), if two_d { 2 } else { 1 });
+        let mut values = Vec::new();
+        let mut want = Vec::new();
+        let nan = f64::NAN;
+        for block in out.blocks {
+            values.push(block.value);
+            if block.name.ends_with(".u") {
+                // w[i] + w[i + 2] + w[3], with u[i] = 1.
+                want.extend([2.375, 2.625, nan, nan]);
+            } else {
+                assert!(block.name.ends_with(".v"), "{}", block.name);
+                // u[i] * w[j + 2], with u[i] = 1.
+                let row = [0.875, 1.0, nan, nan];
+                for i in 0..16 {
+                    want.push(row[if fragment.col_major() { i / 4 } else { i % 4 }]);
+                }
+            }
+        }
+        let root = values[0].concat_in_dim(&values[1..], 0).unwrap();
+        let exe = client().unwrap().compile(&b.build(&root).unwrap()).unwrap();
+        let result = exe
+            .execute(&[
+                Literal::vec1(&vec![1.0f64; prog.n_states()]),
+                Literal::vec1(&[2.0f64]),
+            ])
+            .unwrap();
+        let mut got = vec![0.0f64; want.len()];
+        result[0][0].copy_raw_to_host_sync(&mut got, 0).unwrap();
+        for (i, (g, w)) in got.into_iter().zip(want).enumerate() {
+            if w.is_nan() {
+                assert!(
+                    g.is_nan(),
+                    "two_d={two_d} element {i}: expected NaN, got {g}"
+                );
+            } else {
+                assert_eq!(g.to_bits(), w.to_bits(), "two_d={two_d} element {i}");
+            }
+        }
     }
 }
 

@@ -43,7 +43,7 @@
 //! contract, the analysis only its cost.
 //!
 //! **Faults.** The loop carries the first fault in sweep order and the first
-//! hit at each site whose key can compete with another site in the same rule.
+//! hit at ordered sites that can replace a previously latched fault.
 //! Each hit records the cell ordinal, the site and the read's subscripts.
 //! Every site's predicate is masked by the lanes that reach it. After the
 //! call the host rebuilds the tape's own message from them ([`SweepCheck`])
@@ -245,8 +245,12 @@ impl SweepCheck {
         c
     }
 
-    /// The fault the tape raises, from the values the program returned.
-    pub(crate) fn first(&self, v: &[f64]) -> Option<SweepFault> {
+    /// The fault to offer to the host latch, from the program's returned values.
+    pub(crate) fn first(
+        &self,
+        v: &[f64],
+        latched_rule: impl FnOnce() -> Option<u32>,
+    ) -> Option<SweepFault> {
         let (&bad, records) = v.split_last()?;
         if bad != 0.0 {
             return Some(SweepFault::Runtime(format!(
@@ -257,22 +261,32 @@ impl SweepCheck {
         }
         let mut hits = records.chunks_exact(2 + self.n_subs);
         let first = hits.next()?;
-        let fault = self.fault_at(first)?;
-        let SweepFault::Ordered(rule, key, msg) = fault else {
-            return Some(fault);
+        // An earlier ordered fault already owns the latch. Otherwise the
+        // first sweep hit establishes its owner. Only that rule's minimum
+        // key can survive, with sweep order breaking ties.
+        let (rule, mut best) = match self.fault_at(first)? {
+            SweepFault::Runtime(msg) => return Some(SweepFault::Runtime(msg)),
+            SweepFault::Ordered(r, key, msg) => {
+                let rule = latched_rule().unwrap_or(r);
+                let best = (r == rule).then_some((key, first[0], first[1], msg));
+                (rule, best)
+            }
+            SweepFault::Plain(msg) => match latched_rule() {
+                Some(rule) => (rule, None),
+                None => return Some(SweepFault::Plain(msg)),
+            },
         };
-        // The first hit fixes which rule owns the latch. Only faults of
-        // that rule can replace it, by key and then by arrival order.
-        let mut best = (key, first[0], first[1], msg);
         for hit in hits {
             if let Some(SweepFault::Ordered(r, key, msg)) = self.fault_at(hit)
                 && r == rule
-                && (&key, hit[0], hit[1]) < (&best.0, best.1, best.2)
+                && best
+                    .as_ref()
+                    .is_none_or(|(k, ord, site, _)| (&key, hit[0], hit[1]) < (k, *ord, *site))
             {
-                best = (key, hit[0], hit[1], msg);
+                best = Some((key, hit[0], hit[1], msg));
             }
         }
-        Some(SweepFault::Ordered(rule, best.0, best.3))
+        best.map(|(key, _, _, msg)| SweepFault::Ordered(rule, key, msg))
     }
 
     fn fault_at(&self, hit: &[f64]) -> Option<SweepFault> {
@@ -723,34 +737,18 @@ impl Emitter<'_> {
         let n_unroll: usize = plan.unrolled.iter().map(|&d| shape[d]).product();
         let lane_dims: Vec<usize> = plan.lanes.iter().map(|&d| shape[d]).collect();
         let n_subs = survey.n_subs;
-        // Scalar sites have one key per site. Retain separate witnesses
-        // only for sites that can replace another site's ordered fault.
-        let ordered: Vec<_> = survey
+        // An ordered site can replace a fault latched before the sweep,
+        // even when it is the only site of its rule. A lone site in the
+        // whole sweep is already covered by the first-hit record.
+        let ordered_sites: Vec<_> = survey
             .sites
             .iter()
-            .map(|site| match site {
-                SiteKind::Gather(spec) => spec
-                    .order
-                    .as_ref()
-                    .filter(|o| o.axes.is_empty())
-                    .map(|o| (o.rule, o.key(&[]))),
-                SiteKind::Fault { rule, key, .. } | SiteKind::Scan { rule, key, .. } => {
-                    Some((*rule, key.clone()))
-                }
-                SiteKind::Read { .. } => None,
-            })
-            .collect();
-        let mut last_keys = HashMap::new();
-        for (rule, key) in ordered.iter().flatten() {
-            let last = last_keys.entry(*rule).or_insert(key);
-            *last = (*last).max(key);
-        }
-        let competing: Vec<_> = ordered
-            .iter()
             .enumerate()
-            .filter_map(|(i, order)| {
-                let (rule, key) = order.as_ref()?;
-                (key < last_keys[rule]).then_some(i)
+            .filter(|_| survey.sites.len() > 1)
+            .filter_map(|(i, site)| match site {
+                SiteKind::Gather(spec) => spec.order.as_ref().map(|_| i),
+                SiteKind::Fault { .. } | SiteKind::Scan { .. } => Some(i),
+                SiteKind::Read { .. } => None,
             })
             .collect();
         if trace_enabled() {
@@ -771,7 +769,7 @@ impl Emitter<'_> {
         }
 
         // The carry: counter, frame, first fault (ordinal, site, subscripts),
-        // guard, every input the body reads, then the competing sites' hits.
+        // guard, every input the body reads, then the ordered sites' hits.
         let b = self.b;
         let rule = self.cur_rule.clone();
         let err =
@@ -800,8 +798,8 @@ impl Emitter<'_> {
         for &(forcing, out) in &survey.forcings {
             init.push(self.forcing_at(forcing, out)?);
         }
-        let competing_start = init.len();
-        for _ in &competing {
+        let ordered_start = init.len();
+        for _ in &ordered_sites {
             init.extend_from_within(2..5);
         }
         let init_t = b.tuple(&init).map_err(&err)?;
@@ -825,7 +823,7 @@ impl Emitter<'_> {
         let mut best_site = el(3)?;
         let mut best_subs = el(4)?;
         let mut bad = el(5)?;
-        let mut site_hits = (competing_start..init.len())
+        let mut site_hits = (ordered_start..init.len())
             .step_by(3)
             .map(|k| Ok((el(k)?, el(k + 1)?, el(k + 2)?)))
             .collect::<R<Vec<_>>>()?;
@@ -964,7 +962,7 @@ impl Emitter<'_> {
             let ctx = sub.lane.take().expect("set above");
             (best_ord, best_site, best_subs) =
                 sub.first_hit(&ctx, &ctx.hits, n_subs, (best_ord, best_site, best_subs))?;
-            for (&site, best) in competing.iter().zip(&mut site_hits) {
+            for (&site, best) in ordered_sites.iter().zip(&mut site_hits) {
                 if let Some(hit) = ctx.hits.iter().find(|h| h.site == site) {
                     *best = sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
                 }
@@ -987,7 +985,7 @@ impl Emitter<'_> {
             best_subs,
             bad,
         ];
-        for k in 6..competing_start {
+        for k in 6..ordered_start {
             root.push(el(k)?);
         }
         for (ord, site, subs) in site_hits {
@@ -1003,7 +1001,7 @@ impl Emitter<'_> {
             return Ok(());
         }
         let mut vals = Vec::new();
-        for k in std::iter::once(2).chain((competing_start..init.len()).step_by(3)) {
+        for k in std::iter::once(2).chain((ordered_start..init.len()).step_by(3)) {
             let ord = w.get_tuple_element(k as i64).map_err(&err)?;
             let none = ord.eq(&b.c0(i64::MAX).map_err(&err)?).map_err(&err)?;
             vals.push(
