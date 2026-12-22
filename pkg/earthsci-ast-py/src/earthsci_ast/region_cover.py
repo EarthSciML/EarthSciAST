@@ -204,12 +204,40 @@ def cover_defect(
         if outside is not None:
             return CoverDefect("outside", outside, (i,))
     resolved = [(i, space if r == WHOLE else r) for i, r in nonempty]
+    if _strips_cover(resolved, space):
+        return None
     overlap = _first_overlap(resolved)
     if overlap is not None:
         return overlap
     if sum(_volume(b) for _, b in resolved) < _volume(space):
         return CoverDefect("gap", _uncovered_element([b for _, b in resolved], space))
     return None
+
+
+def _strips_cover(boxes: list[tuple[int, Box]], space: Box) -> bool:
+    """Certify an exact strip partition by chaining projected intervals."""
+    if len(boxes) < 2:
+        return False
+    axis = next((d for d, extent in enumerate(space) if boxes[0][1][d] != extent), None)
+    if axis is None:
+        return False
+    ends: dict[int, int] = {}
+    for _, box in boxes:
+        if any(d != axis and box[d] != extent for d, extent in enumerate(space)):
+            return False
+        lo, hi = box[axis]
+        if lo in ends:
+            return False
+        ends[lo] = hi
+    start, stop = space[axis]
+    for i in range(len(boxes)):
+        end = ends.get(start)
+        if end is None:
+            return False
+        if end == stop:
+            return i == len(boxes) - 1
+        start = end + 1
+    return False
 
 
 def _outside_element(box: Box, space: Box) -> tuple[int, ...] | None:

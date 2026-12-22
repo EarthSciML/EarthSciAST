@@ -197,6 +197,7 @@ function _region_cover_refusal(
             "its index space $(_box_show(name, space)), by the region $(_box_show(name, b)) " *
             "(esm-spec §4.9.4)"
     end
+    _strips_cover(filled, space) && return nothing
     # Retain the first-axis sweep order for overlap diagnostics.
     ordered = sort(filled; by = b -> first(b[1]))
     if any(k -> last(ordered[k - 1][1]) >= first(ordered[k][1]), 2:length(ordered))
@@ -215,6 +216,29 @@ function _region_cover_refusal(
     return "the equations writing $name leave element $(_element_show(name, gap)) " *
         "written by none of them; their left-hand sides must cover each element$where_ " *
         "exactly once (esm-spec §4.9.4)"
+end
+
+# Project an exact strip partition to its only varying axis and chain its
+# intervals by start. Leave gaps and overlaps to the diagnostic sweep.
+function _strips_cover(boxes, space)
+    length(boxes) >= 2 || return false
+    axis = findfirst(d -> boxes[1][d] != space[d], eachindex(space))
+    axis === nothing && return false
+    ends = Dict{Int, Int}()
+    for box in boxes
+        all(d -> d == axis || box[d] == space[d], eachindex(space)) || return false
+        lo, hi = first(box[axis]), last(box[axis])
+        haskey(ends, lo) && return false
+        ends[lo] = hi
+    end
+    next, stop = first(space[axis]), last(space[axis])
+    for i in eachindex(boxes)
+        hi = get(ends, next, nothing)
+        hi === nothing && return false
+        hi == stop && return i == length(boxes)
+        next = hi + 1
+    end
+    return false
 end
 
 # A balanced k-d tree over the lower and upper endpoints of each box axis.

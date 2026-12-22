@@ -274,7 +274,7 @@ export function checkCover(
       space,
     }
   }
-  if (wholes.length === 1) return undefined
+  if (wholes.length === 1 || stripsCover(boxes, space)) return undefined
 
   const overlap = firstOverlap(boxes)
   if (overlap !== undefined) return { ...overlap, space }
@@ -291,6 +291,32 @@ export function checkCover(
     0,
   )
   return element === undefined ? undefined : { kind: 'gap', element, equations: [], space }
+}
+
+/** Certify an exact strip partition by chaining projected intervals. */
+function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
+  if (boxes.length < 2) return false
+  const first = boxes[0]!.box
+  if (first.length !== space.length) return false
+  const axis = space.findIndex(([lo, hi], d) => first[d]![0] !== lo || first[d]![1] !== hi)
+  if (axis < 0) return false
+  const ends = new Map<number, number>()
+  for (const { box } of boxes) {
+    if (space.some(([lo, hi], d) => d !== axis && (box[d]![0] !== lo || box[d]![1] !== hi))) {
+      return false
+    }
+    const [lo, hi] = box[axis]!
+    if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || ends.has(lo)) return false
+    ends.set(lo, hi)
+  }
+  let [next, stop] = space[axis]!
+  for (let i = 0; i < boxes.length; i++) {
+    const end = ends.get(next)
+    if (end === undefined) return false
+    if (end === stop) return i === boxes.length - 1
+    next = end + 1
+  }
+  return false
 }
 
 interface BoxIndex {

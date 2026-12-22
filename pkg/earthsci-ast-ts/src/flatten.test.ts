@@ -426,6 +426,23 @@ describe('flatten refuses an update rule that reads an unresolved name', () => {
     )
   })
 
+  it('in a scheduled update that reads a subsystem path matching an index-set key', () => {
+    const file = doc({ kind: 'schedule', interval: 1, expression: 'Child.k' })
+    file.index_sets = { 'Child.k': { kind: 'interval', size: 2 } }
+    const model = file.models!.M!
+    if ('ref' in model) throw new Error('expected an inline model')
+    model.subsystems = { Child: { variables: {}, equations: [] } }
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_scoped_ref',
+        details: expect.objectContaining({
+          variable: 'Child.k',
+          path: '/models/M/variables/p/update/expression',
+        }),
+      }),
+    )
+  })
+
   it('in a unit_conversion', () => {
     const file = loadPath(fixturesDir('invalid', 'undefined_variable_in_unit_conversion.esm'))
     expect(() => flatten(file)).toThrow(

@@ -10,7 +10,7 @@
 
 use crate::Expr;
 use crate::types::{ExpressionNode, RangeSpec};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The variable a left-hand side writes, and whether it writes it element by
 /// element (through an `index` or a `faq`): `u`, `D(u)`, `index(u, …)` or its
@@ -234,6 +234,9 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
     if space.is_empty() {
         return None; // no region at all: the count reports the missing equation
     }
+    if strips_cover(&boxes, &space) {
+        return None;
+    }
 
     // Preserve the first-axis sweep order for overlap diagnostics.
     boxes.sort_by_key(|(i, b)| (b[0][0], *i));
@@ -272,6 +275,46 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
             0,
         ),
     })
+}
+
+/// Certify an exact strip partition by chaining intervals along its only
+/// varying axis. Invalid partitions go through the usual diagnostic sweep.
+fn strips_cover(boxes: &[(usize, &[[i64; 2]])], space: &[[i64; 2]]) -> bool {
+    let [(_, first), _, ..] = boxes else {
+        return false;
+    };
+    let Some(axis) = first.iter().zip(space).position(|(a, b)| a != b) else {
+        return false;
+    };
+    let mut ends = HashMap::new();
+    for &(_, b) in boxes {
+        #[cfg(test)]
+        tests::VISITS.with(|visits| visits.set(visits.get() + 1));
+        if b.iter()
+            .zip(space)
+            .enumerate()
+            .any(|(d, (a, s))| d != axis && a != s)
+        {
+            return false;
+        }
+        let [lo, hi] = b[axis];
+        if ends.insert(lo, hi).is_some() {
+            return false;
+        }
+    }
+    let [mut next, last] = space[axis];
+    for remaining in (0..boxes.len()).rev() {
+        #[cfg(test)]
+        tests::VISITS.with(|visits| visits.set(visits.get() + 1));
+        let Some(&end) = ends.get(&next) else {
+            return false;
+        };
+        if end == last {
+            return remaining == 0;
+        }
+        next = end + 1;
+    }
+    false
 }
 
 fn volume(b: &[[i64; 2]]) -> u128 {
@@ -453,8 +496,16 @@ mod tests {
     #[test]
     fn large_partitions_cover_strips_and_find_a_late_gap() {
         let size = 16_000;
-        let strips: Vec<_> = (1..=size).map(|j| b(&[[1, 2], [j, j]])).collect();
-        assert_eq!(check_cover(&strips, Some(&[2, size])), None);
+        for width in [256, 1024, 4096, 16_384] {
+            let strips: Vec<_> = (1..=width).rev().map(|j| b(&[[1, 2], [j, j]])).collect();
+            VISITS.with(|visits| visits.set(0));
+            assert_eq!(check_cover(&strips, Some(&[2, width])), None);
+            let visits = VISITS.with(std::cell::Cell::get);
+            assert!(
+                visits <= 2 * strips.len(),
+                "{visits} visits at width {width}"
+            );
+        }
         let cells: Vec<_> = (1..size).map(|i| b(&[[i, i]])).collect();
         assert_eq!(
             check_cover(&cells, Some(&[size])),

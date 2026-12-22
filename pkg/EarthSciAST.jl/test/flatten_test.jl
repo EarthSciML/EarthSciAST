@@ -1660,4 +1660,25 @@ end
     err = _cover_refusal(file)
     @test err isa EarthSciAST.FlattenRefusal && err.code == "unresolved_scoped_ref"
     @test occursin("/models/A/equations/0/rhs", err.message)
+
+    @testset "scoped preflight allocates linearly on long sums" begin
+        equations = file.models["A"].equations
+        eq = only(equations)
+        long_sum(n) = foldl(1:n; init = eq.rhs) do lhs, i
+            _op("+", lhs, _V("p$i"))
+        end
+        function preflight(rhs)
+            equations[1] = Equation(eq.lhs, rhs)
+            return EarthSciAST._local_scoped_ref_errors(file; absolute = true)
+        end
+        small, large = long_sum(512), long_sum(2048)
+        @test only(preflight(small)).details["variable"] == "Missing.k"
+        @test only(preflight(large)).details["variable"] == "Missing.k"
+        @test (@allocated preflight(large)) < 6 * (@allocated preflight(small))
+
+        shared = _op("+", _V("Axis.k"), _V("Free.k"))
+        integral = _op("integral", shared; int_var = "Axis.k")
+        @test EarthSciAST._dotted_free_reads(integral) == Set(["Free.k"])
+        @test EarthSciAST._dotted_free_reads(_op("+", shared, integral)) == Set(["Axis.k", "Free.k"])
+    end
 end

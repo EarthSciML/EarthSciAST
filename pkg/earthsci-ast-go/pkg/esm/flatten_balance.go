@@ -244,6 +244,9 @@ func checkRegionCover(eqs []FlattenedEquation, v FlattenedVariable, writers []in
 		}
 	}
 
+	if stripsCover(boxes, space) {
+		return nil
+	}
 	sort.SliceStable(boxes, func(a, b int) bool { return boxes[a].lo[0] < boxes[b].lo[0] })
 	if sharesFirstAxis(boxes) {
 		order := make([]int, len(boxes))
@@ -340,6 +343,48 @@ func boxIntersection(a, b regionBox) ([]int64, bool) {
 		el[k] = lo
 	}
 	return el, true
+}
+
+// stripsCover certifies an exact strip partition by chaining projected intervals.
+func stripsCover(boxes []regionBox, space regionBox) bool {
+	if len(boxes) < 2 {
+		return false
+	}
+	axis := -1
+	for d := range space.lo {
+		if boxes[0].lo[d] != space.lo[d] || boxes[0].hi[d] != space.hi[d] {
+			axis = d
+			break
+		}
+	}
+	if axis < 0 {
+		return false
+	}
+	ends := make(map[int64]int64)
+	for _, b := range boxes {
+		for d := range space.lo {
+			if d != axis && (b.lo[d] != space.lo[d] || b.hi[d] != space.hi[d]) {
+				return false
+			}
+		}
+		lo, hi := b.lo[axis], b.hi[axis]
+		if _, exists := ends[lo]; exists {
+			return false
+		}
+		ends[lo] = hi
+	}
+	next, stop := space.lo[axis], space.hi[axis]
+	for i := range boxes {
+		hi, ok := ends[next]
+		if !ok {
+			return false
+		}
+		if hi == stop {
+			return i == len(boxes)-1
+		}
+		next = hi + 1
+	}
+	return false
 }
 
 // Sorted boxes with disjoint first-axis ranges need no spatial index.

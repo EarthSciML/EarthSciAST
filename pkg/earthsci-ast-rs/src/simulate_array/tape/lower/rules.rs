@@ -531,6 +531,10 @@ impl<'m> TapeBuilder<'m> {
                 filter,
                 overlap,
             } => {
+                // An empty output box has no derivative cells to write.
+                if output_ranges.iter().any(|(lo, hi)| lo > hi) {
+                    return Ok(());
+                }
                 let vs = &self.var_shapes[var_name];
                 // A constant per-axis shift places the output box as one
                 // sub-block of the variable; any other left-hand side writes

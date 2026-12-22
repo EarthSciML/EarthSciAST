@@ -61,7 +61,10 @@ export function isInlineModel(v: Model | SubsystemRef): v is Model {
  * relative position; binder-introduced names newly reachable under the deeper
  * bodies are filtered out by {@link collectIndexSymbols} at the call site.
  */
-export function extractVariableReferences(expr: Expression): string[] {
+export function extractVariableReferences(
+  expr: Expression,
+  indexSets?: EsmFile['index_sets'],
+): string[] {
   const variables: string[] = []
 
   function visit(node: Expr): void {
@@ -70,7 +73,21 @@ export function extractVariableReferences(expr: Expression): string[] {
       variables.push(node)
     } else if (isExprNode(node)) {
       // Operator node — recurse over every expression-bearing child.
-      forEachChild(node, (child) => visit(child))
+      forEachChild(node, (child, field, index) => {
+        // A bare integral bound can name an axis (§9.7.7). FAQ range
+        // references are structural fields and never enter this walk.
+        if (
+          indexSets !== undefined &&
+          node.op === 'integral' &&
+          index === undefined &&
+          (field === 'lower' || field === 'upper') &&
+          typeof child === 'string' &&
+          Object.hasOwn(indexSets, child)
+        ) {
+          return
+        }
+        visit(child)
+      })
     }
     // number / NumericLiteral leaves carry no variables
   }

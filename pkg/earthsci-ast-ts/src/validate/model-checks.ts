@@ -693,11 +693,17 @@ export function validateReferenceIntegrity(
     const equation = /\/equations\/(\d+)\/(?:lhs|rhs)$/.exec(sitePath)
     const at = equation === null ? {} : { equation_index: Number(equation[1]) }
     if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
-    for (const varRef of extractVariableReferences(expr)) {
-      if (isReference && referenceNames?.has(varRef)) continue
+    const indexSets = esmFile.index_sets ?? undefined
+    for (const varRef of extractVariableReferences(expr, indexSets)) {
+      // Inline reference solutions may read index-set names as coordinates (§6.6.5).
+      if (
+        isReference &&
+        (referenceNames?.has(varRef) ||
+          (indexSets !== undefined && Object.hasOwn(indexSets, varRef)))
+      ) {
+        continue
+      }
       if (varRef.includes('.')) {
-        // Index-set registry names can themselves be dotted.
-        if (Object.hasOwn(esmFile.index_sets ?? {}, varRef)) continue
         // Scoped reference
         // `model` is the ENCLOSING scope: a reference to this model's own mounted
         // subsystem (`Solar.solar_zenith_angle`) resolves against it.

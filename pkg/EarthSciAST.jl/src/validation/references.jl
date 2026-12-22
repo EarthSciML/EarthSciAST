@@ -797,9 +797,8 @@ const _LOCAL_SCOPE_SITES = (
 # Report every dotted reference in `e` whose head is a subsystem of `c` that
 # does not declare the rest, at `pointer`, `details` extended by the reference.
 function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer, details, resolve)
-    for ref in sort!(collect(free_variables(e)))
+    for ref in sort!(collect(_dotted_free_reads(e)))
         segs = split(ref, '.')
-        length(segs) > 1 || continue
         if !haskey(c.subsystems, segs[1])
             resolve === nothing && continue
             resolve(scope, ref) && continue
@@ -820,6 +819,37 @@ function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer
         )
     end
     return errors
+end
+
+function _dotted_free_reads(expr::ASTExpr)::Set{String}
+    reads = Set{String}()
+    empty_scope = _RefScope(Set{String}(), nothing, String[])
+    pending = Tuple{ASTExpr, _RefScope, Base.IdSet{OpExpr}}[(expr, empty_scope, Base.IdSet{OpExpr}())]
+    while !isempty(pending)
+        node, scope, seen = pop!(pending)
+        if node isa VarExpr
+            occursin('.', node.name) && !_in_ref_scope(node.name, scope) && push!(reads, node.name)
+        elseif node isa OpExpr
+            node in seen && continue
+            push!(seen, node)
+            # As in free_variables, a node's own binders apply to its
+            # children, while its wrt is read in the enclosing scope.
+            wrt = node.wrt
+            if wrt !== nothing && occursin('.', wrt) && !_in_ref_scope(wrt, scope)
+                push!(reads, wrt)
+            end
+            bound = filter!(name -> occursin('.', name), _bound_symbols(node))
+            if !isempty(bound)
+                scope = _RefScope(scope.base, scope, bound)
+                # Shared nodes reached with different binders can read different names.
+                seen = Base.IdSet{OpExpr}()
+            end
+            foreach_child(node) do child
+                push!(pending, (child, scope, seen))
+            end
+        end
+    end
+    return reads
 end
 
 """
