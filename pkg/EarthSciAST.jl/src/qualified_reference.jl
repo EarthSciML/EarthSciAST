@@ -109,7 +109,7 @@ function _resolve_qualified_reference(esm_file::EsmFile, reference::String, memb
         # declaration in the index. Keep the resolver's precedence in that case.
         member !== nothing && (
             (member.owner === current_system && member.decl.name == variable_name) ||
-            variable_exists_in_system(current_system, variable_name)
+                variable_exists_in_system(current_system, variable_name)
         )
     else
         variable_exists_in_system(current_system, variable_name)

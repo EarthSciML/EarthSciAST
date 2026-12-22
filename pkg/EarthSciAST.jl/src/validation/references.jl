@@ -71,8 +71,10 @@ function validate_reference_integrity(
     # Validate coupling references
     if file.coupling_roles === nothing
         for (i, coupling_entry) in enumerate(file.coupling)
-            if index === nothing && (coupling_entry isa CouplingCouple ||
-                    (coupling_entry isa CouplingOperatorCompose && coupling_entry.translate !== nothing))
+            if index === nothing && (
+                    coupling_entry isa CouplingCouple ||
+                        (coupling_entry isa CouplingOperatorCompose && coupling_entry.translate !== nothing)
+                )
                 index = _scoped_index(file)
             end
             append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i); index))

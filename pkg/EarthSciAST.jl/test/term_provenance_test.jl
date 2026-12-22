@@ -298,10 +298,12 @@ end
             "coupling" => [
                 Dict(
                     "type" => "couple", "systems" => ["Chem.Gas", "Receiver"],
-                    "connector" => Dict("equations" => [
-                        Dict("from" => source, "to" => "Receiver.u", "transform" => "additive")
-                            for source in batch
-                    ]),
+                    "connector" => Dict(
+                        "equations" => [
+                            Dict("from" => source, "to" => "Receiver.u", "transform" => "additive")
+                                for source in batch
+                        ]
+                    ),
                 ) for batch in (sources[1:64], sources[65:end])
             ],
         )
