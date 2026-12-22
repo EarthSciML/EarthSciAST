@@ -2306,10 +2306,10 @@ func visitUpdateRules(scoped, varName, varPath string, update any, shape *[]stri
 }
 
 // walkRawSubsystemSites visits the sites of raw (inline) subsystem raw and of
-// its own subsystems, recursively, in sorted order. Only a declaration of
-// table ("variables" for a model, "parameters" for a reaction system) that
-// carries an `update` key is decoded; a subsystem still held as an unresolved
-// `ref` has no declarations to visit.
+// its own subsystems, recursively, in sorted order. The subsystem's kind
+// selects the declaration table, with the parent's table as the default for
+// partial maps. Only declarations with an `update` key are decoded. An
+// unresolved `ref` has no declarations to visit.
 func walkRawSubsystemSites(raw any, table, scope, basePath string, visit func(recordsPerSampleSite)) {
 	if _, _, isRef := extractRefWithBindings(raw); isRef {
 		return
@@ -2317,6 +2317,11 @@ func walkRawSubsystemSites(raw any, table, scope, basePath string, visit func(re
 	node, ok := raw.(map[string]any)
 	if !ok {
 		return
+	}
+	if isReactionSystemMap(node) {
+		table = "parameters"
+	} else if _, hasVariables := node["variables"]; hasVariables {
+		table = "variables"
 	}
 	vars, _ := node[table].(map[string]any)
 	for _, name := range sortedKeys(vars) {

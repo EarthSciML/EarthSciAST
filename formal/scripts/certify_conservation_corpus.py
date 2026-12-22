@@ -58,14 +58,11 @@ def is_reaction_system(component):
     return isinstance(component, dict) and ("species" in component or "reactions" in component)
 
 
-SECTIONS = {"model": "models", "reaction_system": "reaction_systems"}
-
-
-def mounted(path, edge):
-    """(file, component, is a reaction system) a `ref` subsystem mounts, or
-    (None, problem). A selector (`model` or `reaction_system`) names the
-    component; a selector naming a component the file lacks is a problem, never
-    a reason to try the other section."""
+def mounted(path, edge, expected):
+    """(file, kind, component) selected by a mount, or (None, problem). A
+    selector (`model` or `reaction_system`) names the component; a selector
+    naming a component the file lacks is a problem, never a reason to try the
+    other section."""
     ref = edge.get("ref")
     if not isinstance(ref, str) or "://" in ref:
         return None, f"mounts {ref!r}, which is not a local file"
@@ -75,32 +72,56 @@ def mounted(path, edge):
         return None, f"mounts {ref}, which {problem}"
     if not isinstance(document, dict):
         return None, f"mounts {ref}, which is not a JSON object"
-    sections = {kind: document.get(section) for kind, section in SECTIONS.items()}
+    sections = {
+        "model": document.get("models"),
+        "reaction_system": document.get("reaction_systems"),
+    }
     sections = {kind: entries for kind, entries in sections.items() if isinstance(entries, dict)}
-    for kind in SECTIONS:
+    for kind in ("model", "reaction_system"):
         selector = edge.get(kind)
         if isinstance(selector, str):
             entries = sections.get(kind, {})
-            if selector not in entries:
+            if (expected is not None and kind != expected) or selector not in entries:
                 return None, f"mounts {ref}, which has no {kind} {selector!r}"
-            return (target, entries[selector], kind == "reaction_system"), None
+            return (target, kind, entries[selector]), None
     candidates = [
-        (component, kind == "reaction_system")
+        (kind, component)
         for kind, entries in sections.items()
+        if expected is None or kind == expected
         for component in entries.values()
     ]
     if len(candidates) != 1:
         return None, f"mounts {ref}, which does not hold exactly one component"
-    return (target, *candidates[0]), None
+    kind, component = candidates[0]
+    return (target, kind, component), None
 
 
 def components(path, document):
     """(component path, component, is a reaction system) for every component,
     and the problems. Every entry of a `reaction_systems` map, and every
-    component mounted from one, is a reaction system whatever it holds."""
+    component mounted from one, is a reaction system whatever it holds; an
+    inline subsystem is one when it carries species or reactions."""
     found, problems = [], []
 
-    def walk(prefix, component, where, mounting):
+    def walk(prefix, component, where, mounting, expected=None):
+        while isinstance(component, dict) and "ref" in component:
+            target, problem = mounted(where, component, expected)
+            if problem:
+                problems.append(f"{prefix} {problem}")
+                return
+            where, expected, component = target
+            if where in mounting:
+                problems.append(f"{prefix} mounts {where.name} inside itself")
+                return
+            mounting = mounting | {where}
+
+        if not isinstance(component, dict):
+            problems.append(f"{prefix} is not an object")
+            return
+        reaction = (
+            expected == "reaction_system" if expected is not None else is_reaction_system(component)
+        )
+        found.append((prefix, component, reaction))
         children = component.get("subsystems")
         if children is None:
             return
@@ -108,25 +129,9 @@ def components(path, document):
             problems.append(f"{prefix}.subsystems is not an object")
             return
         for key, child in children.items():
-            name = f"{prefix}.{key}"
-            here = where
-            reaction = is_reaction_system(child)
-            if isinstance(child, dict) and "ref" in child:
-                target, problem = mounted(where, child)
-                if problem:
-                    problems.append(f"{name} {problem}")
-                    continue
-                here, child, reaction = target
-                if here in mounting:
-                    problems.append(f"{name} mounts {here.name} inside itself")
-                    continue
-            if not isinstance(child, dict):
-                problems.append(f"{name} is not an object")
-                continue
-            found.append((name, child, reaction))
-            walk(name, child, here, mounting | {here})
+            walk(f"{prefix}.{key}", child, where, mounting)
 
-    for section in ("models", "reaction_systems"):
+    for section, kind in (("models", "model"), ("reaction_systems", "reaction_system")):
         entries = document.get(section)
         if entries is None:
             continue
@@ -134,19 +139,11 @@ def components(path, document):
             problems.append(f"{section} is not an object")
             continue
         for key, component in entries.items():
-            here = path.resolve()
-            reaction = section == "reaction_systems"
-            if isinstance(component, dict) and "ref" in component:
-                target, problem = mounted(path, component)
-                if problem:
-                    problems.append(f"{key} {problem}")
-                    continue
-                here, component, reaction = target
             if not isinstance(component, dict):
                 problems.append(f"{section}.{key} is not an object")
                 continue
-            found.append((key, component, reaction))
-            walk(key, component, here, {path.resolve(), here})
+            here = path.resolve()
+            walk(key, component, here, {here}, kind)
     return found, problems
 
 

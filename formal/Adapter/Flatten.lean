@@ -173,14 +173,13 @@ private def Variable.mapOf (decls : List Variable) : Json :=
 
 private abbrev NameMap := String → Except Failure Json
 
-/-- `Esm.Flatten.qualifyName` over the hash index of the flat names
+/-- `Esm.Flatten.qualifyName` over the hash indexes of flat names and component paths
 (`Esm.Flatten.qualifyNameWith_ofList`), with the refusals outside the namespacing
-model. `components` lists every component's path; `owner` is the reading
-component's. `_var` is left for operator_compose to expand. -/
-private def qualify (components : List (List String)) (names : Std.HashSet String) (time : String)
+model. `owner` is the path of the reading component. `_var` is left for operator_compose to expand. -/
+private def qualify (components : Std.HashSet (List String)) (names : Std.HashSet String) (time : String)
     (owner : List String) (name : String) : Except Failure Json := do
   if name == "_var" then return .str name
-  if let some flat := Esm.Flatten.qualifyNameWith names.contains components time owner name then
+  if let some flat := Esm.Flatten.qualifyNameWith names.contains components.contains time owner name then
     return .str flat
   let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, s!"{Esm.Scoping.dotted owner}: {name}"⟩
@@ -405,7 +404,7 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int 1)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
-private def readEquations (paths : List (List String)) (names : Std.HashSet String)
+private def readEquations (paths : Std.HashSet (List String)) (names : Std.HashSet String)
     (coordinates : List String) (time : String) (component : Component) :
     Except Failure (List Equation) := do
   let owner := component.owner
@@ -929,7 +928,7 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
     for (name, _) in component.decls do
       if name == time || name == "_var" then
         throw ⟨"reserved_variable_name", scopedName component.owner name⟩
-  let paths := components.map (·.path)
+  let paths := Std.HashSet.ofList (components.map (·.path))
   let decls ← decls.mapM fun var =>
     Variable.mapNames (qualify paths names time (Esm.Scoping.segments var.owner)) var
   let coordinates := documentCoordinates document time

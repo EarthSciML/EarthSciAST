@@ -72,6 +72,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
+    _pointer_token,
     duplicate_component_key_findings,
     judge_record_shapes,
     local_scoped_ref_problem,
@@ -312,44 +313,48 @@ class UnresolvedScopedRefError(FlattenError):
 
 
 def _check_local_scoped_refs(esm_file: EsmFile) -> None:
-    """Raise :class:`UnresolvedScopedRefError` for the first equation side of a
-    component, top-level or a subsystem at any depth, that reads ``Sub.….x``
-    for one of its own subsystems ``Sub`` that does not declare it (see
-    :func:`local_scoped_ref_problem`)."""
-    from .expression import free_variables
+    """Refuse the first unresolved local reference in a component's equations."""
+    list_members: dict[int, set[str]] = {}
 
-    def check(component: Any, owner: str, pointer: str, field_name: str) -> None:
-        subsystems = getattr(component, "subsystems", None) or {}
+    def dotted_refs(expr: Expr) -> set[str]:
+        refs: set[str] = set()
+        seen: set[int] = set()
+        pending = [expr]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, str) and "." in node:
+                refs.add(node)
+            elif isinstance(node, ExprNode) and id(node) not in seen:
+                seen.add(id(node))
+                pending.extend(iter_children(node))
+        return refs
+
+    def walk(component: Model | ReactionSystem, owner: str, pointer: str) -> None:
+        subsystems = component.subsystems
         if not subsystems:
             return
-        for i, eq in enumerate(getattr(component, field_name, None) or []):
+        field_name = "equations" if isinstance(component, Model) else "constraint_equations"
+        for i, eq in enumerate(getattr(component, field_name)):
             for side in ("lhs", "rhs"):
-                for ref in sorted(free_variables(getattr(eq, side))):
-                    if "." not in ref or ref.split(".", 1)[0] not in subsystems:
+                for ref in sorted(dotted_refs(getattr(eq, side))):
+                    if ref.split(".", 1)[0] not in subsystems:
                         continue
-                    problem = local_scoped_ref_problem(component, owner, ref)
+                    problem = local_scoped_ref_problem(component, owner, ref, list_members)
                     if problem is not None:
                         raise UnresolvedScopedRefError(
                             f"{pointer}/{field_name}/{i}/{side}",
                             f"Scoped reference '{ref}' cannot be resolved: {problem}",
                         )
-        for name, sub in subsystems.items():
-            if isinstance(sub, Model):
-                check(sub, f"{owner}.{name}", f"{pointer}/subsystems/{name}", "equations")
-            elif isinstance(sub, ReactionSystem):
-                check(
-                    sub,
-                    f"{owner}.{name}",
-                    f"{pointer}/subsystems/{name}",
-                    "constraint_equations",
-                )
+        for name, child in subsystems.items():
+            if isinstance(child, (Model, ReactionSystem)):
+                walk(child, f"{owner}.{name}", f"{pointer}/subsystems/{_pointer_token(name)}")
 
-    for section, table, field_name in (
-        ("models", esm_file.models, "equations"),
-        ("reaction_systems", esm_file.reaction_systems, "constraint_equations"),
+    for section, table in (
+        ("models", esm_file.models),
+        ("reaction_systems", esm_file.reaction_systems),
     ):
         for owner, component in (table or {}).items():
-            check(component, owner, f"/{section}/{owner}", field_name)
+            walk(component, owner, f"/{section}/{_pointer_token(owner)}")
 
 
 class EquationCountMismatchError(FlattenError):

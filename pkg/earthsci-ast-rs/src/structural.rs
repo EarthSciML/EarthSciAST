@@ -2088,18 +2088,23 @@ fn check_declaration_keys<'a>(
 /// The `dotted_independent_variable` finding for an independent variable
 /// spelled with a `.` (esm-spec §4.9.1.5), which could equal the flat name of
 /// a declared variable. Shared by both walks, like [`check_declaration_keys`].
-fn check_independent_variable(name: Option<&str>, errors: &mut Vec<StructuralError>) {
-    let Some(name) = name.filter(|n| n.contains('.')) else {
-        return;
-    };
-    errors.push(StructuralError {
+fn independent_variable_error(name: Option<&str>) -> Option<StructuralError> {
+    let name = name.filter(|n| n.contains('.'))?;
+    Some(StructuralError {
         path: "/domain/independent_variable".to_string(),
         code: StructuralErrorCode::DottedIndependentVariable,
         message: format!(
             "Independent variable '{name}' contains '.', which a flat variable name can spell"
         ),
         details: serde_json::json!({ "name": name }),
-    });
+    })
+}
+
+pub(crate) fn independent_variable_error_json(doc: &serde_json::Value) -> Option<StructuralError> {
+    independent_variable_error(
+        doc.pointer("/domain/independent_variable")
+            .and_then(serde_json::Value::as_str),
+    )
 }
 
 /// The declaration maps of one component whose keys are walked (esm-spec
@@ -2159,14 +2164,14 @@ pub(crate) fn declaration_name_errors(esm_file: &EsmFile) -> Vec<StructuralError
             component(&map[name], &format!("/{top}/{name}"), errors);
         }
     }
-    let mut errors = Vec::new();
-    check_independent_variable(
+    let mut errors: Vec<_> = independent_variable_error(
         esm_file
             .domain
             .as_ref()
             .and_then(|d| d.independent_variable.as_deref()),
-        &mut errors,
-    );
+    )
+    .into_iter()
+    .collect();
     top_level(esm_file.models.as_ref(), "models", "Model", &mut errors);
     top_level(
         esm_file.reaction_systems.as_ref(),
@@ -2254,12 +2259,7 @@ pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<Struc
             }
         }
     }
-    let mut errors = Vec::new();
-    check_independent_variable(
-        doc.pointer("/domain/independent_variable")
-            .and_then(serde_json::Value::as_str),
-        &mut errors,
-    );
+    let mut errors: Vec<_> = independent_variable_error_json(doc).into_iter().collect();
     for (top, kind) in [
         ("models", "Model"),
         ("reaction_systems", "Reaction system"),
@@ -5816,6 +5816,22 @@ impl LocalScope {
 /// ([`crate::flatten::check_component_keys`]); `validate` reports it through
 /// its reference walk, which visits every subsystem in its own scope.
 pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<StructuralError> {
+    fn collect_dotted<'a>(
+        expr: &'a crate::Expr,
+        seen: &mut HashSet<*const crate::ExpressionNode>,
+        names: &mut HashSet<&'a str>,
+    ) {
+        match expr {
+            crate::Expr::Variable(name) if name.contains('.') => {
+                names.insert(name);
+            }
+            crate::Expr::Operator(node) if seen.insert(std::sync::Arc::as_ptr(node)) => {
+                node.for_each_child(&mut |child| collect_dotted(child, seen, names));
+            }
+            _ => {}
+        }
+    }
+
     for (name, model) in esm_file.models.iter().flatten() {
         let pointer = format!("/models/{name}");
         for node in component_tree(model, name, &pointer, TreeOrder::Declared) {
@@ -5826,11 +5842,11 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
             for (i, eq) in node.component.equations.iter().enumerate() {
                 for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
                     let mut names = HashSet::new();
-                    crate::binders::collect_symbols(expr, &mut names);
-                    let mut names: Vec<String> = names.into_iter().collect();
-                    names.sort();
+                    collect_dotted(expr, &mut HashSet::new(), &mut names);
+                    let mut names: Vec<_> = names.into_iter().collect();
+                    names.sort_unstable();
                     let at = format!("{}/equations/{i}/{side}", node.pointer);
-                    if let Some(e) = names.iter().find_map(|n| scope.unresolved(n, &at, i)) {
+                    if let Some(e) = names.into_iter().find_map(|n| scope.unresolved(n, &at, i)) {
                         return Some(e);
                     }
                 }

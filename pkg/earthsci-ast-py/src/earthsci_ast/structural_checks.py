@@ -1751,7 +1751,9 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def local_scoped_ref_problem(component: Any, owner: str, ref: str) -> str | None:
+def local_scoped_ref_problem(
+    component: Any, owner: str, ref: str, list_members: dict[int, set[str]]
+) -> str | None:
     """Why ``ref``, written in ``component`` (named ``owner``) with a first
     segment that is one of ``component``'s own subsystem keys, does not
     resolve; ``None`` when it does or cannot be decided yet.
@@ -1762,7 +1764,8 @@ def local_scoped_ref_problem(component: Any, owner: str, ref: str) -> str | None
     or parameter of the subsystem it reaches. It never falls back to the top
     level, so a top-level system spelled like the subsystem is not consulted. A
     walk that reaches a mount the loader has not resolved (``{"ref": ...}``) is
-    undecided. ``component`` is a raw or a typed component.
+    undecided. ``component`` is raw or typed. ``list_members`` indexes typed
+    declaration lists for the duration of one validation or flatten pass.
     """
     *path, var = ref.split(".")
     node, at = component, owner
@@ -1774,13 +1777,16 @@ def local_scoped_ref_problem(component: Any, owner: str, ref: str) -> str | None
         if isinstance(sub, dict) and "ref" in sub:
             return None
         node, at = sub, f"{at}.{seg}"
-    declared = {
-        name
-        for field in ("variables", "species", "parameters")
-        for name in _declared_keys(_field_of(node, field))
-    }
-    if var in declared:
-        return None
+    for field in ("variables", "species", "parameters"):
+        declarations = _field_of(node, field)
+        if isinstance(declarations, dict) and var in declarations:
+            return None
+        if isinstance(declarations, (list, tuple)):
+            key = id(declarations)
+            if key not in list_members:
+                list_members[key] = set(_declared_keys(declarations))
+            if var in list_members[key]:
+                return None
     return f"'{'.'.join(path)}' is a subsystem of '{owner}', which declares no '{var}'"
 
 
@@ -2022,6 +2028,7 @@ def _check_variable_references(
     references (esm-spec §5).
     """
     global_symbols = tables["global_symbols"]
+    list_members: dict[int, set[str]] = {}
     parameter_suffixes: set[str] | None = None
     # The template pass resolves a call against the component's registry, which
     # a subsystem inherits from its parent; it stays on the top level.
@@ -2100,7 +2107,7 @@ def _check_variable_references(
                         # inline-test assertion is resolved by the build's own
                         # owner-relative suffix rule, so it is left to it.
                         problem = (
-                            local_scoped_ref_problem(m, owner, ref)
+                            local_scoped_ref_problem(m, owner, ref, list_members)
                             if not (phrase or "").startswith("assertion")
                             else None
                         )

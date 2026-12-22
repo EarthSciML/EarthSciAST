@@ -62,6 +62,12 @@ def main():
         write(root, "lib/chem.esm", document(reaction_systems={"Mounted": SYSTEM}))
         mount = {"variables": {}, "equations": [], "subsystems": {"Gas": {"ref": "./lib/chem.esm"}}}
         write(root, "mounted.esm", document(models={"Air": mount}))
+        write(
+            root, "aliases/chem.esm",
+            document(reaction_systems={"Alias": {"ref": "../lib/chem.esm"}}),
+        )
+        mount["subsystems"]["Gas"] = {"ref": "./aliases/chem.esm", "reaction_system": "Alias"}
+        write(root, "aliased.esm", document(models={"Host": mount}))
 
         result = run(root, {})
         assert result.returncode == 0, result.stdout + result.stderr
@@ -70,6 +76,8 @@ def main():
             "nested.esm#Host.Inner",
             "mounted.esm#Air.Gas",
             "lib/chem.esm#Mounted",
+            "aliases/chem.esm#Alias",
+            "aliased.esm#Host.Gas",
         ):
             assert f"{key}: 2 species, 1 reactions: 1 conserved" in result.stdout, (
                 key,

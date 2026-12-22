@@ -463,6 +463,21 @@ fn load_ref_document(
             }
         });
 
+    let loaded = loaded.and_then(|parsed| {
+        if let Some(finding) = crate::structural::independent_variable_error_json(&parsed) {
+            return Err(err(
+                finding.code.as_str(),
+                format!(
+                    "{}: {}: {}",
+                    canonical.display(),
+                    finding.path,
+                    finding.message
+                ),
+            ));
+        }
+        Ok(parsed)
+    });
+
     match loaded {
         Ok(parsed) => Ok((canonical, parsed)),
         Err(e) => {

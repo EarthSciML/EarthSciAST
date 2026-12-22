@@ -870,20 +870,26 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
 		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
 	})
-	if len(out.Join) > 0 && len(locals) > 0 {
-		// THIS node's own loop symbols, not childBound (which also holds
-		// enclosing nodes'). A join column resolves against this node's
-		// `ranges`, so its own binders are the exact shadowing set.
+	if len(out.Join) > 0 && (len(locals) > 0 || len(subsystemKeys) > 0) {
+		// Join keys use this node's own loop symbols and range sources.
+		// childBound also includes enclosing nodes' loop symbols.
 		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
 		for _, s := range out.OutputIdx {
 			if name, ok := s.(string); ok {
 				binders[name] = true
 			}
 		}
-		for name := range out.Ranges {
+		var rangeSets map[string]bool
+		for name, spec := range out.Ranges {
 			binders[name] = true
+			if set := rangeFromName(spec); set != "" {
+				if rangeSets == nil {
+					rangeSets = make(map[string]bool, len(out.Ranges))
+				}
+				rangeSets[set] = true
+			}
 		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
+		out.Join = namespaceJoinNames(out.Join, binders, rangeSets, prefix, subsystemKeys, locals)
 	}
 	return out
 }
@@ -932,30 +938,25 @@ func namespaceVariableUpdate(update any, prefix string, leaveAlone, subsystemKey
 // clause carries: an `on` key column, and an `overlap` clause's `src_env` /
 // `tgt_env` envelope factors (CONFORMANCE_SPEC §5.5.6).
 //
-// Those are references, not opaque metadata — the engines that materialise a
-// join resolve each name against the VARIABLE REGISTRY, which after flattening
-// is the namespaced one. They are only encoded as strings rather than as child
-// expressions. The gate is `locals`, the component's own declared names: a key
-// column naming a document-scoped index set is not a declared variable of this
-// component and is left alone. Mirrors Julia `_namespace_join`, Rust
-// `namespace_join_names`, and Python `_namespace_join`.
+// The variable references are encoded as strings rather than as child
+// expressions. Bare variable names qualify only if declared in `locals`.
+// Dotted variable names qualify only if their head is in `subsystemKeys`.
 //
 // `binders` — the loop symbols the node binds (`output_idx` entries, `ranges`
-// keys) — WINS over `locals`. An index symbol is local to the enclosing
-// `faq` and shadows any coincident variable name (esm-spec §4.3.1), and an
-// `on` key column is resolved against this node's own ranges, so prefixing a
-// shadowed symbol makes it resolve to nothing.
-func namespaceJoinNames(join []any, binders map[string]bool, prefix string, locals map[string]bool) []any {
-	ns := func(v any) any {
+// keys) — shadow variable names (esm-spec §4.3.1). An `on` key can also
+// name an index set drawn by one of this node's ranges. Those `rangeSets`
+// take precedence over data columns (CONFORMANCE_SPEC §5.5.8).
+func namespaceJoinNames(join []any, binders, rangeSets map[string]bool, prefix string, subsystemKeys, locals map[string]bool) []any {
+	ns := func(v any, indexSets map[string]bool) any {
 		s, ok := v.(string)
 		if !ok {
 			return v
 		}
-		if binders[s] {
+		if binders[s] || indexSets[s] {
 			return s
 		}
 		if head, _, found := strings.Cut(s, "."); found {
-			if locals[head] {
+			if subsystemKeys[head] {
 				return prefix + "." + s
 			}
 			return s
@@ -965,14 +966,14 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 		}
 		return s
 	}
-	nsList := func(v any) any {
+	nsList := func(v any, indexSets map[string]bool) any {
 		items, ok := v.([]any)
 		if !ok {
 			return v
 		}
 		out := make([]any, len(items))
 		for i, it := range items {
-			out[i] = ns(it)
+			out[i] = ns(it, indexSets)
 		}
 		return out
 	}
@@ -991,7 +992,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 		if pairs, ok := clause["on"].([]any); ok {
 			renamed := make([]any, len(pairs))
 			for j, pair := range pairs {
-				renamed[j] = nsList(pair)
+				renamed[j] = nsList(pair, rangeSets)
 			}
 			next["on"] = renamed
 		}
@@ -1002,7 +1003,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, loca
 			}
 			for _, side := range []string{"src_env", "tgt_env"} {
 				if _, present := overlap[side]; present {
-					nextOverlap[side] = nsList(overlap[side])
+					nextOverlap[side] = nsList(overlap[side], nil)
 				}
 			}
 			next["overlap"] = nextOverlap
@@ -1341,9 +1342,6 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 	for k := range model.Variables {
 		locals[k] = true
 	}
-	for k := range subKeys {
-		locals[k] = true
-	}
 	// Computed BEFORE the variable loop, which needs them: a parameter's
 	// `update` expressions are references in this component's scope and
 	// namespace exactly like an equation side.
@@ -1416,23 +1414,60 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			return nil
 		}, sources)...)
 
-	for _, subName := range orderedKeys(model.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[Model](model.Subsystems[subName])
-		if !ok {
-			continue
-		}
-		subComponent, err := collectModel(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
-		if err != nil {
+	checkedSubKeys := map[string]bool{}
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+		return nil, err
+	}
+	if bareScope := subsystemBareScope(file, model, fullPrefix); len(checkedSubKeys) > 0 || bareScope != nil {
+		if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, checkedSubKeys, bareScope); err != nil {
 			return nil, err
 		}
-		component.merge(subComponent)
-	}
-	if err := checkLocalSubsystemRefs(model, fullPrefix, docPath, component, subsystemBareScope(file, model, fullPrefix)); err != nil {
-		return nil, err
 	}
 
 	return component, nil
+}
+
+// collectSubsystems collects either kind of child under either kind of parent.
+// A model parent supplies checkedSubKeys to record children for equation reference checks.
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
+		raw := subsystems[subName]
+		isReaction := false
+		switch raw.(type) {
+		case ReactionSystem, *ReactionSystem:
+			isReaction = true
+		}
+		if !isReaction || checkedSubKeys != nil {
+			object := subsystemObject(raw)
+			if checkedSubKeys != nil && object != nil && object["ref"] == nil {
+				checkedSubKeys[subName] = true
+			}
+			// For partial Go subsystem maps, default to the parent's kind.
+			_, hasVariables := object["variables"]
+			isReaction = isReactionSystemMap(object) || (checkedSubKeys == nil && !hasVariables)
+		}
+		prefix, path := c.name+"."+subName, docPath+"/subsystems/"+subName
+		var subComponent *componentSystem
+		var err error
+		if isReaction {
+			sub, ok := decodeSubsystemAs[ReactionSystem](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+		} else {
+			sub, ok := decodeSubsystemAs[Model](raw)
+			if !ok {
+				continue
+			}
+			subComponent, err = collectModel(file, &sub, prefix, path, sources)
+		}
+		if err != nil {
+			return err
+		}
+		c.merge(subComponent)
+	}
+	return nil
 }
 
 // checkLocalSubsystemRefs refuses a reference in one of model's equations
@@ -1441,13 +1476,12 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 // such a name is read below the model only, so namespacing qualifies it to
 // `<model>.<ref>`, and with nothing declared there it would dangle in the
 // flattened system. component holds the model's flattened declarations, its
-// subsystems' merged in. A reaction-system or unresolved `ref` subsystem is
-// not collected as a model here, so a reference into one is not judged.
+// subsystems' merged in. A reference into an unresolved mount is deferred.
 //
 // bareScope, when not nil, is every bare name the model's equations may read
 // (subsystemBareScope); a bare name outside it is `undefined_variable`, since
 // namespacing would qualify it to `<model>.<name>`, which nothing declares.
-func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, bareScope map[string]bool) error {
+func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component *componentSystem, checkedSubKeys, bareScope map[string]bool) error {
 	for i, eq := range model.Equations {
 		bound := equationBoundSymbols(eq)
 		for _, side := range []struct {
@@ -1465,11 +1499,7 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 						fullPrefix, name)),
 						fmt.Sprintf("%s/equations/%d/%s", docPath, i, side.name))
 				}
-				raw, local := model.Subsystems[head]
-				if !dotted || !local {
-					continue
-				}
-				if sub, ok := raw.(map[string]any); !ok || isReactionSystemMap(sub) || sub["ref"] != nil {
+				if !dotted || !checkedSubKeys[head] {
 					continue
 				}
 				flat := fullPrefix + "." + name
@@ -1525,6 +1555,10 @@ func subsystemBareScope(file *ESMFile, model *Model, fullPrefix string) map[stri
 func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
+	subKeys := map[string]bool{}
+	for name := range rs.Subsystems {
+		subKeys[name] = true
+	}
 
 	speciesOrder := orderedKeys(rs.Species, file.declarationOrder(docPath+"/species"))
 	for _, name := range speciesOrder {
@@ -1572,7 +1606,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 			Shape: append([]string(nil), p.Dims()...),
 			// The `when` / `expression` slots are references in this system's
 			// scope; see collectModel.
-			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, nil, locals),
+			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, subKeys, locals),
 			Distribution: p.Distribution,
 		})
 	}
@@ -1587,20 +1621,11 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	if err != nil {
 		return nil, err
 	}
-	component.namespaceEquations(derived, fullPrefix, leaveAlone, nil, locals)
-	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, nil, locals)
+	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
 
-	for _, subName := range orderedKeys(rs.Subsystems, file.declarationOrder(docPath+"/subsystems")) {
-		sub, ok := decodeSubsystemAs[ReactionSystem](rs.Subsystems[subName])
-		if !ok {
-			continue
-		}
-		subComponent, err := collectReactionSystem(file, &sub, fullPrefix+"."+subName,
-			docPath+"/subsystems/"+subName, sources)
-		if err != nil {
-			return nil, err
-		}
-		component.merge(subComponent)
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+		return nil, err
 	}
 
 	return component, nil
