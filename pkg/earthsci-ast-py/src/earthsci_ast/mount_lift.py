@@ -469,9 +469,11 @@ class _Cell:
             return None
 
         axes = None
+        has_gather = False
+        has_conditional = False
 
-        def project(expr: Any) -> Any:
-            nonlocal axes
+        def project(expr: Any, subs: list[Any]) -> Any:
+            nonlocal axes, has_gather, has_conditional
             if isinstance(expr, str):
                 key = self.variables.resolve(self.path, expr) if expr not in bound else None
                 if key is None:
@@ -481,24 +483,43 @@ class _Cell:
                     return None
                 if not shape:
                     return expr
-                if len(shape) != len(subscripts) or (axes is not None and axes != shape):
+                if len(shape) != len(subs) or (axes is not None and axes != shape):
                     return None
                 axes = shape
-                return _index(expr, subscripts)
+                return _index(expr, subs)
             if isinstance(expr, (int, float)):
                 return expr
             op = _op(expr)
+            if op == "index":
+                args = expr.get("args", [])
+                if not args:
+                    return None
+                base, *indices = args
+                # A full gather of a named array is scalar if each index is scalar.
+                if (
+                    isinstance(base, str)
+                    and self.array_rank(base, bound) == len(indices)
+                    and all(project(index, []) is not None for index in indices)
+                ):
+                    has_gather = True
+                    return expr
+                return None
             if op == "broadcast":
                 op = expr.get("fn")
             if not isinstance(op, str) or op not in scalar_fn_names():
                 return None
-            args = [project(arg) for arg in expr.get("args", [])]
+            if subs and op == "ifelse":
+                has_conditional = True
+            args = [project(arg, subs) for arg in expr.get("args", [])]
             if any(arg is None for arg in args):
                 return None
             return {"op": op, "args": args}
 
-        projected = project(base)
+        projected = project(base, subscripts)
         if projected is None or axes is None:
+            return None
+        # An indexed conditional can skip gathers in an untaken branch.
+        if has_gather and has_conditional:
             return None
         for axis, sub in zip(axes, subscripts, strict=True):
             decl = self.variables.index_sets.get(axis, {})

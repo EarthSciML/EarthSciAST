@@ -549,7 +549,10 @@ def test_lifted_index_preserves_singleton_broadcast(tmp_path):
     assert list(got.values()) == list(want.values()) == [12, 14, 18]
 
 
-def test_lifted_index_into_explicit_broadcast_does_linear_work(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scalar_gather", [False, True])
+def test_lifted_index_into_explicit_broadcast_does_linear_work(
+    tmp_path, monkeypatch, scalar_gather
+):
     import numpy as np
 
     from earthsci_ast import numpy_interpreter
@@ -574,17 +577,25 @@ def test_lifted_index_into_explicit_broadcast_does_linear_work(tmp_path, monkeyp
         column["index_sets"]["lev"]["size"] = size
         model = column["models"]["Col"]
         model["variables"]["a"].update(type="unknown", default=0)
+        scalar = 1
+        if scalar_gather:
+            model["variables"]["b"] = dict(model["variables"]["a"])
+            model["equations"].append({"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": 0})
+            scalar = {"op": "index", "args": ["b", "k"]}
         model["equations"][0]["rhs"]["expr"]["args"] = [
-            {"op": "broadcast", "fn": "+", "args": ["a", 1]},
+            {"op": "broadcast", "fn": "+", "args": ["a", scalar]},
             "k",
         ]
         model["equations"].append({"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": 0})
         (tmp_path / "index-shift-column.esm").write_text(json.dumps(column))
         lifted = load_document(host, base_path=tmp_path)
         state = {f"Col.{name}[1,{k}]": float(k) for k in range(1, size + 1) for name in ("y", "a")}
+        if scalar_gather:
+            state.update({f"Col.b[1,{k}]": float(2 * k) for k in range(1, size + 1)})
         work = 0
         got = evaluate_rhs(lifted, state, compiler="interpreter")
-        assert [got[f"Col.y[1,{k}]"] for k in range(1, size + 1)] == list(range(2, size + 2))
+        expected = [3 * k if scalar_gather else k + 1 for k in range(1, size + 1)]
+        assert [got[f"Col.y[1,{k}]"] for k in range(1, size + 1)] == expected
         assert work == size
 
 

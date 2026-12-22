@@ -678,8 +678,21 @@ impl Cell<'_> {
             return None;
         }
         let mut frame = None;
-        let projected = self.project_pointwise(base, subs, bound, &mut frame)?;
+        let mut has_gather = false;
+        let mut has_conditional = false;
+        let projected = self.project_pointwise(
+            base,
+            subs,
+            bound,
+            &mut frame,
+            &mut has_gather,
+            &mut has_conditional,
+        )?;
         let axes = frame?;
+        // A scalar condition can choose a branch with a different rank.
+        if has_gather && has_conditional {
+            return None;
+        }
         let direct = axes.iter().zip(subs).all(|(axis, sub)| {
             if let Some(index) = sub.as_i64() {
                 return self.table.index_sets[axis]
@@ -696,6 +709,10 @@ impl Cell<'_> {
         });
         if direct {
             return Some(projected);
+        }
+        // A mask could skip a scalar operand's gather and suppress its fault.
+        if has_gather {
+            return None;
         }
         let regions: Vec<_> = axes
             .iter()
@@ -717,6 +734,8 @@ impl Cell<'_> {
         subs: &[Value],
         bound: &HashSet<String>,
         frame: &mut Option<&'a [String]>,
+        has_gather: &mut bool,
+        has_conditional: &mut bool,
     ) -> Option<Value> {
         match expr {
             Value::String(name) if !bound.contains(name) => {
@@ -744,6 +763,26 @@ impl Cell<'_> {
             Value::String(_) | Value::Number(_) => Some(expr.clone()),
             Value::Object(node) => {
                 let op = op_of(expr)?;
+                let args = node.get("args")?.as_array()?;
+                if op == "index" {
+                    let (base, indices) = args.split_first()?;
+                    // A full gather of a named array with scalar indices stays scalar.
+                    if !base.is_string() || self.array_rank(base, bound) != Some(indices.len()) {
+                        return None;
+                    }
+                    for index in indices {
+                        self.project_pointwise(
+                            index,
+                            &[],
+                            bound,
+                            frame,
+                            has_gather,
+                            has_conditional,
+                        )?;
+                    }
+                    *has_gather = true;
+                    return Some(expr.clone());
+                }
                 let op = if op == "broadcast" {
                     node.get("fn")?.as_str()?
                 } else {
@@ -752,11 +791,14 @@ impl Cell<'_> {
                 if !crate::op_registry::is_scalar_operator(op) {
                     return None;
                 }
-                let args = node
-                    .get("args")?
-                    .as_array()?
+                if !subs.is_empty() && op == "ifelse" {
+                    *has_conditional = true;
+                }
+                let args = args
                     .iter()
-                    .map(|arg| self.project_pointwise(arg, subs, bound, frame))
+                    .map(|arg| {
+                        self.project_pointwise(arg, subs, bound, frame, has_gather, has_conditional)
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 Some(json!({"op": op, "args": args}))
             }

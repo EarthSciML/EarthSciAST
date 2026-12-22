@@ -674,6 +674,9 @@ fn an_index_into_an_expression_costs_what_the_column_costs() {
             .unwrap()
             .push(json!({"lhs": {"op": "D", "args": [v], "wrt": "t"}, "rhs": 0.0}));
     }
+    // Add a scalar gather from the differently ordered state b to a * a.
+    model["equations"][1]["rhs"]["expr"]["args"][0]["args"][1] =
+        json!({"op": "index", "args": ["b", "s", "k"]});
     let dir = tempfile::tempdir().expect("tempdir");
     let leaf = dir.path().join("index-forms-states.esm");
     std::fs::write(&leaf, col.to_string()).unwrap();
@@ -687,7 +690,14 @@ fn an_index_into_an_expression_costs_what_the_column_costs() {
         },
         "models": {"Col": {"ref": leaf.to_string_lossy(), "lift_over": ["x"]}}
     });
-    let lifted = census(&load_string(&host.to_string()).expect("lifted column loads"));
+    let lifted_file = load_string(&host.to_string()).expect("lifted column loads");
+    let lifted_json: Value =
+        serde_json::from_str(&earthsci_ast::to_json(&lifted_file).unwrap()).unwrap();
+    assert_eq!(
+        lifted_json["models"]["Col"]["equations"][1]["rhs"]["expr"]["op"],
+        "+"
+    );
+    let lifted = census(&lifted_file);
     let alone = census(&load_string(&col.to_string()).expect("column loads alone"));
     eprintln!(
         "lifted: dispatches {} arithmetic {} moves {} selects {} operations {:?} instructions {:?}",
