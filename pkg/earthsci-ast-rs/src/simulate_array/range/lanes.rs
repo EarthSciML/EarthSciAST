@@ -1658,23 +1658,17 @@ impl Rewriter<'_> {
         // An array value has its region's shape, or that shape with the
         // region's singleton axes left out (§4.3.2): a value over a region
         // one cell wide along an axis need not carry that axis.
-        let dims: Vec<usize> = if outs.len() == region.len() {
-            (0..region.len()).collect()
-        } else {
-            (0..region.len())
-                .filter(|&d| bounds[d][0] != bounds[d][1])
-                .collect()
-        };
-        if dims.len() != outs.len() {
+        let singleton: Vec<_> = bounds.iter().map(|[lo, hi]| lo == hi).collect();
+        let Ok(cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
             return self.refuse("holds a faq region value that does not fit its region");
-        }
+        };
         let ranges = f.ranges.clone().unwrap_or_default();
         let mut binds = Vec::with_capacity(outs.len());
         let mut guards = Vec::new();
         // A left-out axis is one cell of the region. Along a lane set the
         // caller has checked that the region is the whole set; along another
         // axis the read is in the region only at that cell.
-        for d in (0..region.len()).filter(|d| !dims.contains(d)) {
+        for d in (0..region.len()).filter(|&d| !cover[d]) {
             if lane_axes[d].is_some() {
                 continue;
             }
@@ -1688,7 +1682,7 @@ impl Rewriter<'_> {
                 _ => guards.push(op_node("==", vec![sub, Expr::Integer(lo)])),
             }
         }
-        for (o, &d) in outs.iter().zip(&dims) {
+        for (o, d) in outs.iter().zip((0..region.len()).filter(|&d| cover[d])) {
             let [lo, hi] = bounds[d];
             let range = ranges.get(o);
             let b = match &lane_axes[d] {
@@ -1823,7 +1817,10 @@ impl Rewriter<'_> {
             }
             let v = match value {
                 Expr::Number(_) | Expr::Integer(_) => value.clone(),
-                Expr::Operator(f) if f.op == "faq" => self.lane_array_faq(f, &lane_set)?,
+                Expr::Operator(f) if f.op == "faq" => {
+                    let f = self.complete_region_faq(f, region)?;
+                    self.lane_array_faq(&f, &lane_set)?
+                }
                 _ => return self.refuse("holds a makearray region value with no lane form"),
             };
             new_regions.push(r);
@@ -1842,6 +1839,56 @@ impl Rewriter<'_> {
         nm.regions = Some(new_regions);
         nm.values = Some(new_values);
         Ok((Expr::operator(nm), shape))
+    }
+
+    /// Restore omitted singleton outputs before replacing the lane-set
+    /// axes. Explicit singleton outputs also keep placement unambiguous
+    /// when the resulting lane axis has capacity one.
+    fn complete_region_faq(
+        &self,
+        f: &Arc<ExpressionNode>,
+        region: &[[RegionBound; 2]],
+    ) -> RResult<Arc<ExpressionNode>> {
+        let outs = f.output_idx.as_deref().unwrap_or_default();
+        if outs.is_empty() || outs.len() == region.len() {
+            return Ok(Arc::clone(f));
+        }
+        let bounds: Vec<_> = region
+            .iter()
+            .filter_map(crate::types::region_bounds)
+            .collect();
+        let singleton: Vec<_> = bounds.iter().map(|[lo, hi]| lo == hi).collect();
+        let Ok(cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
+            return self.refuse("holds a faq region value that does not fit its region");
+        };
+        let mut n = ExpressionNode::clone(f);
+        let ranges = n.ranges.get_or_insert_with(HashMap::new);
+        let expr = Expr::Operator(Arc::clone(f));
+        let mut names = free_names(&expr, Binders::SCOPE);
+        collect_binders(&expr, Binders::SCOPE, &mut names);
+        names.extend(outs.iter().cloned());
+        let mut dummy = self.lane.to_string();
+        let mut outs = outs.iter();
+        n.output_idx = Some(
+            cover
+                .iter()
+                .zip(bounds)
+                .map(|(&covered, bound)| {
+                    if covered {
+                        return outs.next().expect("region output").clone();
+                    }
+                    loop {
+                        dummy.push('_');
+                        if !names.contains(&dummy) {
+                            break;
+                        }
+                    }
+                    ranges.insert(dummy.clone(), crate::types::RangeSpec::Interval(bound));
+                    dummy.clone()
+                })
+                .collect(),
+        );
+        Ok(Arc::new(n))
     }
 
     /// An array `faq` over the lane box: its outputs along the lane sets
@@ -4194,6 +4241,66 @@ mod tests {
             });
         }
         n
+    }
+
+    #[test]
+    fn makearray_one_level_regions_with_inline_tables_have_linear_lane_work() {
+        let measure = |nz| {
+            let regions: Vec<_> = (1..=nz).map(|k| json!([[1, 2], [k, k], [1, 2]])).collect();
+            let values: Vec<_> = (1..=nz)
+                .map(|k| {
+                    json!({
+                        "op": "faq", "args": [], "output_idx": ["i", "b"],
+                        "ranges": {"i": [1, 2], "b": [1, 2]},
+                        "expr": {"op": "*", "args": [
+                            {"op": "index", "args": ["u", "i", k, "b"]},
+                            {"op": "index", "args": [
+                                {"op": "const", "args": [], "value": [2.0, 3.0], "units": "1/s"},
+                                "b"
+                            ]}
+                        ]}
+                    })
+                })
+                .collect();
+            let doc = json!({
+                "esm": "1.2.0",
+                "metadata": {"name": "lane_regions"},
+                "index_sets": {
+                    "x": {"kind": "interval", "size": 2},
+                    "z": {"kind": "interval", "size": nz},
+                    "b": {"kind": "interval", "size": 2}
+                },
+                "models": {"M": {
+                    "variables": {"u": {"type": "unknown", "units": "1",
+                        "shape": ["x", "z", "b"], "default": 1.0}},
+                    "equations": [{
+                        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                        "rhs": {"op": "makearray", "args": [], "regions": regions, "values": values}
+                    }]
+                }}
+            });
+            let prob = crate::esm_problem(
+                crate::ProblemInput::Json(&doc),
+                (0.0, 1.0),
+                crate::ProblemOptions {
+                    compiler: Some(crate::Compiler::Native),
+                    ..Default::default()
+                },
+            )
+            .expect("whole-domain program");
+            let lanes = crate::rhs_program(&prob)
+                .unwrap()
+                .lanes(
+                    LaneKind::Columns {
+                        sets: vec!["x".into()],
+                    },
+                    2,
+                )
+                .expect("column lanes");
+            per_call_elements(&lanes.inner.prog)
+        };
+        let (small, large) = (measure(8), measure(32));
+        assert!(small > 0 && large <= 4 * small, "{small} to {large}");
     }
 
     /// A lane call's work and a workspace's storage do not grow with the

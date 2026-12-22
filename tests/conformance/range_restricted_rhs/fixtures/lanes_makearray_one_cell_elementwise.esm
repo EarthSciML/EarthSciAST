@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "lanes_makearray_one_cell_elementwise",
-    "description": "A makearray right-hand side on a 5 x 1 x 3 (lev, one, bin) grid whose second region holds an array faq over (lev, bin) only, leaving out the axis `one` of one cell (esm-spec 4.3.2), and whose body reads elementwise operations over the state at the literal one = 1 (esm-spec 4.3.4): `index(z z + k z + 1, i, 1, b)`. The first region reads an array faq at the fixed element one = 1, which reads z at that output index. Lanes over lev and over (lev, one) read each operand at the lane's own cell.",
+    "description": "A makearray right-hand side on a 5 x 1 x 3 (lev, one, bin) grid. The first region reads an array faq at the fixed element one = 1, which reads z at that output index. The second region overwrites bins 1–2 with an array faq over (lev, bin), leaving out the singleton axis one (esm-spec 4.3.2). Its body reads the elementwise expression z * z + k * z + 1 at (i, 1, b) (esm-spec 4.3.4). Both regions multiply by -c[i]. Lanes over lev and over (lev, one) read each operand at the lane's own cell.",
     "authors": [
       "EarthSciAST test suite"
     ],
@@ -49,7 +49,7 @@
         },
         "k": {
           "type": "parameter",
-          "units": "1/s",
+          "units": "1",
           "default": 0.1
         }
       },
@@ -91,7 +91,7 @@
                 ],
                 [
                   1,
-                  3
+                  2
                 ]
               ]
             ],
@@ -124,7 +124,13 @@
                     {
                       "op": "-",
                       "args": [
-                        "k"
+                        {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i"
+                          ]
+                        }
                       ]
                     },
                     {
@@ -189,7 +195,7 @@
                   ],
                   "b": [
                     1,
-                    3
+                    2
                   ]
                 },
                 "expr": {

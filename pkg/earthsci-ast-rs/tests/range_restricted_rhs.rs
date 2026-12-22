@@ -1910,9 +1910,8 @@ fn makearray_region_value_without_singleton_axes_builds_lanes() {
 
 /// What leaving out a region's singleton axis does not admit. Off that
 /// axis's one cell the value is never read: with no other region there, the
-/// lanes hold the zero the whole-domain program holds. A value that leaves
-/// out an axis of more than one cell does not fit its region, and a read at
-/// a fixed cell of a lane set that has others is not local.
+/// lanes hold the zero the whole-domain program holds. A read at a fixed
+/// cell of a lane set that has others is not local.
 #[test]
 fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
     let (nz, nb) = (3, 2);
@@ -1947,10 +1946,10 @@ fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
         "every level but the region's is zero"
     );
 
-    // The value leaves out an axis the region holds two cells of. Whichever
-    // step refuses it, no lane program comes of it.
+    // Whole-domain region placement refuses a value that leaves out an
+    // axis of two cells.
     let wide = doc(3, one_region(json!([2, 3])));
-    let lanes = esm_problem(
+    let err = esm_problem(
         &wide,
         (0.0, 1.0),
         ProblemOptions {
@@ -1958,14 +1957,13 @@ fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
             ..Default::default()
         },
     )
-    .map_err(|e| e.to_string())
-    .and_then(|prob| rhs_program(&prob).map_err(|e| e.to_string()))
-    .and_then(|prog| {
-        prog.lanes(columns(&["x"]), 4)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    });
-    assert!(lanes.is_err(), "a value two levels short of its region");
+    .err()
+    .expect("native whole-domain compilation refuses the region");
+    assert!(
+        err.to_string()
+            .contains("makearray: region value box does not match the region"),
+        "{err}"
+    );
 
     // `u[1, k, l]` is every lane's own cell only where `x` has one cell.
     let fixed = |nx| {
@@ -1985,6 +1983,33 @@ fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
         .lanes(columns(&["x"]), 2)
         .expect_err("a read of another column's cell is not local");
     assert!(err.to_string().contains("off its own lane's cell"), "{err}");
+}
+
+#[test]
+fn lanes_read_a_whole_makearray_observed_with_an_omitted_singleton_axis() {
+    let nz = 3;
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": 1}, "z": {"kind": "interval", "size": nz}}),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x", "z"], "default": 1.0},
+            "v": {"type": "unknown", "units": "1", "shape": ["x", "z"]},
+            "rate": {"type": "parameter", "units": "1/s", "default": 0.5}
+        }),
+        json!([
+            {"lhs": "v", "rhs": {"op": "makearray", "args": [],
+                "regions": [[[1, 1], [1, nz]]],
+                "values": [faq_node(&["k"], json!({"k": [1, nz]}),
+                    ix("u", vec![json!(1), json!("k")]))]}},
+            {"lhs": d_of(json!("u")), "rhs": faq_node(&["i", "k"],
+                json!({"i": {"from": "x"}, "k": {"from": "z"}}),
+                json!({"op": "*", "args": ["rate", ix("v", vec![json!("i"), json!("k")])]}))}
+        ]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    for (set, extent, capacity) in [("x", 1, 4), ("z", nz, 1)] {
+        let lanes = prog.lanes(columns(&[set]), capacity).expect("column lanes");
+        assert_lanes_match(&prog, &lanes, &[extent], 0.5);
+    }
 }
 
 /// A `makearray` whose region values are array `faq`s that are filtered or

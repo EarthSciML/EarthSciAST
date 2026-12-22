@@ -916,6 +916,49 @@ fn condition_refinement<'e>(
     Some((name, t, f))
 }
 
+/// A zero-else conditional can read a const array in its taken arm without
+/// faulting outside the region, when the guard confines that arm to it.
+fn guarded_region_value(value: &Expr, bx: &LBox, lo: &DimI, shape: &DimU) -> bool {
+    let Expr::Operator(node) = value else {
+        return false;
+    };
+    let [cond, _, zero] = node.args.as_slice() else {
+        return false;
+    };
+    if node.op != "ifelse" || !is_plus_zero_literal(zero) {
+        return false;
+    }
+    let clauses = match cond {
+        Expr::Operator(n) if n.op == "and" => n.args.as_slice(),
+        _ => std::slice::from_ref(cond),
+    };
+    let mut limits = SmallVec::<[(&str, (f64, f64)); 4]>::new();
+    for clause in clauses {
+        // The guard itself must be total. Only inspect comparisons of a
+        // box symbol with an integer literal.
+        let Expr::Operator(n) = clause else {
+            return false;
+        };
+        if !matches!(n.args.as_slice(), [Expr::Variable(_), Expr::Integer(_)]) {
+            return false;
+        }
+        let Some((name, bounds, _)) = condition_refinement(clause, bx, &limits) else {
+            return false;
+        };
+        limits.push((name, bounds));
+    }
+    bx.syms.iter().enumerate().all(|(a, name)| {
+        (lo[a] == bx.lo[a] && shape[a] == bx.shape[a])
+            || limits
+                .iter()
+                .rev()
+                .find(|(n, _)| *n == name)
+                .is_some_and(|(_, (start, stop))| {
+                    *start >= lo[a] as f64 && *stop <= (lo[a] + shape[a] as i64 - 1) as f64
+                })
+    })
+}
+
 /// Owned hoist key: everything a box-pure value can read from its box — the
 /// structural analogue of the runtime `box_sig` + binder-set check.
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -3629,9 +3672,10 @@ impl<'m> TapeBuilder<'m> {
     /// region, pulled back through the subscripts, is a sub-box of `bx`: the
     /// cells that read it. Its value is lowered over the WHOLE box, where the
     /// oracle evaluates it, so every fault it raises keeps its cell and its
-    /// place among the other regions' at that cell; only a value that reads
-    /// no const array, and notes no fault over the sub-box, is lowered over
-    /// the sub-box alone. A non-empty region no cell reads is still lowered
+    /// place among the other regions' at that cell. Sub-box lowering is
+    /// safe when it notes no fault and the value either reads no const
+    /// array or has a guard confining its evaluation to the sub-box.
+    /// A non-empty region no cell reads is still lowered
     /// for its faults, and dropped when it has none; an empty region is
     /// never lowered (§4.3.2: its value is never evaluated). Later
     /// regions overwrite earlier ones; cells no region covers keep the zero
@@ -3709,10 +3753,9 @@ impl<'m> TapeBuilder<'m> {
         s_shape: &DimU,
     ) -> LResult<LV> {
         let full = *s_lo == bx.lo && *s_shape == bx.shape;
-        // Without a const-array read nothing in it faults at one cell and
-        // not at another, so a sub-box lowering that notes no fault stands
-        // for every cell.
-        if !full && self.const_free(value) {
+        // Const-array reads can fault at individual cells. A region guard
+        // can make those reads unreachable outside the sub-box.
+        if !full && (self.const_free(value) || guarded_region_value(value, bx, s_lo, s_shape)) {
             let sbx = LBox {
                 syms: bx.syms,
                 lo: s_lo.clone(),
