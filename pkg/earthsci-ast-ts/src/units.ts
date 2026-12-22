@@ -34,7 +34,7 @@ import {
 import { forEachComponent, forEachEquation, isReferenceStub } from './traverse.js'
 import { observedDefinitions } from './classification.js'
 import { ERROR_CODES } from './errors.js'
-import { pointerToken } from './json-pointer.js'
+import { pointerToken, qualifiedName } from './json-pointer.js'
 
 export type { CanonicalDims, ParsedUnit } from './unit-conversion.js'
 
@@ -1723,7 +1723,7 @@ export function validateUnits(file: EsmFile): UnitWarning[] {
                   exprDims !== null &&
                   !sameUnit(exprCompared as ParsedUnit, varCompared as ParsedUnit)
                     ? {
-                        message: `Dimensional mismatch in observed variable ${varName}: declared as ${formatUnit(varDims)}, expression evaluates to ${formatUnit(exprDims)}`,
+                        message: `Dimensional mismatch in observed variable ${qualifiedName(varLocation, varName)}: declared as ${formatUnit(varDims)}, expression evaluates to ${formatUnit(exprDims)}`,
                         code: ERROR_CODES.DIMENSIONAL_MISMATCH,
                         location: varLocation,
                       }

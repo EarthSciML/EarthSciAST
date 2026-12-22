@@ -9,6 +9,7 @@
 
 import { isExprNode, forEachChild } from '../expression.js'
 import type { Expr } from '../expression.js'
+import { qualify } from '../json-pointer.js'
 import type {
   EsmFile,
   ExpressionNode,
@@ -409,6 +410,22 @@ export function scopedNameFrom(
   const target = resolveScopedTarget(reference, esmFile, enclosing)
   if (target === undefined) return undefined
   return target.base === 'enclosing' ? `${scope}.${reference}` : reference
+}
+
+/**
+ * A reference written in `enclosing` (whose scoped name is `scope`) as a message
+ * writes it (CONFORMANCE_SPEC §7.2). A bare name, or one whose first segment is
+ * a local subsystem, is prefixed; any other dotted reference is read from the
+ * top of the document, so it is already a full path whether or not it resolves.
+ */
+export function qualifiedReference(
+  reference: string,
+  scope: string,
+  enclosing: Model | ReactionSystem,
+): string {
+  const [head, path] = splitScopedRef(reference)
+  const isLocal = path === '' || Object.hasOwn(enclosing.subsystems ?? {}, head)
+  return isLocal ? qualify(scope, reference) : reference
 }
 
 /**

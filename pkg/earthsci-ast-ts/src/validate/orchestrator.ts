@@ -249,7 +249,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // esm-spec §6.3: inline array data is a shaped variable's value, so on a
       // variable with no `shape` it has nothing to fill, and on a shaped one it
       // must match that shape.
-      errors.push(...validateArrayDefaults(model, modelPath, `Model '${modelName}'`, extents))
+      errors.push(...validateArrayDefaults(model, modelPath, extents))
       // esm-spec §6.3.1: what an equation's left-hand side may name.
       errors.push(...validateLhsRules(model, modelPath, modelName, esmFile))
 
