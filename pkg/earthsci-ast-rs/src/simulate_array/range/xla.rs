@@ -22,8 +22,11 @@
 //! call ([`RuntimeCheck`]). Each fault latches as the tape latches it
 //! (`latch_ordered_fault`, at the element the tape's evaluation order reaches
 //! first), so `RhsProgram::eval_into` returns the code and message the
-//! `native` program returns. A check the emitter cannot place (one inside a
-//! branch) is still a refusal at build time, never a silent `NaN`.
+//! `native` program returns. Both arms of a branch are evaluated and
+//! selected, so a check inside one also returns whether the tape takes its
+//! arm, and the host runs it only where it does. A check the emitter cannot
+//! place (a recurrence sweep inside a branch) is still a refusal at build
+//! time, never a silent `NaN`.
 //!
 //! A failure of the runtime itself (the execution, the result's size, the
 //! copy back) is no fault of the model: it is returned as
@@ -33,7 +36,7 @@
 //! `Send + Sync`); a workspace holds only its host buffers.
 
 use super::super::ArrayCompiled;
-use super::super::eval::{latch_gather_fault, latch_ordered_fault};
+use super::super::eval::{latch_gather_fault, latch_ordered_fault, latched_fault_rule};
 use super::super::tape::xla_emit::{self, CheckLatch, RuntimeCheck};
 use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
 use super::model::ProgramModel;
@@ -345,7 +348,7 @@ impl XlaRhs {
         // smaller evaluation-order key wins.
         for check in &self.checks {
             let n = check.len();
-            match check.latch_of(&ws.out[at..at + n]) {
+            match check.latch_of(&ws.out[at..at + n], latched_fault_rule) {
                 None => {}
                 Some(CheckLatch::Ordered((rule, key, msg))) => {
                     latch_ordered_fault(rule, &key, || msg)

@@ -493,6 +493,7 @@ function _front_door(
     # observed exists.
     _params = something(opts.parameter_overrides, Dict{String, Float64}())
     _ca = Dict{String, Any}(String(k) => v for (k, v) in something(opts.const_arrays, Dict{String, Any}()))
+    const_array_boundaries = something(opts.const_array_boundaries, Dict{String, Any}())
     # The build-time parameter-read sink (see `_record_param_read`) is created HERE,
     # not in the impl: two of the build-time consumers — the binning-coordinate
     # derivation and value invention (whose `_vi_param` reads decide an index-set
@@ -512,7 +513,7 @@ function _front_door(
         # fed into `const_arrays`.
         _derived = _with_param_reads(_preads) do
             _derive_binning_coords(
-                model, file.index_sets, _ca, _params, _vi_targets
+                model, file.index_sets, _ca, _params, _vi_targets; const_array_boundaries
             )
         end
         if !isempty(_derived)
@@ -572,7 +573,7 @@ function _front_door(
         _envf = _with_param_reads(_preads) do
             _derive_overlap_env_factors(
                 model, file.index_sets, _ca, _params,
-                (_vi === nothing ? Dict{String, Int}() : _vi.extents)
+                (_vi === nothing ? Dict{String, Int}() : _vi.extents); const_array_boundaries
             )
         end
         if !isempty(_envf)

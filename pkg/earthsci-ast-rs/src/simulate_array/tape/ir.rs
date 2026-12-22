@@ -2489,7 +2489,7 @@ impl OobDim {
         }
     }
 
-    fn faults(&self, raw: i64) -> bool {
+    pub(super) fn faults(&self, raw: i64) -> bool {
         self.error && (raw < 1 || raw > self.n)
     }
 }
@@ -2558,7 +2558,7 @@ impl FaultCand {
     }
 
     /// The key of the fault at `cell`.
-    fn key(&self, mut key: FaultOrderKey, cell: Option<&[usize]>) -> FaultOrderKey {
+    pub(super) fn key(&self, mut key: FaultOrderKey, cell: Option<&[usize]>) -> FaultOrderKey {
         if let Some(cell) = cell {
             for &a in &self.visit {
                 key.push(self.lo[a as usize] + cell[a as usize] as i64);

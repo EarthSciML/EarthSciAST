@@ -65,14 +65,14 @@ end
 # never materialised and never becomes an index target. Returns name → values.
 function _derive_binning_coords(
         model, index_sets, const_arrays_kw, param_overrides,
-        vi_index_targets = Set{String}()
+        vi_index_targets = Set{String}(); const_array_boundaries = Dict{String, Any}()
     )
     out = Dict{String, Vector{Float64}}()
     # The shared setup env (see `_build_setup_env` for the precedence proof that
     # this equals the assembly formerly inlined here): in-file `const`-op ring
     # stacks the projection gathers per cell via `index(src_poly, i)`, the
     # kwarg const arrays, and the scalar params/overrides.
-    env = _build_setup_env(model, const_arrays_kw; param_overrides = param_overrides)
+    env = _build_setup_env(model, const_arrays_kw; param_overrides, const_array_boundaries)
     # The LIVE names a build-time derivation may never read: the ODE states plus
     # the algebraic unknowns (esm-spec §6.3.1). An observed is not live by
     # declaration — whether it resolves is decided by whether its own factors
@@ -229,12 +229,12 @@ end
 
 function _derive_overlap_env_factors(
         model, index_sets, const_arrays_kw, param_overrides,
-        vi_extents
+        vi_extents; const_array_boundaries = Dict{String, Any}()
     )
     out = Dict{String, Vector{Float64}}()
     want = _overlap_env_factor_names(model)
     isempty(want) && return out                  # byte-identical: no overlap gate
-    env = _build_setup_env(model, const_arrays_kw; param_overrides = param_overrides)
+    env = _build_setup_env(model, const_arrays_kw; param_overrides, const_array_boundaries)
     todo = sort!(String[n for n in want if !haskey(env, n)])
     isempty(todo) && return out                  # every factor is already const data
     factor_scope = _ragged_factor_scope(index_sets, model.variables)

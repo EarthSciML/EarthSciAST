@@ -207,6 +207,182 @@ fn scalar_callee_gathers_at_a_sweep_coordinate() {
     assert_bits_eq(&eval(&xla, &state, 0.0).unwrap(), &want, "callee gather");
 }
 
+#[test]
+fn a_guarded_sweep_call_reports_only_reached_gather_faults() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![ix("u", vec![json!("i")]), json!(0)]),
+                    apply("lookup", json!({"k": op("+", vec![json!("t"), json!(2)])})),
+                    json!(7),
+                ],
+            ),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(3, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 2}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": ix("tbl", vec![json!("k")])}
+    });
+    let (native, xla) = programs(doc);
+    let state = [-1.0, 1.0, -1.0];
+    for (state, t, seeds) in [(state, 0.0, [7.0, 20.0, 7.0]), ([-1.0; 3], 1.0, [7.0; 3])] {
+        let want = seeds.map(|seed| -0.01 * seed);
+        assert_bits_eq(&eval(&native, &state, t).unwrap(), &want, "native");
+        assert_bits_eq(&eval(&xla, &state, t).unwrap(), &want, "xla");
+    }
+    let want = eval(&native, &state, 1.0).unwrap_err().to_string();
+    assert!(want.contains("E_TREEWALK_CONSTARRAY_OOB"), "{want}");
+    assert_eq!(eval(&xla, &state, 1.0).unwrap_err().to_string(), want);
+}
+
+#[test]
+fn a_sweep_call_keeps_the_earlier_fault_key_across_lanes() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            apply("lookup", json!({"k": ix("u", vec![json!("i")])})),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(2, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 4}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20, 30, 40]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": op("+", vec![
+            ix("tbl", vec![json!("k")]),
+            ix("tbl", vec![op("-", vec![json!(7), json!("k")])]),
+        ])}
+    });
+    let (native, xla) = programs(doc);
+    // Lane 1 faults in the second gather. Lane 2 faults in the first.
+    let state = [1.0, 5.0];
+    let want = eval(&native, &state, 0.0).unwrap_err().to_string();
+    assert!(
+        want.contains("E_TREEWALK_CONSTARRAY_OOB") && want.contains("index 5"),
+        "{want}"
+    );
+    assert_eq!(eval(&xla, &state, 0.0).unwrap_err().to_string(), want);
+}
+
+#[test]
+fn a_sweep_call_masks_scalar_fault_scan_candidates() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![ix("u", vec![json!("i")]), json!(0)]),
+                    apply("lookup", json!({"k": op("+", vec![json!("t"), json!(2)])})),
+                    json!(7),
+                ],
+            ),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(2, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 2}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": op("ifelse", vec![
+            op(">", vec![json!("k"), json!(0)]), json!(7), ix("tbl", vec![json!(12)]),
+        ])}
+    });
+    let (native, xla) = programs(doc);
+    for (state, t) in [([1.0, 1.0], 0.0), ([-1.0, -1.0], -3.0)] {
+        let want = [-0.01 * 7.0; 2];
+        assert_bits_eq(&eval(&native, &state, t).unwrap(), &want, "native");
+        assert_bits_eq(&eval(&xla, &state, t).unwrap(), &want, "xla");
+    }
+    let state = [-1.0, 1.0];
+    let want = eval(&native, &state, -3.0).unwrap_err().to_string();
+    assert!(
+        want.contains("E_TREEWALK_CONSTARRAY_OOB") && want.contains("index 12"),
+        "{want}"
+    );
+    assert_eq!(eval(&xla, &state, -3.0).unwrap_err().to_string(), want);
+}
+
+#[test]
+fn a_sweep_scan_can_replace_an_earlier_ordered_fault_after_a_plain_read() {
+    if !available() {
+        return;
+    }
+    let u = ix("u", vec![json!("i")]);
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![u.clone(), json!(0)]),
+                    apply("lookup", json!({"k": op("-", vec![json!("t")])})),
+                    ix("tbl", vec![u]),
+                ],
+            ),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(2, 4, op("+", vec![json!("seed"), body]));
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 4}});
+    let model = &mut doc["models"]["M"];
+    model["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20, 30, 40]});
+    model["variables"]["seed"] = json!({"type": "unknown"});
+    model["operators"] = json!({
+        "before": {"params": ["k"], "body": op("+", vec![
+            ix("tbl", vec![json!("k")]),
+            ix("tbl", vec![op("+", vec![json!("k"), json!(1)])]),
+        ])},
+        "lookup": {"params": ["k"], "body": op("ifelse", vec![
+            op(">", vec![json!("k"), json!(0)]), json!(7), ix("tbl", vec![json!(12)]),
+        ])}
+    });
+    let equations = model["equations"].as_array_mut().unwrap();
+    equations.insert(
+        0,
+        json!({"lhs": "seed", "rhs": apply("before", json!({"k": "t"}))}),
+    );
+    let (native, xla) = programs(doc);
+
+    // Lane 1 reports a plain fault. Lane 2 can replace the earlier call's
+    // ordered fault only when that call faulted and the scan is reached.
+    for (state, t, index) in [
+        ([0.0, 1.0], 4.0, 12),
+        ([0.0, 1.0], 1.0, 0),
+        ([0.0, 0.0], 4.0, 5),
+    ] {
+        let want = eval(&native, &state, t).unwrap_err().to_string();
+        assert!(
+            want.contains("E_TREEWALK_CONSTARRAY_OOB") && want.contains(&format!("index {index} ")),
+            "{want}"
+        );
+        assert_eq!(eval(&xla, &state, t).unwrap_err().to_string(), want);
+    }
+}
+
 /// What [`agree`] saw.
 #[derive(Debug, Default)]
 struct Seen {

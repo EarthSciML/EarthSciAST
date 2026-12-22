@@ -15,11 +15,8 @@
 #                             lexical shadowing is by construction);
 #   * env scalars           → `_NK_LITERAL` (the env is fixed for the sweep);
 #   * `true`/`false`        → `_NK_LITERAL` 1.0/0.0;
-#   * scalar `index` reads  → `:geo_gather` nodes (payload = the SOURCE:
-#                             an env array or a ring reference; children =
-#                             the index expressions, rounded per cell);
-#   * ring-valued operands  → `_GeoRingRef` payloads (partial index →
-#                             `view`, no copy);
+#   * scalar `index` reads  → `:geo_gather` nodes (payload = the env array;
+#                             children = the index expressions, rounded per cell);
 #   * nested scalar aggregates → `:geo_agg` nodes, evaluated by
 #                             `_eval_geo_op` — the cold tail arm of
 #                             `_eval_node_op`;
@@ -45,13 +42,9 @@ const _GEO_SCALAR_OPS = setdiff(_GEO_EVAL_OPS, _GEO_STRUCTURAL_OPS)
 
 # ---- Compiled payload specs -------------------------------------------------
 
-# A build-time ring reference: a source array partially indexed by per-cell
-# leading subscripts; the tail dims stay whole. Resolved per cell to a `view`
-# (no data copy — the const source outlives every walk and is never mutated;
-# read-only consumers only).
-# `src` is an `AbstractArray` or another `_GeoRingRef`.
+# A partial index being compiled: the original source and its leading subscripts.
 struct _GeoRingRef
-    src::Any
+    src::AbstractArray
     idx::Vector{_Node}
 end
 
@@ -165,7 +158,17 @@ function _geo_compile_uncached(expr, g::_GeoCompileCtx)::_Node
                 )
             )
             children = _Node[_geo_compile(expr.args[k], g) for k in 2:length(expr.args)]
-            return _mknode(kind = _NK_OP, op = :geo_gather, children = children, payload = src)
+            # Resolve all axes against the original source, in subscript order.
+            if src isa _GeoRingRef
+                children = vcat(src.idx, children)
+                src = src.src
+            end
+            # The source's name rides in `sym` for the out-of-range fault,
+            # escaped: a lifted name can hold a `\0`, which a `Symbol` cannot.
+            return _mknode(
+                kind = _NK_OP, op = :geo_gather, children = children, payload = src,
+                sym = Symbol(escape_string(_geo_source_name(expr.args[1])))
+            )
         elseif op == "true"
             return _mknode(kind = _NK_LITERAL, literal = 1.0)
         elseif op == "false"
@@ -229,9 +232,7 @@ function _geo_arrarg(v::ASTExpr, g::_GeoCompileCtx)
 end
 
 # A ring/array SOURCE: an env array by name or a partial `index` slice of a
-# source. Rank is static
-# at compile (`_geo_source_rank`), which is what lets scalar `index` compile
-# to a full-rank gather and partial `index` stay a view-producing reference.
+# source. Its remaining rank is known at compile time.
 function _geo_source(expr, g::_GeoCompileCtx)
     if expr isa VarExpr
         v = get(g.ctx.env, expr.name, nothing)
@@ -252,10 +253,9 @@ function _geo_source(expr, g::_GeoCompileCtx)
                 "polygon operand must be an array (a full index yields a scalar) in setup-time geometry"
             )
         )
-        return _GeoRingRef(
-            base,
-            _Node[_geo_compile(expr.args[k], g) for k in 2:length(expr.args)]
-        )
+        idx = _Node[_geo_compile(expr.args[k], g) for k in 2:length(expr.args)]
+        return base isa _GeoRingRef ? _GeoRingRef(base.src, vcat(base.idx, idx)) :
+            _GeoRingRef(base, idx)
     end
     throw(
         TreeWalkError(
@@ -263,6 +263,26 @@ function _geo_source(expr, g::_GeoCompileCtx)
             "operand must be a build-time array (a const/setup array name or an index " *
                 "slice of one) in setup-time geometry"
         )
+    )
+end
+
+# The name a gather's out-of-range fault gives its source: the array's own
+# name, through any partial `index` slices of it.
+_geo_source_name(expr::VarExpr) = expr.name
+_geo_source_name(expr::OpExpr) =
+    expr.op == "index" && !isempty(expr.args) ? _geo_source_name(expr.args[1]) : "geometry source"
+_geo_source_name(_) = "geometry source"
+
+# Subscript `i` of axis `d` of a gather's source, resolved as every const
+# gather resolves it (`_resolve_const_index`): in range it is returned as is;
+# out of range the source's boundary policy applies, and without one the read
+# fails with `E_TREEWALK_CONSTARRAY_OOB` (esm-spec §4.3.3), not with Julia's own
+# `BoundsError`. Each axis is checked against its own extent.
+@inline function _geo_sub(arr::AbstractArray, name::Symbol, d::Int, i::Int)
+    n = size(arr, d)
+    (1 <= i <= n) && return i
+    return _resolve_const_index_oob(
+        _const_dim_boundary(arr, d), unescape_string(String(name)), d, i, n
     )
 end
 
@@ -426,109 +446,42 @@ end
 
 # ---- The evaluator arms (`_eval_node_op`'s cold tail) -----------------------
 
-# Round an index expression to an integer subscript.
-@inline _geo_ix_value(nd::_Node, u, p, t, ::Type{T}) where {T} =
-    _runtime_sub(_eval_node(nd, u, p, t, T)::Float64)
-
-# Resolve a compiled ring/array source at the current frame. A partial index
-# resolves to a `view` for the ranks the geometry FAQ uses; the general fallback
-# materializes a dense slice.
-_geo_ring_value(a::AbstractArray, u, p, t, ::Type{T}) where {T} = a
-function _geo_ring_value(r::_GeoRingRef, u, p, t, ::Type{T}) where {T}
-    # `r.src` is typed `Any` (an array or another `_GeoRingRef`), so resolving and slicing it IN THIS FRAME would leave `base`
-    # — and every `ndims`/`view`/`getindex` of the slice — inferred as `Any`: a
-    # dynamic dispatch per subscript, per cell, for the whole sweep. The slice
-    # moves to a barrier method (`_geo_ring_slice`) taking the base as an
-    # ARGUMENT, so it compiles against a known type. Same slices, same values.
-    #
-    # Two `isa` ladders keep even the barrier call static: the first for a source
-    # that already IS the dense ring stack (where `_geo_ring_value` is the
-    # identity, so the match skips a dispatch and a call), the second for one that
-    # had to be resolved. Anything else takes the generic call.
-    src = r.src
-    ix = r.idx
-    if src isa Array{Float64, 3}
-        return _geo_ring_slice(src, ix, u, p, t, T)
-    elseif src isa Array{Float64, 2}
-        return _geo_ring_slice(src, ix, u, p, t, T)
-    end
-    base = _geo_ring_value(src, u, p, t, T)
-    if base isa Array{Float64, 3}
-        return _geo_ring_slice(base, ix, u, p, t, T)
-    elseif base isa Array{Float64, 2}
-        return _geo_ring_slice(base, ix, u, p, t, T)
-    end
-    return _geo_ring_slice(base, ix, u, p, t, T)
-end
-
-function _geo_ring_slice(base, ix::Vector{_Node}, u, p, t, ::Type{T}) where {T}
-    nd = ndims(base)
-    k = length(ix)
-    if k == 1
-        i1 = _geo_ix_value(ix[1], u, p, t, T)
-        nd == 2 && return view(base, i1, :)
-        nd == 3 && return view(base, i1, :, :)
-    elseif k == 2 && nd == 3
-        i1 = _geo_ix_value(ix[1], u, p, t, T)
-        i2 = _geo_ix_value(ix[2], u, p, t, T)
-        return view(base, i1, i2, :)
-    end
-    idxs = Int[_geo_ix_value(ix[j], u, p, t, T) for j in eachindex(ix)]
-    colons = ntuple(_ -> Colon(), nd - k)
-    return Array(base[idxs..., colons...])   # general fallback (unusual ranks)
-end
-
-# Full-rank scalar gather (`:geo_gather`): resolve the source, round each
-# subscript, read. Ranks 1–3 are unrolled (no splat); bounds stay CHECKED.
-function _geo_gather_value(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
-    # `_Node.payload` is `Any` (one struct serves every node kind), so reading the
-    # source array THROUGH IT costs two dynamic dispatches per gather — one to
-    # `_geo_ring_value`, one to the `getindex` on its `Any`-typed result — plus a
-    # boxed `Float64` conversion, paid once per subscripted read per cell. Passing
-    # the payload as an ARGUMENT to a barrier method lands the one remaining
-    # dispatch on a specialization where the source type, and hence `arr`'s, is
-    # known, so the reads in `_geo_gather_from` are ordinary typed array indexing.
-    # Bounds stay checked.
-    #
-    # A concrete `isa` then narrows `pl` to the shapes a geometry sweep actually
-    # reads — a dense `Array{Float64,1..3}`, which is what every const/materialized
-    # `env` entry is — making the barrier call static. Anything else (a
-    # bounded-const wrapper, a `_GeoRingRef`, a non-Float64 or
-    # higher-rank array) takes the generic call.
+# Full-rank scalar gather: resolve subscripts before the final load. Narrow
+# the common dense ranks so the barrier call dispatches statically. Geometry
+# gathers only read the setup frame, so they use the setup evaluator's fixed
+# bindings and share a specialization across callers of the scalar walker.
+function _geo_gather_value(n::_Node, u::Vector{Float64})::Float64
     pl = n.payload
     if pl isa Array{Float64, 1}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     elseif pl isa Array{Float64, 2}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     elseif pl isa Array{Float64, 3}
-        return _geo_gather_from(pl, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     end
-    return _geo_gather_from(pl, n.children, u, p, t, T)
+    return _geo_gather_from(pl, n.sym, n.children, u)
 end
 
-function _geo_gather_from(src, c::Vector{_Node}, u, p, t, ::Type{T})::Float64 where {T}
-    arr = _geo_ring_value(src, u, p, t, T)
+function _geo_gather_from(
+        arr::AbstractArray, name::Symbol, c::Vector{_Node}, u::Vector{Float64}
+    )::Float64
+    sub(d) = _geo_sub(arr, name, d, _runtime_sub(_geo_body_eval(c[d], u)::Float64))
     k = length(c)
     if k == 1
-        return Float64(arr[_geo_ix_value(c[1], u, p, t, T)])
+        return _geo_gather_load(arr, sub(1))
     elseif k == 2
-        return Float64(
-            arr[
-                _geo_ix_value(c[1], u, p, t, T),
-                _geo_ix_value(c[2], u, p, t, T),
-            ]
-        )
+        return _geo_gather_load(arr, sub(1), sub(2))
     elseif k == 3
-        return Float64(
-            arr[
-                _geo_ix_value(c[1], u, p, t, T),
-                _geo_ix_value(c[2], u, p, t, T),
-                _geo_ix_value(c[3], u, p, t, T),
-            ]
-        )
+        return _geo_gather_load(arr, sub(1), sub(2), sub(3))
     end
-    idxs = Int[_geo_ix_value(c[i], u, p, t, T) for i in eachindex(c)]
-    return Float64(arr[idxs...])
+    idxs = Int[sub(d) for d in eachindex(c)]
+    return _geo_gather_load(arr, idxs...)
+end
+
+# Callers evaluate and resolve every subscript before entering the inbounds load.
+@inline function _geo_gather_load(arr, idxs::Vararg{Int, N}) where {N}
+    Base.has_offset_axes(arr) && return Float64(arr[idxs...])
+    return @inbounds Float64(arr[idxs...])
 end
 
 # Return pairs in slot order and in the same visiting order as the dense fold.
@@ -705,7 +658,7 @@ _geo_slot_eq(a, b, i::Int, j::Int) = a[i] == b[j]
 function _eval_geo_op(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
     op = n.op
     if op === :geo_gather
-        return _geo_gather_value(n, u, p, t, T)
+        return _geo_gather_value(n, u)
     elseif op === :geo_agg
         return _geo_eval_agg(n.payload::_GeoAggSpec, u, p, t, T)
     elseif op === :geo_count
@@ -726,13 +679,14 @@ end
 # (`_eval_node_op`, `_geo_eval_agg`, `_geo_gather_from`): the same operations
 # in the same order, left-nested folds, lazy `ifelse`/`and`/`or`, a nested
 # reduction's tuples in `Iterators.product` order with its loop slots written
-# to the frame, subscripts rounded to `Int` with bounds checked. A node with
+# to the frame, subscripts rounded to `Int` and resolved against their axes
+# (`_geo_sub`). A node with
 # several parents is computed once per binding of the frame slots it reads: a
 # local memo, reset where the innermost of those slots is set, and filled at
 # its first use — so a value only an untaken branch reads is never computed.
 # Bit-exactness is the contract, as in codegen_kernel.jl: no `@fastmath`, no
-# `muladd`, no reassociation. A body the emitter has no arm for (a ring
-# reference, a gated nested reduction) keeps the walker.
+# `muladd`, no reassociation. A body the emitter has no arm for (e.g. a
+# gated nested reduction) keeps the walker.
 struct _GeoKernel{F, S, C}
     f::F
     srcs::S
@@ -952,14 +906,21 @@ function _geo_cg_raw(g::_GeoCG, n::_Node)
         return acc
     elseif op === :geo_gather
         src = n.payload
-        (src isa Array{Float64} && 1 <= ndims(src) <= 3 && ndims(src) == length(c)) ||
+        (src isa Union{Array{Float64}, BoundedConstArray} && 1 <= ndims(src) <= 3 && ndims(src) == length(c)) ||
             _decline(:unknown_array, "a geometry source that is not a Float64 array of rank 1 to 3")
-        k = get!(g.src_ix, src) do
-            push!(g.srcs, src)
+        # Transport the diagnostic name with the array, keyed by argument
+        # position so renaming a field does not produce another kernel.
+        source = (src, n.sym)
+        k = get!(g.src_ix, source) do
+            push!(g.srcs, source)
             length(g.srcs)
         end
-        ixs = [:(_runtime_sub($(em(x))::Float64)) for x in c]
-        return :(Float64(srcs[$k][$(ixs...)]))
+        arr, name = :(srcs[$k][1]), :(srcs[$k][2])
+        ixs = [
+            :(_geo_sub($arr, $name, $d, _runtime_sub($(em(x))::Float64)))
+                for (d, x) in enumerate(c)
+        ]
+        return :(_geo_gather_load($arr, $(ixs...)))
     elseif op === :geo_agg
         return _geo_cg_agg(g, n)
     elseif op === :geo_count
@@ -1071,8 +1032,9 @@ function _geo_shape_key(body::_Node)
         got = get(seen, n, 0)
         got == 0 || (push!(key, :ref, got); return)
         seen[n] = length(seen) + 1
-        push!(key, n.kind, n.op, reinterpret(UInt64, n.literal), n.idx, n.sym, length(n.children))
-        pl = n.payload
+        sym = n.op === :geo_gather ? nothing : n.sym
+        push!(key, n.kind, n.op, reinterpret(UInt64, n.literal), n.idx, sym, length(n.children))
+        pl = n.op === :geo_gather ? (n.payload, n.sym) : n.payload
         if pl === nothing
             push!(key, :none)
         elseif n.op === :geo_gather || n.op === :geo_count
