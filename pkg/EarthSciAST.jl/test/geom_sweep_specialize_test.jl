@@ -110,6 +110,20 @@ contracted(json) = (
         @test length(cache.byshape) == length(cache.byexpr) == 1
     end
 
+    @testset "lifted gather names survive diagnostic escaping" begin
+        name = "\0hoist\0a1\0M.y"
+        env = Dict(name => A)
+        rhs = _agg(["i"], ["i" => "I"], jidx(name, jop("+", "i", 1), 1))
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                @test materialize(rhs, env, Dict("I" => 4)) == A[2:5, 1]
+                @test_throws EA.TreeWalkError(
+                    "E_TREEWALK_CONSTARRAY_OOB", "const array '$name' index 6 out of range 1..5 in dim 1"
+                ) materialize(rhs, env)
+            end
+        end
+    end
+
     @testset "only the final gather load is inbounds" begin
         checked = _GeoCheckedVector([10.0, 20.0, 30.0, 40.0, 50.0], Ref(0))
         @test materialize(_agg(["i"], ["i" => "I"], jidx("tbl", "i")), Dict("tbl" => checked)) == checked.data

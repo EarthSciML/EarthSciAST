@@ -42,9 +42,9 @@
 //! than return a number (CONFORMANCE_SPEC §5.19.3b): the guard is the
 //! contract, the analysis only its cost.
 //!
-//! **Faults.** The loop carries the first fault in sweep order: the smallest
-//! ordinal of a faulting cell, the fault site (a self-read, a const-array
-//! read, a faulting gather, a fault instruction) and the read's subscripts.
+//! **Faults.** The loop carries the first fault in sweep order and the first
+//! hit at each site whose key can compete with another site in the same rule.
+//! Each hit records the cell ordinal, the site and the read's subscripts.
 //! Every site's predicate is masked by the lanes that reach it. After the
 //! call the host rebuilds the tape's own message from them ([`SweepCheck`])
 //! and latches it as the tape latches it.
@@ -139,6 +139,13 @@ pub(super) enum SiteKind {
         key: FaultOrderKey,
         msg: String,
     },
+    /// A scalar fault scan candidate with computed or fixed subscripts.
+    Scan {
+        rule: u32,
+        key: FaultOrderKey,
+        name: String,
+        dims: Vec<OobDim>,
+    },
 }
 
 /// A local instruction's place in the sweep-wide fault channel. Each call
@@ -146,6 +153,7 @@ pub(super) enum SiteKind {
 #[derive(Clone)]
 enum LaneSite {
     Fault(usize),
+    Scan(usize),
     Call(Rc<SiteMap>),
 }
 
@@ -204,8 +212,8 @@ pub(super) struct LaneCtx {
 }
 
 /// The host side of a sweep's fault channel: the program returns, after
-/// `du`, the first faulting cell's ordinal (`-1`: none), its site, the site's
-/// subscripts and the walk's guard flag, and this rebuilds the tape's fault.
+/// `du`, the first fault and any competing hits (ordinal, site, subscripts),
+/// followed by the walk's guard flag. This rebuilds the tape's fault.
 #[derive(Clone, Debug)]
 pub(crate) struct SweepCheck {
     var: String,
@@ -239,8 +247,7 @@ impl SweepCheck {
 
     /// The fault the tape raises, from the values the program returned.
     pub(crate) fn first(&self, v: &[f64]) -> Option<SweepFault> {
-        let n = self.n_subs;
-        let (ord, site, subs, bad) = (v[0], v[1], &v[2..2 + n], v[2 + n]);
+        let (&bad, records) = v.split_last()?;
         if bad != 0.0 {
             return Some(SweepFault::Runtime(format!(
                 "the XLA lowering of the recurrence sweep of '{}' read a cell its walk had \
@@ -248,6 +255,28 @@ impl SweepCheck {
                 self.var
             )));
         }
+        let mut hits = records.chunks_exact(2 + self.n_subs);
+        let first = hits.next()?;
+        let fault = self.fault_at(first)?;
+        let SweepFault::Ordered(rule, key, msg) = fault else {
+            return Some(fault);
+        };
+        // The first hit fixes which rule owns the latch. Only faults of
+        // that rule can replace it, by key and then by arrival order.
+        let mut best = (key, first[0], first[1], msg);
+        for hit in hits {
+            if let Some(SweepFault::Ordered(r, key, msg)) = self.fault_at(hit)
+                && r == rule
+                && (&key, hit[0], hit[1]) < (&best.0, best.1, best.2)
+            {
+                best = (key, hit[0], hit[1], msg);
+            }
+        }
+        Some(SweepFault::Ordered(rule, best.0, best.3))
+    }
+
+    fn fault_at(&self, hit: &[f64]) -> Option<SweepFault> {
+        let (ord, site, subs) = (hit[0], hit[1], &hit[2..]);
         if ord < 0.0 {
             return None;
         }
@@ -282,6 +311,26 @@ impl SweepCheck {
             },
             SiteKind::Fault { rule, key, msg } => {
                 SweepFault::Ordered(*rule, key.clone(), msg.clone())
+            }
+            SiteKind::Scan {
+                rule,
+                key,
+                name,
+                dims,
+            } => {
+                let msg = dims.iter().enumerate().find_map(|(d, dim)| {
+                    let raw = match dim.sub {
+                        OobSub::Fixed(raw) => raw,
+                        _ => subscript_of(subs[d]),
+                    };
+                    dim.faults(raw).then(|| {
+                        crate::simulate_array::eval::const_oob_message(name, raw, dim.n, d)
+                    })
+                });
+                match msg {
+                    Some(msg) => SweepFault::Ordered(*rule, key.clone(), msg),
+                    None => lost("a fault scan candidate"),
+                }
             }
         })
     }
@@ -503,6 +552,7 @@ impl Emitter<'_> {
                 SiteKind::Gather(spec) => spec.subs.len(),
                 SiteKind::Read { spec, .. } => spec.subs.len(),
                 SiteKind::Fault { .. } => 0,
+                SiteKind::Scan { dims, .. } => dims.len(),
             })
             .max()
             .unwrap_or(0);
@@ -673,6 +723,36 @@ impl Emitter<'_> {
         let n_unroll: usize = plan.unrolled.iter().map(|&d| shape[d]).product();
         let lane_dims: Vec<usize> = plan.lanes.iter().map(|&d| shape[d]).collect();
         let n_subs = survey.n_subs;
+        // Scalar sites have one key per site. Retain separate witnesses
+        // only for sites that can replace another site's ordered fault.
+        let ordered: Vec<_> = survey
+            .sites
+            .iter()
+            .map(|site| match site {
+                SiteKind::Gather(spec) => spec
+                    .order
+                    .as_ref()
+                    .filter(|o| o.axes.is_empty())
+                    .map(|o| (o.rule, o.key(&[]))),
+                SiteKind::Fault { rule, key, .. } | SiteKind::Scan { rule, key, .. } => {
+                    Some((*rule, key.clone()))
+                }
+                SiteKind::Read { .. } => None,
+            })
+            .collect();
+        let mut last_keys = HashMap::new();
+        for (rule, key) in ordered.iter().flatten() {
+            let last = last_keys.entry(*rule).or_insert(key);
+            *last = (*last).max(key);
+        }
+        let competing: Vec<_> = ordered
+            .iter()
+            .enumerate()
+            .filter_map(|(i, order)| {
+                let (rule, key) = order.as_ref()?;
+                (key < last_keys[rule]).then_some(i)
+            })
+            .collect();
         if trace_enabled() {
             let _ = writeln!(
                 io::stderr().lock(),
@@ -691,7 +771,7 @@ impl Emitter<'_> {
         }
 
         // The carry: counter, frame, first fault (ordinal, site, subscripts),
-        // guard, then every input the body reads.
+        // guard, every input the body reads, then the competing sites' hits.
         let b = self.b;
         let rule = self.cur_rule.clone();
         let err =
@@ -720,6 +800,10 @@ impl Emitter<'_> {
         for &(forcing, out) in &survey.forcings {
             init.push(self.forcing_at(forcing, out)?);
         }
+        let competing_start = init.len();
+        for _ in &competing {
+            init.extend_from_within(2..5);
+        }
         let init_t = b.tuple(&init).map_err(&err)?;
         let carry_shape = init_t.shape().map_err(&err)?;
 
@@ -741,6 +825,10 @@ impl Emitter<'_> {
         let mut best_site = el(3)?;
         let mut best_subs = el(4)?;
         let mut bad = el(5)?;
+        let mut site_hits = (competing_start..init.len())
+            .step_by(3)
+            .map(|k| Ok((el(k)?, el(k + 1)?, el(k + 2)?)))
+            .collect::<R<Vec<_>>>()?;
         let placeholder = bb.c0(0.0f64).map_err(&err)?;
         let mut views = vec![placeholder; self.prog.state_vars.len()];
         for (j, &ix) in survey.states.iter().enumerate() {
@@ -875,7 +963,12 @@ impl Emitter<'_> {
             out = out.dynamic_update_slice(&upd, &starts).map_err(&serr)?;
             let ctx = sub.lane.take().expect("set above");
             (best_ord, best_site, best_subs) =
-                sub.first_hit(&ctx, n_subs, best_ord, best_site, best_subs)?;
+                sub.first_hit(&ctx, &ctx.hits, n_subs, (best_ord, best_site, best_subs))?;
+            for (&site, best) in competing.iter().zip(&mut site_hits) {
+                if let Some(hit) = ctx.hits.iter().find(|h| h.site == site) {
+                    *best = sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
+                }
+            }
             if let Some(g) = &ctx.bad {
                 let g = sub.reduce_any_s64(g)?;
                 bad = bad.max(&g).map_err(&serr)?;
@@ -894,8 +987,11 @@ impl Emitter<'_> {
             best_subs,
             bad,
         ];
-        for k in 6..init.len() {
+        for k in 6..competing_start {
             root.push(el(k)?);
+        }
+        for (ord, site, subs) in site_hits {
+            root.extend([ord, site, subs]);
         }
         let body = bb.tuple(&root).and_then(|t| t.build()).map_err(&serr)?;
         drop(sub);
@@ -906,21 +1002,25 @@ impl Emitter<'_> {
         if survey.sites.is_empty() {
             return Ok(());
         }
-        let ord = w.get_tuple_element(2).map_err(&err)?;
-        let none = ord.eq(&b.c0(i64::MAX).map_err(&err)?).map_err(&err)?;
-        let ord = none
-            .select(&b.c0(-1i64).map_err(&err)?, &ord)
-            .and_then(|x| x.convert(PrimitiveType::F64))
-            .and_then(|x| x.reshape(&[1]))
-            .map_err(&err)?;
-        let site = w
-            .get_tuple_element(3)
-            .and_then(|x| x.convert(PrimitiveType::F64))
-            .and_then(|x| x.reshape(&[1]))
-            .map_err(&err)?;
-        let mut vals = vec![ord, site];
-        if n_subs > 0 {
-            vals.push(w.get_tuple_element(4).map_err(&err)?);
+        let mut vals = Vec::new();
+        for k in std::iter::once(2).chain((competing_start..init.len()).step_by(3)) {
+            let ord = w.get_tuple_element(k as i64).map_err(&err)?;
+            let none = ord.eq(&b.c0(i64::MAX).map_err(&err)?).map_err(&err)?;
+            vals.push(
+                none.select(&b.c0(-1i64).map_err(&err)?, &ord)
+                    .and_then(|x| x.convert(PrimitiveType::F64))
+                    .and_then(|x| x.reshape(&[1]))
+                    .map_err(&err)?,
+            );
+            vals.push(
+                w.get_tuple_element(k as i64 + 1)
+                    .and_then(|x| x.convert(PrimitiveType::F64))
+                    .and_then(|x| x.reshape(&[1]))
+                    .map_err(&err)?,
+            );
+            if n_subs > 0 {
+                vals.push(w.get_tuple_element(k as i64 + 2).map_err(&err)?);
+            }
         }
         vals.push(
             w.get_tuple_element(5)
@@ -963,12 +1063,11 @@ impl Emitter<'_> {
     fn first_hit(
         &self,
         ctx: &LaneCtx,
+        hits: &[Hit],
         n_subs: usize,
-        best_ord: XlaOp,
-        best_site: XlaOp,
-        best_subs: XlaOp,
+        (best_ord, best_site, best_subs): (XlaOp, XlaOp, XlaOp),
     ) -> R<(XlaOp, XlaOp, XlaOp)> {
-        if ctx.hits.is_empty() {
+        if hits.is_empty() {
             return Ok((best_ord, best_site, best_subs));
         }
         let b = self.b;
@@ -984,7 +1083,7 @@ impl Emitter<'_> {
         };
         let big = self.to_shape(&e(b.c0(i64::MAX))?, ld)?;
         let mut site_lane = big.clone();
-        for h in &ctx.hits {
+        for h in hits {
             let f = self.to_shape(&h.pred, ld)?;
             let unset = e(site_lane.eq(&big))?;
             let s = self.to_shape(&e(b.c0(h.site as i64))?, ld)?;
@@ -1001,7 +1100,7 @@ impl Emitter<'_> {
         let mut subs = Vec::with_capacity(n_subs);
         for j in 0..n_subs {
             let mut lane_j = zero.clone();
-            for h in &ctx.hits {
+            for h in hits {
                 if let Some(v) = h.subs.get(j) {
                     let is = e(site_lane.eq(&self.to_shape(&e(b.c0(h.site as i64))?, ld)?))?;
                     lane_j = e(is.select(&self.to_shape(v, ld)?, &lane_j))?;
@@ -1081,16 +1180,24 @@ impl Emitter<'_> {
     }
 
     fn hit(&mut self, pc: usize, pred: XlaOp, subs: Vec<XlaOp>) -> R<()> {
-        let pred = self.masked(&pred)?;
-        let l = self.lane.as_mut().expect("in a recurrence body");
+        let l = self.lane.as_ref().expect("in a recurrence body");
         let Some(&LaneSite::Fault(site)) = l.site_at.get(&pc) else {
             unreachable!("every fault site was surveyed");
         };
-        l.hits.push(Hit { site, pred, subs });
+        self.record_hit(site, pred, subs)
+    }
+
+    fn record_hit(&mut self, site: usize, pred: XlaOp, subs: Vec<XlaOp>) -> R<()> {
+        let pred = self.masked(&pred)?;
+        self.lane
+            .as_mut()
+            .expect("in a recurrence body")
+            .hits
+            .push(Hit { site, pred, subs });
         Ok(())
     }
 
-    /// Validate a scalar callee and register its gathers in the caller's
+    /// Validate a scalar callee and register its fault sites in the caller's
     /// sweep fault channel.
     fn survey_lane_callee(
         &self,
@@ -1122,6 +1229,46 @@ impl Emitter<'_> {
                         sites.push(SiteKind::Gather(Box::new(gs.clone())));
                     }
                 }
+                Instr::FaultScan { spec } => {
+                    let scan = &f.tables.fault_scans[*spec as usize];
+                    site_at.insert(pc, LaneSite::Scan(sites.len()));
+                    for cand in &scan.cands {
+                        let array_subs = match &cand.what {
+                            FaultWhat::Every(_) => false,
+                            FaultWhat::ConstOob { dims, .. } => dims.iter().any(|d| {
+                                matches!(
+                                    d.sub,
+                                    OobSub::Axis { .. } | OobSub::Data { array: true, .. }
+                                )
+                            }),
+                        };
+                        if cand.cells
+                            || !cand.parents.is_empty()
+                            || cand.path.iter().any(|c| c.array)
+                            || array_subs
+                        {
+                            return Err(self.err(format!(
+                                "a function the recurrence sweep of '{var}' calls has an array fault scan; \
+                                 the XLA sweep lowers scalar scans only"
+                            )));
+                        }
+                        let rule = scan.rule;
+                        let key = cand.key(cand.prefix.clone(), None);
+                        sites.push(match &cand.what {
+                            FaultWhat::Every(m) => SiteKind::Fault {
+                                rule,
+                                key,
+                                msg: f.tables.faults[*m as usize].clone(),
+                            },
+                            FaultWhat::ConstOob { name, dims } => SiteKind::Scan {
+                                rule,
+                                key,
+                                name: name.clone(),
+                                dims: dims.clone(),
+                            },
+                        });
+                    }
+                }
                 Instr::Call { call, .. } => {
                     let spec = &f.tables.calls[*call as usize];
                     let callee =
@@ -1148,6 +1295,62 @@ impl Emitter<'_> {
             }
         }
         Ok(site_at)
+    }
+
+    fn lane_scan(&mut self, spec: u32, start: usize) -> R<()> {
+        let scan = &self.prog.tables.fault_scans[spec as usize];
+        let ld = self
+            .lane
+            .as_ref()
+            .expect("in a recurrence body")
+            .dims
+            .clone();
+        for (i, cand) in scan.cands.iter().enumerate() {
+            let e = |r| self.wrap(r, "recurrence sweep: fault scan");
+            let pred = |v| {
+                e(self
+                    .b
+                    .c0(i32::from(v))
+                    .and_then(|x| x.convert(PrimitiveType::Pred)))
+            };
+            let mut subs = Vec::new();
+            let mut fires = pred(true)?;
+            if let FaultWhat::ConstOob { dims, .. } = &cand.what {
+                fires = self.to_shape(&pred(false)?, &ld)?;
+                for dim in dims {
+                    let (raw, fault) = match dim.sub {
+                        OobSub::Fixed(raw) => (e(self.b.c0(0.0f64))?, pred(dim.faults(raw))?),
+                        OobSub::Data { op, .. } => {
+                            let raw = self.to_shape(&self.operand(&op)?, &ld)?;
+                            let fault = if dim.error {
+                                let r = self.subscript_s64(&raw, &ld)?;
+                                let lo = self.to_shape(&e(self.b.c0(1i64))?, &ld)?;
+                                let hi = self.to_shape(&e(self.b.c0(dim.n))?, &ld)?;
+                                e(r.lt(&lo).and_then(|l| r.gt(&hi).and_then(|h| l.or(&h))))?
+                            } else {
+                                pred(false)?
+                            };
+                            (raw, fault)
+                        }
+                        OobSub::Axis { .. } => unreachable!("surveyed a scalar scan"),
+                    };
+                    fires = e(fires.or(&self.to_shape(&fault, &ld)?))?;
+                    subs.push(raw);
+                }
+            }
+            for cond in &cand.path {
+                let v = self.operand(&cond.op)?;
+                let zero = self.splat_like(&v, 0.0)?;
+                let reached = if cond.want {
+                    e(v.ne(&zero))?
+                } else {
+                    e(v.eq(&zero))?
+                };
+                fires = self.lane_and(Some(&fires), &reached)?;
+            }
+            self.record_hit(start + i, fires, subs)?;
+        }
+        Ok(())
     }
 
     /// Emit a call over the caller's lanes and under its mask, with scalar
@@ -1286,6 +1489,13 @@ impl Emitter<'_> {
                     "recurrence sweep: fault",
                 )?;
                 self.hit(pc, t, Vec::new())?;
+            }
+            Instr::FaultScan { spec } => {
+                let lane = self.lane.as_ref().expect("in a recurrence body");
+                match lane.site_at.get(&pc) {
+                    Some(&LaneSite::Scan(start)) => self.lane_scan(*spec, start)?,
+                    _ => self.emit_one(pc)?,
+                }
             }
             Instr::DataGather {
                 src,

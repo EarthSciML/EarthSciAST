@@ -246,6 +246,84 @@ fn a_guarded_sweep_call_reports_only_reached_gather_faults() {
     assert_eq!(eval(&xla, &state, 1.0).unwrap_err().to_string(), want);
 }
 
+#[test]
+fn a_sweep_call_keeps_the_earlier_fault_key_across_lanes() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            apply("lookup", json!({"k": ix("u", vec![json!("i")])})),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(2, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 4}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20, 30, 40]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": op("+", vec![
+            ix("tbl", vec![json!("k")]),
+            ix("tbl", vec![op("-", vec![json!(7), json!("k")])]),
+        ])}
+    });
+    let (native, xla) = programs(doc);
+    // Lane 1 faults in the second gather. Lane 2 faults in the first.
+    let state = [1.0, 5.0];
+    let want = eval(&native, &state, 0.0).unwrap_err().to_string();
+    assert!(
+        want.contains("E_TREEWALK_CONSTARRAY_OOB") && want.contains("index 5"),
+        "{want}"
+    );
+    assert_eq!(eval(&xla, &state, 0.0).unwrap_err().to_string(), want);
+}
+
+#[test]
+fn a_sweep_call_masks_scalar_fault_scan_candidates() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![ix("u", vec![json!("i")]), json!(0)]),
+                    apply("lookup", json!({"k": op("+", vec![json!("t"), json!(2)])})),
+                    json!(7),
+                ],
+            ),
+            prev(),
+        ],
+    );
+    let mut doc = lane_doc(2, 4, body);
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 2}});
+    doc["models"]["M"]["variables"]["tbl"] =
+        json!({"type": "parameter", "shape": ["rows"], "default": [10, 20]});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["k"], "body": op("ifelse", vec![
+            op(">", vec![json!("k"), json!(0)]), json!(7), ix("tbl", vec![json!(12)]),
+        ])}
+    });
+    let (native, xla) = programs(doc);
+    for (state, t) in [([1.0, 1.0], 0.0), ([-1.0, -1.0], -3.0)] {
+        let want = [-0.01 * 7.0; 2];
+        assert_bits_eq(&eval(&native, &state, t).unwrap(), &want, "native");
+        assert_bits_eq(&eval(&xla, &state, t).unwrap(), &want, "xla");
+    }
+    let state = [-1.0, 1.0];
+    let want = eval(&native, &state, -3.0).unwrap_err().to_string();
+    assert!(
+        want.contains("E_TREEWALK_CONSTARRAY_OOB") && want.contains("index 12"),
+        "{want}"
+    );
+    assert_eq!(eval(&xla, &state, -3.0).unwrap_err().to_string(), want);
+}
+
 /// What [`agree`] saw.
 #[derive(Debug, Default)]
 struct Seen {
