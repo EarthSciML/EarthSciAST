@@ -302,12 +302,14 @@ include("testutils.jl")
             write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(lookup_column))
             @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == "index"
         end
-        @testset "an in-bounds ODE state lookup preserves the zero ghost" begin
+        @testset "an in-bounds ODE state lookup preserves the $offset zero ghost" for (offset, clamp_op, limit, expected) in
+                (("-", "max", 1, [0.0, 12.0, 24.0]), ("+", "min", 3, [24.0, 38.0, 0.0]))
             state_column = deepcopy(column)
             model = state_column["models"]["Col"]
             model["variables"]["y"]["default"] = [10, 20, 30]
-            operands = model["equations"][1]["rhs"]["expr"]["args"][1]["args"]
-            operands[2] = jidx("y", jop("max", 1, jop("-", "k", 1)))
+            gather = model["equations"][1]["rhs"]["expr"]["args"]
+            gather[2] = jop(offset, "k", 1)
+            gather[1]["args"][2] = jidx("y", jop(clamp_op, limit, gather[2]))
             write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(state_column))
             lifted = load_path(joinpath(tmp, "host.esm"))
             @test rhs_of(lifted)["op"] == "ifelse"
@@ -315,7 +317,7 @@ include("testutils.jl")
                 prob = esm_problem(lifted, (0.0, 1.0); compiler)
                 du = similar(prob.u0)
                 prob.f!(du, prob.u0, prob.p, 0.0)
-                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 12.0, 24.0]
+                @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == expected
             end
         end
         rhs["expr"]["args"][2] = "k"

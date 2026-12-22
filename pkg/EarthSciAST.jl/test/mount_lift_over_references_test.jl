@@ -347,8 +347,10 @@ function _liftref_mount(
     end
 end
 
-@testset "lifted operator gathers use the caller's state storage" begin
-    body = _liftref_op("index", _liftref_op("+", "a", _liftref_op("index", "y", 1)), _liftref_op("-", "s", 1))
+@testset "lifted operator gathers use the caller's state storage (clamped = $clamped)" for clamped in (false, true)
+    shifted = _liftref_op("-", "s", 1)
+    subscript = clamped ? _liftref_op("max", 1, shifted) : 1
+    body = _liftref_op("index", _liftref_op("+", "a", _liftref_op("index", "y", subscript)), shifted)
     operators = Dict("shifted" => Dict("params" => ["s"], "body" => body))
     variables = Dict(
         "a" => Dict("type" => "parameter", "shape" => ["lev"], "default" => [2, 4, 8]),
@@ -363,7 +365,8 @@ end
         prob = esm_problem(doc, (0.0, 1.0); compiler)
         du = similar(prob.u0)
         prob.f!(du, prob.u0, prob.p, 0.0)
-        @test [du[prob.var_map["Col.y[$x,$k]"]] for x in 1:2, k in 1:3] == [0 12 14; 0 12 14]
+        last_rate = clamped ? 24 : 14
+        @test [du[prob.var_map["Col.y[$x,$k]"]] for x in 1:2, k in 1:3] == [0 12 last_rate; 0 12 last_rate]
     end
 
     variables["z"] = Dict("type" => "unknown", "shape" => ["lev"], "default" => 0)
@@ -372,6 +375,16 @@ end
     init_call, rate_call = (eq["rhs"]["expr"] for eq in model["equations"])
     @test model["operators"][init_call["name"]]["body"]["op"] == "index"
     @test model["operators"][rate_call["name"]]["body"]["op"] == "ifelse"
+
+    if clamped
+        # Both calls use live state storage. Only the first has a proven subscript.
+        other_rate = Dict("lhs" => Dict("op" => "D", "args" => ["z"], "wrt" => "t"),
+            "rhs" => _liftref_faq(_liftref_call("shifted"; s = 5)))
+        model = serialize_esm_file(_liftref_mount(operators, variables, [rate, other_rate]))["models"]["Col"]
+        rate_call, other_call = (eq["rhs"]["expr"] for eq in model["equations"])
+        @test model["operators"][rate_call["name"]]["body"]["op"] == "ifelse"
+        @test model["operators"][other_call["name"]]["body"]["op"] == "index"
+    end
 end
 
 @testset "lifted calls respect indexed definitions and caller scope" begin

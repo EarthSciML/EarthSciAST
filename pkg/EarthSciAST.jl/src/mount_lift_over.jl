@@ -449,42 +449,49 @@ function _lift_distribute_index(cell, base, subscripts, bound)
     return isempty(checks) ? value : _lift_expr("ifelse", _lift_expr("and", checks...), value, 0)
 end
 
-function _lift_subscript_on_axis(cell, axis, s, size; allow_computed = false)
+function _lift_subscript_on_axis(cell, axis, s, size; lookup_bound = nothing)
     s isa Integer && return size isa Integer && 1 <= s <= size
+    if lookup_bound !== nothing && cell.ctx !== nothing
+        size isa Integer || return false
+        bounds = _lift_subscript_bounds(s, name -> _lift_formal_bounds(cell, name, lookup_bound))
+        return bounds !== nothing && 1 <= first(bounds) <= last(bounds) <= size
+    end
     if s isa AbstractString && get(cell.at, axis, nothing) == s &&
             (cell.output_faq === nothing || _lift_from(cell.output_faq, s) == axis)
         return true
     end
-    size isa Integer && (s isa AbstractString || allow_computed) || return false
-    bounds = _lift_subscript_bounds(cell, axis, s, size)
+    size isa Integer && (s isa AbstractString || lookup_bound !== nothing) || return false
+    bounds = _lift_subscript_bounds(s, name -> _lift_loop_bounds(cell, axis, name, size))
     return bounds !== nothing && 1 <= first(bounds) <= last(bounds) <= size
 end
 
-function _lift_subscript_bounds(cell, axis, s, size)
-    s isa Integer && !(s isa Bool) && return (s, s)
-    if s isa AbstractString
-        get(cell.at, axis, nothing) == s || return nothing
-        if cell.output_faq === nothing || _lift_from(cell.output_faq, s) == axis
-            return size >= 1 ? (1, size) : nothing
-        end
-        return _lift_inline_bounds(get(_lift_ranges(cell.output_faq), s, nothing))
+function _lift_loop_bounds(cell, axis, name, size)
+    get(cell.at, axis, nothing) == name || return nothing
+    if cell.output_faq === nothing || _lift_from(cell.output_faq, name) == axis
+        return size >= 1 ? (1, size) : nothing
     end
+    return _lift_inline_bounds(get(_lift_ranges(cell.output_faq), name, nothing))
+end
+
+function _lift_subscript_bounds(s, symbol_bounds)
+    s isa Integer && !(s isa Bool) && return (s, s)
+    s isa AbstractString && return symbol_bounds(s)
     # A clamp of an integer offset is bounded by the loop endpoints.
     op = _lift_op(s)
-    op in ("min", "max", "-") || return nothing
+    op in ("min", "max", "+", "-") || return nothing
     args = _raw_get(s, "args", ())
     length(args) == 2 || return nothing
     left, right = args
-    if op == "-"
+    if op in ("+", "-")
         right isa Integer && !(right isa Bool) || return nothing
-        bounds = _lift_subscript_bounds(cell, axis, left, size)
+        bounds = _lift_subscript_bounds(left, symbol_bounds)
         bounds === nothing && return nothing
         # Gather arithmetic uses floating-point coordinates.
-        offset = Float64(right)
-        return (Float64(first(bounds)) - offset, Float64(last(bounds)) - offset)
+        offset = op == "+" ? Float64(right) : -Float64(right)
+        return (Float64(first(bounds)) + offset, Float64(last(bounds)) + offset)
     end
-    left_bounds = _lift_subscript_bounds(cell, axis, left, size)
-    right_bounds = _lift_subscript_bounds(cell, axis, right, size)
+    left_bounds = _lift_subscript_bounds(left, symbol_bounds)
+    right_bounds = _lift_subscript_bounds(right, symbol_bounds)
     (left_bounds === nothing || right_bounds === nothing) && return nothing
     combine = op == "min" ? min : max
     return (combine(first(left_bounds), first(right_bounds)), combine(last(left_bounds), last(right_bounds)))
@@ -526,13 +533,14 @@ function _lift_pointwise_frame(cell, e, bound, frame)
     return all(a -> _lift_pointwise_frame(cell, a, bound, frame), _raw_get(e, "args", Any[]))
 end
 
-function _lift_scalar_subscript(s, bound)
+function _lift_scalar_subscript(cell, s, bound)
     s isa Real && return true
-    s isa AbstractString && return s in bound
+    s isa AbstractString && return s in bound ||
+        (cell.ctx !== nothing && _lift_formal_bounds(cell, s, bound) !== nothing)
     op = _lift_op(s)
     op == "const" && return _raw_get(s, "value", nothing) isa Real
     return op isa AbstractString && _is_scalar_op(op) &&
-        all(a -> _lift_scalar_subscript(a, bound), _raw_get(s, "args", Any[]))
+        all(a -> _lift_scalar_subscript(cell, a, bound), _raw_get(s, "args", Any[]))
 end
 
 function _lift_scalar_lookup!(cell, e, bound, frame)
@@ -543,16 +551,14 @@ function _lift_scalar_lookup!(cell, e, bound, frame)
     shape = get(cell.shapes, key, nothing)
     indices = @view args[2:end]
     shape !== nothing && length(shape) == length(indices) || return false
-    all(s -> _lift_scalar_subscript(s, bound), indices) || return false
+    all(s -> _lift_scalar_subscript(cell, s, bound), indices) || return false
     # A full lookup contributes no axes. Only skip reads proven in bounds on
     # fixed parameters or ODE states. Observeds can depend on an unfinished recurrence.
     skippable = key in cell.stored_variables && all(zip(shape, indices)) do (axis, s)
-        # A cached definition's positional formals have no caller range proof.
-        (cell.ctx === nothing || s isa Integer) || return false
         set = _raw_get(cell.index_sets, axis, nothing)
         kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
         size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
-        return kind == "interval" && _lift_subscript_on_axis(cell, axis, s, size; allow_computed = true)
+        return kind == "interval" && _lift_subscript_on_axis(cell, axis, s, size; lookup_bound = bound)
     end
     frame.may_fault_operand |= !skippable
     return true
@@ -1138,6 +1144,30 @@ struct _LiftBodyCtx
     colparams::Set{String}
     items::Vector{Any}
     used::Set{String}
+    param_bounds::Dict{String, Tuple{Integer, Integer}}
+end
+
+_LiftBodyCtx(params, colparams, items, used) =
+    _LiftBodyCtx(params, colparams, items, used, Dict{String, Tuple{Integer, Integer}}())
+
+_lift_formal_bounds(cell, name, bound) = name in bound ? nothing : get(cell.ctx.param_bounds, name, nothing)
+
+# Only output coordinates with a known interval, or formals that already
+# carry such a proof, can supply bounds to another definition.
+function _lift_caller_bounds(cell, name, bound)
+    if cell.ctx !== nothing
+        return _lift_formal_bounds(cell, name, bound)
+    end
+    name in bound || return nothing
+    for (axis, loop) in cell.at
+        loop == name || continue
+        set = _raw_get(cell.index_sets, axis, nothing)
+        kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
+        size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
+        kind == "interval" && size isa Integer || return nothing
+        return _lift_loop_bounds(cell, axis, name, size)
+    end
+    return nothing
 end
 
 const _LIFT_REFS_KEY = :earthsciast_mount_lift_refs
@@ -1361,7 +1391,15 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
             push!(own_axes, byloop[l])
         end
     end
-    key = (name, sort(lifted_arr), own_axes, cell.path, whole, cell.stored_variables === refs.initial_storage)
+    param_bounds = Dict{String, Tuple{Integer, Integer}}()
+    for p in params
+        p in arr && continue
+        v = nb[p]
+        v isa AbstractString || continue
+        bounds = _lift_caller_bounds(cell, v, bound)
+        bounds === nothing || (param_bounds[p] = bounds)
+    end
+    key = (name, sort(lifted_arr), own_axes, cell.path, whole, cell.stored_variables === refs.initial_storage, param_bounds)
     tname, qs, es = get(refs.twins, key, (nothing, String[], String[]))
     if tname === nothing
         used = _mount_lift_names!(Set{String}(), body)
@@ -1369,7 +1407,7 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         qs = _fresh_loops(used, refs.nlift)
         union!(used, qs)
         es = _fresh_loops(used, length(own_axes))
-        bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es))
+        bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es), param_bounds)
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
             refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)),
