@@ -262,13 +262,12 @@ impl BuiltVariables {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flatten::FlattenedSystem;
     use crate::simulate_array::{apply_shape_rewrites, model_from_flattened};
-    use crate::types::IndexSet;
+    use crate::types::{Expr, IndexSet};
 
-    fn table_of(doc: serde_json::Value, inherited: Option<&ShapeTable>) -> ShapeTable {
-        let file = crate::parse::load_string(&doc.to_string()).expect("loads");
-        let flat = crate::flatten::flatten(&file).expect("flattens");
-        let mut model = model_from_flattened(&flat);
+    fn table_of(flat: &FlattenedSystem, inherited: Option<&ShapeTable>) -> ShapeTable {
+        let mut model = model_from_flattened(flat);
         let index_sets: HashMap<String, IndexSet> = flat
             .index_sets
             .iter()
@@ -277,8 +276,8 @@ mod tests {
         apply_shape_rewrites(&mut model, &index_sets, inherited).expect("rewrites")
     }
 
-    fn doc(equations: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
+    fn flattened_fixture(equations: serde_json::Value) -> FlattenedSystem {
+        let doc = serde_json::json!({
             "esm": "2.0.0",
             "metadata": {"name": "shape_table"},
             "index_sets": {"cell": {"kind": "interval", "size": 3}},
@@ -292,20 +291,9 @@ mod tests {
                 },
                 "equations": equations
             }}
-        })
-    }
-
-    /// [`doc`], with the named unknowns turned into parameters, so a document
-    /// that writes only some of `X`, `G` and `S` still balances (esm-spec
-    /// §4.9.4).
-    fn doc_with_parameters(equations: serde_json::Value, parameters: &[&str]) -> serde_json::Value {
-        let mut d = doc(equations);
-        let variables = &mut d["models"]["M"]["variables"];
-        for name in parameters {
-            variables[*name]["type"] = "parameter".into();
-            variables[*name]["default"] = 0.0.into();
-        }
-        d
+        });
+        let file = crate::parse::load_string(&doc.to_string()).expect("loads");
+        crate::flatten::flatten(&file).expect("flattens")
     }
 
     /// Each shape is recorded once, with where it came from, and only the
@@ -313,7 +301,7 @@ mod tests {
     #[test]
     fn every_shape_is_recorded_with_its_source() {
         let table = table_of(
-            doc(serde_json::json!([
+            &flattened_fixture(serde_json::json!([
                 {"lhs": "X", "rhs": {"op": "ifelse", "args": [
                     {"op": "<", "args": ["lev", 2.0]},
                     {"op": "*", "args": ["F", 2.0]}, 0.0]}},
@@ -342,7 +330,7 @@ mod tests {
     #[test]
     fn the_declared_view_is_what_the_model_declares() {
         let table = table_of(
-            doc(serde_json::json!([
+            &flattened_fixture(serde_json::json!([
                 {"lhs": "X", "rhs": {"op": "ifelse", "args": [
                     {"op": "<", "args": ["lev", 2.0]},
                     {"op": "*", "args": ["F", 2.0]}, 0.0]}},
@@ -423,26 +411,22 @@ mod tests {
     /// it no longer holds the equation that decided them.
     #[test]
     fn a_restricted_system_inherits_the_shapes_its_parent_built() {
-        let parent = table_of(
-            doc_with_parameters(
-                serde_json::json!([
-                    {"lhs": "X", "rhs": {"op": "ifelse", "args": [
-                        {"op": "<", "args": ["lev", 2.0]},
-                        {"op": "*", "args": ["F", 2.0]}, 0.0]}}
-                ]),
-                &["G", "S"],
-            ),
-            None,
-        );
-        // The cut no longer writes `X`: it reads it as an input.
-        let cut_doc =
-            || doc_with_parameters(serde_json::json!([{"lhs": "S", "rhs": 1.0}]), &["X", "G"]);
-        let cut = table_of(cut_doc(), Some(&parent));
+        let mut flat = flattened_fixture(serde_json::json!([
+            {"lhs": "X", "rhs": {"op": "ifelse", "args": [
+                {"op": "<", "args": ["lev", 2.0]},
+                {"op": "*", "args": ["F", 2.0]}, 0.0]}},
+            {"lhs": "G", "rhs": 0.0},
+            {"lhs": "S", "rhs": 1.0}
+        ]));
+        let parent = table_of(&flat, None);
+        flat.equations
+            .retain(|eq| !matches!(&eq.lhs, Expr::Variable(name) if name == "M.X"));
+        let cut = table_of(&flat, Some(&parent));
         let cell = ["cell".to_string()];
         assert_eq!(cut.axes("M.X"), Some(&cell[..]));
         assert_eq!(cut.source("M.X"), Some(ShapeSource::Inherited));
         assert_eq!(cut.built_axes("M.X"), Some(&cell[..]));
-        let alone = table_of(cut_doc(), None);
+        let alone = table_of(&flat, None);
         assert_eq!(alone.axes("M.X"), None);
     }
 

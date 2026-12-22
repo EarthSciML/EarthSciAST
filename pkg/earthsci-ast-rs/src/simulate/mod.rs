@@ -332,18 +332,42 @@ mod tests {
         // The flatten that feeds the array runtime refuses too, not just
         // `esm_problem`, and reports the doubly-defined unknown rather than
         // the count it unbalances (esm-spec §4.9.4).
-        let route = crate::flatten(&file)
+        let flattened = crate::flatten(&file)
             .err()
             .map(|e| e.to_string())
             .expect("the flatten must refuse, not build");
         assert!(
+            flattened.contains(crate::diagnostic::codes::EQUATION_COUNT_MISMATCH),
+            "{flattened}"
+        );
+        assert!(flattened.contains("'M.x'"), "{flattened}");
+        // Both equations, in the flattened names the canonical text quotes.
+        assert!(
+            flattened.contains(r#"(dif M"."x)/(dif t) = M"."k"#),
+            "{flattened}"
+        );
+        assert!(flattened.contains(r#"M"."x = M"."k dot 2"#), "{flattened}");
+
+        // The array compiler's flattened entry refuses the same two
+        // definitions: add the competing equation after flattening.
+        let mut balanced = file.clone();
+        balanced.models.as_mut().unwrap()["M"].equations.truncate(1);
+        let mut flat = crate::flatten(&balanced).expect("flatten balanced fixture");
+        flat.equations.push(
+            serde_json::from_value(serde_json::json!({
+                "lhs": "M.x",
+                "rhs": {"op": "*", "args": ["M.k", 2.0]}
+            }))
+            .expect("namespaced competing equation"),
+        );
+        let route = crate::simulate_array::ArrayCompiled::from_flattened(&flat)
+            .err()
+            .map(|e| e.to_string())
+            .expect("the route must refuse, not build");
+        assert!(
             route.contains(crate::diagnostic::codes::EQUATION_COUNT_MISMATCH),
             "{route}"
         );
-        assert!(route.contains("'M.x'"), "{route}");
-        // Both equations, in the flattened names the canonical text quotes.
-        assert!(route.contains(r#"(dif M"."x)/(dif t) = M"."k"#), "{route}");
-        assert!(route.contains(r#"M"."x = M"."k dot 2"#), "{route}");
         // …and `validate` refuses the same document, which is what makes this a
         // property of the file rather than of the evaluator.
         let report = crate::validate(&file);
