@@ -29,6 +29,8 @@ from .canonicalize import _DOCUMENT_FREE_KEYS, _DOCUMENT_MAP_KEYS
 from .esm_types import EXPR_CHILD_SPEC, ExprNode, ParameterUpdate
 from .expr_walk import iter_children
 from .flatten import Contribution, _authoritative_contributions, _equation_from
+from .json_walk import iter_child_values
+from .lower_expression_templates import _definition_defines, _is_core_op, _is_reference_only
 from .op_registry import resolve_alias, scalar_fn_names
 
 __all__ = ["simplify_expressions", "simplify_flattened"]
@@ -236,7 +238,8 @@ class _Simplifier:
             r = self.rule(e, value_path)
             if r is None:
                 break
-            if gather_base and t.op(e) != "const" and (not t.is_node(r) or t.op(r) == "const"):
+            # A call or reference can also expand to a const or a bare name.
+            if gather_base and (not t.is_node(r) or t.op(r) == "const" or not _is_core_op(t.op(r))):
                 self.fired = fired
                 break
             self.fired += 1
@@ -479,8 +482,9 @@ class _Simplifier:
 def simplify_expressions(doc: Any) -> tuple[Any, int]:
     """Simplify resolved document JSON or a standalone expression.
 
-    Documents with match rules or operator imports are returned unchanged.
-    Resolve those rules before simplifying to preserve load-time matching.
+    Documents with match rules, operator imports, or calls by name to
+    shape-constrained operators are returned unchanged. Resolve those calls
+    and rules before simplifying to preserve load-time matching.
     Returns the rewritten value and rule count.
     """
     if _unresolved(doc):
@@ -489,7 +493,8 @@ def simplify_expressions(doc: Any) -> tuple[Any, int]:
     return _simplify_json(doc, s), s.fired
 
 
-_NAME_MAPS = _DOCUMENT_MAP_KEYS | {"expression_templates"}
+_DEFINITION_MAPS = {"operators", "expression_templates"}
+_NAME_MAPS = _DOCUMENT_MAP_KEYS | _DEFINITION_MAPS
 
 
 def _document_fields(v: dict, names: bool):
@@ -502,21 +507,54 @@ def _document_fields(v: dict, names: bool):
         )
 
 
-def _unresolved(v: Any, names: bool = False) -> bool:
-    if isinstance(v, list):
-        return any(_unresolved(x) for x in v)
-    if not isinstance(v, dict) or isinstance(v.get("op"), str) and not names:
+def _unresolved(doc: Any) -> bool:
+    constrained: set[str] = set()
+    roots: list[Any] = []
+
+    def scan(v: Any, names: bool = False) -> bool:
+        if isinstance(v, list):
+            return any(scan(x) for x in v)
+        if not isinstance(v, dict):
+            return False
+        if not names and isinstance(v.get("op"), str):
+            roots.append(v)
+            return False
+        for k, x, child_names, opaque in _document_fields(v, names):
+            if opaque:
+                continue
+            if not names:
+                if (k == "match" and x is not None) or (
+                    k in {"operator_imports", "expression_template_imports"} and x
+                ):
+                    return True
+                if k in _DEFINITION_MAPS and isinstance(x, dict):
+                    for name, decl in x.items():
+                        if (
+                            isinstance(decl, dict)
+                            and decl.get("where")
+                            and not _is_reference_only(decl)
+                        ):
+                            constrained.add(_definition_defines(name, decl))
+            if scan(x, child_names):
+                return True
         return False
-    for k, x, child_names, opaque in _document_fields(v, names):
-        if opaque:
+
+    if scan(doc):
+        return True
+    if not constrained:
+        return False
+    # A pending by-name call can select a different definition if an operand
+    # becomes a bare variable. Explicit references already fix that choice.
+    seen = set()
+    while roots:
+        node = roots.pop()
+        if not isinstance(node, dict) or id(node) in seen:
             continue
-        if not names and (
-            (k == "match" and x is not None)
-            or (k in {"operator_imports", "expression_template_imports"} and x)
-        ):
+        seen.add(id(node))
+        op = node.get("op")
+        if isinstance(op, str) and op in constrained:
             return True
-        if _unresolved(x, child_names):
-            return True
+        roots.extend(child for _, child in iter_child_values(node))
     return False
 
 
@@ -527,10 +565,16 @@ def _simplify_json(v: Any, s: _Simplifier, names: bool = False) -> Any:
         return v
     if not names and s.t.is_node(v):
         return s.walk(v, True)
-    return {
-        k: x if opaque or (not names and k == "match") else _simplify_json(x, s, child_names)
-        for k, x, child_names, opaque in _document_fields(v, names)
-    }
+    out = {}
+    for k, x, child_names, opaque in _document_fields(v, names):
+        if opaque or (not names and k == "match"):
+            out[k] = x
+        elif not names and k == "body":
+            # A definition body may be substituted directly into a gather base.
+            out[k] = s.walk(x, True, gather_base=True)
+        else:
+            out[k] = _simplify_json(x, s, child_names)
+    return out
 
 
 def simplify_flattened(flat: Any) -> int:

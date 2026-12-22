@@ -267,6 +267,47 @@ def test_json_preserves_pending_template_matches():
     assert evaluate(0.0, state)[0] == 2
 
 
+def test_json_preserves_pending_shape_overloads():
+    path = _TESTS_DIR / "conformance/expression_templates/operator_call_by_name/fixture.esm"
+    fixture = json.loads(path.read_text())
+    doc = _regression_document(_op("*", _op("index", _op("div", _op("*", "F", 1)), 1), 1))
+    doc["index_sets"] = fixture["index_sets"]
+    model = doc["models"]["op"]
+    model["variables"]["F"] = fixture["models"]["m"]["variables"]["F"]
+    model["operators"] = fixture["models"]["m"]["operators"]
+
+    rewritten, count = simplify_expressions(doc)
+    for candidate in (doc, rewritten):
+        problem = esm.esm_problem(
+            candidate, (0.0, 1.0), compiler="interpreter", passes="simplification=off"
+        )
+        evaluate, state, _ = _rhs_of(problem)
+        assert evaluate(0.0, state)[0] == 3
+    assert (rewritten, count) == (doc, 0)
+
+    resolved = esm.lower_expression_templates(doc)
+    assert simplify_expressions(resolved)[1] == 1
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["const-body", "reference-body"])
+def test_json_preserves_gather_through_operator_definitions(nested):
+    ref = _op("apply_operator", name="table", bindings={})
+    doc = _regression_document(_op("index", ref, 3))
+    base = _op("const", value=[1, 2])
+    operators = doc["models"]["op"]["operators"] = {}
+    if nested:
+        operators["data"] = {"params": [], "body": base}
+        base = _op("apply_operator", name="data", bindings={})
+    operators["table"] = {"params": [], "body": _op("*", base, 1)}
+
+    for candidate in (doc, simplify_expressions(doc)[0]):
+        problem = esm.esm_problem(
+            candidate, (0.0, 1.0), compiler="interpreter", passes="simplification=off"
+        )
+        evaluate, state, _ = _rhs_of(problem)
+        assert evaluate(0.0, state)[0] == 0
+
+
 @pytest.mark.parametrize(
     ("rhs", "expected"),
     [
