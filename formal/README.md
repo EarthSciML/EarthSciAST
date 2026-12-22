@@ -405,7 +405,7 @@ ones mounted below a component at any depth, inline or by a local `ref`, by
 their dotted component path. A refused system, an unreadable file, a
 `reaction_systems` that is not an object, and a mount the script cannot
 inspect all fail the run unless `formal/scripts/conservation_ledger.json`
-lists them with a reason the failure's message contains (a refusal is read without its file prefix and with corpus paths made relative).
+lists them with a reason equal to the failure's reason line (its last non-empty line, read without the file prefix and with corpus paths made relative); an empty reason fails the run. Every entry of a `reaction_systems` map is certified, even one with no species or reactions, and a `ref` mount whose `model` or `reaction_system` selector names a component the file lacks is reported, not resolved to some other component.
 `formal/scripts/test_certify_conservation_corpus.py` checks those rules on a
 small corpus. The nightly and manual runs of `.github/workflows/formal.yml`,
 and pull requests that change the certifier, the script or the ledger, run it

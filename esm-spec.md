@@ -2916,7 +2916,7 @@ The check is **unknowns vs equations**, not *ODE states vs time-derivative equat
 
    An arrayed unknown no equation writes is a missing equation, as for a scalar.
 
-A document every one of whose models balances at validate, and that has no coupling entries, also balances at flatten: flattening renames every declaration and every equation one to one and in order, and adds or removes none (the namespacing property `P-flatten-balance-is-per-model-sum` in `formal/`). The flatten-time check is therefore what catches an imbalance that composition creates, and what checks a coupled model at all.
+A document with no reaction systems and no coupling entries, every one of whose models balances at validate, also balances at flatten: flattening renames every declaration and every equation one to one and in order, and adds or removes none (the namespacing property `P-flatten-balance-is-per-model-sum` in `formal/`). The flatten-time check is therefore what catches an imbalance that composition creates, and what checks a coupled model at all.
 
 #### 4.9.5 Reference integrity applies to EVERY expression-bearing field
 

@@ -16,11 +16,12 @@ its name resolution, with the flat names indexed in a hash set.
 
 The hierarchical system the flat one must agree with resolves each reference
 in the scope of the component that owns it (§4.6, esm-libraries-spec §4.7.5
-step 2): the independent variable stands for time; otherwise the reference's
-segments are walked below the owning component (a bare name is a local
-variable; a dotted one whose first segment is a local subsystem is a
-subsystem-local reference), and failing that from the top level (§4.6). The
-walk is `Esm.Scoping.resolve` on the tree, not a lookup in the flat name list.
+step 2, Q-132 ruling 2026-12-21): the independent variable stands for time;
+a bare name, or a dotted name whose first segment is a key of the owner's
+`subsystems` (`localHead`, read off the tree), is walked below the owning
+component and nowhere else; any other dotted name is walked from the top
+level. There is no fallback from the first reading to the second. The walk is
+`Esm.Scoping.resolve` on the tree, not a lookup in the flat name list.
 
 Expressions are `Term`s: literals, references and operator applications, with
 any interpretation of the literals and operators. Equations have a derivative
@@ -56,11 +57,19 @@ def Tree.systemIn : List (String × Tree D C) → List (String × System)
 
 end
 
-/-- A document's top level as `Esm.Scoping.Document`, with its independent
-variable `time`. -/
-def document (time : String) (models reactionSystems : List (String × Tree D C)) :
-    Esm.Scoping.Document :=
-  ⟨Tree.systemIn models, Tree.systemIn reactionSystems, time⟩
+/-- A document's top level as `Esm.Scoping.Document`. -/
+def document (models reactionSystems : List (String × Tree D C)) : Esm.Scoping.Document :=
+  ⟨Tree.systemIn models, Tree.systemIn reactionSystems⟩
+
+/-- A document flattening can read: its walked keys are valid
+(`Esm.Scoping.Document.Valid`, the scoping rules) and, a flatten-side rule
+kept apart from them, its independent variable `time` contains no `.`
+(§4.9.1.5, Q-133 ruling 2026-12-21, `dotted_independent_variable`), so no
+flat name (which always contains one) spells it. -/
+structure FlattenValid (time : String) (models reactionSystems : List (String × Tree D C)) :
+    Prop where
+  keys : (document models reactionSystems).Valid
+  timeNoDot : '.' ∉ time.toList
 
 /-- A component, with its path of segments from the top level. -/
 structure Component (D C : Type) where
@@ -131,19 +140,19 @@ end
 
 /-- **The flattener's name list is exactly the document's dotted variable
 paths**, in the same order. -/
-theorem qualifiedNames_eq_dotted_paths (time : String) (models reactionSystems : List (String × Tree D C)) :
+theorem qualifiedNames_eq_dotted_paths (models reactionSystems : List (String × Tree D C)) :
     qualifiedNames (components (models ++ reactionSystems)) =
-      (paths (document time models reactionSystems).system).map dotted := by
+      (paths (document models reactionSystems).system).map dotted := by
   rw [components, qualifiedNames_componentsIn, Esm.Scoping.Document.system, document, paths,
     ← systemIn_append]
   simp
 
 /-- **In a valid document, a name is in the flattener's name list iff splitting
 it on `.` and walking the segments (§4.6) finds a declared variable.** -/
-theorem mem_qualifiedNames_iff_resolve (time : String) (models reactionSystems : List (String × Tree D C))
-    (valid : (document time models reactionSystems).Valid) (name : String) :
+theorem mem_qualifiedNames_iff_resolve (models reactionSystems : List (String × Tree D C))
+    (valid : (document models reactionSystems).Valid) (name : String) :
     name ∈ qualifiedNames (components (models ++ reactionSystems)) ↔
-      resolve (document time models reactionSystems).system (segments name) = true := by
+      resolve (document models reactionSystems).system (segments name) = true := by
   rw [qualifiedNames_eq_dotted_paths,
     valid_document_resolve_segments_iff_mem_dotted _ valid]
 
@@ -170,9 +179,9 @@ end
 
 /-- **The flattener's components are exactly the document's components**, by
 path, in the same order. -/
-theorem components_eq_componentPaths (time : String) (models reactionSystems : List (String × Tree D C)) :
+theorem components_eq_componentPaths (models reactionSystems : List (String × Tree D C)) :
     (components (models ++ reactionSystems)).map (·.path) =
-      componentPaths (document time models reactionSystems).system := by
+      componentPaths (document models reactionSystems).system := by
   rw [components, components_pathsIn, Esm.Scoping.Document.system, document, componentPaths,
     ← systemIn_append]
   simp
@@ -217,8 +226,8 @@ end
 
 /-- In a valid document every component's path is non-empty, and its segments
 and declared names contain no `.`. -/
-theorem _root_.Esm.Scoping.Document.Valid.component_avoids {time : String} {models reactionSystems : List (String × Tree D C)}
-    (valid : (document time models reactionSystems).Valid) :
+theorem _root_.Esm.Scoping.Document.Valid.component_avoids {models reactionSystems : List (String × Tree D C)}
+    (valid : (document models reactionSystems).Valid) :
     ∀ c ∈ components (models ++ reactionSystems), c.path ≠ [] ∧
       (∀ s ∈ c.path, '.' ∉ s.toList) ∧ ∀ decl ∈ c.decls, '.' ∉ decl.1.toList := by
   intro c belongs
@@ -502,14 +511,39 @@ inductive HRef where
   | path (segments : List String)
   deriving DecidableEq
 
+/-- §4.6 read off the document's tree: a reference read at `owner` is local
+when it is bare, or when its first segment is a key of the `subsystems` of the
+component at `owner` (walking `owner` and then that key reaches a component).
+This is the spec side; the flattener's `isLocal` tests the same thing against
+its list of component paths (`localHead_eq_isLocal`). -/
+def localHead (system : System) (owner : List String) (name : String) : Bool :=
+  match segments name with
+  | head :: _ :: _ => isComponent system (owner ++ [head])
+  | _ => true
+
+/-- The spec-side test and the flattener's agree on every tree. -/
+theorem localHead_eq_isLocal (system : System) (owner : List String) (name : String) :
+    localHead system owner name = isLocal (componentPaths system) owner name := by
+  unfold localHead isLocal
+  split
+  · rename_i head _ _ _
+    cases owner with
+    | nil =>
+      simp only [List.nil_append]
+      rw [Bool.eq_iff_iff, isComponent_cons_iff, List.contains_iff_mem]
+    | cons first more =>
+      simp only [List.cons_append]
+      rw [Bool.eq_iff_iff, isComponent_cons_iff, List.contains_iff_mem]
+  · rfl
+
 /-- §4.6 in the scope of the component at `owner`: time; else, for a bare
-reference or one whose first segment is a key of the owner's `subsystems`, the
-reference's segments walked below `owner` and nowhere else; else its segments
-walked from the top level. -/
+reference or one whose first segment is a key of the owner's `subsystems`
+(`localHead`), the reference's segments walked below `owner` and nowhere else;
+else its segments walked from the top level. -/
 def resolveAt (system : System) (time : String) (owner : List String) (name : String) :
     Option HRef :=
   if isTime time name then some .time
-  else if isLocal (componentPaths system) owner name then
+  else if localHead system owner name then
     if resolve system (owner ++ segments name) then some (.path (owner ++ segments name))
     else none
   else if resolve system (segments name) then some (.path (segments name))
@@ -626,54 +660,54 @@ theorem two_le_of_resolve_top (tops : List (String × System)) (path : List Stri
 
 /-- **Per reference: the flat name, read back, is the hierarchical resolution.** -/
 theorem qualifyName_read {time : String} {models reactionSystems : List (String × Model L)}
-    (valid : (document time models reactionSystems).Valid)
+    (valid : FlattenValid time models reactionSystems)
     (c : Component (Rules String L) (List (Equation String L)))
     (belongs : c ∈ components (models ++ reactionSystems)) (name : String) :
     (qualifyName ((components (models ++ reactionSystems)).map (·.path))
       (qualifiedNames (components (models ++ reactionSystems))) time c.path name).map
         (readName time) =
-      resolveAt (document time models reactionSystems).system time c.path name := by
-  obtain ⟨nonempty, pathAvoids, _⟩ := valid.component_avoids c belongs
+      resolveAt (document models reactionSystems).system time c.path name := by
+  obtain ⟨nonempty, pathAvoids, _⟩ := valid.keys.component_avoids c belongs
   have timeAvoids : '.' ∉ time.toList := valid.timeNoDot
   have ownerSegments : segments (dotted c.path) = c.path :=
     segments_dotted c.path pathAvoids nonempty
   unfold qualifyName qualifyNameWith resolveAt
-  rw [components_eq_componentPaths time]
+  rw [components_eq_componentPaths, localHead_eq_isLocal]
   by_cases timeName : isTime time name = true
   · simp [timeName, readName]
   · simp only [timeName, Bool.false_eq_true, ite_false, List.contains_iff_mem]
-    by_cases local_ : isLocal (componentPaths (document time models reactionSystems).system)
+    by_cases local_ : isLocal (componentPaths (document models reactionSystems).system)
         c.path name = true
     · have localIff : scopedName (dotted c.path) name ∈
           qualifiedNames (components (models ++ reactionSystems)) ↔
-          resolve (document time models reactionSystems).system (c.path ++ segments name) = true := by
-        rw [mem_qualifiedNames_iff_resolve _ _ _ valid, segments_scopedName, ownerSegments]
+          resolve (document models reactionSystems).system (c.path ++ segments name) = true := by
+        rw [mem_qualifiedNames_iff_resolve _ _ valid.keys, segments_scopedName, ownerSegments]
       simp only [local_, ite_true]
-      by_cases found : resolve (document time models reactionSystems).system
+      by_cases found : resolve (document models reactionSystems).system
           (c.path ++ segments name) = true
       · simp only [eq_true (localIff.2 found), eq_true found, ite_true]
         simp [readName, not_isTime_of_dot time _ timeAvoids (dot_mem_scopedName _ _),
           segments_scopedName, ownerSegments]
       · simp only [eq_false (mt localIff.1 found), eq_false found, ite_false]
         rfl
-    · have topIff := mem_qualifiedNames_iff_resolve _ _ _ valid name
+    · have topIff := mem_qualifiedNames_iff_resolve _ _ valid.keys name
       simp only [local_, Bool.false_eq_true, ite_false]
-      by_cases top : resolve (document time models reactionSystems).system (segments name) = true
+      by_cases top : resolve (document models reactionSystems).system (segments name) = true
       · simp only [eq_true (topIff.2 top), eq_true top, ite_true]
         simp [readName, timeName]
       · simp only [eq_false (mt topIff.1 top), eq_false top, ite_false]
         rfl
 
 theorem renameComponent_read {time : String} {models reactionSystems : List (String × Model L)}
-    (valid : (document time models reactionSystems).Valid) (c : Component (Rules String L) (List (Equation String L)))
+    (valid : FlattenValid time models reactionSystems) (c : Component (Rules String L) (List (Equation String L)))
     (belongs : c ∈ components (models ++ reactionSystems)) :
     (renameComponent (fun key => dotted (c.path ++ [key]))
       (qualifyName ((components (models ++ reactionSystems)).map (·.path))
         (qualifiedNames (components (models ++ reactionSystems))) time c.path) c).map
         (Assembled.read time) =
       renameComponent (fun key => c.path ++ [key])
-        (resolveAt (document time models reactionSystems).system time c.path) c := by
-  obtain ⟨nonempty, pathAvoids, declAvoids⟩ := valid.component_avoids c belongs
+        (resolveAt (document models reactionSystems).system time c.path) c := by
+  obtain ⟨nonempty, pathAvoids, declAvoids⟩ := valid.keys.component_avoids c belongs
   have agree := qualifyName_read valid c belongs
   unfold renameComponent
   have decls := traverseL_map
@@ -682,7 +716,7 @@ theorem renameComponent_read {time : String} {models reactionSystems : List (Str
         (qualifiedNames (components (models ++ reactionSystems))) time c.path) entry.2).map (dotted (c.path ++ [entry.1]), ·))
     (fun (entry : String × Rules String L) => (segments entry.1, Rules.map (readName time) entry.2))
     (fun (entry : String × Rules String L) =>
-      (Rules.traverse (resolveAt (document time models reactionSystems).system time c.path) entry.2).map
+      (Rules.traverse (resolveAt (document models reactionSystems).system time c.path) entry.2).map
         (c.path ++ [entry.1], ·))
     c.decls (by
       intro entry inDecls
@@ -699,7 +733,7 @@ theorem renameComponent_read {time : String} {models reactionSystems : List (Str
     (Equation.traverse (qualifyName ((components (models ++ reactionSystems)).map (·.path))
       (qualifiedNames (components (models ++ reactionSystems))) time c.path))
     (Equation.map (readName time))
-    (Equation.traverse (resolveAt (document time models reactionSystems).system time c.path))
+    (Equation.traverse (resolveAt (document models reactionSystems).system time c.path))
     c.payload (fun equation _ => Equation.traverse_map _ _ _ agree equation)
   rw [← decls, ← equations]
   cases traverseL _ c.decls <;> cases traverseL _ c.payload <;> rfl
@@ -765,9 +799,9 @@ names or time) is the hierarchical system, in which each reference is
 resolved by the §4.6 walk in its owner's scope; and flattening refuses
 exactly when some reference resolves nowhere. -/
 theorem flatten_read (time : String) (models reactionSystems : List (String × Model L))
-    (valid : (document time models reactionSystems).Valid) :
+    (valid : FlattenValid time models reactionSystems) :
     (flatten time (models ++ reactionSystems)).map (Assembled.read time) =
-      hierarchical (document time models reactionSystems).system time (models ++ reactionSystems) := by
+      hierarchical (document models reactionSystems).system time (models ++ reactionSystems) := by
   rw [hierarchical_eq_byComponents]
   unfold flatten byComponents
   have parts := traverseL_map _ (Assembled.read time) _ (components (models ++ reactionSystems))
@@ -782,9 +816,9 @@ theorem flatten_read (time : String) (models reactionSystems : List (String × M
 /-- **Flattening refuses exactly when the hierarchical system is undefined**:
 when some reference of some component resolves nowhere in its scope. -/
 theorem flatten_eq_none_iff (time : String) (models reactionSystems : List (String × Model L))
-    (valid : (document time models reactionSystems).Valid) :
+    (valid : FlattenValid time models reactionSystems) :
     flatten time (models ++ reactionSystems) = none ↔
-      hierarchical (document time models reactionSystems).system time (models ++ reactionSystems) = none := by
+      hierarchical (document models reactionSystems).system time (models ++ reactionSystems) = none := by
   rw [← flatten_read time models reactionSystems valid, Option.map_eq_none_iff]
 
 /-- **Flattening preserves every right-hand side and every update binding.**
@@ -799,9 +833,9 @@ hierarchical ones, each named by its dotted path, with the same update rules
 holding the same number of expressions, each evaluating to the same value. -/
 theorem flatten_preserves {α : Type} (lit : L → α) (app : String → List α → α) (time : String)
     (models reactionSystems : List (String × Model L))
-    (valid : (document time models reactionSystems).Valid)
+    (valid : FlattenValid time models reactionSystems)
     (flat : Assembled String String L) (done : flatten time (models ++ reactionSystems) = some flat) :
-    ∃ hier, hierarchical (document time models reactionSystems).system time (models ++ reactionSystems) =
+    ∃ hier, hierarchical (document models reactionSystems).system time (models ++ reactionSystems) =
         some hier ∧
       List.Forall₂ (fun (fe : Equation String L) (he : Equation HRef L) =>
         fe.kind = he.kind ∧ readName time fe.lhs = he.lhs ∧
@@ -935,7 +969,7 @@ unknowns each declares with its subsystems, and the flat equations number the
 sum of the equations each holds with its subsystems. -/
 theorem flatten_counts (unknown : List String → Bool) (time : String)
     (models reactionSystems : List (String × Model L))
-    (valid : (document time models reactionSystems).Valid)
+    (valid : FlattenValid time models reactionSystems)
     (flat : Assembled String String L) (done : flatten time (models ++ reactionSystems) = some flat) :
     (flat.decls.filter fun decl => unknown (segments decl.1)).length =
         Tree.unknownCountIn unknown [] (models ++ reactionSystems) ∧
@@ -965,7 +999,7 @@ its subsystems number the equations it holds with its subsystems), then
 whenever flattening succeeds the flat system balances. -/
 theorem flatten_balanced_of_each (unknown : List String → Bool) (time : String)
     (models reactionSystems : List (String × Model L))
-    (valid : (document time models reactionSystems).Valid)
+    (valid : FlattenValid time models reactionSystems)
     (each : ∀ top ∈ models ++ reactionSystems,
       top.2.unknownCount unknown [top.1] = top.2.equationCount)
     (flat : Assembled String String L) (done : flatten time (models ++ reactionSystems) = some flat) :

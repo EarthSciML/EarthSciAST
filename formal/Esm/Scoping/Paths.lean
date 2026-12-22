@@ -85,6 +85,54 @@ def componentPathsIn : List (String × System) → List (List String)
 
 end
 
+mutual
+
+/-- Whether walking `path` down the `subsystems` maps from this component
+reaches a component (any entry with the key, at each step). The empty path is
+this component itself. -/
+def isComponent : System → List String → Bool
+  | _, [] => true
+  | .mk _ subsystems, key :: rest => isComponentIn subsystems key rest
+
+def isComponentIn : List (String × System) → String → List String → Bool
+  | [], _, _ => false
+  | (k, child) :: more, key, rest => (k == key && isComponent child rest) || isComponentIn more key rest
+
+end
+
+mutual
+
+/-- A non-empty path is walked to a component exactly when it is one of the
+component paths. -/
+theorem isComponent_cons_iff : ∀ (system : System) (key : String) (rest : List String),
+    isComponent system (key :: rest) = true ↔ key :: rest ∈ componentPaths system
+  | .mk _ subsystems, key, rest => by
+    rw [isComponent, componentPaths]
+    exact isComponentIn_iff subsystems key rest
+
+theorem isComponentIn_iff : ∀ (subsystems : List (String × System)) (key : String) (rest : List String),
+    isComponentIn subsystems key rest = true ↔ key :: rest ∈ componentPathsIn subsystems
+  | [], _, _ => by simp [isComponentIn, componentPathsIn]
+  | (k, child) :: more, key, rest => by
+    have tail := isComponentIn_iff more key rest
+    have here : isComponent child rest = true ↔ rest = [] ∨ rest ∈ componentPaths child := by
+      cases rest with
+      | nil => simp [isComponent]
+      | cons r rs => simp [isComponent_cons_iff child r rs]
+    simp only [isComponentIn, componentPathsIn, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq,
+      List.mem_cons, List.mem_append, List.mem_map, tail, here, List.cons.injEq]
+    constructor
+    · rintro (⟨rfl, rfl | inChild⟩ | inMore)
+      · exact Or.inl (Or.inl ⟨rfl, rfl⟩)
+      · exact Or.inl (Or.inr ⟨rest, inChild, rfl, rfl⟩)
+      · exact Or.inr inMore
+    · rintro ((⟨rfl, rfl⟩ | ⟨p, inChild, rfl, rfl⟩) | inMore)
+      · exact Or.inl ⟨rfl, Or.inl rfl⟩
+      · exact Or.inl ⟨rfl, Or.inr inChild⟩
+      · exact Or.inr inMore
+
+end
+
 /-- The written form of a path. -/
 def dotted (segments : List String) : String := String.intercalate (String.singleton '.') segments
 
@@ -280,8 +328,6 @@ declared names (`variables`, or a reaction system's `species` and
 structure Document where
   models : List (String × System)
   reactionSystems : List (String × System)
-  /-- `domain.independent_variable` (default `"t"`). -/
-  independentVariable : String
 
 /-- The component tree the walk descends: the first segment is looked up among
 the models and reaction systems together (§4.6). -/
@@ -310,10 +356,6 @@ structure Document.Valid (document : Document) : Prop where
   /-- §4.9.1.3 (Q-124 ruling 2026-12-19, `dotted_declaration_key`): no walked
   key or declared name contains `.`. -/
   noDots : AvoidsIn '.' (document.models ++ document.reactionSystems)
-  /-- §4.9.1.5 (Q-133 ruling 2026-12-21, `dotted_independent_variable`): the
-  independent variable contains no `.`, so no flat name (which always
-  contains one) spells it. -/
-  timeNoDot : '.' ∉ document.independentVariable.toList
 
 /-- The rules of a valid document give the key conditions the walk needs: the
 top-level keys are distinct because each map's are and Q-131 keeps the two
