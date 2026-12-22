@@ -49,7 +49,8 @@ use crate::precision::Precision;
 use crate::simulate_array::eval::const_oob_message;
 use crate::types::ExpressionNode;
 use crate::value_invention::BoundaryKind;
-use rustc_hash::FxHashMap;
+use indexmap::{Equivalent, IndexMap};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -959,30 +960,62 @@ fn guarded_region_value(value: &Expr, bx: &LBox, lo: &DimI, shape: &DimU) -> boo
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static SUB_BOX_KEY_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::simulate_array) fn take_sub_box_key_comparisons() -> usize {
+    SUB_BOX_KEY_COMPARISONS.with(|count| count.replace(0))
+}
+
 /// Owned hoist key: everything a box-pure value can read from its box — the
 /// structural analogue of the runtime `box_sig` + binder-set check.
 #[derive(Hash, PartialEq, Eq, Clone)]
-struct BoxKey {
-    syms: Vec<String>,
-    lo: Vec<i64>,
-    shape: Vec<usize>,
-    cnames: Vec<String>,
-    cvals: Vec<i64>,
+struct BoxKey<Names = Vec<String>, Origins = Vec<i64>, Shape = Vec<usize>> {
+    syms: Names,
+    lo: Origins,
+    shape: Shape,
+    cnames: Names,
+    cvals: Origins,
     /// Two tuple-list boxes of one length are different boxes.
     tuple: u32,
 }
 
-impl BoxKey {
-    /// Whether this is `bx`'s key, without building one.
-    fn is_of(&self, bx: &LBox) -> bool {
-        self.tuple == bx.tuple
-            && self.syms[..] == *bx.syms
-            && self.lo[..] == bx.lo[..]
-            && self.shape[..] == bx.shape[..]
-            && self.cnames[..] == *bx.cnames
-            && self.cvals[..] == bx.cvals[..]
-    }
+/// Lookup view whose slices hash the same way as the owned key's vectors.
+type BoxKeyRef<'a> = BoxKey<&'a [String], &'a [i64], &'a [usize]>;
 
+impl Equivalent<BoxKey> for BoxKeyRef<'_> {
+    fn equivalent(&self, key: &BoxKey) -> bool {
+        #[cfg(test)]
+        SUB_BOX_KEY_COMPARISONS.with(|count| count.set(count.get() + 1));
+        let stored = BoxKeyRef {
+            syms: &key.syms,
+            lo: &key.lo,
+            shape: &key.shape,
+            cnames: &key.cnames,
+            cvals: &key.cvals,
+            tuple: key.tuple,
+        };
+        *self == stored
+    }
+}
+
+impl<'a> BoxKeyRef<'a> {
+    fn of_box(bx: &'a LBox<'_>) -> Self {
+        Self {
+            syms: bx.syms,
+            lo: &bx.lo,
+            shape: &bx.shape,
+            cnames: bx.cnames,
+            cvals: &bx.cvals,
+            tuple: bx.tuple,
+        }
+    }
+}
+
+impl BoxKey {
     fn of(bx: &LBox) -> BoxKey {
         BoxKey {
             syms: bx.syms.to_vec(),
@@ -1204,8 +1237,9 @@ pub(crate) struct TapeBuilder<'m> {
     obs_defined: FxHashMap<String, ObsVal>,
     /// [`TapeBuilder::sub_box_axes`]'s memo for the current rule, one per
     /// box: a node's axis mask over a box is scanned once, however many of
-    /// the terms above it ask.
-    sub_box_memo: Vec<(BoxKey, FxHashMap<usize, Option<u32>>)>,
+    /// the terms above it ask. Hash by box so independent regions do not
+    /// search each other's entries.
+    sub_box_memo: IndexMap<BoxKey, FxHashMap<usize, Option<u32>>, FxBuildHasher>,
 
     // Range restriction (API_SPEC §5.8) ----------------------------------------
     /// Set for a tile build: the domain of every state axis and the need box
@@ -1580,7 +1614,7 @@ impl<'m> TapeBuilder<'m> {
             closed_faqs: Default::default(),
             hoist_journal: Vec::new(),
             obs_defined: FxHashMap::default(),
-            sub_box_memo: Vec::new(),
+            sub_box_memo: IndexMap::default(),
             tile: None,
             faq_subscripts_are_global: false,
             tile_slots: FxHashMap::default(),

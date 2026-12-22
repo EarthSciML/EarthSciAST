@@ -4245,6 +4245,8 @@ mod tests {
 
     #[test]
     fn makearray_one_level_regions_with_inline_tables_have_linear_lane_work() {
+        use crate::simulate_array::tape::take_sub_box_key_comparisons;
+
         let measure = |nz| {
             let regions: Vec<_> = (1..=nz).map(|k| json!([[1, 2], [k, k], [1, 2]])).collect();
             let values: Vec<_> = (1..=nz)
@@ -4288,6 +4290,7 @@ mod tests {
                 },
             )
             .expect("whole-domain program");
+            take_sub_box_key_comparisons();
             let lanes = crate::rhs_program(&prob)
                 .unwrap()
                 .lanes(
@@ -4297,10 +4300,21 @@ mod tests {
                     2,
                 )
                 .expect("column lanes");
-            per_call_elements(&lanes.inner.prog)
+            (
+                take_sub_box_key_comparisons(),
+                per_call_elements(&lanes.inner.prog),
+            )
         };
-        let (small, large) = (measure(8), measure(32));
-        assert!(small > 0 && large <= 4 * small, "{small} to {large}");
+        let ((small_build, small_eval), (large_build, large_eval)) = (measure(8), measure(32));
+        // Allow extra comparisons from hash collisions as the table grows.
+        assert!(
+            small_build > 0 && large_build > 0 && large_build <= 5 * small_build,
+            "sub-box key comparisons: {small_build} to {large_build}"
+        );
+        assert!(
+            small_eval > 0 && large_eval <= 4 * small_eval,
+            "tape writes: {small_eval} to {large_eval}"
+        );
     }
 
     /// A lane call's work and a workspace's storage do not grow with the
