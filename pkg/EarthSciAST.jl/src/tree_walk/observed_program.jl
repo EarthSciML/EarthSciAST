@@ -23,9 +23,8 @@
 #
 # The interpreter usually uses the build-time cellwise evaluator
 # (`evaluate_cellwise`), which this program is checked against bit for bit.
-# An observed whose definitions reach a causal self-reference (esm-spec
-# §4.3.1.1) can take this route under `interpreter` for access to sweep and live
-# forcing buffers. Its fills and recurrence sweeps use the interpreter's plan.
+# Observeds that read other array observeds use this route to evaluate the
+# producers over their own ranges. Fills and sweeps use the interpreter's plan.
 
 # Everything a program build needs from the build that produced the problem.
 # Captured by `_build_compile_evaluator` into the problem's `BuildProducts`,
@@ -197,11 +196,11 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     # (the right-hand side's build already materialized each of them).
     shaped_vars = Set{String}(n for (n, vv) in model.variables if _is_array_shape(vv.shape))
     recurrences = _recurrence_names(ctx.defs, shaped_vars)
-    mat = _program_materialized_set(ctx, name, shaped, recurrences)
+    mat, fill_only = _program_materialized_set(ctx, name, shaped, recurrences)
     mat_vars = collect(mat)
     split = _split_observed_and_derivatives(
         parts.equations, parts.observed_names, cls,
-        union(mat, recurrences), shaped_vars
+        union(mat, recurrences), shaped_vars; fill_only
     )
     resolved_obs = split.resolved
     raw_obs = split.raw
@@ -309,9 +308,9 @@ function _interpreter_observed_refs!(e::ASTExpr, refs, seen)
     return nothing
 end
 
-# A reachable recurrence needs a sweep buffer. If empty overlaps hide all
-# recurrences, a surviving live forcing read can still need the program scope.
-# The materialization pass uses pruned references in either case.
+# A reachable array producer needs a whole-range fill. A recurrence needs a
+# sweep even when it is the requested field. If an empty overlap hides a sweep,
+# a surviving live forcing read can still need the program scope.
 function _interpreter_needs_observed_program(
         ctx::_ObsProgramCtx, name::String; prune_empty::Bool = true
     )
@@ -325,6 +324,7 @@ function _interpreter_needs_observed_program(
         n = pop!(frontier)
         (n in seen || !haskey(defs, n)) && continue
         push!(seen, n)
+        (prune_empty && n != name && n in ctx.cls.array_inline_vars) && return true
         (n in shaped && recurrence_self_reference_kind(n, defs[n]; templates = _build_templates()) === :indexed) &&
             return true
         refs = prune_empty ? _interpreter_observed_refs(defs[n]) : _referenced_var_names(defs[n])
@@ -349,10 +349,8 @@ end
 
 # The array observeds a program for `name` materializes: `name` itself when it
 # is an array, and every array observed it reaches through the observed
-# definitions that the right-hand side's factoring would also accept — a
-# promoted array observed (`array_inline_vars`), not a discrete cache (read
-# from its buffer) and not read in a structural position, where the build needs
-# its value as a constant.
+# definitions that can be filled. Structural references still need the
+# definition in the substitution map, independently of the producer's fill.
 function _program_materialized_set(
         ctx::_ObsProgramCtx, name::String, shaped::Bool, recurrences::Set{String}
     )
@@ -383,49 +381,26 @@ function _program_materialized_set(
         ) && continue
         push!(out, r)
     end
-    if inline
-        # A reachable recurrence needs a sweep buffer even if its reader
-        # has a guard. Its ordinary producers can remain inlined under guards,
-        # matching the interpreter's right-hand side.
-        roots = intersect(recurrences, seen)
-        push!(roots, name)
-        intersect!(out, _recur_unconditional_reach(defs, roots))
-    end
     producers = setdiff(out, (name,))
+    structural = Set{String}()
     if !isempty(producers)
-        hits = Set{String}()
         sseen = _ObsSeen()
         for n in seen
-            haskey(defs, n) && _array_obs_structural_refs!(defs[n], producers, hits, sseen)
+            _array_obs_structural_refs!(defs[n], producers, structural, sseen)
         end
-        # A recurrence subscript is a runtime gather from the sweep buffer.
-        # Its other structural uses still need concrete values during the build.
-        gather_recurrences = intersect(hits, recurrences)
-        if !isempty(gather_recurrences)
-            setdiff!(hits, gather_recurrences)
+        # State- or time-dependent subscripts and recurrence subscripts can
+        # gather from a runtime buffer.
+        dynamic = _state_time_observeds(defs, ctx.state_names, structural)
+        union!(dynamic, intersect(structural, recurrences))
+        if !isempty(dynamic)
+            setdiff!(structural, dynamic)
             sseen = _ObsSeen()
             for n in seen
-                _array_obs_structural_refs!(defs[n], gather_recurrences, hits, sseen; runtime_subscripts = true)
+                _array_obs_structural_refs!(defs[n], dynamic, structural, sseen; runtime_subscripts = true)
             end
         end
-        setdiff!(out, hits)
     end
-    if inline && !isempty(ctx.cls.fill_only_vars)
-        # The interpreter's fill-only observeds this program reads, under a
-        # guard or not, are filled over their whole range as on the
-        # right-hand side (esm-spec §4.3.3); their readers keep the
-        # substitution path, so the values are the substituted ones.
-        reach = Set{String}()
-        frontier = collect(String, _referenced_var_names(defs[name]))
-        while !isempty(frontier)
-            r = pop!(frontier)
-            (r in reach || !haskey(defs, r)) && continue
-            push!(reach, r)
-            append!(frontier, _referenced_var_names(defs[r]))
-        end
-        union!(out, intersect(ctx.cls.fill_only_vars, reach))
-    end
-    return out
+    return out, structural
 end
 
 # Run `prog` at state `u` (`nothing` for a program that reads none), time `t`

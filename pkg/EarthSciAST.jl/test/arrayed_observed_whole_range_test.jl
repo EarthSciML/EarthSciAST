@@ -2,16 +2,13 @@
 #
 # A read in an arrayed observed's definition happens at every element of its
 # range, whether or not a consumer reads the element: a guard in a consumer
-# protects only the reads in its own expression. The native compiler buffers
-# every arrayed observed; the interpreter, which splices them into their
-# readers, also fills each one over its whole range into a buffer nothing
-# reads, so both raise the same fault, and the interpreter's values stay the
-# substituted ones.
+# protects only the reads in its own expression.
 using Test
 using JSON3
 using EarthSciAST
 const ESM_AOW = EarthSciAST
 import OrdinaryDiffEqTsit5
+include("testutils.jl")
 
 const _AOW_DIR = joinpath(
     pkgdir(ESM_AOW), "..", "..", "tests", "conformance", "const_array_gather_bounds", "fixtures"
@@ -63,34 +60,79 @@ end
         end
     end
 
-    @testset "observed output follows the same rule" begin
+    @testset "the producer's own guard protects the read" begin
+        path = joinpath(_AOW_DIR, "guard_in_definition_data.esm")
+        _, du_native = _aow_du(path, :native)
+        _, du_interp = _aow_du(path, :interpreter)
+        @test du_interp == _AOW_Y_DEFINITION
+        @test reinterpret(UInt64, du_interp) == reinterpret(UInt64, du_native)
         for compiler in (:native, :interpreter)
-            for name in ("guard_in_consumer_data", "guard_in_consumer_shifted")
-                err = try
-                    prob = ESM_AOW.esm_problem(joinpath(_AOW_DIR, "$name.esm"), (0.0, 1.0); compiler)
-                    ESM_AOW.observed_field(prob, "y")
-                    nothing
-                catch e
-                    e
-                end
-                @test err isa ESM_AOW.TreeWalkError
-                @test err !== nothing && err.code == "E_TREEWALK_CONSTARRAY_OOB"
-            end
-            prob = ESM_AOW.esm_problem(joinpath(_AOW_DIR, "guard_in_definition_data.esm"), (0.0, 1.0); compiler)
+            prob = ESM_AOW.esm_problem(path, (0.0, 1.0); compiler)
             @test ESM_AOW.observed_field(prob, "y") == _AOW_Y_DEFINITION
         end
     end
 
-    @testset "the interpreter's fill is read by nothing" begin
-        path = joinpath(_AOW_DIR, "guard_in_definition_data.esm")
-        native, du_native = _aow_du(path, :native)
-        interp, du_interp = _aow_du(path, :interpreter)
-        # The interpreter fills what the native compiler buffers, and no
-        # reader gathers those buffers, so its values are the substituted ones.
-        @test native.report.stats.n_mat_array_obs >= 1
-        @test interp.report.stats.n_mat_array_obs == 0
-        @test interp.report.stats.n_fill_only_array_obs == native.report.stats.n_mat_array_obs
-        @test du_interp == [20.0, 30.0, 40.0, 0.0]
-        @test reinterpret(UInt64, du_interp) == reinterpret(UInt64, du_native)
+    @testset "observed output follows the same rule" begin
+        doc = JSON3.read(read(joinpath(_AOW_DIR, "guard_in_consumer_data.esm"), String), Dict{String, Any})
+        model = doc["models"]["M"]
+        model["equations"][1]["rhs"]["expr"]["args"][2]["args"][1] = "s"
+        for compiler in (:native, :interpreter)
+            prob = ESM_AOW.esm_problem(doc, (0.0, 1.0); compiler)
+            good = copy(prob.u0)
+            for i in 1:4
+                good[prob.var_map["M.s[$i]"]] = min(i + 1, 4)
+            end
+            @test ESM_AOW.observed_field(prob, "y"; u = good, t = 0.0) == _AOW_Y_DEFINITION
+            bad = copy(good)
+            bad[prob.var_map["M.s[4]"]] = 5.0
+            @test_throws "E_TREEWALK_CONSTARRAY_OOB" ESM_AOW.observed_field(
+                prob, "y"; u = bad, t = 0.0
+            )
+        end
+    end
+
+    @testset "an observed used as a structural subscript still fills" begin
+        doc = JSON3.read(read(joinpath(_AOW_DIR, "guard_in_consumer_shifted.esm"), String), Dict{String, Any})
+        model = doc["models"]["M"]
+        model["variables"]["tbl2"] = deepcopy(model["variables"]["tbl"])
+        model["variables"]["tbl"]["default"] = [1.0, 2.0, 3.0, 4.0]
+        branch = model["equations"][2]["rhs"]["expr"]["args"]
+        branch[2] = jidx("tbl2", branch[2])
+        for compiler in (:native, :interpreter)
+            @test_throws "E_TREEWALK_CONSTARRAY_OOB" _aow_du(doc, compiler)
+        end
+    end
+
+    @testset "the interpreter walks the grid reduction in one producer fill" begin
+        has_exp(node) = node.op === :exp || any(has_exp, node.children)
+        for n in (16, 64)
+            vars = Dict(
+                "u" => Dict("type" => "unknown", "shape" => ["nodes"], "default" => 0.5),
+                "a" => Dict("type" => "unknown", "shape" => ["one"]),
+                "b" => Dict("type" => "unknown", "shape" => ["nodes"])
+            )
+            nodes = Dict("i" => Dict("from" => "nodes"))
+            total = jfaq(jop("exp", jidx("u", "j")), (), Dict("j" => Dict("from" => "nodes")))
+            eqs = [
+                Dict("lhs" => "a", "rhs" => jfaq(total, ("k",), Dict("k" => Dict("from" => "one")))),
+                Dict("lhs" => "b", "rhs" => jfaq(jop("*", jidx("u", "i"), jidx("a", 1)), ("i",), nodes)),
+                Dict(
+                    "lhs" => jfaq(jD(jidx("u", "i")), ("i",), nodes),
+                    "rhs" => jfaq(jop("ifelse", jop("==", "i", 1), jidx("b", "i"), 0.0), ("i",), nodes)
+                ),
+            ]
+            doc = jdoc(vars, eqs; index_sets = Dict(
+                "nodes" => Dict("kind" => "interval", "size" => n),
+                "one" => Dict("kind" => "interval", "size" => 1)
+            ))
+            b, du = _aow_du(doc, :interpreter)
+            @test du ≈ [0.5 * n * exp(0.5); zeros(n - 1)]
+            @test b.report.stats.n_mat_array_obs == 2
+            @test b.report.stats.n_fill_only_array_obs == 0
+            fills = [entry[2] for level in b.f!.observed.levels for entry in level.scalars]
+            # One reduction walk and one cheap fill per grid cell, at both sizes.
+            @test length(fills) == n + 1
+            @test count(has_exp, fills) == 1
+        end
     end
 end

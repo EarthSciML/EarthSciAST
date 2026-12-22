@@ -1,10 +1,8 @@
-# Factored array observeds ≡ the inlining build (differential).
+# Compare native and per-cell fills of factored array observeds.
 #
-# An array-shaped observed defined by a `faq`/`makearray` is evaluated ONCE PER
-# RHS CALL into a dense buffer laid out above the ODE state rather than INLINED
-# into every reader, and readers gather that buffer (obs_buffers.jl). `compiler=:interpreter` is the inlining
-# build — it splices every array observed into its readers — and it is the
-# oracle every case below compares against, bit-for-bit, not approximately.
+# An array-shaped observed defined by a `faq`/`makearray` is evaluated into a
+# dense buffer laid out above the ODE state. Readers gather that buffer.
+# These tests compare the native and interpreter fills bit for bit.
 using Test
 include("testutils.jl")
 
@@ -18,8 +16,7 @@ function _aom_build(model; kwargs...)
     return (b.f!, b.u0, b.p, b.tspan, b.var_map, b.report.stats, b)
 end
 
-# Build the same model twice — factored (`:native`) and inlined
-# (`:interpreter`, the oracle) — and return both tuples.
+# Build the same model under both compilers and return both tuples.
 function _aom_build_both(model; kwargs...)
     fac = _aom_build(model; kwargs...)
     inl = _aom_build(model; compiler = :interpreter, kwargs...)
@@ -74,11 +71,11 @@ end
     ics = Dict("M.u[$j]" => Float64(j) for j in 1:N)
     fac, inl = _aom_build_both(model; index_sets = isets, initial_conditions = ics)
 
-    @testset "differential ≡ the inlining build" begin
+    @testset "differential ≡ the per-cell interpreter" begin
         @test fac[6].n_mat_array_obs == 2          # both observeds factored
         @test fac[6].n_mat_array_cells == 2N       # one buffer cell per element
         @test fac[6].n_mat_levels == 2             # h depends on g
-        @test inl[6].n_mat_array_obs == 0          # the oracle inlines
+        @test inl[6].n_mat_array_obs == 2          # both fills are walked per cell
         u0 = fac[2]
         @test u0 == inl[2]
         @test fac[5] == inl[5]                     # the PUBLIC var_map is ODE-only
@@ -158,7 +155,7 @@ end
         f3, i3 = _aom_build_both(m3; index_sets = isets, initial_conditions = ics)
         @test f3[6].n_mat_array_obs == 3
         @test f3[6].n_mat_const_levels == 1          # c alone
-        @test i3[6].n_mat_array_obs == 0
+        @test i3[6].n_mat_array_obs == 3
         ff!, u0, p, _, _, _ = f3
         fi!, _, _, _, _, _ = i3
         du, dref = similar(u0), similar(u0)
@@ -649,9 +646,7 @@ end
         @test get(tally, :percell_acc, 0) == 0
         @test get(tally, :affine, 0) >= 2               # the fill AND D(u)
 
-        # Differential: bit-identical to the interpreter, which both inlines
-        # the observed and takes the per-cell path, so it never sees the
-        # unwrap at all.
+        # The interpreter walks the fill through its per-cell path.
         inlC = _aom_build(mC; compiler = :interpreter, kwC...)
         u0 = facC[2]
         for probe in (
@@ -725,7 +720,7 @@ end
         )
         @test facS[6].n_mat_array_obs == 1        # g is factored
         @test facS[6].n_scan_folds == 1           # ...and the scan STILL fires
-        @test inlS[6].n_mat_array_obs == 0
+        @test inlS[6].n_mat_array_obs == 1
         # The interpreter has no scan rewrite either — it is part of the affine
         # build — so the reference computes the same prefix sums cell by cell.
         @test inlS[6].n_scan_folds == 0
@@ -828,7 +823,7 @@ end
     end
     ref = [want(i, k) for i in 1:NI, k in 1:NK]
     @test du_iip(inline = false) == ref          # factored: was already right
-    @test du_iip(inline = true) == ref          # inlined: the capture path
+    @test du_iip(inline = true) == ref          # per-cell interpreter
 end
 
 # An out-of-place BUILD materializes array observeds too, and its plan agrees

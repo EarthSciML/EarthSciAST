@@ -108,13 +108,9 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
-    # Live-field geometry observeds read under a guard (regrid outputs) stay
-    # spliced into their readers. Every other array observed, a table reader
-    # included, is a value over its whole range (esm-spec §4.3.3).
-    guarded = _array_obs_inline_forced() || isempty(geom_inline_vars) ? Set{String}() :
-        _guarded_geometry_reads(equations, graph, model)
+    # Regrid-derived observeds also evaluate over their own ranges (§4.3.3).
     gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars, guarded
+        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
     )
     # Geometry recurrences need the same ordered fill even when their self-read
     # is guarded or the interpreter leaves other geometry observeds inline.
@@ -138,8 +134,8 @@ function _build_lower_and_classify(
     # A SUBSET of `array_inline_vars` (so every ownership/partition exclusion
     # keyed on that set keeps holding): the promoted array observeds that get a
     # dense buffer instead of being spliced into each reader. Phase 3 narrows it
-    # again to the ones whose extents actually resolve. Interpreter fills
-    # cover recurrences and whole-array call arguments safe to evaluate eagerly.
+    # again to the ones whose extents actually resolve. The interpreter
+    # walks the same fills per cell and reads their buffers through the AST.
     #
     # BOTH EMITTERS (`:inplace` and `:oop`) carry the same materialized-observed
     # fill levels: inlining is superlinear (a reader spliced with a reduction
@@ -164,10 +160,11 @@ function _build_lower_and_classify(
     end
     setdiff!(geom_inline_vars, call_array_vars)
     union!(array_inline_vars, call_array_vars)
+    fill_only_vars = Set{String}()
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
         array_inline_vars, discrete_vars; why = skipped, roots = union(recur_vars, call_array_vars),
-        include_initialization
+        include_initialization, fill_only = fill_only_vars
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
@@ -179,21 +176,10 @@ function _build_lower_and_classify(
     for name in array_inline_vars
         _is_argarr_name(name) && push!(mat_array_vars, name)
     end
-    # The interpreter splices every array observed into its readers, so
-    # alone it would make an observed's reads only where a reader takes them.
-    # An arrayed observed is evaluated over its whole range (esm-spec §4.3.3):
-    # each one the compiled builds buffer is also filled here, once per call
-    # and in dependency order, into a buffer nothing reads. Its readers keep
-    # the substitution path, so the interpreter's values stay its own.
-    fill_only_vars = Set{String}()
-    if _array_obs_inline_forced()
-        fill_only_vars = _collect_materialized_array_obs(
-            model, equations, array_inline_vars, discrete_vars;
-            roots = union(recur_vars, call_array_vars), include_initialization, inline = false
-        )
-        setdiff!(fill_only_vars, mat_array_vars)
-        union!(mat_array_vars, fill_only_vars)
-    end
+    # Structural readers still substitute the definition. The producer
+    # itself evaluates over its whole range (esm-spec §4.3.3).
+    setdiff!(fill_only_vars, mat_array_vars)
+    union!(mat_array_vars, fill_only_vars)
 
     return _VariableClasses(
         equations, folded_array_obs, geo.setup_vars, geo.defs, geom_inline_vars,
@@ -1260,7 +1246,7 @@ function _rhs_stats(
         n_const_slots = length(rhs.const_slots),
         n_time_slots = length(rhs.time_slots),
         n_dynamic_slots = length(rhs.dyn_slots),
-        # Buffers readers gather; the interpreter's fill-only ones apart.
+        # Buffers readers gather, with structural fill-only buffers counted separately.
         n_mat_array_obs = length(setdiff(mat_vars, fill_only)),
         n_fill_only_array_obs = length(intersect(mat_vars, fill_only)),
         n_mat_array_cells = n_total - n_states,
@@ -1549,8 +1535,7 @@ function _build_evaluator_impl_inner(
         _pass_fired!("interning", ictx.merged[])
     end
     # ---- Nested reductions lifted to internal observeds (hoist.jl) ----
-    # Only where array observeds are factored: the interpreter inlines them, so
-    # it builds the authored body.
+    # Keep nested reductions in their authored bodies under the interpreter.
     _array_obs_inline_forced() ||
         ((model, index_sets, _) = _hoist_nested_reductions(model, index_sets))
     # ---- Caller-key canonicalization (esm-spec §6.6) ----

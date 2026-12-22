@@ -72,10 +72,8 @@ struct _VariableClasses
     mat_array_vars::Set{String}
     # Gated live-field geometry observeds moved onto the buffered path.
     gated_geom_vars::Set{String}
-    # The interpreter's fill-only array observeds (a subset of
-    # `mat_array_vars`): each is filled over its whole range once per call,
-    # so its reads happen there (esm-spec §4.3.3), and its readers keep the
-    # substitution path, so the buffer is never read.
+    # Structural array observeds whose readers need substitution. Their own
+    # fills still evaluate the whole range (esm-spec §4.3.3).
     fill_only_vars::Set{String}
 end
 

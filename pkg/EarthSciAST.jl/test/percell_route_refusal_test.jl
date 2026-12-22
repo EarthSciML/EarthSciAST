@@ -798,11 +798,11 @@ end
         pn = esm_problem(obs_doc(), (0.0, 1.0))
         @test observed_field(pn, "T") == [5.0, 10.0, 15.0]
         @test [r.tier for r in obs_rows(pn, "T")] == [:output_compiled]
-        # Under `interpreter` the build-time route materializes `h` (its
-        # region chosen per cell at run time, compiled once) and serves it.
+        # Under `interpreter` the observed program walks the fill of `h`
+        # per cell before evaluating `T`.
         pi_ = esm_problem(obs_doc(), (0.0, 1.0); compiler = :interpreter)
         @test observed_field(pi_, "T") == [5.0, 10.0, 15.0]
-        @test [r.tier for r in obs_rows(pi_, "T")] == [:output_compiled_once]
+        @test [r.tier for r in obs_rows(pi_, "T")] == [:output_percell]
     end
 
     @testset "the per-cell signal counts this task's evaluations only" begin

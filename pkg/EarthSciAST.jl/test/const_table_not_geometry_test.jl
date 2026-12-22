@@ -202,10 +202,9 @@ end
     products = b.report.products
     # A is a setup `join` reduction and W is computed from it: both setup arrays.
     @test all(n -> haskey(products.setup_arrays, "M.$n"), ("A", "W", "B", "T"))
-    # g reads W and the live field under the reader's guard: a live-field
-    # geometry observed, spliced into its reader rather than given a buffer.
-    # a is also read under a guard and keeps its buffer.
-    @test b.report.stats.n_mat_array_obs == 1
+    # Both g and a fill their own ranges even though the derivative reads
+    # them under a guard.
+    @test b.report.stats.n_mat_array_obs == 2
     du = similar(b.u0)
     b.f!(du, b.u0, b.p, 0.0)
     Aref = [sum(c[i, j] * d[j, k] for j in 1:2, k in 1:2) for i in 1:3]
