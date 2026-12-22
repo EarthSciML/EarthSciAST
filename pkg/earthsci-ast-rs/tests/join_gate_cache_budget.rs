@@ -50,11 +50,7 @@ fn ix(f: &str, i: &str) -> Value {
     json!({"op": "index", "args": [f, i]})
 }
 
-/// Leaf visits ONE gate-driven evaluation of the fixture's aggregate costs:
-/// the match set is the whole of what the driven unroll enters. Pinned as a
-/// constant because the dynamic test divides by it — `visits == PER_EVAL *
-/// builds` is how "every evaluation rebuilt" is stated exactly rather than as
-/// "more than once".
+/// Each gate-driven evaluation visits exactly the fixture's match set.
 const PER_EVAL_VISITS: u64 = 120;
 
 /// `L` rows carry a join key and an activity, `R` rows a key and a rate; the
@@ -71,10 +67,14 @@ impl Tables {
     /// A many-to-many fixture: 40 left rows over 8 keys against 24 right rows
     /// over the same 8, so every key matches 5×3 and the match set is 120 pairs.
     fn fixture() -> Tables {
-        let lkey: Vec<f64> = (0..40).map(|i| (i % 8) as f64).collect();
-        let rkey: Vec<f64> = (0..24).map(|j| (j % 8) as f64).collect();
-        let activity = (1..=40).map(|i| i as f64).collect();
-        let rate = (1..=24).map(|j| 10.0 * j as f64).collect();
+        Self::with_keys(40, 24, 8)
+    }
+
+    fn with_keys(left: usize, right: usize, keys: usize) -> Tables {
+        let lkey = (0..left).map(|i| (i % keys) as f64).collect();
+        let rkey = (0..right).map(|j| (j % keys) as f64).collect();
+        let activity = (1..=left).map(|i| i as f64).collect();
+        let rate = (1..=right).map(|j| 10.0 * j as f64).collect();
         Tables {
             lkey,
             rkey,
@@ -367,12 +367,16 @@ fn a_zero_budget_rebuilds_the_index_and_answers_identically() {
 /// a zero budget builds it every time — and the two answer identically.
 #[test]
 fn a_retained_index_is_built_once_and_a_zero_budget_rebuilds_every_evaluation() {
-    let t = Tables::fixture();
+    // Five keys, each with two rows per side. The 20 matches in 100 possible
+    // pairs exercise many-to-many enumeration and keep the gate selective
+    // enough for the planner to drive it even with a zero budget.
+    let t = Tables::with_keys(10, 10, 5);
+    const VISITS_PER_EVALUATION: u64 = 20;
     let (retained, retained_cost) = integrate(&t, true, DEFAULT_GATE_CACHE_PAIRS);
     let (evicted, evicted_cost) = integrate(&t, true, 0);
 
     assert!(
-        retained_cost.visits > PER_EVAL_VISITS,
+        retained_cost.visits > VISITS_PER_EVALUATION,
         "the integration must evaluate the gated aggregate more than once, or \
          this test says nothing about a cache HIT (visits: {})",
         retained_cost.visits
@@ -383,7 +387,7 @@ fn a_retained_index_is_built_once_and_a_zero_budget_rebuilds_every_evaluation() 
          evaluation from cache"
     );
     assert_eq!(
-        evicted_cost.builds * PER_EVAL_VISITS,
+        evicted_cost.builds * VISITS_PER_EVALUATION,
         evicted_cost.visits,
         "a zero budget must rebuild on EVERY evaluation: an index no live gate \
          holds cannot be kept resident by hits alone (issue #418)"

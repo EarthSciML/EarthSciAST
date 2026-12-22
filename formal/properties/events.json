@@ -1,0 +1,44 @@
+{
+ "properties": [
+  {
+   "id": "P-event-accepted-iff-affects-unknowns",
+   "clauses": [
+    "spec.5.3.event-affects-unknown-only"
+   ],
+   "statement": "For every resolution of names to declarations and every list of an event's affect left-hand sides, the event check accepts exactly when every left-hand side is `_var` or names an unknown.",
+   "lean_statement": "∀ (kindOf : String → Option Esm.Events.Kind) (targets : List String), Esm.Events.checkAffects kindOf targets = none ↔ ∀ lhs ∈ targets, lhs = \"_var\" ∨ kindOf lhs = some .unknown",
+   "status": "proven",
+   "theorem": "Esm.Events.checkAffects_none_iff"
+  },
+  {
+   "id": "P-event-writing-parameter-refused",
+   "clauses": [
+    "spec.5.3.event-affects-unknown-only"
+   ],
+   "statement": "For every resolution and affect list in which every left-hand side is `_var` or declared, and some left-hand side other than `_var` is a parameter, the event is refused with event_affects_parameter; the trigger plays no part.",
+   "lean_statement": "∀ (kindOf : String → Option Esm.Events.Kind) (targets : List String), (∀ lhs ∈ targets, lhs = \"_var\" ∨ (kindOf lhs).isSome) → (∃ lhs ∈ targets, lhs ≠ \"_var\" ∧ kindOf lhs = some .parameter) → Esm.Events.checkAffects kindOf targets = some .affectsParameter",
+   "status": "proven",
+   "theorem": "Esm.Events.checkAffects_parameter"
+  },
+  {
+   "id": "P-event-placeholder-never-undeclared",
+   "clauses": [
+    "spec.4.9.1.var-placeholder-not-undeclared",
+    "spec.6.4.var-implicitly-declared"
+   ],
+   "statement": "For every resolution and affect list, inserting the `_var` placeholder anywhere among an event's affect left-hand sides leaves the check's outcome unchanged, so `_var` never yields event_var_undeclared (or any other affect fault).",
+   "lean_statement": "∀ (kindOf : String → Option Esm.Events.Kind) (before after : List String), Esm.Events.checkAffects kindOf (before ++ \"_var\" :: after) = Esm.Events.checkAffects kindOf (before ++ after)",
+   "status": "proven",
+   "theorem": "Esm.Events.checkAffects_placeholder"
+  },
+  {
+   "id": "P-event-undeclared-target-code",
+   "defined_by": "formal/Esm/Events/Affects.lean",
+   "clauses": [],
+   "statement": "For every resolution and affect list, a left-hand side other than `_var` that names no declaration, preceded only by `_var` or unknowns, makes the event event_var_undeclared.",
+   "lean_statement": "∀ (kindOf : String → Option Esm.Events.Kind) (before after : List String) (lhs : String), (∀ l ∈ before, l = \"_var\" ∨ kindOf l = some .unknown) → lhs ≠ \"_var\" → kindOf lhs = none → Esm.Events.checkAffects kindOf (before ++ lhs :: after) = some .varUndeclared",
+   "status": "proven",
+   "theorem": "Esm.Events.checkAffects_undeclared"
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+  "esm": "2.6.0",
+  "metadata": { "name": "UnknownRoleInTranslateKey" },
+  "coupling_roles": {
+    "Fuel": { "description": "Source role" },
+    "Spread": { "description": "Sink role" }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": ["Fuel", "Spread"],
+      "translate": { "Typo.x": "Spread.y" }
+    }
+  ]
+}
