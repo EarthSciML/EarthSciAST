@@ -828,6 +828,7 @@ struct _DottedRefScope
     parent::Union{Nothing, _DottedRefScope}
     bound::Vector{String}
     fingerprint::UInt
+    id::Int
     seen::Base.IdSet{OpExpr}
 end
 
@@ -841,12 +842,13 @@ function _dotted_scope_matches(scope::_DottedRefScope, active::Set{String})
     return true
 end
 
-function _dotted_free_reads(expr::ASTExpr)::Set{String}
+function _dotted_free_reads(expr::ASTExpr, scope_matches = _dotted_scope_matches)::Set{String}
     reads = Set{String}()
     active = Set{String}()
-    scope = _DottedRefScope(nothing, String[], UInt(0), Base.IdSet{OpExpr}())
+    scope = _DottedRefScope(nothing, String[], UInt(0), 0, Base.IdSet{OpExpr}())
     pending = Union{ASTExpr, _DottedRefScope}[expr]
     scopes_by_key = Dict{Tuple{Int, UInt}, Vector{_DottedRefScope}}()
+    transitions = Dict{Tuple{Int, Vector{String}}, _DottedRefScope}()
     while !isempty(pending)
         node = pop!(pending)
         if node isa _DottedRefScope
@@ -870,12 +872,25 @@ function _dotted_free_reads(expr::ASTExpr)::Set{String}
                 return true
             end
             if !isempty(bound)
-                fingerprint = mapreduce(hash, xor, bound; init = scope.fingerprint)
-                candidates = get!(Vector{_DottedRefScope}, scopes_by_key, (length(active), fingerprint))
-                matching = findfirst(candidate -> _dotted_scope_matches(candidate, active), candidates)
-                seen = matching === nothing ? Base.IdSet{OpExpr}() : candidates[matching].seen
-                scope = _DottedRefScope(scope, bound, fingerprint, seen)
-                matching === nothing && push!(candidates, scope)
+                # A canonical parent and the newly bound names determine the
+                # child scope exactly, so a known transition needs no rescan.
+                key = (scope.id, sort!(bound))
+                child = get(transitions, key, nothing)
+                if child === nothing
+                    fingerprint = mapreduce(hash, xor, bound; init = scope.fingerprint)
+                    candidates = get!(Vector{_DottedRefScope}, scopes_by_key, (length(active), fingerprint))
+                    matching = findfirst(candidate -> scope_matches(candidate, active), candidates)
+                    if matching === nothing
+                        child = _DottedRefScope(scope, bound, fingerprint, length(transitions) + 1, Base.IdSet{OpExpr}())
+                        push!(candidates, child)
+                    else
+                        child = candidates[matching]
+                    end
+                    transitions[key] = child
+                end
+                # Pop back to the actual parent, even when the canonical
+                # child's first visit used a different binder order.
+                scope = _DottedRefScope(scope, bound, child.fingerprint, child.id, child.seen)
                 push!(pending, scope)
             end
             foreach_child(node) do child
@@ -934,6 +949,8 @@ const _UNDEFINED_REFUSED_SITE =
 # A caller's array or provider key may bind a bare name for a build.
 function _caller_supplies_reference(e::StructuralError, supplied_names)
     e.error_type == ERROR_CODES.UNDEFINED_VARIABLE || return false
+    # Bounds require a declaration so that their shape can be checked.
+    haskey(e.details, "bound") && return false
     name = get(e.details, "variable", nothing)
     return name isa String && !occursin('.', name) && name in supplied_names
 end

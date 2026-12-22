@@ -1579,6 +1579,46 @@ end
         @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
     end
 
+    @testset "balance refusal checks indexed extents without rewriting the RHS" begin
+        n = 512
+        vars = Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "shape" => ["x"]),
+            "missing" => Dict("type" => "unknown"),
+        )
+        for i in 1:n
+            vars["p$i"] = Dict("type" => "parameter", "default" => 1.0)
+        end
+        rhs = foldl(_cplus, ("p$i" for i in 1:n))
+        file(extent) = EarthSciAST.load_document(
+            Dict(
+                "esm" => "2.6.0", "metadata" => Dict("name" => "indexed balance"),
+                "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)),
+                "models" => Dict(
+                    "Rod" => Dict(
+                        "variables" => vars, "equations" => [
+                            Dict("lhs" => _jfaq(_ci("i"), ["i"], [("i", 1, extent)]), "rhs" => rhs),
+                        ]
+                    )
+                ),
+            )
+        )
+        build_refusal(f) = try
+            EarthSciAST._flatten_for_build(f)
+            nothing
+        catch e
+            e
+        end
+        balanced_field = file(n)
+        err = build_refusal(balanced_field)
+        @test err isa EarthSciAST.FlattenRefusal && err.code == "equation_count_mismatch"
+        err = build_refusal(file(n - 1))
+        @test err isa EarthSciAST.TreeWalkError && err.code == "array_shape_mismatch"
+        # Measure the extra work of the balance error path after flattening.
+        unchecked(f) = flatten(f; _check_balance = false)
+        unchecked(balanced_field)
+        @test (@allocated build_refusal(balanced_field)) < (@allocated unchecked(balanced_field)) + 2^20
+    end
+
     @testset "a whole-variable equation beside an element equation overlaps" begin
         err = _cover_refusal(_cover_doc([_cd("u"), _cd(_ci(3))]))
         @test err isa EarthSciAST.FlattenRefusal && occursin("Rod.u[3]", err.message)

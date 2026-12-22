@@ -194,6 +194,22 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         @test alloc(large) < 8 * alloc(small)
     end
 
+    @testset "sibling scope transitions do not compare enclosing binders" begin
+        integral(expr, name) = _op("integral", expr; int_var = name, lower = _n(0), upper = _n(1))
+        depth = 64
+        expr = _op("+", (integral(_op("+", _v("mesh.inner"), _v("source.k$i")), "mesh.inner") for i in 1:depth)...)
+        for i in depth:-1:1
+            expr = integral(expr, "mesh.x$i")
+        end
+        comparisons = Ref(0)
+        function count_match(scope, active)
+            comparisons[] += 1
+            return ESM._dotted_scope_matches(scope, active)
+        end
+        @test ESM._dotted_free_reads(expr, count_match) == Set("source.k$i" for i in 1:depth)
+        @test comparisons[] == 0
+    end
+
     @testset "wide expressions do not retain subtree name sets" begin
         body = _op("+", (_v("x$i") for i in 1:4096)...)
         for _ in 1:40

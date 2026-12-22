@@ -1021,8 +1021,8 @@ function _flatten_for_build(
     # extents before it rewrites that definition. Preserve that diagnostic if
     # the same definition also fails the region cover check.
     for eq in flat.equations
-        _rewrite_indexed_observed_lhs(
-            eq, flat.observed_variables, keys(flat.observed_variables), flat.index_sets
+        _indexed_observed_lhs(
+            eq.lhs, flat.observed_variables, keys(flat.observed_variables), flat.index_sets
         )
     end
     throw(refusal)

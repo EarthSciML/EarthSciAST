@@ -37,6 +37,29 @@ _vb_unknown(; kw...) = Dict{String, Any}("type" => "unknown", "units" => "1", (S
 _vb_param(; kw...) = Dict{String, Any}("type" => "parameter", "units" => "1", "default" => 1.0, (String(k) => v for (k, v) in kw)...)
 
 @testset "variable bounds (esm-spec §6.3.2)" begin
+    @testset "caller arrays supply equation reads but cannot declare bounds" begin
+        x = _vb_unknown(default = 0.0)
+        doc = _vb_doc(Dict("x" => x); odes = ["x"])
+        doc["models"]["M"]["equations"][1]["rhs"] = Dict("op" => "index", "args" => ["limit", 1])
+        const_arrays = Dict("limit" => [1.0, 2.0])
+        for bound in ("lb", "ub")
+            x[bound] = "limit"
+            err = try
+                esm_problem(_vb_load(doc), (0.0, 1.0); const_arrays)
+                nothing
+            catch e
+                e
+            end
+            @test err isa EarthSciAST.ParseError && err.code == "undefined_variable" &&
+                err.path == "/models/M/variables/x/$bound"
+            delete!(x, bound)
+        end
+        prob = esm_problem(_vb_load(doc), (0.0, 1.0); const_arrays)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [1.0]
+    end
+
     @testset "round-trip keeps bounds as authored: $f" for f in (
             "variable_bounds.esm", "variable_bounds_shaped.esm", "variable_bounds_coupled.esm",
         )

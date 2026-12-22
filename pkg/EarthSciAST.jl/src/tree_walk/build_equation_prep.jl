@@ -206,10 +206,8 @@ function _check_indexed_observed_extents(name, shape, frame::OpExpr, index_sets)
     )
 end
 
-# One equation of the above: the rewritten `V ~ …` equation, or `nothing` when
-# this LHS is not the indexed-observed spelling (leave it exactly as authored).
-function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, index_sets)
-    lhs = eq.lhs
+# Recognize a full-field indexed observed LHS and check its declared extents.
+function _indexed_observed_lhs(lhs::ASTExpr, variables, observed_here, index_sets)
     lhs isa OpExpr || return nothing
     shell = lhs::OpExpr
     # `faq` is the internal twin of the public `aggregate` spelling; both are
@@ -255,7 +253,15 @@ function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, i
     length(ranges) == length(syms) || return nothing
     all(s -> haskey(ranges, s), syms) || return nothing
     _check_indexed_observed_extents(name, var.shape, shell, index_sets)
+    return name, syms, ranges
+end
 
+# One equation of the above: the rewritten `V ~ …` equation, or `nothing` when
+# this LHS is not the indexed-observed spelling (leave it exactly as authored).
+function _rewrite_indexed_observed_lhs(eq::Equation, variables, observed_here, index_sets)
+    indexed = _indexed_observed_lhs(eq.lhs, variables, observed_here, index_sets)
+    indexed === nothing && return nothing
+    name, syms, ranges = indexed
     rhs = eq.rhs
     rhs_free = free_variables(rhs)
     if _anyof(s -> s in rhs_free, syms)
