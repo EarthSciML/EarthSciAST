@@ -7713,7 +7713,20 @@ does not recognize. It runs in that binding's ordinary test suite.
 
 **Out of scope.** Observed outputs read from a workspace (#543), `Float32`
 state and precision semantics (#542), XLA programs (#544), internal parallelism
-of one evaluation, and windowed forcing.
+of one evaluation, and windowed forcing. The opt-in threaded workspaces in
+Julia and Rust (API_SPEC.md §5.8, item 8) are covered by binding-specific
+tests.
+
+Julia's test runs in a multithreaded child process. It checks that sections
+chunk and that full-domain and tile results match the serial workspace
+bitwise, with tile halo rows left untouched. It checks full-domain results
+under concurrent threaded workspaces and that every pool worker is free
+afterwards.
+
+Rust's tests check bitwise agreement with the serial workspace for a
+single threaded workspace, concurrent threaded workspaces, and a tile.
+They also check that a serial workspace starts no thread and that a warm
+threaded call allocates nothing on the calling thread.
 
 ### 5.52 A Doubly-Defined Unknown Is Refused, Never Tie-Broken (normative)
 

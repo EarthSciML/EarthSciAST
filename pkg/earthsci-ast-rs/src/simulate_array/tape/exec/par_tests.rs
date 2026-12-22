@@ -3,10 +3,11 @@
 //! size), must reproduce the serial call's `dy` to the bit.
 
 use super::super::taped;
-use super::chain::take_fold_tuples;
+use super::chain::{CHAIN_BLOCK, take_fold_tuples};
 use super::par::force_split;
 use super::pool::{dispatches, with_test_pool};
 use crate::simulate_array::ArrayCompiled;
+use crate::simulate_array::tape::ir::Instr;
 use crate::{Compiler, ProblemOptions, Rhs, esm_problem};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -99,6 +100,120 @@ fn split_calls_are_bit_identical_to_serial() {
             }
         }
     }
+}
+
+#[test]
+fn a_concat_of_scalar_regions_stays_whole() {
+    use super::super::ir::{Cadence, Instr};
+    use super::super::test_support::{compile, d_eq, doc, idx};
+    use serde_json::json;
+
+    let n = 4096;
+    let compiled = compile(doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}, "s": {"type": "unknown"}}),
+        vec![
+            d_eq(
+                "u",
+                n,
+                idx(
+                    json!({"op": "concat", "args": vec!["s"; n as usize], "axis": 0}),
+                    &[json!("i")],
+                ),
+            ),
+            json!({"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0}),
+        ],
+    ));
+    let (prog, _) = taped(compiled.build_tape(&HashSet::new()));
+    let ins = prog.instrs[prog.section_range(Cadence::Continuous)]
+        .iter()
+        .find(|ins| {
+            matches!(ins, Instr::Assemble { table, .. }
+            if prog.tables.assemblies[*table as usize].parts.len() == n as usize)
+        })
+        .expect("one assembly with a region for each scalar");
+    assert_eq!(super::par::split_width(&prog, ins, 4), 1);
+}
+
+#[test]
+fn a_multidimensional_concat_visits_only_window_rows() {
+    use super::super::test_support::{assert_bits_eq, compile, d_eq_over, idx};
+    use super::par::take_assembly_rows;
+    use super::pool::run;
+    use crate::simulate_array::RhsStats;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let m = 1025;
+    let input = |name| {
+        d_eq_over(
+            name,
+            &["i", "j", "k"],
+            json!({"i": [1, 2], "j": [1, m], "k": [1, 2]}),
+            json!(0),
+        )
+    };
+    let concat = d_eq_over(
+        "u",
+        &["i", "j", "l"],
+        json!({"i": [1, 2], "j": [1, m], "l": [1, 4]}),
+        idx(
+            json!({"op": "concat", "args": ["a", "b"], "axis": 2}),
+            &[json!("i"), json!("j"), json!("l")],
+        ),
+    );
+    let compiled = compile(json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "multidimensional_concat"},
+        "index_sets": {
+            "i": {"kind": "interval", "size": 2},
+            "j": {"kind": "interval", "size": m},
+            "k": {"kind": "interval", "size": 2},
+            "l": {"kind": "interval", "size": 4}
+        },
+        "models": {"M": {
+            "variables": {
+                "a": {"type": "unknown", "shape": ["i", "j", "k"]},
+                "b": {"type": "unknown", "shape": ["i", "j", "k"]},
+                "u": {"type": "unknown", "shape": ["i", "j", "l"]}
+            },
+            "equations": [input("a"), input("b"), concat]
+        }}
+    }));
+    let n = compiled.state_variable_names().len();
+    let state: Vec<_> = (1..=n).map(|k| k as f64).collect();
+    let params = compiled.debug_resolve_params(&HashMap::new());
+    let eval = |ways| {
+        let mut scratch = compiled.debug_new_scratch_taped().expect("a tape");
+        let mut stats = RhsStats::default();
+        let mut dy = vec![f64::NAN; n];
+        force_split(Some(ways));
+        compiled.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        run(ways, &|_| {
+            take_assembly_rows();
+        });
+        dy.fill(f64::NAN);
+        compiled.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        dy
+    };
+    let serial = eval(1);
+    let ways = 3;
+    let split = with_test_pool(|| {
+        let split = eval(ways);
+        let rows = AtomicUsize::new(0);
+        run(ways, &|_| {
+            rows.fetch_add(take_assembly_rows(), Ordering::Relaxed);
+        });
+        let rows = rows.into_inner();
+        // Each row start belongs to one window. Each cut can add one row
+        // check on either side in each of the two regions.
+        assert!(
+            (4 * m..=4 * m + 4 * (ways - 1)).contains(&rows),
+            "visited {rows} rows"
+        );
+        split
+    });
+    assert_bits_eq(&split, &serial, "split multidimensional concat");
 }
 
 /// The scaling regrid's apply — the gather of the source field at each
@@ -216,13 +331,13 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
 
     // Populate the calling thread's cache in the old layout and exercise
     // a hit across fresh slab and output borrows.
-    ctx.exec.serial = true;
+    ctx.set_serial();
     for _ in 0..2 {
         dy.fill(f64::NAN);
         run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
         assert_bits_eq(&dy, &expected, "initial slab layout");
     }
-    ctx.exec.serial = false;
+    ctx.exec.max_threads = None;
     with_test_pool(|| {
         for ways in [2, 3] {
             force_split(Some(ways));
@@ -239,7 +354,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     assert_eq!(ctx.exec.slot_off[slot], next.slot_off[slot]);
 
     // A serial call must also use the planner's new layout.
-    ctx.exec.serial = true;
+    ctx.set_serial();
     dy.fill(f64::NAN);
     run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
     assert_bits_eq(&dy, &expected, "serial after replanning");
@@ -330,13 +445,16 @@ fn the_regrid_chain_folds_only_admitted_pairs() {
 /// matches the per-cell oracle to the bit.
 #[test]
 fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../../tests/conformance/scaling/fixtures/ragged_contraction/ragged_contraction_N1000.esm",
-    );
-    let text = std::fs::read_to_string(&path).expect("scaling fixture reads");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("scaling fixture parses");
-    let compiled = crate::simulate_array::tape::test_support::compile(doc);
-    let (prog, _) = taped(compiled.build_tape(&std::collections::HashSet::new()));
+    let text = include_str!("../../../../tests/portable/ragged_contraction_N225.esm");
+    let doc: serde_json::Value = serde_json::from_str(text).expect("ragged fixture parses");
+    let opts = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        rhs: Rhs::Always,
+        ..Default::default()
+    };
+    let prob = esm_problem(&doc, (0.0, 1.0), opts).expect("the fixture builds");
+    let c = prob.debug_array_compiled().expect("a right-hand side");
+    let prog = c.strict_tape(&HashSet::new()).expect("the native tape");
     let chains = &prog.prepared().seg_chains;
     assert_eq!(chains.len(), 1, "one chain");
     let ch = &chains[0];
@@ -345,37 +463,46 @@ fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
         ch.seg - ch.start >= 3,
         "the gathers and the arithmetic join the chain"
     );
-
-    let opts = ProblemOptions {
-        compiler: Some(Compiler::Native),
-        rhs: Rhs::Always,
-        ..Default::default()
+    let Instr::SegReduce { table, .. } = &prog.instrs[ch.seg] else {
+        panic!("the chain ends its tuple instructions with a segmented reduction");
     };
-    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("the fixture builds");
-    let c = prob.debug_array_compiled().expect("a right-hand side");
+    let rows = &prog.tables.seg_tables[*table as usize].rows;
+    // At width two the caller's lead is at most n_out / (4 * 2 + 1).
+    // Cache-line alignment can only move the split earlier.
+    let max_lead = ch.n_out / 9;
+    let latest_cut = max_lead + (ch.n_out - max_lead) / 2;
+    assert!(
+        (rows[ch.n_out] - rows[latest_cut]) as usize > CHAIN_BLOCK.max(ch.max_row),
+        "the second worker must process multiple tuple blocks"
+    );
+
     let n = c.state_variable_names().len();
     let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
     let (oracle, _) = c.debug_eval_rhs(&state, 0.0, &HashMap::new());
     let params = c.debug_resolve_params(&HashMap::new());
-    for ways in [1, 2, 3, 4, 7] {
-        let mut scratch = c
-            .debug_new_scratch_taped()
-            .expect("the tape lowers every rule");
-        let mut stats = crate::simulate_array::RhsStats::default();
-        let mut dy = vec![0.0; n];
-        force_split(Some(ways));
-        for _ in 0..2 {
-            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-            for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
-                assert_eq!(
-                    x.to_bits(),
-                    y.to_bits(),
-                    "{ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
-                );
+    with_test_pool(|| {
+        for ways in [1, 2, 3, 4, 7] {
+            let mut scratch = c
+                .debug_new_scratch_taped()
+                .expect("the tape lowers every rule");
+            let mut stats = crate::simulate_array::RhsStats::default();
+            let mut dy = vec![0.0; n];
+            force_split(Some(ways));
+            for _ in 0..2 {
+                let before = dispatches();
+                c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+                assert_eq!(dispatches() > before, ways > 1, "{ways} wide");
+                for (k, (x, y)) in oracle.iter().zip(&dy).enumerate() {
+                    assert_eq!(
+                        x.to_bits(),
+                        y.to_bits(),
+                        "{ways} wide: dy[{k}] is {y:?}, the oracle {x:?}"
+                    );
+                }
             }
+            force_split(None);
         }
-        force_split(None);
-    }
+    });
 }
 
 /// Successful dispatches in one steady call, with its own worker pool.

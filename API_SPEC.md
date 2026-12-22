@@ -1351,6 +1351,7 @@ here except where that section says otherwise.
 | `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | program under another compiler | — | `rhs_program_compiled(&prob, Compiler) -> Result<RhsProgram, SimulateError>` (Rust only; see "Compilers") | — |
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
+| threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | — |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | — |
@@ -1443,7 +1444,8 @@ precision on the calling thread for the duration of the evaluation.
   impl's `SAFETY` comment says so.
 - **Julia.** A program, a forcing set and a layout are never mutated after they
   are built. `rhs!` is reentrant across distinct workspaces: any number of tasks
-  may evaluate one program at once, each with its own workspace.
+  may evaluate one program at once, each with its own workspace, threaded
+  (item 8 of the semantics below) or not.
 - **Both.** A workspace serves one call at a time. Sharing one between
   concurrent calls is a caller error (Rust prevents it with `&mut`).
 
@@ -1499,9 +1501,52 @@ precision on the calling thread for the duration of the evaluation.
    is `RhsError::ForcingSignature`, and a workspace from another program
    `RhsError::ForeignProgram`. Julia throws `DimensionMismatch` for a length
    and `ArgumentError` for a set or workspace that does not belong.
-8. **No internal threads.** An evaluation never spawns, joins, or runs on a
-   global pool. Julia's Polyester chunking is off inside `rhs!` (the Problem's
-   own `f!`, used by `solve`, may keep it).
+8. **No internal threads.** By default, an evaluation never spawns threads,
+   joins threads, or runs on a global pool. In Julia this applies to `rhs!`
+   (the Problem's own `f!`, used by `solve`, may use Polyester chunking).
+   Julia and Rust offer the opt-in workspaces below.
+
+   **Julia's threaded workspace.** A caller MAY opt a whole-domain or tile
+   workspace in to internal threading with
+   `rhs_workspace(x, threads)`. Its calls may run a section's cells as static
+   chunks on Polyester's worker pool, on at most `threads` threads counting the
+   calling one, and never on more than `Threads.nthreads()`. The budget does
+   not change the result:
+   - `threads = 1` is the serial workspace of `rhs_workspace(x)`, and
+     `threads < 1` is an `ArgumentError`.
+   - Only a section whose cells write disjoint `du` slots and whose work clears
+     the build's work floor (`ESS_THREADS_MIN_WORK`) is chunked. The partition
+     is static and every fold is within a cell, so a chunked call is bitwise
+     the serial call. Items 1, 2 and 6 hold unchanged.
+   - Any number of threaded workspaces MAY evaluate at once. The binding
+     serializes worker reservations and releases across EarthSciAST evaluations,
+     including the Problem's `f!`. Concurrent use of the same pool outside
+     EarthSciAST (for example, with Polyester `@batch`) is subject to a
+     PolyesterWeave race that can leave workers unavailable.
+     A call that finds no free worker runs its chunks on the calling thread.
+   - Lane programs, and so cell programs, have no threaded workspace. Their
+     callers parallelize across shards.
+
+   **Rust's threaded workspace.** A caller MAY opt a whole-domain or tile
+   workspace in to internal threading with
+   `new_workspace_threaded(threads)`. Its calls may run on the tape
+   executor's process-wide worker pool, on at most `threads` threads counting
+   the calling one, and never on more than `RAYON_NUM_THREADS` (or, unset, the
+   machine's available parallelism). The budget does not change the result:
+   - `threads = 1` is the serial workspace of `new_workspace()`; a zero budget
+     is unrepresentable (`NonZeroUsize`).
+   - A call divides only independent output elements between threads (the
+     cells of an instruction, the frames or cells of a compiled function's
+     body, independent instructions side by side), each computed by the same
+     kernels in the same order as on the serial path, and never divides a
+     fold. A threaded call is bitwise the serial call; items 1, 2, 6 and 7
+     hold unchanged (item 6 after the first call at a width, which sizes the
+     per-thread scratch).
+   - Any number of threaded workspaces MAY evaluate at once. One call runs on
+     the pool at a time; a call that finds it busy runs its parts on the
+     calling thread, with the same result.
+   - A program the build evaluates in column tiles or through XLA, and every
+     lane program, evaluates serially on any workspace.
 9. **Precision is the program's.** An evaluation arms the program's precision
    itself; no result depends on a thread's ambient precision. The state is
    `f64` (Julia `Float64`) only; a generic state scalar is #542's (RFC U5).

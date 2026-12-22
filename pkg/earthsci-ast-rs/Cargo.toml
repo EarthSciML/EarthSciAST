@@ -303,6 +303,12 @@ path = "tests/range_restricted_rhs.rs"
 name = "env_var_refs"
 path = "tests/env_var_refs.rs"
 
+# ... this one checks which of the process's threads exist, which a test
+# running beside it in one process would change ...
+[[test]]
+name = "threaded_rhs_workspace"
+path = "tests/threaded_rhs_workspace.rs"
+
 # ... and this one only builds for wasm32 (`cargo test --target
 # wasm32-unknown-unknown --test wasm_suite`).
 [[test]]

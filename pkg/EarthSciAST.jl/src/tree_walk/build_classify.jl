@@ -102,6 +102,7 @@ function _discover_geometry_vars(
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()
     inline_vars = Set{String}()
+    reclassified = Set{String}()
     if has_setup_geometry
         live_param_names = Set{String}(String(k) for k in keys(param_arrays))
         setup_vars, defs, live_tainted =
@@ -129,23 +130,189 @@ function _discover_geometry_vars(
         # Derived = reads a geometry setup var, transitively. The
         # regrid's own outputs still qualify (they read `A_ij`), so the motivating
         # met→fire coupling edge is unchanged.
-        geom_derived = _readers_of(g, setup_vars)
-        obs_here = Set{String}(observed_unknowns(model))
+        #
         # Constant reduction tables alone (`_is_setup_const_reduction`) are
-        # not geometry: they inline no live reader.
+        # not geometry: they inline no live reader. A document's `join`
+        # reduction (`has_geometry_seed`, `_is_setup_join_reduction`) need not
+        # be a setup var at all — a state-dependent one is not — so the seeds
+        # are the setup vars of the geometry itself (`_setup_geometry`), not
+        # the tables. Otherwise a table turned every live observed reading it
+        # into a live-field geometry observed: a derivative document's
+        # chain-rule terms under a guard were then spliced into one another,
+        # dozens deep, until the build was killed.
+        geometry = _setup_geometry(setup_vars, g, model, index_sets)
+        geom_derived = _readers_of(g, geometry)
+        table_readers = has_geometry_seed ? _readers_of(g, setdiff(setup_vars, geometry)) : Set{String}()
+        obs_here = Set{String}(observed_unknowns(model))
         for (name, v) in model.variables
             (
                 has_geometry_seed && name in obs_here && _is_array_shape(v.shape) &&
                     !(name in setup_vars) &&
-                    name in live_tainted && name in geom_derived && haskey(defs, name) &&
+                    name in live_tainted && (name in geom_derived || name in table_readers) && haskey(defs, name) &&
                     defs[name] isa OpExpr
             ) || continue
-            push!(inline_vars, name)
+            if name in geom_derived || _has_gated_aggregate(defs[name])
+                push!(inline_vars, name)
+            else
+                push!(reclassified, name)
+            end
         end
     end
     return (;
-        has_setup_geometry, setup_vars, defs, inline_vars,
+        has_setup_geometry, setup_vars, defs, inline_vars, reclassified,
     )
+end
+
+# The setup vars of `setup` that are geometry: the setup `join` reductions
+# (`_is_setup_join_reduction`: a gated aggregate, or an ungated one with
+# reductions nested two deep), the setup vars computed from them, and the
+# ones they read that are not constant reduction tables (the bin buffers a
+# `join` gates on). A constant reduction table (`_is_setup_const_reduction`)
+# and what is computed from tables alone are not geometry.
+function _setup_geometry(setup::Set{String}, g::_DefGraph, model::Model, index_sets)
+    geometry = Set{String}(n for n in setup if _is_setup_join_reduction(g.defs[n]))
+    isempty(geometry) && return geometry
+    scalar_params = Set{String}(
+        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
+    )
+    tables = Set{String}()
+    pending = Dict{String, Int}()
+    for n in setup
+        n in geometry && continue
+        if _is_setup_const_reduction(g.defs[n], index_sets, scalar_params)
+            push!(tables, n)
+        else
+            pending[n] = count(r -> r in setup, g.reads[n])
+        end
+    end
+    # A derived table has at least one setup dependency, and every setup
+    # dependency is a table. Literal inputs and coefficients are outside `setup`.
+    frontier = collect(tables)
+    while !isempty(frontier)
+        n = pop!(frontier)
+        for r in get(g.readers, n, ())
+            haskey(pending, r) || continue
+            pending[r] -= 1
+            pending[r] == 0 || continue
+            push!(tables, r)
+            push!(frontier, r)
+        end
+    end
+    frontier = collect(geometry)
+    while !isempty(frontier)
+        n = pop!(frontier)
+        for r in g.reads[n]
+            (r in setup && !(r in geometry) && !(r in tables)) || continue
+            push!(geometry, r)
+            push!(frontier, r)
+        end
+        for r in get(g.readers, n, ())
+            (r in setup && !(r in geometry)) || continue
+            push!(geometry, r)
+            push!(frontier, r)
+        end
+    end
+    return geometry
+end
+
+# A newly reclassified producer can fill cells a lazy reader never reaches.
+# Prove the common dense elementwise case and propagate unproven reads to their
+# consumers. Setup tables have already been evaluated independently of guards.
+function _unsafe_guarded_fills(
+        candidates, setup, g, model, index_sets, derived_extents, const_arrays, param_arrays
+    )
+    sets = index_sets === nothing ? Dict{String, IndexSet}() : index_sets
+    function dense_range(spec)
+        spec isa AbstractVector && length(spec) != 2 && return nothing
+        return _cell_static_range(spec, sets, derived_extents)
+    end
+    function axes_of(name)
+        a = get(param_arrays, name, get(const_arrays, name, nothing))
+        a === nothing || return a isa Array ? axes(a) : nothing
+        v = get(model.variables, name, nothing)
+        (v !== nothing && v.shape !== nothing) || return nothing
+        shape_axes = map(s -> dense_range(IndexSetRef(s)), v.shape)
+        def = get(g.defs, name, nothing)
+        if def !== nothing
+            def isa OpExpr && _is_array_faq(def) && def.ranges !== nothing || return nothing
+            length(shape_axes) == length(def.output_idx) || return nothing
+            all(zip(shape_axes, def.output_idx)) do (axis, k)
+                k isa AbstractString && axis !== nothing && axis == dense_range(get(def.ranges, k, nothing))
+            end || return nothing
+        end
+        return shape_axes
+    end
+    fill_safety = IdDict{OpExpr, Bool}()
+    function safe_fill(e)
+        e isa OpExpr || return false
+        return get!(fill_safety, e) do
+            check_fill(e)
+        end
+    end
+    function check_fill(e)
+        _is_array_faq(e) && e.ranges !== nothing || return false
+        (
+            e.filter === nothing && e.join === nothing && e.join_gates === nothing &&
+                e.distinct !== true && e.reduce === nothing && e.semiring === nothing &&
+                length(e.output_idx) == length(e.ranges) &&
+                all(k -> k isa AbstractString && haskey(e.ranges, k), e.output_idx) &&
+                allunique(e.output_idx)
+        ) || return false
+        ranges = Dict(k => dense_range(r) for (k, r) in e.ranges)
+        all(r -> r isa AbstractUnitRange && first(r) == 1, values(ranges)) || return false
+        memo = IdDict{OpExpr, Bool}()
+        function safe(x)
+            x isa Union{NumExpr, IntExpr} && return true
+            x isa VarExpr && return haskey(ranges, x.name)
+            x isa OpExpr || return false
+            return get!(memo, x) do
+                safe_op(x)
+            end
+        end
+        function safe_op(x)
+            _tpl_structless(x) || return false
+            if x.op == "index"
+                length(x.args) >= 2 || return false
+                target = x.args[1]
+                ax = if target isa VarExpr && !haskey(ranges, target.name)
+                    axes_of(target.name)
+                elseif safe_fill(target)
+                    # Shape promotion can wrap an inline-ranged FAQ in a
+                    # second FAQ that gathers it on the synthetic axes.
+                    map(k -> dense_range(target.ranges[k]), target.output_idx)
+                else
+                    nothing
+                end
+                (ax !== nothing && length(ax) == length(x.args) - 1) || return false
+                return all(zip(ax, @view(x.args[2:end]))) do (axis, sub)
+                    axis === nothing && return false
+                    sub isa IntExpr && return sub.value in axis
+                    sub isa VarExpr && haskey(ranges, sub.name) || return false
+                    r = ranges[sub.name]
+                    return isempty(r) || (first(r) in axis && last(r) in axis)
+                end
+            end
+            if x.op == "^"
+                length(x.args) == 2 || return false
+                power = x.args[2]
+                return power isa IntExpr && power.value >= 0 && safe(x.args[1])
+            end
+            return x.op in ("+", "-", "*", "/", "abs", "exp", "min", "max", "ifelse", "<", "<=", ">", ">=", "==", "!=") &&
+                all(safe, x.args)
+        end
+        return e.expr_body !== nothing && safe(e.expr_body)
+    end
+    seen = Set{String}()
+    unsafe = Set{String}()
+    frontier = collect(candidates)
+    while !isempty(frontier)
+        n = pop!(frontier)
+        (n in seen || n in setup || !haskey(g.defs, n)) && continue
+        push!(seen, n)
+        safe_fill(g.defs[n]) || push!(unsafe, n)
+        append!(frontier, g.reads[n])
+    end
+    return union!(_readers_of(g, unsafe), unsafe)
 end
 
 # ---- Stage: live-field geometry observeds → the materialized path ----
@@ -180,13 +347,14 @@ end
 # symbolically, where an inline joined aggregate cannot resolve its gates.
 #
 # Returns the gated names moved.
-_has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
+_has_gated_aggregate(e::ASTExpr) = _any_subexpr_once(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
 function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        equations::Vector{Equation}, graph::_DefGraph, model::Model, recur_vars::Set{String}
+        equations::Vector{Equation}, graph::_DefGraph, model::Model, recur_vars::Set{String},
+        guarded::Set{String}
     )
     gated = Set{String}()
     isempty(geom_inline_vars) && return gated
@@ -222,6 +390,22 @@ function _move_geometry_inline_vars!(
         union!(array_inline_vars, gated)
         return gated
     end
+    for eq in equations
+        eq.lhs isa VarExpr || continue
+        name = (eq.lhs::VarExpr).name
+        name in geom_inline_vars || continue
+        if _has_gated_aggregate(eq.rhs)
+            push!(gated, name)
+        elseif name in guarded
+            continue
+        end
+        delete!(geom_inline_vars, name)
+        push!(array_inline_vars, name)
+    end
+    return gated
+end
+
+function _guarded_geometry_reads(equations, graph::_DefGraph, model::Model)
     guarded = Set{String}()
     names = Set(keys(graph.defs))
     seen = _ObsSeen()
@@ -249,19 +433,7 @@ function _move_geometry_inline_vars!(
             push!(frontier, name)
         end
     end
-    for eq in equations
-        eq.lhs isa VarExpr || continue
-        name = (eq.lhs::VarExpr).name
-        name in geom_inline_vars || continue
-        if _has_gated_aggregate(eq.rhs)
-            push!(gated, name)
-        elseif name in guarded
-            continue
-        end
-        delete!(geom_inline_vars, name)
-        push!(array_inline_vars, name)
-    end
-    return gated
+    return guarded
 end
 
 # Raise for the first (in name order) of the gated live-field geometry
