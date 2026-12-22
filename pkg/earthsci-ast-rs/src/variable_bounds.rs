@@ -11,7 +11,8 @@ use crate::EsmFile;
 use crate::inline_test_checks::pointer_token;
 use crate::structural::{
     ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
-    referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
+    message_name, referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
+    subsystem_heads,
 };
 use crate::types::{HasSubsystems, VariableBound};
 use crate::validate::{StructuralError, StructuralErrorCode, SystemInfo};
@@ -171,12 +172,7 @@ pub(crate) fn validate_variable_bounds(
             path.to_string(),
             Node {
                 pointer: pointer.to_string(),
-                heads: model
-                    .subsystems
-                    .iter()
-                    .flatten()
-                    .map(|(k, _)| k.clone())
-                    .collect(),
+                heads: subsystem_heads(model),
                 shapes: variables
                     .iter()
                     .map(|(name, v)| (name.clone(), v.shape.clone()))
@@ -246,7 +242,10 @@ pub(crate) fn validate_variable_bounds(
                 errors.push(StructuralError {
                     path: var_pointer,
                     code: StructuralErrorCode::VariableBoundsInverted,
-                    message: format!("'{name}' has lb {l} greater than ub {u}"),
+                    message: format!(
+                        "'{}' has lb {l} greater than ub {u}",
+                        message_name(esm_file, path, name)
+                    ),
                     details: serde_json::json!({ "variable": name, "lb": l, "ub": u }),
                 });
             }
@@ -277,13 +276,17 @@ impl Ctx<'_> {
         pointer: &str,
         errors: &mut Vec<StructuralError>,
     ) {
+        // A message names both variables by their qualified names
+        // (CONFORMANCE_SPEC §7.2).
+        let bounded = message_name(self.esm_file, from, name);
+        let referenced = message_name(self.esm_file, from, reference);
         // Rule 1: the reference resolves.
         let Some(target) = self.resolve(from, reference) else {
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::UndefinedVariable,
                 message: format!(
-                    "Variable \"{reference}\" referenced as the {which} of '{name}' but not \
+                    "Variable \"{referenced}\" referenced as the {which} of '{bounded}' but not \
                      declared"
                 ),
                 details: serde_json::json!({ "variable": reference, "bound": which }),
@@ -311,7 +314,7 @@ impl Ctx<'_> {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundShapeMismatch,
                 message: format!(
-                    "The {which} of '{name}' references '{reference}', shaped {}; a bound must \
+                    "The {which} of '{bounded}' references '{referenced}', shaped {}; a bound must \
                      be scalar or the bounded variable's shape {}",
                     shape_label(target_shape),
                     shape_label(own_shape)
@@ -325,31 +328,23 @@ impl Ctx<'_> {
         let Target::Variable { full, .. } = &target else {
             return;
         };
-        let bounded = format!("{from}.{name}");
         if *full == bounded {
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundCircular,
-                message: format!("The {which} of '{name}' refers to '{reference}' itself"),
+                message: format!("The {which} of '{bounded}' refers to '{referenced}' itself"),
                 details,
             });
             return;
         }
         if let Some(chain) = self.observed_chain_to(observed, full, &bounded) {
-            let local = |n: &String| {
-                n.strip_prefix(from)
-                    .and_then(|r| r.strip_prefix('.'))
-                    .unwrap_or(n)
-                    .to_string()
-            };
-            let rendered: Vec<String> = chain.iter().map(local).collect();
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundCircular,
                 message: format!(
-                    "The {which} of '{name}' refers to '{reference}', whose definition depends \
-                     on '{name}' ({})",
-                    rendered.join(" -> ")
+                    "The {which} of '{bounded}' refers to '{referenced}', whose definition \
+                     depends on '{bounded}' ({})",
+                    chain.join(" -> ")
                 ),
                 details,
             });
