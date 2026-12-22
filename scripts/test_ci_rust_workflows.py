@@ -167,6 +167,23 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", save["if"])
         self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
 
+        compiler_restore = self.step(steps, "Restore Rust scaling compiler cache")
+        compiler_save = self.step(steps, "Save Rust scaling compiler cache")
+        self.assertLess(steps.index(restore), steps.index(compiler_restore))
+        self.assertLess(steps.index(compiler_restore), steps.index(build))
+        self.assertLess(steps.index(build), steps.index(compiler_save))
+        self.assertIn(
+            "steps.rust-scaling-cache.outputs.cache-hit != 'true'", compiler_restore["if"]
+        )
+        self.assertIn("steps.rust-scaling-build.outcome == 'success'", compiler_save["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", compiler_save["if"])
+        self.assertEqual(compiler_save["with"]["key"], compiler_restore["with"]["key"])
+        self.assertEqual(compiler_save["with"]["path"], build["env"]["SCCACHE_DIR"])
+        self.assertNotEqual(
+            compiler_save["with"]["path"],
+            self.step(steps, "Save Rust compiler cache")["with"]["path"],
+        )
+
     def test_rust_scaling_cache_key_tracks_build_inputs(self):
         steps = job_steps("conformance-testing", "rust-tests")
         key_step = self.step(steps, "Rust scaling adapter cache key")
@@ -211,11 +228,12 @@ class RustWorkflows(unittest.TestCase):
                         RUNNER_ARCH="X64",
                         ImageOS="ubuntu",
                         WORKFLOW_HASH="workflow",
+                        LOCK_HASH=hashlib.sha256((crate / "Cargo.lock").read_bytes()).hexdigest(),
                         GITHUB_OUTPUT=str(output),
                     ),
                     check=True,
                 )
-                return output.read_text().strip()
+                return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
             original_key = cache_key()
             for relative_path, invalidates in cases.items():
@@ -226,7 +244,14 @@ class RustWorkflows(unittest.TestCase):
                     changed_key = cache_key()
                     path.write_text("original\n")
                     subprocess.run(["git", "add", "--", path], cwd=checkout, check=True)
-                    self.assertEqual(changed_key != original_key, invalidates)
+                    self.assertEqual(changed_key["key"] != original_key["key"], invalidates)
+                    self.assertEqual(
+                        changed_key["compiler-key"] != original_key["compiler-key"],
+                        relative_path == "Cargo.lock",
+                    )
+                    self.assertEqual(
+                        changed_key["compiler-prefix"], original_key["compiler-prefix"]
+                    )
 
     def test_rust_scaling_gate_runs_after_cache_hit_or_successful_build(self):
         steps = job_steps("conformance-testing", "rust-tests")

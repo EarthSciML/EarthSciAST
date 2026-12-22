@@ -382,6 +382,7 @@ impl<'a> ModelCtx<'a> {
         } else {
             NameScope::WithSet(&declared, binders)
         };
+        seen.valid_shared.clear();
         references_in_scope(
             expr,
             &scope,
@@ -6041,10 +6042,69 @@ struct RefWalkSeen<'r> {
     faq: bool,
     enum_node: bool,
     operators: Option<&'r crate::operator_refs::OperatorRegistry>,
+    valid_shared: HashSet<*const crate::ExpressionNode>,
+}
+
+impl RefWalkSeen<'_> {
+    fn with_binders(
+        &mut self,
+        outer: &NameScope<'_>,
+        binders: &[&str],
+        walk: impl FnOnce(&NameScope<'_>, &mut Self),
+    ) {
+        if binders.is_empty() {
+            walk(outer, self);
+        } else {
+            // The same subtree can resolve differently under these binders.
+            let outer_shared = std::mem::take(&mut self.valid_shared);
+            walk(&NameScope::With(outer, binders), self);
+            self.valid_shared = outer_shared;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn references_in_scope(
+    expr: &crate::Expr,
+    defined_vars: &NameScope<'_>,
+    system_refs: &HashMap<String, SystemInfo>,
+    local_scoped: &LocalScope,
+    base_path: &str,
+    equation_index: usize,
+    errors: &mut Vec<StructuralError>,
+    seen: &mut RefWalkSeen<'_>,
+) {
+    let shared = match expr {
+        crate::Expr::Operator(node) if std::sync::Arc::strong_count(node) > 1 => {
+            let key = std::sync::Arc::as_ptr(node);
+            if seen.valid_shared.contains(&key) {
+                return;
+            }
+            Some(key)
+        }
+        _ => None,
+    };
+    let error_count = errors.len();
+    check_expression_references(
+        expr,
+        defined_vars,
+        system_refs,
+        local_scoped,
+        base_path,
+        equation_index,
+        errors,
+        seen,
+    );
+    // Revisit invalid occurrences so validation still reports each diagnostic.
+    if let Some(key) = shared
+        && errors.len() == error_count
+    {
+        seen.valid_shared.insert(key);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_expression_references(
     expr: &crate::Expr,
     defined_vars: &NameScope<'_>,
     system_refs: &HashMap<String, SystemInfo>,
@@ -6140,25 +6200,22 @@ fn references_in_scope(
                 seen.faq = true;
                 let reads = def.reads(reg);
                 let captured: Vec<&str> = reads.binders.iter().map(String::as_str).collect();
-                let scope = if captured.is_empty() {
-                    *defined_vars
-                } else {
-                    NameScope::With(defined_vars, &captured)
-                };
                 let mut keys: Vec<&String> = r.bindings.keys().collect();
                 keys.sort();
-                for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
-                    references_in_scope(
-                        &r.bindings[k],
-                        &scope,
-                        system_refs,
-                        local_scoped,
-                        base_path,
-                        equation_index,
-                        errors,
-                        seen,
-                    );
-                }
+                seen.with_binders(defined_vars, &captured, |scope, seen| {
+                    for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
+                        references_in_scope(
+                            &r.bindings[k],
+                            scope,
+                            system_refs,
+                            local_scoped,
+                            base_path,
+                            equation_index,
+                            errors,
+                            seen,
+                        );
+                    }
+                });
                 // A bare `index` subscript anywhere in an expression counts
                 // as a binder in scope throughout it ([`collect_bound_symbols`]),
                 // and so it does when the expansion would put it there.
@@ -6213,22 +6270,19 @@ fn references_in_scope(
             // undefined.
             let bound = op_node.binders(Binders::ALL);
             seen.binder |= !bound.is_empty();
-            let scope = if bound.is_empty() {
-                *defined_vars
-            } else {
-                NameScope::With(defined_vars, &bound)
-            };
-            op_node.for_each_child(&mut |child| {
-                references_in_scope(
-                    child,
-                    &scope,
-                    system_refs,
-                    local_scoped,
-                    base_path,
-                    equation_index,
-                    errors,
-                    seen,
-                )
+            seen.with_binders(defined_vars, &bound, |scope, seen| {
+                op_node.for_each_child(&mut |child| {
+                    references_in_scope(
+                        child,
+                        scope,
+                        system_refs,
+                        local_scoped,
+                        base_path,
+                        equation_index,
+                        errors,
+                        seen,
+                    )
+                });
             });
         }
         crate::Expr::Number(_) | crate::Expr::Integer(_) => {
@@ -7009,6 +7063,42 @@ mod dependency_order_tests {
         sub.equations[0].rhs = rhs;
         crate::flatten::check_component_keys(&file)
             .expect("the shared reference resolves in the leaf");
+    }
+
+    #[test]
+    fn shared_rhs_is_checked_again_outside_its_binder() {
+        let shared = crate::Expr::operator(crate::ExpressionNode {
+            op: "-".into(),
+            args: vec![crate::Expr::Variable("i".into())],
+            ..Default::default()
+        });
+        let bound = crate::Expr::operator(crate::ExpressionNode {
+            op: "faq".into(),
+            output_idx: Some(vec!["i".into()]),
+            expr: Some(Box::new(shared.clone())),
+            ..Default::default()
+        });
+        let rhs = crate::Expr::operator(crate::ExpressionNode {
+            op: "+".into(),
+            args: vec![bound, shared.clone(), shared],
+            ..Default::default()
+        });
+        let mut errors = Vec::new();
+        validate_expression_references_with_systems(
+            &rhs,
+            &HashSet::new(),
+            &HashMap::new(),
+            &LocalScope::default(),
+            "/rhs",
+            0,
+            &mut errors,
+        );
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(|error| {
+            matches!(error.code, StructuralErrorCode::UndefinedVariable)
+                && error.path == "/rhs"
+                && error.details["variable"] == "i"
+        }));
     }
 
     #[test]
