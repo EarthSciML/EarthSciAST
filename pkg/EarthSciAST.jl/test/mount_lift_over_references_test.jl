@@ -378,8 +378,10 @@ end
 
     if clamped
         # Both calls use live state storage. Only the first has a proven subscript.
-        other_rate = Dict("lhs" => Dict("op" => "D", "args" => ["z"], "wrt" => "t"),
-            "rhs" => _liftref_faq(_liftref_call("shifted"; s = 5)))
+        other_rate = Dict(
+            "lhs" => Dict("op" => "D", "args" => ["z"], "wrt" => "t"),
+            "rhs" => _liftref_faq(_liftref_call("shifted"; s = 5))
+        )
         model = serialize_esm_file(_liftref_mount(operators, variables, [rate, other_rate]))["models"]["Col"]
         rate_call, other_call = (eq["rhs"]["expr"] for eq in model["equations"])
         @test model["operators"][rate_call["name"]]["body"]["op"] == "ifelse"

@@ -303,7 +303,7 @@ include("testutils.jl")
             @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == "index"
         end
         @testset "an in-bounds ODE state lookup preserves the $offset zero ghost" for (offset, clamp_op, limit, expected) in
-                (("-", "max", 1, [0.0, 12.0, 24.0]), ("+", "min", 3, [24.0, 38.0, 0.0]))
+            (("-", "max", 1, [0.0, 12.0, 24.0]), ("+", "min", 3, [24.0, 38.0, 0.0]))
             state_column = deepcopy(column)
             model = state_column["models"]["Col"]
             model["variables"]["y"]["default"] = [10, 20, 30]
