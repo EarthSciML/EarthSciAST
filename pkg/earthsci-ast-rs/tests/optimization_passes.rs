@@ -90,6 +90,12 @@ fn the_report_lists_document_passes_then_the_tape_passes() {
         (pl.level, pl.backend, pl.ran, pl.fired),
         (PassLevel::Document, None, true, 0)
     );
+    // So does simplification.
+    let sp = report.pass("simplification").unwrap();
+    assert_eq!(
+        (sp.level, sp.backend, sp.ran),
+        (PassLevel::Document, None, true)
+    );
 }
 
 #[test]
@@ -101,7 +107,10 @@ fn the_interpreter_reports_only_the_document_passes() {
         .iter()
         .map(|r| r.name)
         .collect();
-    assert_eq!(names, ["projection_pushdown", "power_lowering"]);
+    assert_eq!(
+        names,
+        ["projection_pushdown", "power_lowering", "simplification"]
+    );
 }
 
 #[test]

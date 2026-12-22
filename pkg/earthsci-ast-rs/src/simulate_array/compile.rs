@@ -752,7 +752,7 @@ impl ArrayCompiled {
         }
         let flat = match flattened {
             Some(flat) => Arc::clone(flat),
-            None if problem_build => Arc::new(crate::power_lowering::flatten_for_build(&file)?),
+            None if problem_build => Arc::new(crate::document_passes::flatten_for_build(&file)?),
             None => Arc::new(crate::flatten::flatten(&file)?),
         };
         drop(file);
