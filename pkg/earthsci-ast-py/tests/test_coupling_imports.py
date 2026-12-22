@@ -4,6 +4,7 @@ Python counterpart of ``pkg/earthsci-ast-ts/src/coupling-imports.test.ts``:
 detection, expansion, import-vs-inline flatten equivalence, multiple
 instantiation, the §4.2 substitution surface, and each §10.11 diagnostic code.
 """
+
 from __future__ import annotations
 
 import json
@@ -830,10 +831,7 @@ def test_validate_sorts_only_the_roles_used_in_import_diagnostics(monkeypatch, t
                 "systems": ["Source", "Sink"],
                 "translate": {"Source.O3": "Sink.ozone", "Source.NO2": "Sink.no2"},
             },
-            *[
-                {"type": "operator_compose", "systems": [role, "Alias"]}
-                for role in forcing_roles
-            ],
+            *[{"type": "operator_compose", "systems": [role, "Alias"]} for role in forcing_roles],
         ],
     }
     _write(tmp_path, "forcing.esm", library)
