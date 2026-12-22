@@ -1465,7 +1465,7 @@ function reportUnparseableVariableUnits(
     warnings.push({
       message: `Unit string '${variable.units}' is not a recognised unit`,
       code: ERROR_CODES.UNPARSEABLE_UNIT,
-      location: `${location}/variables/${name}`,
+      location: `${location}/variables/${pointerToken(name)}`,
       variable: name,
       units: variable.units,
     })
@@ -1483,13 +1483,14 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
   if (file.models) {
     for (const [modelName, model] of Object.entries(file.models)) {
       if ('variables' in model && model.variables) {
+        const location = `/models/${pointerToken(modelName)}`
         for (const [varName, variable] of Object.entries(model.variables)) {
           addBinding(
             unitBindings,
             varName,
             variable.units,
             warnings,
-            `/models/${modelName}/variables/${varName}`,
+            `${location}/variables/${pointerToken(varName)}`,
           )
         }
       }

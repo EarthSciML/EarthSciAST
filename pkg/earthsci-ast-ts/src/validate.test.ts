@@ -1080,21 +1080,25 @@ describe('spec-sanctioned constructs the checker used to reject', () => {
     })
   })
 
-  it('promotes an unparseable unit to unit_parse_error at the variable', () => {
+  it.each([
+    ['TestModel', 'c', '/models/TestModel/variables/c'],
+    ['A/B', 'c~1', '/models/A~1B/variables/c~01'],
+  ])('reports one unit_parse_error at the variable in model %s', (model, variable, path) => {
     const result = validate({
       esm: '1.0.0',
       metadata: { name: 'bad-unit' },
       models: {
-        TestModel: {
-          variables: { c: { type: 'unknown', units: 'not_a_unit' } },
-          equations: [{ lhs: { op: 'D', args: ['c'], wrt: 't' }, rhs: 0 }],
+        [model]: {
+          variables: { [variable]: { type: 'unknown', units: 'not_a_unit' } },
+          equations: [{ lhs: { op: 'D', args: [variable], wrt: 't' }, rhs: 0 }],
         },
       },
     })
+    expect(result.schema_errors).toEqual([])
     const parseErrors = result.structural_errors.filter((e) => e.code === 'unit_parse_error')
     expect(parseErrors).toHaveLength(1)
-    expect(parseErrors[0].path).toBe('/models/TestModel/variables/c')
-    expect(parseErrors[0].details).toMatchObject({ variable: 'c', units: 'not_a_unit' })
+    expect(parseErrors[0].path).toBe(path)
+    expect(parseErrors[0].details).toMatchObject({ variable, units: 'not_a_unit' })
   })
 })
 
