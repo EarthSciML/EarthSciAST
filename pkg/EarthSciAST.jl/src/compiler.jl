@@ -263,6 +263,7 @@ const _DECLINE_REASONS = (
     :lhs_subscript_count => "the left-hand side's subscripts do not match the output indices",
     :no_output_index => "the equation has no output index",
     :no_contracted_index => "the equation has no contracted index",
+    :contracted_index => "the equation contracts an index",
     :range_not_unit_run => "an output range is empty or not a unit-step run",
     :below_floor => "the contraction is shorter than the tier's length floor",
     :tier_off => "the tier is off under this compiler",

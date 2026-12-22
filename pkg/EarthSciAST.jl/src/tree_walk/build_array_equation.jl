@@ -775,6 +775,9 @@ const _CASCADE_ROUTING_TIER = Dict{Symbol, Symbol}(
     # …except under the forced per-cell reference, where they stay plain scalar
     # nodes on `rhs_list` and are walked per cell on every call.
     :percell_disabled => :interpreter,
+    # The interpreter's fill of an arrayed observed compiled once and walked
+    # at each cell (`_compile_fill_once!`).
+    :fill_once => :interpreter,
 )
 
 # A scalar equation is filed on the scalar walker: interpreted, once per slot, on
@@ -1396,6 +1399,17 @@ _admits(::_PerCellTier, a, sc, st) = true
 function _offer(::_PerCellTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
     use_loop = sc.oop && _loop_why!(st, a, sc) === nothing
     cells_token = sc.oop ? _OopCells() : _faq_percell_license(a, sc, st)
+    # The interpreter's fill of an arrayed observed: its body compiled once and
+    # walked at each cell of its range, when the body resolves that way.
+    if sc.scan_fill && !sc.oop
+        why = _compile_fill_once!(cells_token, a, sc)
+        if why === nothing
+            _tally_cascade!(:fill_once)
+            return nothing
+        end
+        _note_decline!(:fill_once, why)
+        _count!(:fill_percell)
+    end
     # A non-strict in-place build reaches here too, and a LONG contraction must
     # not unroll in it either: the per-cell build would write every one of its
     # terms into every output cell (and a 10^5-term fold is deep enough to
@@ -1424,6 +1438,64 @@ function _offer(::_PerCellTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
     # differential reference).
     _tally_cascade!(use_loop ? :percell_loop : _stencil_disabled() ? :percell_disabled : :percell_acc)
     _compile_faq_percell!(cells_token, a, sc; contraction_loop = use_loop)
+    return nothing
+end
+
+# The interpreter's fill of an arrayed observed, compiled once. An arrayed
+# observed is evaluated over its whole range (esm-spec §4.3.3), and the
+# interpreter fills it on every call. Built per cell, the fill would keep one
+# resolved and compiled tree per cell, so its memory would grow with the cells
+# times the size of the definition. Here the body is resolved once with the
+# output indices symbolic (`_resolve_array_contraction_term`, as an
+# initialization equation's compile-once form is), compiled once, and each
+# cell's entry binds the indices and walks that one body (`:cell_at`,
+# `_eval_cell_at`). A read the cell takes raises as the per-cell build's does
+# when evaluated: an out-of-range constant read is a run-time gather that
+# raises `E_TREEWALK_CONSTARRAY_OOB`, and `ifelse`, `and` and `or` stay lazy.
+#
+# Taken for a body with no contracted index and no join gate. A body that does
+# not resolve with its indices symbolic declines, and the equation takes the
+# per-cell build (counted as `:fill_percell`, the decline filed on its rule).
+# Returns `nothing` when it took the equation, else the `_Decline`.
+function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
+    isempty(a.contract_names) || return _Decline(:contracted_index, join(a.contract_names, ", "))
+    a.gates === nothing || return _Decline(:gated_reduction)
+    isempty(a.range_iters) && return _Decline(:no_output_index)
+    resolved_obs = sc.resolved_obs
+    body = isempty(resolved_obs) ? a.rhs_body :
+        _sub_preserving(a.rhs_body, resolved_obs, _SubMemo())
+    cs = sc.cs
+    cell_state = _build_state()
+    cell_state.array_cell_depth += 1
+    got = try
+        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs))
+    finally
+        cell_state.array_cell_depth -= 1
+    end
+    got isa _Decline && return got
+    refs, _, resolved = got
+    node = try
+        _compile_in(cs, resolved)
+    catch err
+        # Only a document-level refusal is a decline (see resolve_loops.jl).
+        err isa EarthSciASTError || rethrow()
+        return _Decline(:symbolic_body_did_not_lower, sprint(showerror, err))
+    end
+    var_map = cs.var_map
+    for idx_tuple in Iterators.product(a.range_iters...)
+        idx_exprs = Dict{String, ASTExpr}(
+            a.idx_names[d] => IntExpr(Int64(idx_tuple[d])) for d in eachindex(a.idx_names)
+        )
+        idx = _claim_cell!(sc.covered, _lhs_cell_slot_at(a.lhs_body, idx_exprs, var_map)...)
+        push!(
+            sc.percell_scalar, (
+                idx, _mknode(
+                    kind = _NK_OP, op = :cell_at,
+                    payload = _CellAt(refs, Int[i for i in idx_tuple]), children = _Node[node]
+                ),
+            )
+        )
+    end
     return nothing
 end
 
