@@ -446,28 +446,26 @@ end
 
 # ---- The evaluator arms (`_eval_node_op`'s cold tail) -----------------------
 
-# Round an index expression to an integer subscript.
-@inline _geo_ix_value(nd::_Node, u, p, t, ::Type{T}) where {T} =
-    _runtime_sub(_eval_node(nd, u, p, t, T)::Float64)
-
 # Full-rank scalar gather: resolve subscripts before the final load. Narrow
-# the common dense ranks so the barrier call dispatches statically.
-function _geo_gather_value(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
+# the common dense ranks so the barrier call dispatches statically. Geometry
+# gathers only read the setup frame, so they use the setup evaluator's fixed
+# bindings and share a specialization across callers of the scalar walker.
+function _geo_gather_value(n::_Node, u::Vector{Float64})::Float64
     pl = n.payload
     if pl isa Array{Float64, 1}
-        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     elseif pl isa Array{Float64, 2}
-        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     elseif pl isa Array{Float64, 3}
-        return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
+        return _geo_gather_from(pl, n.sym, n.children, u)
     end
-    return _geo_gather_from(pl, n.sym, n.children, u, p, t, T)
+    return _geo_gather_from(pl, n.sym, n.children, u)
 end
 
 function _geo_gather_from(
-        arr::AbstractArray, name::Symbol, c::Vector{_Node}, u, p, t, ::Type{T}
-    )::Float64 where {T}
-    sub(d) = _geo_sub(arr, name, d, _geo_ix_value(c[d], u, p, t, T))
+        arr::AbstractArray, name::Symbol, c::Vector{_Node}, u::Vector{Float64}
+    )::Float64
+    sub(d) = _geo_sub(arr, name, d, _runtime_sub(_geo_body_eval(c[d], u)::Float64))
     k = length(c)
     if k == 1
         return _geo_gather_load(arr, sub(1))
@@ -660,7 +658,7 @@ _geo_slot_eq(a, b, i::Int, j::Int) = a[i] == b[j]
 function _eval_geo_op(n::_Node, u, p, t, ::Type{T})::Float64 where {T}
     op = n.op
     if op === :geo_gather
-        return _geo_gather_value(n, u, p, t, T)
+        return _geo_gather_value(n, u)
     elseif op === :geo_agg
         return _geo_eval_agg(n.payload::_GeoAggSpec, u, p, t, T)
     elseif op === :geo_count
