@@ -763,6 +763,15 @@ fn lifted_shifted_computed_gather_keeps_its_zero_ghost() {
 
 #[test]
 fn lifted_shifted_computed_gather_with_scalar_gather_does_linear_work() {
+    assert_lifted_shifted_gather_does_linear_work("b");
+}
+
+#[test]
+fn lifted_shifted_computed_gather_with_self_state_read_does_linear_work() {
+    assert_lifted_shifted_gather_does_linear_work("y");
+}
+
+fn assert_lifted_shifted_gather_does_linear_work(gather: &str) {
     let mut column: Value =
         serde_json::from_str(&std::fs::read_to_string(fixture("index-shift-column.esm")).unwrap())
             .unwrap();
@@ -773,7 +782,7 @@ fn lifted_shifted_computed_gather_with_scalar_gather_does_linear_work() {
     let leaf = dir.path().join("index-shift-column.esm");
     host["models"]["Col"]["ref"] = json!(leaf.to_string_lossy());
     let model = &mut column["models"]["Col"];
-    for name in ["a", "b"] {
+    for name in ["a", gather].into_iter().filter(|name| *name != "y") {
         model["variables"][name] = json!({"type": "unknown", "shape": ["lev"], "default": 0});
         model["equations"]
             .as_array_mut()
@@ -781,8 +790,9 @@ fn lifted_shifted_computed_gather_with_scalar_gather_does_linear_work() {
             .push(json!({"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": 0}));
     }
     model["equations"][0]["rhs"]["expr"]["args"][0]["args"][1] =
-        json!({"op": "index", "args": ["b", "k"]});
+        json!({"op": "index", "args": [gather, "k"]});
 
+    let state = format!("Col.{gather}");
     for size in [8, 16] {
         column["index_sets"]["lev"]["size"] = json!(size);
         std::fs::write(&leaf, column.to_string()).unwrap();
@@ -797,17 +807,17 @@ fn lifted_shifted_computed_gather_with_scalar_gather_does_linear_work() {
         assert_eq!(mask["regions"].as_array().unwrap().len(), 1);
         let sum = &body["args"][1];
         assert_eq!(sum["op"], "+");
-        for (operand, name) in ["a", "b"].iter().enumerate() {
+        for (operand, name) in ["a", gather].iter().enumerate() {
             assert_eq!(sum["args"][operand]["op"], "index");
             assert_eq!(sum["args"][operand]["args"][0], *name);
         }
         let a: Vec<_> = (1..=size).map(f64::from).collect();
-        let b: Vec<_> = a.iter().map(|k| 2.0 * k).collect();
+        let gathered: Vec<_> = a.iter().map(|k| 2.0 * k).collect();
         let expected: Vec<_> = std::iter::once(0.0)
-            .chain(a.iter().zip(&b[1..]).map(|(a, b)| a + b))
+            .chain(a.iter().zip(&gathered[1..]).map(|(a, b)| a + b))
             .collect();
         for compiler in [Compiler::Interpreter, Compiler::Native] {
-            let got = rhs_with_inputs(&lifted, compiler, &[("Col.a", &a), ("Col.b", &b)]);
+            let got = rhs_with_inputs(&lifted, compiler, &[("Col.a", &a), (&state, &gathered)]);
             assert_eq!(got["Col.y"], expected);
         }
         let opts = ProblemOptions {

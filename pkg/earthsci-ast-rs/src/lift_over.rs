@@ -360,9 +360,9 @@ struct Cell<'a> {
     /// reads of an anonymous `makearray`).
     own: &'a [String],
     output_faq: Option<&'a Map<String, Value>>,
-    /// Equation target, for explicit gathers in the ordinary equation FAQ.
+    /// Equation target and LHS kind, for explicit gathers in the ordinary equation FAQ.
     /// Region fills do not use the bounds proof for masked scalar gathers.
-    target: Option<&'a str>,
+    equation: Option<(&'a str, LhsKind)>,
     what: &'a str,
 }
 
@@ -791,9 +791,11 @@ impl Cell<'_> {
                         self.project_pointwise(index, &[], bound, projection, false)?;
                     }
                     projection.has_gather = true;
-                    // Even an in-bounds recurrence read can fault before its cell exists.
-                    projection.may_fault_gather |= !self.target.is_some_and(|target| {
-                        target != key && self.subscripts_in_bounds(shape, indices)
+                    // A derivative reads its target from the current state. A
+                    // recurrence can fault even in bounds, before its cell exists.
+                    projection.may_fault_gather |= !self.equation.is_some_and(|(target, kind)| {
+                        (kind == LhsKind::Deriv || target != key)
+                            && self.subscripts_in_bounds(shape, indices)
                     });
                     return Some(expr.clone());
                 }
@@ -1835,7 +1837,7 @@ fn lift_equation(
             at: &at,
             own: &outs,
             output_faq: Some(&o),
-            target: Some(&key),
+            equation: Some((&key, kind)),
             what: &what,
         };
         let mut out = cell.rewrite_faq_fields(&o, &HashSet::new())?;
@@ -1874,7 +1876,7 @@ fn lift_equation(
             at: &at,
             own: &own,
             output_faq: None,
-            target: None,
+            equation: None,
             what: &what,
         };
         let body = cell.rewrite(&rhs, &HashSet::new())?;
@@ -2003,7 +2005,7 @@ fn lift_makearray(
                     at: &at,
                     own: &outs,
                     output_faq: Some(vo),
-                    target: None,
+                    equation: None,
                     what,
                 };
                 let mut out = cell.rewrite_faq_fields(vo, &HashSet::new())?;
@@ -2054,7 +2056,7 @@ fn lift_makearray(
                     at: &none,
                     own: &[],
                     output_faq: None,
-                    target: None,
+                    equation: None,
                     what,
                 };
                 let body = cell.rewrite(v, &HashSet::new())?;
