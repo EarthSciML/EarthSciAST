@@ -267,6 +267,26 @@ include("testutils.jl")
         end
     end
 
+    # An elementwise operation is read operand by operand only where that
+    # keeps its meaning: one subscript back (`index(a + 1, k - 1)`) reads the
+    # computed array's zero ghost at `k = 1` (esm-spec §4.3.3), so the base
+    # stays an array read at the cell; at the cell's own loop it is taken apart.
+    @testset "an index off its axes is not taken apart" begin
+        dir = dirname(host_path)
+        rhs_of(path) = serialize_esm_file(load_path(path))["models"]["Col"]["equations"][1]["rhs"]["expr"]
+        shifted = rhs_of(joinpath(dir, "index-shift-host.esm"))
+        @test shifted["op"] == "index"
+        @test shifted["args"][1]["op"] == "+"
+        tmp = mktempdir()
+        column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
+        column["models"]["Col"]["equations"][1]["rhs"]["expr"]["args"][2] = "k"
+        write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
+        direct = rhs_of(joinpath(tmp, "host.esm"))
+        @test direct["op"] == "+"
+        @test direct["args"][1]["op"] == "index" && direct["args"][1]["args"][1] == "a"
+    end
+
     @testset "a nested makearray of another rank is still refused" begin
         failure = validate_path(joinpath(dirname(host_path), "index-forms-refused-nested-rank-host.esm"))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)

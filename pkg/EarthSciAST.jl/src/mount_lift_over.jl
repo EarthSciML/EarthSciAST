@@ -383,28 +383,66 @@ function _lift_expr_node(cell, node, bound, memo)
     return out
 end
 
-# `index(op(x…), s…)` for an elementwise `op` whose every array operand has
-# the rank of the subscripts: `op(index(x, s…)…)`, each scalar operand as
+# `index(op(x…), s…)` for an elementwise `op` whose array operands are all
+# variables of the component over the same interval index sets, one per
+# subscript, each subscript staying on its axis (the cell's own loop over it,
+# or an integer literal on it): `op(index(x, s…)…)`, each scalar operand as
 # written, so each element is the column's own arithmetic. `nothing` for any
-# other base, which is read as an array at the cell (`_lift_read_array`).
+# other base, which is read as an array at the cell (`_lift_read_array`): an
+# operand over other sets aligns by index-set name, a singleton broadcasts,
+# and a subscript off the axes reads the computed array's zero ghost
+# (esm-spec §4.3.3, §4.3.4), none of which reading operand by operand keeps.
 function _lift_distribute_index(cell, base, subscripts, bound)
     (_is_object(base) && !isempty(subscripts)) || return nothing
     op = _lift_op(base)
     (op isa AbstractString && _is_scalar_op(op)) || return nothing
     _lift_reads_component(cell, base, bound) || return nothing
-    args = Any[]
-    for a in _raw_get(base, "args", Any[])
-        rank = _lift_array_rank(cell, a, bound)
-        if rank === nothing
-            push!(args, a)
-        elseif rank == length(subscripts)
-            push!(args, OrderedDict{String, Any}("op" => "index", "args" => Any[a, subscripts...]))
-        else
-            return nothing
-        end
+    frame = Ref{Union{Nothing, Vector{String}}}(nothing)
+    _lift_pointwise_frame(cell, base, bound, frame) || return nothing
+    axes = frame[]
+    (axes !== nothing && length(axes) == length(subscripts)) || return nothing
+    all(zip(axes, subscripts)) do (axis, s)
+        set = _raw_get(cell.index_sets, axis, nothing)
+        kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
+        kind == "interval" || return false
+        s isa AbstractString && return get(cell.at, axis, nothing) == s
+        size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
+        return s isa Integer && size isa Integer && 1 <= s <= size
+    end || return nothing
+    return _lift_distribute_pointwise(cell, base, subscripts, bound)
+end
+
+# Whether `e` is an elementwise expression whose array leaves are variables
+# of the component over one list of index sets (recorded in `frame`).
+function _lift_pointwise_frame(cell, e, bound, frame)
+    if e isa AbstractString
+        key = _lift_var(cell, e, bound)
+        key === nothing && return true
+        shape = get(cell.shapes, key, nothing)
+        (shape === nothing || isempty(shape)) && return true
+        frame[] === nothing && (frame[] = shape)
+        return frame[] == shape
     end
-    out = copy(base)
-    out["args"] = args
+    e isa Real && return true
+    _is_object(e) || return false
+    op = _lift_op(e)
+    (op isa AbstractString && _is_scalar_op(op)) || return _lift_array_rank(cell, e, bound) === nothing
+    return all(a -> _lift_pointwise_frame(cell, a, bound, frame), _raw_get(e, "args", Any[]))
+end
+
+# `e` read operand by operand at the subscripts (`_lift_distribute_index`).
+function _lift_distribute_pointwise(cell, e, subscripts, bound)
+    if e isa AbstractString
+        key = _lift_var(cell, e, bound)
+        shape = key === nothing ? nothing : get(cell.shapes, key, nothing)
+        (shape === nothing || isempty(shape)) && return e
+        return OrderedDict{String, Any}("op" => "index", "args" => Any[e, subscripts...])
+    end
+    _is_object(e) || return e
+    op = _lift_op(e)
+    (op isa AbstractString && _is_scalar_op(op)) || return e
+    out = copy(e)
+    out["args"] = Any[_lift_distribute_pointwise(cell, a, subscripts, bound) for a in _raw_get(e, "args", Any[])]
     return out
 end
 

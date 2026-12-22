@@ -493,14 +493,72 @@ class Cell {
     if (!isObject(base) || typeof base.op !== 'string' || subscripts.length === 0) return undefined
     if (!isElementwiseNode({ op: base.op })) return undefined
     if (!this.readsComponent(base, bound)) return undefined
-    const args: unknown[] = []
-    for (const arg of array(base.args)) {
-      const rank = this.arrayRank(arg, bound)
-      if (rank === undefined) args.push(arg)
-      else if (rank === subscripts.length) args.push({ op: 'index', args: [arg, ...subscripts] })
-      else return undefined
+    // Read operand by operand only where that keeps the operation's meaning:
+    // every array operand a component variable over the same interval index
+    // sets, one per subscript, and each subscript on its axis (the cell's own
+    // loop over it, or an integer literal on it). Otherwise an operand over
+    // other sets aligns by name, a singleton broadcasts, or a subscript off
+    // the axes reads the computed array's zero ghost (esm-spec §4.3.3,
+    // §4.3.4), and the base is read as an array at the cell.
+    const frame: { axes?: string[] } = {}
+    if (!this.pointwiseFrame(base, bound, frame)) return undefined
+    const axes = frame.axes
+    if (axes === undefined || axes.length !== subscripts.length) return undefined
+    const onAxis = axes.every((axis, d) => {
+      const decl = record(this.table.indexSets[axis])
+      if (decl.kind !== 'interval') return false
+      const s = subscripts[d]
+      if (typeof s === 'string') return this.at.get(axis) === s
+      return (
+        typeof s === 'number' &&
+        Number.isInteger(s) &&
+        typeof decl.size === 'number' &&
+        s >= 1 &&
+        s <= decl.size
+      )
+    })
+    if (!onAxis) return undefined
+    return this.distributePointwise(base, subscripts, bound) as ExpressionNode
+  }
+
+  /** Whether `value` is elementwise with array leaves all component variables over one list of sets. */
+  private pointwiseFrame(
+    value: unknown,
+    bound: ReadonlySet<string>,
+    frame: { axes?: string[] },
+  ): boolean {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      const shape = key === undefined ? undefined : this.table.shapes.get(key)
+      if (shape === undefined || shape.length === 0) return true
+      if (frame.axes === undefined) frame.axes = shape
+      return frame.axes.length === shape.length && frame.axes.every((a, i) => a === shape[i])
     }
-    return { ...base, args } as ExpressionNode
+    if (typeof value === 'number') return true
+    if (!isObject(value) || typeof value.op !== 'string') return false
+    if (!isElementwiseNode({ op: value.op })) return this.arrayRank(value, bound) === undefined
+    return array(value.args).every((arg) => this.pointwiseFrame(arg, bound, frame))
+  }
+
+  /** `value` read operand by operand at `subscripts` ([`distributeIndex`]). */
+  private distributePointwise(
+    value: unknown,
+    subscripts: unknown[],
+    bound: ReadonlySet<string>,
+  ): unknown {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      const shape = key === undefined ? undefined : this.table.shapes.get(key)
+      return shape === undefined || shape.length === 0
+        ? value
+        : { op: 'index', args: [value, ...subscripts] }
+    }
+    if (!isObject(value) || typeof value.op !== 'string' || !isElementwiseNode({ op: value.op }))
+      return value
+    return {
+      ...value,
+      args: array(value.args).map((arg) => this.distributePointwise(arg, subscripts, bound)),
+    }
   }
 
   /**

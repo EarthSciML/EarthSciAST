@@ -570,6 +570,19 @@ describe('mount-edge lift_over', () => {
     })
   }
 
+  // An elementwise operation is read operand by operand only where that keeps
+  // its meaning: one subscript back (`index(a + 1, k - 1)`) reads the computed
+  // array's zero ghost at `k = 1` (esm-spec §4.3.3), so the base stays an
+  // array read at the cell.
+  it('does not take apart an index off its axes', () => {
+    const file = loadPath(`${fixture}/index-shift-host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    const read = rhs.expr as ExpressionNode
+    expect(read.op).toBe('index')
+    expect((read.args[0] as ExpressionNode).op).toBe('+')
+  })
+
   it('still refuses a nested makearray whose rank is not the result rank', () => {
     const file = loadPath(`${fixture}/index-forms-refused-nested-rank-host.esm`, {
       onUnitWarning: () => {},
