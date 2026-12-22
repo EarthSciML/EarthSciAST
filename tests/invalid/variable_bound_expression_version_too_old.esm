@@ -1,0 +1,67 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "VariableBoundExpressionVersionTooOld",
+    "description": "A bound in the expression form arrives at esm 2.7.0 and this document declares 2.6.0 (esm-spec §6.3.2, version gate). The number and reference forms are fine at 2.6.0, so `k`'s numeric `lb` passes and `x`'s expression `ub` is refused.",
+    "authors": [
+      "EarthSciML Test Suite"
+    ],
+    "license": "MIT",
+    "tags": [
+      "variable_bounds",
+      "invalid"
+    ]
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "mol/m^3",
+          "default": 0.5,
+          "ub": {
+            "op": "*",
+            "args": [
+              2,
+              "x_max"
+            ]
+          }
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "lb": 0
+        },
+        "x_max": {
+          "type": "parameter",
+          "units": "mol/m^3",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,21 @@
 # ESM Format Specification
 
-**EarthSciML Abstract Syntax Tree Format — Version 2.6.0**
+**EarthSciML Abstract Syntax Tree Format — Version 2.7.0**
+
+> **2.7.0: expression bounds, and refusals that were always meant.** A
+> variable's `lb` or `ub` MAY be an Expression (§6.3.2, "Expression form"),
+> read in the declaring component's scope; a document declaring an earlier
+> version that writes one is rejected with `variable_bounds_version_too_old`.
+> The rest of 2.7.0 refuses documents whose meaning was never defined: a
+> dotted independent variable (`dotted_independent_variable`, §4.9.1.5), an
+> empty declaration or subsystem key (`empty_declaration_key`, §4.9.1.6), an
+> arrayed unknown whose region equations leave a gap or overlap
+> (`equation_count_mismatch` at flatten, §4.9.4), a dotted reference whose
+> first segment is a local subsystem key but which that subsystem does not
+> declare (`unresolved_scoped_ref`, no fallback to the top level, §4.6), and
+> an undeclared bare name in a subsystem's equation (`undefined_variable`,
+> §4.6). These refusals are not version-switched: a loader applies them to
+> every document it accepts. See `MIGRATION.md`, "esm 2.7.0".
 
 > **2.4.0: `grad`, `div` and `laplacian` are ordinary names.** The JSON form
 > does not change. The format no longer names `grad`, `div` and `laplacian` as
@@ -2343,8 +2358,9 @@ The authored `ref` round-trips verbatim; the bundle location is loader state, ne
 | `units` on an expression node (a unit-bearing `const`) | 1.2.0 | `const_units_version_too_old` (§4.8.5) |
 | `lb` or `ub` on a variable | 2.1.0 | `variable_bounds_version_too_old` (§6.3.2) |
 | a `gamma`, `loggamma`, `erf` or `erfc` node | 2.6.0 | `special_function_version_too_old` (§4.2) |
+| an `lb` or `ub` in the expression form (an object) | 2.7.0 | `variable_bounds_version_too_old` (§6.3.2) |
 
-When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all four floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
+When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all five floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
 
 **Two mount forms, one mechanism.** A `ref` object is admissible at two attachment points: a `subsystems.<k>` entry (above), and a **top-level `models.<k>` / `reaction_systems.<k>` entry** — the schema gives each of those blocks `oneOf [<component>, SubsystemRef]`. The second form mounts the referenced component as a *top-level system* of the assembling document, under the map key, which is what lets a coupled document name its components by file and have its `coupling` endpoints (`<key>.<var>`) resolve with no rewriting. **The two forms differ only in where the mounted component lands.** Everything else this section states applies to both identically: the reference formats and `${VAR}` expansion, the single-component requirement and the `model` / `reaction_system` selector, `bindings` (§9.7.6 site 3), the §9.7.10 edge injection, the resolution-timing rule — **and the index-set merge below**. Two mount forms that merged different things would make an assembly's meaning depend on which attachment point the author happened to pick; a binding MUST NOT make them differ. Current bindings: all five mount a top-level `models.<k>` ref, and all five run the edge pipeline below at both forms, closing and folding the leaf at the mount. All five also mount the top-level `reaction_systems.<k>` form. Its entry is a `{ref}` stub when it carries a `ref` and no `species`, and its selector, for a leaf declaring several reaction systems, is `reaction_system`. It runs the same edge pipeline as `models.<k>`, closing and folding the leaf at the mount, merging its `index_sets` and applying `index_set_rename`. A leaf with no reaction system, a leaf with several and no selector, and a selector naming a reaction system the leaf does not declare are each `unresolved_subsystem_ref` at `/reaction_systems/<k>`. `tests/conformance/toplevel_reaction_system_ref/` pins the form. A binding that does not implement a mount form MUST refuse the entry with `mount_form_unsupported` (§9.6.6) at its pointer rather than load it as an empty or unresolved component; no current binding leaves a form unimplemented. A `size` naming something the leaf does not declare **merges symbolically** and is closed by the mounting document's own §9.7.6 close. A mount edge is not the last scope that could close the name: the leaf's `index_sets` merge into the mounting registry immediately afterwards, so an axis this leaf cannot size travels up rather than failing at the edge — §9.7.6 site 5's "a metaparameter an edge leaves unbound ... is closed at some enclosing document's close", applied to the axis the name sizes. This holds whatever §9.7 machinery the leaf carries. It MUST NOT depend on whether the leaf happens to declare `metaparameters`, or to import an operator library: a component's shape is not allowed to stop resolving because a shared expression was factored into a library it imports and never calls. A ROOT document has no enclosing scope, so there a still-open `size` is `metaparameter_unbound` as before. One binding cannot yet carry the symbolic half: **Julia** at a `subsystems.<k>` mount merges on its TYPED registry, whose `IndexSet.size` is `Union{Int,Nothing}`, so a still-symbolic axis aborts that mount with a raw language-level error rather than a diagnostic (**Go**'s typed registry, which had the same defect at both forms, now carries an unfolded `size` verbatim through parse → emit).
 
@@ -3909,14 +3925,17 @@ the same name (§10.4), and keeps its own bounds. A merged variable's bounds com
 from the same declaration its `units` and `default` come from.
 
 **Version gate.** A document declaring `esm` below `2.1.0` that carries `lb` or
-`ub` on any variable is rejected with `variable_bounds_version_too_old`, before
-schema validation, at the pointer of the first such field. The gate reads each
-file's own declared version (§4.7 "Each file is held to its own declared `esm`
-version").
+`ub` on any variable, or one declaring `esm` below `2.7.0` that writes a bound
+in the expression form (an object), is rejected with
+`variable_bounds_version_too_old`, before schema validation, at the pointer of
+the first such field. The number and reference forms need only 2.1.0. The gate
+reads each file's own declared version (§4.7 "Each file is held to its own
+declared `esm` version"), and saving raises the version to the floor (§4.7,
+"Save-time version floors").
 
 | Code | Meaning |
 |---|---|
-| `variable_bounds_version_too_old` | File declares `esm` < 2.1.0 but a variable carries `lb` or `ub` (§6.3.2). |
+| `variable_bounds_version_too_old` | File declares `esm` < 2.1.0 but a variable carries `lb` or `ub`, or `esm` < 2.7.0 and a bound is in the expression form (§6.3.2). |
 | `variable_bound_shape_mismatch` | A referenced bound is neither scalar nor the bounded variable's shape (§6.3.2). |
 | `variable_bound_circular` | A bound refers to the variable it bounds, or to an observed whose definition depends on it (§6.3.2). |
 | `variable_bounds_inverted` | Both bounds are numbers and `lb > ub` (§6.3.2). |

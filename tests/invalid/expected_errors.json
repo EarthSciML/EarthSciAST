@@ -5092,5 +5092,13 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a74.6: a bare reference in a subsystem's equation names a variable of that subsystem. Found by the hollow-proof review of PR #1130 (Python, Go, TypeScript and Rust flatten emitted `A.S.zzz`)."
+  },
+  "variable_bound_expression_version_too_old.esm": {
+    "resolver_only": true,
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": false,
+    "resolver_error_code": "variable_bounds_version_too_old",
+    "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/x/ub` (esm-spec \u00a76.3.2, version gate): a bound in the expression form arrives at esm 2.7.0 and this document declares 2.6.0. The numeric `lb` on `k` needs only 2.1.0 and is accepted."
   }
 }

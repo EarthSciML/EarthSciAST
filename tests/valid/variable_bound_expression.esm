@@ -1,5 +1,5 @@
 {
-  "esm": "2.6.0",
+  "esm": "2.7.0",
   "metadata": {
     "name": "variable_bound_expression",
     "description": "esm-spec §6.3.2 (Q-151): a bound may be any expression. E_NaCl's upper bound is 0.9 times E_NaCl_max, and theta's lower bound is a difference of two parameters; both are read in the declaring model's scope."
