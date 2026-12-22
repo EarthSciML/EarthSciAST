@@ -1066,18 +1066,14 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// §4.9.5). An observed unknown's defining expression is no longer here at
 	// all: it is an ordinary equation, already checked above.
 	//
-	// A `unit_conversion` legitimately names a parameter declared in ANOTHER
-	// component (tests/invalid/undefined_variable_in_unit_conversion.esm scales
-	// by a model parameter), so it resolves against the document-wide scope;
-	// checking it against this model alone would reject valid documents, while
-	// the union still catches a name declared NOWHERE.
+	// Every one of them, `unit_conversion` included, is read in the scope of
+	// the component declaring the variable, by the same first-segment rule as
+	// its equations (esm-spec §4.6, Q-150): a name of another component is
+	// reached by a dotted reference, never bare.
 	for _, varName := range sortedKeys(model.Variables) {
 		variable := model.Variables[varName]
 		for _, site := range VariableExprSites(&variable) {
 			scope := allVars
-			if strings.HasSuffix(site.Path, "/unit_conversion") {
-				scope = s.documentWideScope()
-			}
 			if bound := expressionBoundSymbols(site.Expr); len(bound) > 0 {
 				scope = unionScope(scope, bound)
 			}
@@ -1730,7 +1726,7 @@ type EquationBalance struct {
 	// as paths relative to the model (`x`, `Sub.x`), sorted.
 	Unknowns []string
 	// Equations is the number of non-`ic` equations the model and its inline
-	// subsystems hold.
+	// subsystems hold, all those writing one arrayed unknown counted as one.
 	Equations int
 	// MissingEquationsFor names the unknowns that no equation LHS credits — the
 	// diagnostic detail that preserves the discriminating power of the removed
@@ -1805,6 +1801,9 @@ func isOperatorModel(components []balanceComponent) bool {
 //   - an EXPRESSION LHS (`H*H*SO4 ~ Ksp`) — an implicit algebraic constraint,
 //     which credits no single variable but is still an equation.
 //
+// An arrayed unknown counts once, and so do all the equations writing it
+// together (esm-spec §4.9.4 item 1, Q-149).
+//
 // The imbalance therefore triggers on the COUNT. `MissingEquationsFor` is the
 // per-variable diagnostic detail, not the trigger: a system can be square and
 // still leave one unknown undefined, and that is a different defect.
@@ -1831,6 +1830,27 @@ func computeEquationBalance(model *Model) (EquationBalance, bool) {
 	}
 	sort.Strings(bal.Unknowns)
 
+	// An arrayed unknown — one declaring a shape, or one an equation writes
+	// element-wise — counts as one unknown, and every equation writing it as
+	// one equation between them (Q-149); whether their regions cover it
+	// exactly once is checked at flatten, where the extents are known.
+	arrayed := make(map[string]bool)
+	for _, c := range components {
+		for varName, variable := range c.model.Variables {
+			if variable.Type == VarTypeUnknown && len(variable.Dims()) > 0 {
+				arrayed[c.prefix+varName] = true
+			}
+		}
+		for _, eq := range c.model.Equations {
+			if targets := equationCreditTargets(eq); len(targets) == 1 && writesElements(eq.LHS) {
+				if local, ok := balanceTargetPath(c, targets[0]); ok {
+					arrayed[local] = true
+				}
+			}
+		}
+	}
+	arrayedWritten := make(map[string]bool)
+
 	credited := make(map[string]bool)
 	extraSet := make(map[string]bool)
 	for _, c := range components {
@@ -1847,6 +1867,11 @@ func computeEquationBalance(model *Model) (EquationBalance, bool) {
 				targets = nil
 				if target, _, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
 					targets = []string{target}
+				}
+			} else if local, ok := arrayedWriteTarget(c, targets, arrayed); ok {
+				if !arrayedWritten[local] {
+					arrayedWritten[local] = true
+					bal.Equations++
 				}
 			} else {
 				bal.Equations++
@@ -1879,6 +1904,17 @@ func computeEquationBalance(model *Model) (EquationBalance, bool) {
 	sort.Strings(bal.ExtraEquationsFor)
 
 	return bal, bal.Equations == len(bal.Unknowns)
+}
+
+// arrayedWriteTarget is the arrayed unknown an equation of component c writes,
+// as a path relative to the top-level model, when its one credit target is
+// one.
+func arrayedWriteTarget(c balanceComponent, targets []string, arrayed map[string]bool) (string, bool) {
+	if len(targets) != 1 {
+		return "", false
+	}
+	local, ok := balanceTargetPath(c, targets[0])
+	return local, ok && arrayed[local]
 }
 
 // balanceTargetPath is an equation target written in component c as a path

@@ -15,9 +15,10 @@ import (
 // esm-libraries-spec §4.7.5.
 
 // VariableBound is one bound of a model variable (esm-spec §6.3.2): a number
-// in the variable's declared `units`, or a reference to another variable,
-// written and resolved as a variable reference in the model's expressions.
-// Exactly one of Number and Ref is set.
+// in the variable's declared `units`, a reference to another variable, written
+// and resolved as a variable reference in the model's expressions, or an
+// expression node whose free references are read the same way (Q-151).
+// Exactly one of Number, Ref and Expr is set.
 //
 // Number holds an int64 or a float64, decoded by the int/float rule every
 // numeric literal follows (normalizeJSONNumber): a token with '.', 'e' or 'E'
@@ -25,16 +26,28 @@ import (
 // So a bound stays the number written (esm-spec §6.3.2, "Round-trip"): an
 // integer keeps every digit, and a float is emitted as a float — `1.0` stays
 // `1.0` rather than collapsing to `1` as the document form does elsewhere. A
-// reference is emitted as the string written.
+// reference is emitted as the string written, and an expression as the
+// expression written (the round-trip of esm-spec §4.1).
 type VariableBound struct {
 	Number any
 	Ref    *string
+	// Expr is an expression-form bound: an operator node, as UnmarshalExpression
+	// decodes one. A JSON string is always Ref and a JSON number always Number.
+	Expr Expression
 }
 
-// MarshalJSON writes the bound as a JSON number or a JSON string.
+// MarshalJSON writes the bound as a JSON number, a JSON string or an
+// expression object.
 func (b VariableBound) MarshalJSON() ([]byte, error) {
 	if b.Ref != nil {
 		return json.Marshal(*b.Ref)
+	}
+	if b.Expr != nil {
+		tree, err := canonicalizeForJSON(b.Expr)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(tree)
 	}
 	switch n := b.Number.(type) {
 	case int64:
@@ -46,7 +59,7 @@ func (b VariableBound) MarshalJSON() ([]byte, error) {
 		}
 		return []byte(s), nil
 	case nil:
-		return nil, fmt.Errorf("variable bound holds neither a number nor a reference")
+		return nil, fmt.Errorf("variable bound holds no number, reference or expression")
 	}
 	return nil, fmt.Errorf("variable bound number must be an int64 or a float64, got %T", b.Number)
 }
@@ -66,10 +79,19 @@ func (b *VariableBound) numberValue() (v float64, ok bool) {
 	return 0, false
 }
 
-// UnmarshalJSON reads a bound that is a JSON number or a JSON string. Whether
-// the string names a variable is the validator's question, not the decoder's.
+// UnmarshalJSON reads a bound that is a JSON number, a JSON string or an
+// expression object. Whether the names in it resolve is the validator's
+// question, not the decoder's.
 func (b *VariableBound) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] == '{' {
+		expr, err := UnmarshalExpression(data)
+		if err != nil {
+			return fmt.Errorf("a variable bound expression: %w", err)
+		}
+		*b = VariableBound{Expr: expr}
+		return nil
+	}
 	if len(data) > 0 && data[0] == '"' {
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
@@ -80,25 +102,60 @@ func (b *VariableBound) UnmarshalJSON(data []byte) error {
 	}
 	var num json.Number
 	if err := json.Unmarshal(data, &num); err != nil {
-		return fmt.Errorf("a variable bound must be a number or a variable reference: %w", err)
+		return fmt.Errorf("a variable bound must be a number, a variable reference or an expression: %w", err)
 	}
 	*b = VariableBound{Number: normalizeJSONNumber(num)}
 	return nil
 }
 
-// boundExpression is the bound as a one-leaf Expression — a float64 or a
-// variable-name string — so flatten pushes a reference through the same
-// renaming as the names in the component's equations. Nil for an absent bound.
+// boundExpression is the bound as an Expression — a number, a variable-name
+// string or the expression itself — so flatten pushes every reference in it
+// through the same renaming as the names in the component's equations. Nil for
+// an absent bound.
 func boundExpression(b *VariableBound) Expression {
 	switch {
 	case b == nil:
 		return nil
 	case b.Ref != nil:
 		return *b.Ref
+	case b.Expr != nil:
+		return b.Expr
 	case b.Number != nil:
 		return b.Number
 	}
 	return nil
+}
+
+// boundReferences are the variable references a bound reads: the one name of
+// the reference form, the free references of the expression form (loop
+// symbols its `faq` or `index` nodes bind excluded) in sorted order, and none
+// for a number or an absent bound.
+func boundReferences(b *VariableBound) []string {
+	switch {
+	case b == nil:
+		return nil
+	case b.Ref != nil:
+		return []string{*b.Ref}
+	case b.Expr != nil:
+		bound := expressionBoundSymbols(b.Expr)
+		var refs []string
+		for _, ref := range sortedKeysOfSet(FreeVariables(b.Expr)) {
+			if !bound[ref] {
+				refs = append(refs, ref)
+			}
+		}
+		return refs
+	}
+	return nil
+}
+
+// boundRole is how a diagnostic says where a bound's reference sits: it is
+// the bound ("as the ub"), or one name inside an expression bound ("in the ub").
+func boundRole(b *VariableBound) string {
+	if b.Expr != nil {
+		return "in"
+	}
+	return "as"
 }
 
 // boundNames are the two bound fields, in the order they are checked and
@@ -189,15 +246,23 @@ func raiseVariableBoundsEsmFloor(jsonStr string) string {
 
 // validateVariableBounds applies the four §6.3.2 rules to every variable of
 // every model and inline subsystem. A reference is resolved by the
-// scopedNameIndex the §4.9.6 / §4.9.7 cycle checks use, which gives a bare
-// name the owning component's own variable and a dotted one the §4.9.7
-// precedence. A reference that does not resolve is reported once, and the
+// scopedNameIndex the §4.9.6 / §4.9.7 cycle checks use, which reads it in the
+// scope of the component declaring the bounded variable by the first-segment
+// rule of §4.6. An expression bound (Q-151) is checked reference by reference,
+// in sorted order. A reference that does not resolve is reported once, and the
 // shape and circularity rules are not applied to it.
 func (s *structuralScan) validateVariableBounds() {
 	if s.file == nil {
 		return
 	}
 	ix := s.scopedNameIndex()
+	// Names an expression bound may read that are not variables: the
+	// independent variable, the coordinates and the index-set names, the same
+	// credit the reference-integrity walk gives an equation.
+	implicit := map[string]bool{}
+	s.creditIndexSetNames(implicit)
+	s.creditIndependentVariable(implicit)
+	s.creditCoordinateNames(implicit)
 	var observedReads map[string]map[string]bool
 	var walk func(prefix, basePath string, model *Model)
 	walk = func(prefix, basePath string, model *Model) {
@@ -206,51 +271,53 @@ func (s *structuralScan) validateVariableBounds() {
 			varPath := fmt.Sprintf("%s/variables/%s", basePath, varName)
 			self := prefix + "." + varName
 			for i, b := range v.bounds() {
-				if b == nil || b.Ref == nil {
-					continue
-				}
-				which, ref := boundNames[i], *b.Ref
+				which := boundNames[i]
 				fieldPath := varPath + "/" + which
-				full := ix.resolve(prefix, ref)
-				if !ix.declared[full] {
-					s.addErr(StructuralError{
-						Path:    fieldPath,
-						Code:    ErrorUndefinedVariable,
-						Message: fmt.Sprintf("Variable %q referenced as the %s of '%s' but not declared", ref, which, varName),
-						Details: map[string]any{"variable": ref, "bound": which},
-					})
-					continue
-				}
-				details := map[string]any{"variable": varName, "bound": which, "reference": ref}
-				if shape, found := declaredShapeOf(s.file, full); found && len(shape) > 0 && !slices.Equal(shape, v.Dims()) {
-					s.addErr(StructuralError{
-						Path: fieldPath,
-						Code: CodeVariableBoundShapeMismatch,
-						Message: fmt.Sprintf("The %s of '%s' references '%s', shaped %s; a bound must be scalar or the bounded variable's shape %s",
-							which, varName, ref, boundShapeString(shape), boundShapeString(v.Dims())),
-						Details: details,
-					})
-				}
-				if full == self {
-					s.addErr(StructuralError{
-						Path:    fieldPath,
-						Code:    CodeVariableBoundCircular,
-						Message: fmt.Sprintf("The %s of '%s' refers to '%s' itself", which, varName, ref),
-						Details: details,
-					})
-					continue
-				}
-				if observedReads == nil {
-					observedReads, _ = documentObservedReads(s.file, ix)
-				}
-				if chain := observedDependencyChain(observedReads, full, self); chain != nil {
-					s.addErr(StructuralError{
-						Path: fieldPath,
-						Code: CodeVariableBoundCircular,
-						Message: fmt.Sprintf("The %s of '%s' refers to '%s', whose definition depends on '%s' (%s)",
-							which, varName, ref, varName, strings.Join(chain, " -> ")),
-						Details: details,
-					})
+				for _, ref := range boundReferences(b) {
+					full := ix.resolve(prefix, ref)
+					if !ix.declared[full] {
+						if b.Expr != nil && implicit[ref] {
+							continue
+						}
+						s.addErr(StructuralError{
+							Path:    fieldPath,
+							Code:    ErrorUndefinedVariable,
+							Message: fmt.Sprintf("Variable %q referenced %s the %s of '%s' but not declared", ref, boundRole(b), which, varName),
+							Details: map[string]any{"variable": ref, "bound": which},
+						})
+						continue
+					}
+					details := map[string]any{"variable": varName, "bound": which, "reference": ref}
+					if shape, found := declaredShapeOf(s.file, full); found && len(shape) > 0 && !slices.Equal(shape, v.Dims()) {
+						s.addErr(StructuralError{
+							Path: fieldPath,
+							Code: CodeVariableBoundShapeMismatch,
+							Message: fmt.Sprintf("The %s of '%s' references '%s', shaped %s; a bound must be scalar or the bounded variable's shape %s",
+								which, varName, ref, boundShapeString(shape), boundShapeString(v.Dims())),
+							Details: details,
+						})
+					}
+					if full == self {
+						s.addErr(StructuralError{
+							Path:    fieldPath,
+							Code:    CodeVariableBoundCircular,
+							Message: fmt.Sprintf("The %s of '%s' refers to '%s' itself", which, varName, ref),
+							Details: details,
+						})
+						continue
+					}
+					if observedReads == nil {
+						observedReads, _ = documentObservedReads(s.file, ix)
+					}
+					if chain := observedDependencyChain(observedReads, full, self); chain != nil {
+						s.addErr(StructuralError{
+							Path: fieldPath,
+							Code: CodeVariableBoundCircular,
+							Message: fmt.Sprintf("The %s of '%s' refers to '%s', whose definition depends on '%s' (%s)",
+								which, varName, ref, varName, strings.Join(chain, " -> ")),
+							Details: details,
+						})
+					}
 				}
 			}
 			lo, okLo := v.LB.numberValue()

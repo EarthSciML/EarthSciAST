@@ -293,19 +293,24 @@ func firstObservedCycle(graph map[string][]string) []string {
 }
 
 // scopedNameIndex resolves a name read inside a model or subsystem to the full
-// scoped name of its target, with the precedence of the reference-integrity
-// walk (esm-spec §4.8.4, "A scoped reference carries its target's units"; used
-// by §4.9.6 and §4.9.7): the reading component's own names, then a path
-// relative to its own subsystems, then a top-level system path (§4.6).
+// scoped name of its target by the first-segment rule of esm-spec §4.6
+// ("References inside a component"; used by §4.9.6, §4.9.7 and the §6.3.2
+// bounds): a bare name is the reading component's own, a dotted name whose
+// first segment is one of its own subsystem keys is relative to it, and any
+// other dotted name is a top-level system path.
 type scopedNameIndex struct {
 	// declared holds the full scoped name of every variable, species and
 	// reaction parameter of every model and reaction system, subsystems at
 	// every depth included.
 	declared map[string]bool
+	// subsystems holds the full scoped name of every subsystem key at every
+	// depth, an unresolved `{"ref": …}` mount included: its key still claims
+	// the first segment.
+	subsystems map[string]bool
 }
 
 func newScopedNameIndex(file *ESMFile) *scopedNameIndex {
-	ix := &scopedNameIndex{declared: map[string]bool{}}
+	ix := &scopedNameIndex{declared: map[string]bool{}, subsystems: map[string]bool{}}
 	if file == nil {
 		return ix
 	}
@@ -341,6 +346,7 @@ func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) 
 // unresolved (validateSubsystemRefs reports it) and declares nothing here.
 func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any) {
 	for name, raw := range subsystems {
+		ix.subsystems[prefix+"."+name] = true
 		if _, _, isRef := extractRefWithBindings(raw); isRef {
 			continue
 		}
@@ -360,16 +366,17 @@ func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]an
 
 // resolve returns the full scoped name ref denotes when read inside the
 // component whose scoped name is prefix. A bare name is the component's own;
-// a dotted name is first tried relative to the component's own subsystems
-// and otherwise read as a top-level path. A name that resolves to nothing
-// comes back in the spelling of its last attempt, which names no declared
-// variable. A nil index resolves bare names only, leaving dotted ones as
-// written.
+// a dotted name whose first segment is a subsystem key of the component is
+// read below it only, with no fallback to a top-level path of the same
+// spelling; any other dotted name is a top-level path. A name that resolves
+// to nothing comes back as a full name no variable is declared under. A nil
+// index resolves bare names only, leaving dotted ones as written.
 func (ix *scopedNameIndex) resolve(prefix, ref string) string {
-	if !strings.Contains(ref, ".") {
+	head, _, dotted := strings.Cut(ref, ".")
+	if !dotted {
 		return prefix + "." + ref
 	}
-	if ix != nil && ix.declared[prefix+"."+ref] {
+	if ix != nil && ix.subsystems[prefix+"."+head] {
 		return prefix + "." + ref
 	}
 	return ref

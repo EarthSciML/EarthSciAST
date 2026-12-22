@@ -626,13 +626,36 @@ func isSubsequence(sub, whole []string) bool {
 
 // refusalErrorMatches reports whether err is the Go counterpart of the oracle's
 // named error class: the Go type carries the same name (compared without case,
-// since some Go error types are unexported). Python's generic `ValueError` has
-// no single Go counterpart, so any refusal satisfies it.
+// since some Go error types are unexported), or err carries the diagnostic code
+// the class is named for (`EquationCountMismatchError` is the code
+// `equation_count_mismatch`, which Go raises on its one coded error type).
+// Python's generic `ValueError` has no single Go counterpart, so any refusal
+// satisfies it.
 func refusalErrorMatches(err error, name string) bool {
 	if name == "ValueError" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(fmt.Sprintf("%T", err)), strings.ToLower(name))
+	if strings.Contains(strings.ToLower(fmt.Sprintf("%T", err)), strings.ToLower(name)) {
+		return true
+	}
+	var de DiagnosticError
+	return errors.As(err, &de) && de.DiagnosticCode() == errorClassCode(name)
+}
+
+// errorClassCode is the snake_case diagnostic code an oracle error class is
+// named for: `EquationCountMismatchError` → `equation_count_mismatch`.
+func errorClassCode(name string) string {
+	var b strings.Builder
+	for i, r := range strings.TrimSuffix(name, "Error") {
+		if 'A' <= r && r <= 'Z' {
+			if i > 0 {
+				b.WriteByte('_')
+			}
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func isExpressionTemplateError(err error) bool {
