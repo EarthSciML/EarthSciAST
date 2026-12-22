@@ -1507,6 +1507,33 @@ fn xla_program_returns_the_native_fault() {
     }
 }
 
+/// A faulting evaluation leaves the `du` the native program leaves: `NaN`
+/// where a faulting gather's value reaches `du`, not the clamped element the
+/// compiled gather reads to stay in bounds (`Instr::DataGather`: where the
+/// policy is `error`, `NaN` and the fault).
+#[test]
+fn a_faulting_evaluation_leaves_the_native_du() {
+    if !runtime_available() {
+        return;
+    }
+    for (two_d, k) in [(false, 2.0), (true, 2.0)] {
+        let (native, xla) = native_and_xla(&shifted_gather_doc(4, two_d));
+        let (rn, want) = eval_at_k(&native, k);
+        let (rx, got) = eval_at_k(&xla, k);
+        assert!(rn.is_err() && rx.is_err(), "two_d={two_d}: both fault");
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert!(
+            want.iter().any(|x| x.is_nan()),
+            "two_d={two_d}: native du {want:?}"
+        );
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "two_d={two_d}: xla {got:?} vs native {want:?}"
+        );
+    }
+}
+
 /// One `eval_into` of `prog` with the scalar parameters `set` (by their
 /// unqualified names) over its defaults, from a fresh workspace.
 fn eval_with(
