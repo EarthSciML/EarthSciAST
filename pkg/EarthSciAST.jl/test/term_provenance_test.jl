@@ -266,6 +266,53 @@ end
             occursin(path, sprint(showerror, err)) && occursin("B.missing", sprint(showerror, err))
     end
 
+    @testset "default connector sources in a reaction subsystem" begin
+        species = ["s$i" for i in 1:128]
+        sources = ["Chem.Gas.$name" for name in [species; "rate"; "missing"]]
+        reaction = Dict(
+            "id" => "sink", "substrates" => [Dict("species" => "s1", "stoichiometry" => 1)],
+            "products" => nothing, "rate" => "rate",
+        )
+        doc = Dict(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "Reaction connectors"),
+            "models" => Dict(
+                "Receiver" => Dict(
+                    "variables" => Dict("u" => Dict("type" => "unknown", "default" => 0.0)),
+                    "equations" => [Dict("lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"), "rhs" => 0)],
+                )
+            ),
+            "reaction_systems" => Dict(
+                "Chem" => Dict(
+                    "species" => Dict("s1" => Dict("default" => 1.0)),
+                    "parameters" => Dict("rate" => Dict("default" => 1.0)),
+                    "reactions" => [reaction],
+                    "subsystems" => Dict(
+                        "Gas" => Dict(
+                            "species" => Dict(name => Dict("default" => 1.0) for name in species),
+                            "parameters" => Dict("rate" => Dict("default" => 1.0)),
+                            "reactions" => [reaction],
+                        )
+                    ),
+                )
+            ),
+            "coupling" => [
+                Dict(
+                    "type" => "couple", "systems" => ["Chem.Gas", "Receiver"],
+                    "connector" => Dict("equations" => [
+                        Dict("from" => source, "to" => "Receiver.u", "transform" => "additive")
+                            for source in batch
+                    ]),
+                ) for batch in (sources[1:64], sources[65:end])
+            ],
+        )
+        errors = EarthSciAST.validate_structural(load_string(JSON3.write(doc)))
+        refs = filter(e -> e.error_type == "unresolved_scoped_ref", errors)
+        @test length(refs) == 1
+        @test only(refs).path == "/coupling/1/connector/equations/65/from"
+        @test only(refs).message ==
+            "Cannot resolve connector source 'Chem.Gas.missing': Variable 'missing' not found in system"
+    end
+
     # esm-spec §10.3: an additive term needs an existing `D(to)`; it never
     # creates one (`Atm.O2`, an unknown with no equation) and never lands on an
     # observed's definition (`Atm.ratio`).

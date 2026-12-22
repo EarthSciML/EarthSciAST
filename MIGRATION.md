@@ -359,7 +359,10 @@ esm version does not change.
 or an undeclared name was skipped without a word, and one onto an observed
 added its expression to the observed's definition. A `replacement` connector
 replaced whichever equation for `to` came last, a tendency included, and was
-skipped when `to` had none. Each of those documents now fails to flatten.
+skipped when `to` had none. Flattening now refuses the additive cases above
+and replacement of a target with a tendency. A replacement targeting a
+declared unknown with no defining equation now creates a bare `to ~ e`
+definition, making the unknown an observed.
 
 **What to write instead.** Point an `additive` or `multiplicative` connector
 at a state (a variable with a `D(to)` equation). To set an algebraic value,

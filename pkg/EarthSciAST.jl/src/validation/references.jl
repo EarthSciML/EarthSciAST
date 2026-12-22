@@ -1,16 +1,17 @@
 # Reference integrity: model, expression, coupling and system references.
 
 """
-    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing) -> Vector{StructuralError}
+    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing) -> Vector{StructuralError}
 
 Validate that all variable references can be resolved through the hierarchy.
 `views` are the top-level models' validation views (`_units_view`: each
 template reference kept, carrying the names its body reads), `tables` their
-template tables and `names` the document-wide name sets (`_document_names`),
-all from a validation pass's context when the caller has one.
+template tables, `names` the document-wide name sets (`_document_names`) and
+`index` the declaration index, all from the validation pass's context when
+the caller has one.
 """
 function validate_reference_integrity(
-        file::EsmFile; views = nothing, tables = nothing, names = nothing
+        file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing
     )::Vector{StructuralError}
     errors = StructuralError[]
     names === nothing && (names = _document_names(file))
@@ -70,7 +71,10 @@ function validate_reference_integrity(
     # Validate coupling references
     if file.coupling_roles === nothing
         for (i, coupling_entry) in enumerate(file.coupling)
-            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i)))
+            if index === nothing && coupling_entry isa CouplingCouple
+                index = _scoped_index(file)
+            end
+            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i); index))
         end
     else
         append!(errors, _check_coupling_library_roles(file))
@@ -734,10 +738,10 @@ end
 function _check_resolvable!(
         errors::Vector{StructuralError}, file::EsmFile,
         ref::String, path::String, desc::String,
-        error_type::String
+        error_type::String; members = nothing
     )
     try
-        resolve_qualified_reference(file, ref)
+        _resolve_qualified_reference(file, ref, members)
     catch e
         if isa(e, QualifiedReferenceError)
             _report!(
@@ -795,7 +799,7 @@ end
 # rather than through the typed AST.
 function _check_connector_expressions(
         file::EsmFile, entry::CouplingCouple,
-        path::String
+        path::String, members
     )::Vector{StructuralError}
     errors = StructuralError[]
     eqs = get(entry.connector, "equations", nothing)
@@ -809,7 +813,7 @@ function _check_connector_expressions(
             from isa AbstractString || continue
             _check_resolvable!(
                 errors, file, String(from), _pointer(path, "connector", "equations", i, "from"),
-                "Cannot resolve connector source", ERROR_CODES.UNRESOLVED_SCOPED_REF
+                "Cannot resolve connector source", ERROR_CODES.UNRESOLVED_SCOPED_REF; members
             )
             continue
         end
@@ -881,7 +885,9 @@ end
 Validate coupling references based on the specific coupling type.
 Checks that systems, operators, and variable references can be resolved.
 """
-function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEntry, path::String)::Vector{StructuralError}
+function validate_coupling_references(
+        file::EsmFile, coupling_entry::CouplingEntry, path::String; index = nothing
+    )::Vector{StructuralError}
     errors = StructuralError[]
 
     # In a coupling-library file (esm-spec §10.9) an edge's system-naming
@@ -927,7 +933,8 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
         # only ever "rejected" by a bogus SchemaError from the JSON3-typed
         # connector (see `validate`). Fixing that error unmasked this hole, which
         # is exactly why an invalid fixture must be rejected for the RIGHT reason.
-        append!(errors, _check_connector_expressions(file, coupling_entry, path))
+        members = index === nothing ? nothing : index.members
+        append!(errors, _check_connector_expressions(file, coupling_entry, path, members))
 
     elseif isa(coupling_entry, CouplingVariableMap)
         # Validate 'from' reference

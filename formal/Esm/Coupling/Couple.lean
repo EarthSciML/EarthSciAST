@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Group.List.Basic
 import Mathlib.Algebra.Ring.Defs
+import Std.Data.HashMap.Lemmas
 
 /-! A `couple` connector equation applied to a flattened equation list
 (esm-spec §10.3, esm-libraries-spec §4.7.2), generic in the equation head and
@@ -461,5 +462,115 @@ theorem replacement_sets_value {V : Type} [CommSemiring V] (ops : Ops H T) (val 
           (by rw [defines]; exact fun eq => ne (Option.some.inj eq).symm)
       · exact tendencyValue_insert_other ops.tendencyOf val before after _ x
           (by rw [ops.definition_not_tendency _ _ defines]; exact fun eq => by cases eq)
+
+/-! ## Indexed execution for append placement -/
+
+private theorem lastHead_snoc (select : H → Option String) (eqs : List (Equation H T))
+    (e : Equation H T) (target : String) :
+    lastHead select (eqs ++ [e]) target =
+      if select e.head = some target then some eqs.length else lastHead select eqs target := by
+  by_cases here : select e.head = some target
+  · simpa [here] using lastHead_append_fresh select eqs [] e target here (by simp)
+  · simp only [ite_eq_right here]
+    induction eqs with
+    | nil => simp [lastHead, here]
+    | cons a rest ih => simp only [List.cons_append, lastHead, ih]
+
+/-- The equation pool and its last positions. The invariants are erased at
+runtime. Changing terms keeps both tables valid, and appending adds an entry
+for the new head. -/
+structure Pool (ops : Ops H T) where
+  equations : Array (Equation H T)
+  tendencies : Std.HashMap String Nat
+  definitions : Std.HashMap String Nat
+  tendency_eq : ∀ x, tendencies[x]? = lastHead ops.tendencyOf equations.toList x
+  definition_eq : ∀ x, definitions[x]? = lastHead ops.definitionOf equations.toList x
+
+private def indexHead (table : Std.HashMap String Nat) (key : Option String) (i : Nat) :
+    Std.HashMap String Nat :=
+  match key with
+  | none => table
+  | some key => table.insert key i
+
+private theorem indexHead_lookup (table : Std.HashMap String Nat) (key : Option String)
+    (i : Nat) (x : String) :
+    (indexHead table key i)[x]? = if key = some x then some i else table[x]? := by
+  cases key with
+  | none => simp [indexHead]
+  | some k =>
+    by_cases h : k = x
+    · subst k
+      simp [indexHead]
+    · simp [indexHead, Std.HashMap.getElem?_insert, h]
+
+private def Pool.push {ops : Ops H T} (pool : Pool ops) (e : Equation H T) : Pool ops :=
+  let ⟨equations, tendencies, definitions, tendency_eq, definition_eq⟩ := pool
+  let i := equations.size
+  let tendencies' := indexHead tendencies (ops.tendencyOf e.head) i
+  let definitions' := indexHead definitions (ops.definitionOf e.head) i
+  { equations := equations.push e
+    tendencies := tendencies'
+    definitions := definitions'
+    tendency_eq := fun x => by simp [tendencies', i, indexHead_lookup, lastHead_snoc, tendency_eq]
+    definition_eq := fun x => by simp [definitions', i, indexHead_lookup, lastHead_snoc, definition_eq] }
+
+private def Pool.empty (ops : Ops H T) : Pool ops :=
+  ⟨#[], {}, {}, by simp [lastHead], by simp [lastHead]⟩
+
+def Pool.ofList (ops : Ops H T) (eqs : List (Equation H T)) : Pool ops :=
+  eqs.foldl Pool.push (Pool.empty ops)
+
+@[simp] theorem Pool.ofList_toList (ops : Ops H T) (eqs : List (Equation H T)) :
+    (Pool.ofList ops eqs).equations.toList = eqs := by
+  have go (pool : Pool ops) (rest : List (Equation H T)) :
+      (rest.foldl Pool.push pool).equations.toList = pool.equations.toList ++ rest := by
+    induction rest generalizing pool with
+    | nil => simp
+    | cons e rest ih => simp [ih, Pool.push, List.append_assoc]
+  simp [Pool.ofList, go, Pool.empty]
+
+private def Pool.modify {ops : Ops H T} (pool : Pool ops) (i : Nat)
+    (f : Equation H T → Equation H T) (keep : ∀ e, (f e).head = e.head) : Pool ops :=
+  let ⟨equations, tendencies, definitions, tendency_eq, definition_eq⟩ := pool
+  { equations := equations.modify i f
+    tendencies
+    definitions
+    tendency_eq := fun x => by simp [lastHead_modify, keep, tendency_eq]
+    definition_eq := fun x => by simp [lastHead_modify, keep, definition_eq] }
+
+/-- Apply a connector using the indexed pool. New definitions are appended. -/
+def Pool.apply {ops : Ops H T} (pool : Pool ops) (target : String) (transform : Transform)
+    (term : T) : Except Failure (Pool ops) :=
+  match transform with
+  | .additive => match pool.tendencies[target]? with
+    | some i => .ok (pool.modify i (fun e => { e with terms := e.terms ++ [term] }) (fun _ => rfl))
+    | none => .error .additiveNoTendency
+  | .multiplicative => match pool.tendencies[target]? with
+    | some i => .ok (pool.modify i (fun e => { e with terms := [ops.scale e.terms term] }) (fun _ => rfl))
+    | none => .error .multiplicativeNoTendency
+  | .replacement =>
+    if pool.tendencies[target]?.isSome || !ops.isUnknown target then
+      .error .replacementNotAlgebraic
+    else match pool.definitions[target]? with
+      | some i => .ok (pool.modify i (fun e => { e with terms := [term] }) (fun _ => rfl))
+      | none => .ok (pool.push ⟨ops.newDefinition target, [term]⟩)
+
+/-- Every indexed step agrees with the full-pool specification for append
+placement. Successful steps return another valid pool, so the equality
+applies again after any preceding connectors. -/
+theorem Pool.apply_eq_apply {ops : Ops H T} (pool : Pool ops)
+    (append : ∀ e eqs, ops.place e eqs = eqs ++ [e]) (target : String)
+    (transform : Transform) (term : T) :
+    (pool.apply target transform term).map (·.equations.toList) =
+      Esm.Coupling.Couple.apply ops pool.equations.toList target transform term := by
+  cases transform <;>
+    simp only [Pool.apply, Esm.Coupling.Couple.apply, pool.tendency_eq, pool.definition_eq]
+  case additive | multiplicative =>
+    cases lastHead ops.tendencyOf pool.equations.toList target <;> simp [Pool.modify, Except.map]
+  case replacement =>
+    split
+    · rfl
+    · cases lastHead ops.definitionOf pool.equations.toList target <;>
+        simp [Pool.modify, Pool.push, Except.map, append]
 
 end Esm.Coupling.Couple

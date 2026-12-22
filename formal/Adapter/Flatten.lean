@@ -577,8 +577,9 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
   let updates ← readList connector "equations"
   -- The rules run on the whole equation pool. A new definition goes last
   -- and is filed in its owner's slot afterwards (`appendInSlots`).
-  let mut pool := flat.equations.map Equation.toCouple
   let decls := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var))
+  let mut pool := Esm.Coupling.Couple.Pool.ofList (coupleOps decls)
+    (flat.equations.map Equation.toCouple)
   let merged := Std.HashMap.ofList flat.merged.reverse
   for (connectorEquation, j) in updates.zipIdx do
     let site := s!"coupling[{index}].connector.equations[{j}]"
@@ -596,7 +597,7 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
       | "multiplicative" => pure .multiplicative
       | "replacement" => pure .replacement
       | other => throw (invalid s!"{site} has an unknown connector transform {other}")
-    match Esm.Coupling.Couple.apply (coupleOps decls) pool target transform
+    match pool.apply target transform
         (expression, [.obj [("coupling", int index)]]) with
     | .ok updated => pool := updated
     | .error .additiveNoTendency => throw ⟨"couple_additive_no_tendency", target⟩
@@ -604,7 +605,7 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
     | .error .replacementNotAlgebraic => throw ⟨"couple_replacement_not_algebraic", target⟩
   -- Every pool equation folds its right-hand side from its contributions, so
   -- reading one back changes only the equations a connector rewrote.
-  let (original, added) := (pool.map Equation.ofCouple).splitAt flat.equations.length
+  let (original, added) := (pool.equations.toList.map Equation.ofCouple).splitAt flat.equations.length
   let ordered := appendInSlots roots original added
   let rule := s!"couple({" <-> ".intercalate systems})"
   return { flat with equations := ordered, couplingRules := flat.couplingRules ++ [(index, rule)] }
@@ -976,7 +977,8 @@ private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) :
   let resolved ← match ← Rewrite.resolveSource file authored (keepMountedDefinitions := hasImports) with
     | .error error => return .error error
     | .ok resolved => pure resolved
-  if let .error error := checkDottedKeys resolved then return .error error
+  if hasImports then
+    if let .error error := checkDottedKeys resolved then return .error error
   pure ((← CouplingImports.expand file resolved authored) >>= fun (document, authored, deferred) => do
     return (← Rewrite.expandedProjection document authored deferred, authored))
 

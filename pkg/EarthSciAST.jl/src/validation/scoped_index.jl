@@ -1,15 +1,17 @@
 # The declarations a scoped name can resolve to (esm-spec §4.9.7), indexed once.
 
 """
-    _Declaration(kind, decl)
+    _Declaration(kind, decl, owner)
 
 One declared member of a component: a model's variable (`kind = :variable`,
 `decl::ModelVariable`), or a reaction system's species (`:species`,
-`decl::Species`) or parameter (`:parameter`, `decl::Parameter`).
+`decl::Species`) or parameter (`:parameter`, `decl::Parameter`). The owner
+identifies the declaring component if invalid keys collide in the index.
 """
 struct _Declaration
     kind::Symbol
     decl::Union{ModelVariable, Species, Parameter}
+    owner::Union{Model, ReactionSystem}
 end
 
 # Every declaration kind; the default policy of a lookup.
@@ -67,16 +69,16 @@ _scoped_index(::Nothing) = _ScopedIndex(Dict{String, _Declaration}(), Set{String
 
 function _add_declarations!(members, m::Model, scope::String)
     for (name, v) in m.variables
-        members["$scope.$name"] = _Declaration(:variable, v)
+        members["$scope.$name"] = _Declaration(:variable, v, m)
     end
     return members
 end
 function _add_declarations!(members, rs::ReactionSystem, scope::String)
     for s in rs.species
-        members["$scope.$(s.name)"] = _Declaration(:species, s)
+        members["$scope.$(s.name)"] = _Declaration(:species, s, rs)
     end
     for p in rs.parameters
-        members["$scope.$(p.name)"] = _Declaration(:parameter, p)
+        members["$scope.$(p.name)"] = _Declaration(:parameter, p, rs)
     end
     return members
 end

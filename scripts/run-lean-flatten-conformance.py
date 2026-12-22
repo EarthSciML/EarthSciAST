@@ -250,6 +250,8 @@ def check_dotted_key_before_import(adapter):
         write_document(Path(directory) / "library.esm", library)
         path = write_document(Path(directory) / "assembly.esm", document)
         expect_failure(adapter, path, "dotted_declaration_key", "In.ner")
+        del document["coupling"]
+        expect_failure(adapter, write_document(path, document), "dotted_declaration_key", "In.ner")
 
 
 def without_coupling_rules(flat):
@@ -279,7 +281,11 @@ def check_indexed_connectors(adapter):
                 "equations": [{"lhs": lhs(name), "rhs": 1} for name in cells],
             },
             "Forcing": {
-                "variables": {"f": {"type": "parameter", "default": 1}, "out": {"type": "unknown"}},
+                "variables": {
+                    "f": {"type": "parameter", "default": 1},
+                    "out": {"type": "unknown"},
+                    "new": {"type": "unknown"},
+                },
                 "equations": [{"lhs": "out", "rhs": 1}],
             },
         },
@@ -289,6 +295,10 @@ def check_indexed_connectors(adapter):
         for name in cells
     ]
     updates.append({**updates[-1], "transform": "multiplicative", "expression": 3})
+    updates.extend(
+        {"from": "Forcing.f", "to": target, "transform": "replacement", "expression": value}
+        for target, value in (("Forcing.new", 4), ("Forcing.out", 5), ("Forcing.new", 6))
+    )
     document["coupling"] = [
         {
             "type": "couple",
@@ -301,11 +311,13 @@ def check_indexed_connectors(adapter):
     assert [eq["lhs"] for eq in flat["equations"]] == [
         *(lhs(f"Grid.{name}") for name in cells),
         "Forcing.out",
+        "Forcing.new",
     ]
     assert [eq["rhs"] for eq in flat["equations"]] == [
         *({"op": "+", "args": [1, 2]} for _ in cells[:-1]),
         {"op": "*", "args": [{"op": "+", "args": [1, 2]}, 3]},
-        1,
+        5,
+        6,
     ]
 
 
