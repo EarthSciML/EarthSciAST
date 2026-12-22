@@ -383,66 +383,94 @@ function _lift_expr_node(cell, node, bound, memo)
     return out
 end
 
-# `index(op(x…), s…)` for an elementwise `op` whose array operands are all
-# variables of the component over the same interval index sets, one per
-# subscript, each subscript staying on its axis (the cell's own loop over it,
-# or an integer literal on it): `op(index(x, s…)…)`, each scalar operand as
-# written, so each element is the column's own arithmetic. `nothing` for any
-# other base, which is read as an array at the cell (`_lift_read_array`): an
-# operand over other sets aligns by index-set name, a singleton broadcasts,
-# and a subscript off the axes reads the computed array's zero ghost
-# (esm-spec §4.3.3, §4.3.4), none of which reading operand by operand keeps.
+mutable struct _LiftPointwiseFrame
+    axes::Union{Nothing, Vector{String}}
+    reordered::Bool
+    opaque_operand::Bool
+end
+
+# Read an elementwise combination of component arrays over the same named
+# interval axes. Gather each operand in its own axis order and guard the
+# result's zero ghost before any operand read (esm-spec §4.3.3, §4.3.4).
 function _lift_distribute_index(cell, base, subscripts, bound)
     (_is_object(base) && !isempty(subscripts)) || return nothing
     op = _lift_op(base)
     (op isa AbstractString && _is_scalar_op(op)) || return nothing
     _lift_reads_component(cell, base, bound) || return nothing
-    frame = Ref{Union{Nothing, Vector{String}}}(nothing)
+    frame = _LiftPointwiseFrame(nothing, false, false)
     _lift_pointwise_frame(cell, base, bound, frame) || return nothing
-    axes = frame[]
+    axes = frame.axes
     (axes !== nothing && length(axes) == length(subscripts)) || return nothing
-    all(zip(axes, subscripts)) do (axis, s)
+    # An operand of unknown shape may affect alignment. Evaluating it under a
+    # new guard could also skip a gather that the original expression reads.
+    frame.opaque_operand && frame.reordered && return nothing
+    checks = Any[]
+    for (axis, s) in zip(axes, subscripts)
         set = _raw_get(cell.index_sets, axis, nothing)
         kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
-        kind == "interval" || return false
-        s isa AbstractString && return get(cell.at, axis, nothing) == s
+        kind == "interval" || return nothing
         size = set isa IndexSet ? set.size : _raw_get(set, "size", nothing)
-        return s isa Integer && size isa Integer && 1 <= s <= size
-    end || return nothing
-    return _lift_distribute_pointwise(cell, base, subscripts, bound)
+        _lift_subscript_on_axis(cell, axis, s, size) && continue
+        size isa Integer && !frame.opaque_operand || return nothing
+        # Runtime gathers round the coordinate to nearest, ties away from zero.
+        push!(checks, _lift_expr(">=", s, 0.5), _lift_expr("<", s, size + 0.5))
+    end
+    value = _lift_distribute_pointwise(cell, base, axes, subscripts, bound)
+    return isempty(checks) ? value : _lift_expr("ifelse", _lift_expr("and", checks...), value, 0)
 end
 
-# Whether `e` is an elementwise expression whose array leaves are variables
-# of the component over one list of index sets (recorded in `frame`).
+function _lift_subscript_on_axis(cell, axis, s, size)
+    s isa Integer && return size isa Integer && 1 <= s <= size
+    s isa AbstractString && get(cell.at, axis, nothing) == s || return false
+    cell.output_faq === nothing && return true
+    _lift_from(cell.output_faq, s) == axis && return true
+    bounds = get(_lift_ranges(cell.output_faq), s, nothing)
+    bounds isa AbstractVector && length(bounds) in (2, 3) &&
+        all(b -> b isa Integer, bounds) && size isa Integer || return false
+    start, stop = first(bounds), last(bounds)
+    step = length(bounds) == 3 ? bounds[2] : 1
+    iszero(step) && return false
+    indices = start:step:stop
+    return !isempty(indices) && 1 <= min(start, last(indices)) <= max(start, last(indices)) <= size
+end
+
+# Whether `e` is an elementwise expression whose known array leaves are
+# component variables over the same index sets.
 function _lift_pointwise_frame(cell, e, bound, frame)
     if e isa AbstractString
         key = _lift_var(cell, e, bound)
         key === nothing && return true
         shape = get(cell.shapes, key, nothing)
         (shape === nothing || isempty(shape)) && return true
-        frame[] === nothing && (frame[] = shape)
-        return frame[] == shape
+        frame.axes === nothing && (frame.axes = shape)
+        frame.axes == shape && return true
+        frame.reordered = true
+        return length(frame.axes) == length(shape) && allunique(shape) && issetequal(frame.axes, shape)
     end
     e isa Real && return true
     _is_object(e) || return false
     op = _lift_op(e)
-    (op isa AbstractString && _is_scalar_op(op)) || return _lift_array_rank(cell, e, bound) === nothing
+    if !(op isa AbstractString && _is_scalar_op(op))
+        frame.opaque_operand |= !(op == "const" && _raw_get(e, "value", nothing) isa Real)
+        return _lift_array_rank(cell, e, bound) === nothing
+    end
     return all(a -> _lift_pointwise_frame(cell, a, bound, frame), _raw_get(e, "args", Any[]))
 end
 
 # `e` read operand by operand at the subscripts (`_lift_distribute_index`).
-function _lift_distribute_pointwise(cell, e, subscripts, bound)
+function _lift_distribute_pointwise(cell, e, axes, subscripts, bound)
     if e isa AbstractString
         key = _lift_var(cell, e, bound)
         shape = key === nothing ? nothing : get(cell.shapes, key, nothing)
         (shape === nothing || isempty(shape)) && return e
-        return OrderedDict{String, Any}("op" => "index", "args" => Any[e, subscripts...])
+        indices = shape == axes ? subscripts : [subscripts[findfirst(==(axis), axes)] for axis in shape]
+        return _lift_index(e, indices)
     end
     _is_object(e) || return e
     op = _lift_op(e)
     (op isa AbstractString && _is_scalar_op(op)) || return e
     out = copy(e)
-    out["args"] = Any[_lift_distribute_pointwise(cell, a, subscripts, bound) for a in _raw_get(e, "args", Any[])]
+    out["args"] = Any[_lift_distribute_pointwise(cell, a, axes, subscripts, bound) for a in _raw_get(e, "args", Any[])]
     return out
 end
 

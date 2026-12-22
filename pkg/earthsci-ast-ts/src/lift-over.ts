@@ -508,7 +508,27 @@ class Cell {
       const decl = record(this.table.indexSets[axis])
       if (decl.kind !== 'interval') return false
       const s = subscripts[d]
-      if (typeof s === 'string') return this.at.get(axis) === s
+      if (typeof s === 'string') {
+        if (this.at.get(axis) !== s) return false
+        if (this.outputFaq === undefined || rangeAxis(this.outputFaq, s) === axis) return true
+        const bounds = array(record(this.outputFaq.ranges)[s])
+        if (bounds.length !== 2 && bounds.length !== 3) return false
+        const start = integer(bounds[0])
+        const stop = integer(bounds[bounds.length - 1])
+        const step = bounds.length === 3 ? integer(bounds[1]) : 1
+        if (
+          start === undefined ||
+          stop === undefined ||
+          step === undefined ||
+          step === 0 ||
+          typeof decl.size !== 'number'
+        )
+          return false
+        const steps = Math.floor((stop - start) / step)
+        if (steps < 0) return false
+        const last = start + steps * step
+        return Math.min(start, last) >= 1 && Math.max(start, last) <= decl.size
+      }
       return (
         typeof s === 'number' &&
         Number.isInteger(s) &&

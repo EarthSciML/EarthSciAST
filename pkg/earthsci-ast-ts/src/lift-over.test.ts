@@ -583,6 +583,49 @@ describe('mount-edge lift_over', () => {
     expect((read.args[0] as ExpressionNode).op).toBe('+')
   })
 
+  it.each([
+    { range: [0, 2], op: 'index' },
+    { range: [1, 2, 5], op: 'index' },
+    { range: [1, 1, 3], op: '+' },
+    { range: [3, -1, 1], op: '+' },
+  ])('uses inline range $range to prove gather bounds', ({ range, op }) => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(1) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Col: {
+              variables: {
+                a: { ...parameter, shape: ['lev'], default: [2, 4, 8] },
+                y: { ...unknown, shape: ['lev'] },
+              },
+              equations: [
+                {
+                  lhs: 'y',
+                  rhs: {
+                    op: 'faq',
+                    args: ['a'],
+                    output_idx: ['k'],
+                    ranges: { k: range },
+                    expr: { op: 'index', args: [{ op: '+', args: ['a', 1] }, 'k'] },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    expect((rhs.expr as ExpressionNode).op).toBe(op)
+  })
+
   it('still refuses a nested makearray whose rank is not the result rank', () => {
     const file = loadPath(`${fixture}/index-forms-refused-nested-rank-host.esm`, {
       onUnitWarning: () => {},

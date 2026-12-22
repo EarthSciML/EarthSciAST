@@ -267,24 +267,65 @@ include("testutils.jl")
         end
     end
 
-    # An elementwise operation is read operand by operand only where that
-    # keeps its meaning: one subscript back (`index(a + 1, k - 1)`) reads the
-    # computed array's zero ghost at `k = 1` (esm-spec §4.3.3), so the base
-    # stays an array read at the cell; at the cell's own loop it is taken apart.
-    @testset "an index off its axes is not taken apart" begin
+    @testset "a shifted gather reads the computed array's zero ghost" begin
         dir = dirname(host_path)
-        rhs_of(path) = serialize_esm_file(load_path(path))["models"]["Col"]["equations"][1]["rhs"]["expr"]
-        shifted = rhs_of(joinpath(dir, "index-shift-host.esm"))
-        @test shifted["op"] == "index"
-        @test shifted["args"][1]["op"] == "+"
+        rhs_of(file) = serialize_esm_file(file)["models"]["Col"]["equations"][1]["rhs"]["expr"]
+        shifted = load_path(joinpath(dir, "index-shift-host.esm"))
+        @test rhs_of(shifted)["op"] == "ifelse"
+        for compiler in (:native, :interpreter)
+            prob = esm_problem(shifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            @test [du[prob.var_map["Col.y[1,$k]"]] for k in 1:3] == [0.0, 3.0, 5.0]
+        end
+
         tmp = mktempdir()
         column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
-        column["models"]["Col"]["equations"][1]["rhs"]["expr"]["args"][2] = "k"
+        rhs = column["models"]["Col"]["equations"][1]["rhs"]
+        rhs["expr"]["args"][2] = "k"
         write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
         cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
-        direct = rhs_of(joinpath(tmp, "host.esm"))
+        direct = rhs_of(load_path(joinpath(tmp, "host.esm")))
         @test direct["op"] == "+"
         @test direct["args"][1]["op"] == "index" && direct["args"][1]["args"][1] == "a"
+
+        @testset "bounds proof uses the inline loop's values" begin
+            # Use an observed so the inline output range does not also index the derivative LHS.
+            model = column["models"]["Col"]
+            model["variables"]["p"] = Dict("type" => "unknown", "shape" => ["lev"])
+            model["equations"][1]["rhs"] = "p"
+            pushfirst!(model["equations"], Dict("lhs" => "p", "rhs" => rhs))
+            for (range, op) in (([0, 2], "ifelse"), ([1, 2, 5], "ifelse"), ([1, 1, 3], "+"))
+                rhs["ranges"]["k"] = range
+                write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+                @test rhs_of(load_path(joinpath(tmp, "host.esm")))["op"] == op
+            end
+        end
+    end
+
+    @testset "a computed gather aligns reordered operand axes by name" begin
+        dir = dirname(host_path)
+        tmp = mktempdir()
+        column = JSON3.read(read(joinpath(dir, "index-shift-column.esm"), String), Dict{String, Any})
+        column["index_sets"] = Dict(axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col"))
+        model = column["models"]["Col"]
+        model["variables"]["a"]["shape"] = ["row", "col"]
+        model["variables"]["a"]["default"] = [[1, 2], [3, 4]]
+        model["variables"]["b"] = Dict("type" => "parameter", "shape" => ["col", "row"], "default" => [[10, 20], [30, 40]])
+        model["variables"]["y"]["shape"] = ["row", "col"]
+        rhs = model["equations"][1]["rhs"]
+        rhs["output_idx"] = ["i", "j"]
+        rhs["ranges"] = Dict("i" => Dict("from" => "row"), "j" => Dict("from" => "col"))
+        rhs["expr"] = Dict("op" => "index", "args" => Any[Dict("op" => "+", "args" => ["a", "b"]), "i", "j"])
+        write(joinpath(tmp, "index-shift-column.esm"), JSON3.write(column))
+        cp(joinpath(dir, "index-shift-host.esm"), joinpath(tmp, "host.esm"))
+        lifted = load_path(joinpath(tmp, "host.esm"))
+        for compiler in (:native, :interpreter)
+            prob = esm_problem(lifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            @test [du[prob.var_map["Col.y[1,$i,$j]"]] for i in 1:2, j in 1:2] == [11.0 32.0; 23.0 44.0]
+        end
     end
 
     @testset "a nested makearray of another rank is still refused" begin
