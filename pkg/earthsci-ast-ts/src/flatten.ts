@@ -102,6 +102,10 @@ import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import { sharedComponentKeys, duplicateComponentKeyError } from './validate/model-checks.js'
 import {
+  qualifiedTranslatePairs,
+  unresolvedTranslateEndpoints,
+} from './validate/coupling-checks.js'
+import {
   contributionsOf,
   equationFrom,
   foldContributions,
@@ -192,7 +196,8 @@ export class CoupleAdditiveNoTendencyError extends FlattenError {
  *
  * `replacement` replaces the algebraic value of `to` (esm-spec §10.3,
  * esm-libraries-spec §4.7.2). A target with a `D(to)` equation, a parameter, or
- * an undefined name has no algebraic value to replace.
+ * an undefined name has no algebraic value to replace, and one an implicit
+ * equation mentions may already be determined by it.
  */
 export class CoupleReplacementNotAlgebraicError extends FlattenError {
   constructor(message: string) {
@@ -964,7 +969,7 @@ function formatPythonFloat(value: number): string {
  * target name, or `target*factor` when the entry is the object form carrying a
  * conversion factor. The endpoint is reported AS AUTHORED — this is provenance
  * metadata about the document, not about the matcher, so the qualification
- * {@link qualifyTranslateEndpoint} applies before matching does not show here.
+ * {@link qualifiedTranslatePairs} applies before matching does not show here.
  */
 function describeTranslateTarget(target: unknown): string {
   if (typeof target === 'string') return target
@@ -1458,38 +1463,6 @@ function collectReactionSystem(
 // ---------------------------------------------------------------------------
 
 /**
- * Put one `translate` endpoint into the NAMESPACED form the matcher uses.
- *
- * `translate` endpoints are authored in either form — bare (`"O3"`) or fully
- * scoped (`"ChemistrySystem.O3"`); esm-spec §10.2 and §10.10.2 admit both, and
- * both denote the same variable. Matching, however, runs against the NAMESPACED
- * dependent variable of a flattened equation, so an endpoint left bare can never
- * match. That is why a correctly spelled bare map was a silent no-op: the lookup
- * missed, and the bare-name fallback then searched A for B's short name (the
- * wrong spelling) and missed too.
- *
- * A bare endpoint is qualified with the system it belongs to under §10.2's
- * direction rule: a KEY belongs to `systems[0]`, a VALUE to `systems[1]`. An
- * endpoint that already carries a dot is left ALONE — it is either already
- * namespaced or names a subsystem path, and re-prefixing it would break it.
- *
- * Only the BARE `_var` is exempt from namespacing: it is a GLOBAL sentinel
- * (esm-spec §6.4). The placeholder spellings of a translate VALUE are exactly
- * `_var` and `B._var`, where B is `systems[1]` (§10.2). Any other `X._var` is an
- * ordinary name; since `_var` is reserved it names nothing and so matches
- * nothing. Every dotted name, `B._var` included, is returned unchanged by the
- * rule above, so no separate clause is needed for it. `B._var` stays harmless
- * because placeholder expansion runs FIRST (esm-libraries-spec §4.7.1)
- * and has already turned that equation into a DIRECT match, which takes
- * precedence over this map.
- */
-function qualifyTranslateEndpoint(name: string, system: string): string {
-  if (name === '' || name === PLACEHOLDER_VAR) return name
-  if (name.includes('.') || system === '') return name
-  return `${system}.${name}`
-}
-
-/**
  * Normalize an `operator_compose` `translate` map, INVERTED for matching.
  *
  * The authored direction is normative and is NOT symmetric (esm-spec §10.2,
@@ -1504,30 +1477,16 @@ function qualifyTranslateEndpoint(name: string, system: string): string {
  * spelled `translate` map then matches nothing at all, and the whole coupling
  * entry becomes a silent no-op.
  *
- * Both endpoints are put into namespaced form first; see
- * {@link qualifyTranslateEndpoint}.
+ * Both endpoints are put into namespaced form first (a bare endpoint can never
+ * match a namespaced dependent variable); see {@link qualifiedTranslatePairs}.
+ * A `B._var` value is harmless: placeholder expansion runs FIRST
+ * (esm-libraries-spec §4.7.1) and has already turned that equation into a
+ * DIRECT match, which takes precedence over this map.
  */
 function buildTranslateMap(entry: CouplingEntry): Record<string, [string, number]> {
   const out: Record<string, [string, number]> = {}
-  const translate = (entry as unknown as Record<string, unknown>).translate
-  if (translate === null || typeof translate !== 'object') return out
-  const systems = (entry as unknown as { systems?: string[] }).systems ?? []
-  const aSys = systems.length > 0 ? systems[0] : ''
-  const bSys = systems.length > 1 ? systems[1] : ''
-  for (const [aName, v] of Object.entries(translate as Record<string, unknown>)) {
-    const aQ = qualifyTranslateEndpoint(aName, aSys)
-    if (typeof v === 'string') {
-      out[qualifyTranslateEndpoint(v, bSys)] = [aQ, 1]
-    } else if (v !== null && typeof v === 'object') {
-      const rec = v as Record<string, unknown>
-      const bName = rec.to ?? rec.target ?? rec.var
-      if (typeof bName === 'string') {
-        out[qualifyTranslateEndpoint(bName, bSys)] = [
-          aQ,
-          typeof rec.factor === 'number' ? rec.factor : 1,
-        ]
-      }
-    }
+  for (const { key, value, factor } of qualifiedTranslatePairs(entry)) {
+    if (value !== undefined) out[value] = [key, factor]
   }
   return out
 }
@@ -2120,7 +2079,8 @@ function mapVariableBounds(
  * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
  * equation (or adds `to ~ expression` to the component that declares an
  * unknown with no defining equation) and is refused when `to` has a `D(to)`
- * equation, is a parameter, or names nothing (§10.3, §4.7.2).
+ * equation, is a parameter, names nothing, or is mentioned by an implicit
+ * equation (§10.3, §4.7.2).
  */
 function applyCouple(
   components: Record<string, ComponentSystem>,
@@ -2176,6 +2136,14 @@ function applyCouple(
             `replace (esm-spec §10.3).`,
         )
       }
+      if (mentionedByImplicitEquation(components, target)) {
+        throw new CoupleReplacementNotAlgebraicError(
+          `couple connector 'replacement' transform targets '${target}', which an ` +
+            `implicit equation (one whose left side is not a bare name, D, ic, index ` +
+            `or faq) mentions; which unknown that equation determines cannot be read ` +
+            `from its syntax, so '${target}' could be defined twice (esm-spec §10.3).`,
+        )
+      }
       const definition = definitions.get(target)
       if (definition === undefined) {
         // The unknown is now defined by an equation, so it is an observed
@@ -2228,6 +2196,36 @@ function applyCouple(
         : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
   }
+}
+
+/**
+ * Left-side ops that make an equation EXPLICIT (esm-spec §10.3): a tendency,
+ * an initial condition, an indexed element and an aggregate cell each say which
+ * name the equation determines. A bare name does too.
+ */
+const EXPLICIT_LHS_OPS: ReadonlySet<string> = new Set(['D', 'ic', 'index', 'faq'])
+
+/**
+ * Whether some IMPLICIT equation of the flattened pool mentions `target` on
+ * either side. An implicit equation's left side is neither a bare name nor an
+ * `EXPLICIT_LHS_OPS` node (a literal `0`, a `+`, …), so which unknown it
+ * determines cannot be read from its syntax, and `replacement` must not add a
+ * second definition beside it (esm-spec §10.3, esm-libraries-spec §4.7.2).
+ */
+function mentionedByImplicitEquation(
+  components: Record<string, ComponentSystem>,
+  target: string,
+): boolean {
+  for (const comp of Object.values(components)) {
+    for (const eq of comp.equations) {
+      const lhs = eq.lhs
+      if (typeof lhs === 'string') continue
+      const op = typeof lhs === 'object' && lhs !== null ? (lhs as { op?: unknown }).op : undefined
+      if (typeof op === 'string' && EXPLICIT_LHS_OPS.has(op)) continue
+      if (unboundNames(lhs).has(target) || unboundNames(eq.rhs).has(target)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -2590,6 +2588,7 @@ function applyCouplings(
     components,
     varMaps.map(([, vm]) => vm),
   )
+  checkTranslateEndpoints(components, composes)
 
   // The document-wide merge map: every state spelling an `operator_compose`
   // renaming match has DELETED, mapped onto the survivor (issue #230). It
@@ -2676,6 +2675,40 @@ function checkVariableMapEndpoints(
         ERROR_CODES.UNRESOLVED_SCOPED_REF,
       )
     }
+  }
+}
+
+/**
+ * Resolution preflight for every `operator_compose` `translate` endpoint
+ * (esm-spec §10.2, "Every endpoint names a variable"): once qualified, each key
+ * and each value must name a variable, species or parameter the collected
+ * system carries; only a value of `_var` or `B._var` is exempt. Ignored, a
+ * misspelled endpoint makes an entry that matches nothing indistinguishable
+ * from one never written. Runs against the PRE-coupling tables, like
+ * {@link checkVariableMapEndpoints}, and after `coupling_import` expansion, so a
+ * library's substituted endpoints are checked here.
+ */
+function checkTranslateEndpoints(
+  components: Record<string, ComponentSystem>,
+  composes: CouplingEntry[],
+): void {
+  const declares = (name: string): boolean =>
+    Object.values(components).some(
+      (comp) =>
+        Object.hasOwn(comp.stateVars, name) ||
+        Object.hasOwn(comp.parameters, name) ||
+        Object.hasOwn(comp.observed, name),
+    )
+  for (const entry of composes) {
+    const [endpoint] = unresolvedTranslateEndpoints(entry, declares)
+    if (endpoint === undefined) continue
+    const systems = (entry as unknown as { systems?: string[] }).systems ?? []
+    throw new FlattenError(
+      `operator_compose(${systems.join(', ')}): the translate endpoint '${endpoint}' ` +
+        'names no variable, species or parameter of the document (esm-spec §10.2).',
+      ERROR_CODES.UNRESOLVED_SCOPED_REF,
+      { reference: endpoint },
+    )
   }
 }
 

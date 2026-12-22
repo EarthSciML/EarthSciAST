@@ -85,7 +85,7 @@
       "description": "This should fail - 'density' should be 'SystemB.density' in coupling context"
     },
     {
-      "_comment": "ERROR 3: Mixed scoped and bare references in operator_compose",
+      "_comment": "NOT AN ERROR (formerly ERROR 3): a bare translate key next to a scoped value is legal",
       "type": "operator_compose",
       "systems": [
         "SystemA",
@@ -94,7 +94,7 @@
       "translate": {
         "temperature": "SystemB.velocity"
       },
-      "description": "This should fail - 'temperature' should be 'SystemA.temperature' in translate"
+      "description": "Valid: a bare translate key is resolved against systems[0] (esm-spec 10.2), so 'temperature' means 'SystemA.temperature' and this entry is not an error"
     },
     {
       "_comment": "ERROR 4: Bare reference in event condition within coupling context",

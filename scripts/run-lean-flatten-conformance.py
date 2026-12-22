@@ -170,6 +170,39 @@ def check_scoped_refusals(adapter):
         expect_failure(adapter, path, "dotted_declaration_key", "/coupling_roles/a.b")
 
 
+def check_translate_endpoints(adapter):
+    """§10.2 (Q-154): once qualified, every translate endpoint names a declared
+    variable; only a value of `_var` or `B._var` is exempt."""
+    expect_failure(
+        adapter,
+        TESTS / "coupling" / "compose_translate_endpoint_unresolved.esm",
+        "unresolved_scoped_ref",
+        "ConflictingNamesSystem.nonexistent_var",
+    )
+    document = json.loads(
+        (TESTS / "coupling" / "compose_translate_target_without_equation.esm").read_bytes()
+    )
+    entry = document["coupling"][0]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "translate_endpoints.esm"
+        for translate, missing in (
+            ({"A.kk": "B.x"}, "A.kk"),
+            ({"k": "xx"}, "B.xx"),
+            ({"k": {"var": "B.xx", "factor": 2}}, "B.xx"),
+            ({"k": "A._var"}, "A._var"),
+        ):
+            entry["translate"] = translate
+            expect_failure(
+                adapter, write_document(path, document), "unresolved_scoped_ref", missing
+            )
+        # The placeholder values are exempt; the entry may still fail later for
+        # its own reasons (here, `operator_compose_ambiguous_bare_name`).
+        for value in ("_var", "B._var"):
+            entry["translate"] = {"k": value}
+            result = run(adapter, "flatten", write_document(path, document))
+            assert b"unresolved_scoped_ref" not in result.stderr, (value, result.stderr)
+
+
 def check_couple_refusals(adapter):
     # §10.3 (Q-140): an additive or multiplicative connector needs a tendency
     # to change; with none, either transform is refused, whether the target is
@@ -184,6 +217,8 @@ def check_couple_refusals(adapter):
         ("couple_additive_unknown_no_tendency.esm", "couple_additive_no_tendency", "Atm.O2"),
         # §10.3 (Q-141): a replacement needs an algebraic value to replace.
         ("couple_replacement_not_algebraic.esm", "couple_replacement_not_algebraic", "Atm.CO2"),
+        # §10.3 (Q-148): nor onto an unknown that occurs in an implicit equation.
+        ("couple_replacement_implicit.esm", "couple_replacement_not_algebraic", "Atm.c"),
     ):
         expect_failure(adapter, TESTS / "coupling" / fixture, code, name)
     fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive_tendency.esm"
@@ -843,6 +878,7 @@ def main():
     check_index_set_conflict_messages(args.adapter)
     check_scoped_refusals(args.adapter)
     check_couple_refusals(args.adapter)
+    check_translate_endpoints(args.adapter)
     check_dotted_key_before_coupling(args.adapter)
     check_indexed_connectors(args.adapter)
     check_nested_transform_order(args.adapter)

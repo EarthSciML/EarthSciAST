@@ -1477,6 +1477,78 @@ fn operator_compose_translate_to_the_placeholder_is_harmless() {
     assert_eq!(flat_with.equations.len(), flat_without.equations.len());
 }
 
+/// esm-spec §10.2 "Every endpoint names a variable": a qualified `translate`
+/// key or value that names no variable is refused with
+/// `unresolved_scoped_ref` by both `validate` and `flatten`, rather than
+/// matching nothing. Only a value spelled `_var` or `B._var` is exempt.
+#[test]
+fn operator_compose_translate_endpoint_naming_no_variable_is_refused() {
+    let doc = |translate: &str| {
+        format!(
+            r#"{{"esm": "2.0.0", "metadata": {{"name": "T"}},
+              "models": {{
+                "Chem": {{
+                  "variables": {{"O3": {{"type": "unknown", "default": 1.0}},
+                                 "k": {{"type": "parameter", "default": 0.5}}}},
+                  "equations": [{{"lhs": {{"op": "D", "args": ["O3"], "wrt": "t"}}, "rhs": "k"}}]
+                }},
+                "Adv": {{
+                  "variables": {{"c": {{"type": "unknown", "default": 1.0}},
+                                 "u": {{"type": "parameter", "default": 3.0}}}},
+                  "equations": [{{"lhs": {{"op": "D", "args": ["c"], "wrt": "t"}},
+                                  "rhs": {{"op": "*", "args": ["u", "c"]}}}}]
+                }}
+              }},
+              "coupling": [{{"type": "operator_compose", "systems": ["Chem", "Adv"],
+                            "translate": {translate}, "require_match": false}}]}}"#
+        )
+    };
+    for (translate, reference) in [
+        (r#"{"O3": "nope"}"#, "Adv.nope"),
+        (r#"{"ozone": "c"}"#, "Chem.ozone"),
+        (
+            r#"{"Chem.O3": {"var": "Adv.nope", "factor": 2.0}}"#,
+            "Adv.nope",
+        ),
+        (r#"{"Chem.O3": "Chem._var"}"#, "Chem._var"),
+        (r#"{"_var": "c"}"#, "_var"),
+        (r#"{"Ghost.O3": "c"}"#, "Ghost.O3"),
+    ] {
+        let file = earthsci_ast::load_string(&doc(translate)).expect("loads");
+        let found: Vec<_> = earthsci_ast::validate(&file)
+            .structural_errors
+            .into_iter()
+            .filter(|e| e.code.to_string() == "unresolved_scoped_ref")
+            .collect();
+        assert_eq!(found.len(), 1, "{translate}: {found:?}");
+        assert_eq!(found[0].path, "/coupling/0");
+        assert_eq!(found[0].details["reference"], reference, "{translate}");
+        match flatten(&file) {
+            Err(err @ FlattenError::UnresolvedTranslateEndpoint { .. }) => {
+                assert_eq!(err.code(), Some("unresolved_scoped_ref"));
+                assert!(err.to_string().contains(reference), "{err}");
+            }
+            other => panic!("{translate}: expected UnresolvedTranslateEndpoint, got {other:?}"),
+        }
+    }
+    // The placeholder spellings of a VALUE, and resolvable endpoints, pass.
+    for translate in [
+        r#"{"O3": "_var"}"#,
+        r#"{"Chem.O3": "Adv._var"}"#,
+        r#"{"O3": {"var": "c", "factor": 2.0}}"#,
+    ] {
+        let file = earthsci_ast::load_string(&doc(translate)).expect("loads");
+        assert!(
+            earthsci_ast::validate(&file)
+                .structural_errors
+                .iter()
+                .all(|e| e.code.to_string() != "unresolved_scoped_ref"),
+            "{translate}"
+        );
+        flatten(&file).unwrap_or_else(|e| panic!("{translate}: {e}"));
+    }
+}
+
 /// esm-spec §10.3 / §4.7.2: `multiplicative` is defined against an EXISTING
 /// tendency, so a `to` with no `D(to)` equation is an error — never a silently
 /// dropped connector equation.
@@ -1756,6 +1828,24 @@ fn couple_replacement_of_a_non_algebraic_target_is_an_error() {
             }
             other => panic!("{to}: expected CoupleReplacementNotAlgebraic, got {other:?}"),
         }
+    }
+}
+
+/// esm-spec §10.3 (Q-148): an unknown an implicit equation mentions, here
+/// `Atm.c` in `0 ~ c - k`, is refused too: the syntax cannot say which
+/// unknown that equation determines, so `Atm.c ~ term` could define it twice.
+#[test]
+fn couple_replacement_of_an_implicitly_determined_target_is_an_error() {
+    let source = include_str!("../../../tests/coupling/couple_replacement_implicit.esm");
+    match flatten_doc(source) {
+        Err(err @ FlattenError::CoupleReplacementNotAlgebraic { .. }) => {
+            assert_eq!(err.code(), Some("couple_replacement_not_algebraic"));
+            let FlattenError::CoupleReplacementNotAlgebraic { target } = err else {
+                unreachable!()
+            };
+            assert_eq!(target, "Atm.c");
+        }
+        other => panic!("expected CoupleReplacementNotAlgebraic, got {other:?}"),
     }
 }
 

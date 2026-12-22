@@ -1417,3 +1417,62 @@ end
     @test !haskey(flat.guesses, "Photo.O3")
     @test flat.guesses["Chem.ozone"] == 7.0
 end
+
+# esm-spec §10.2 "Every endpoint names a variable": each `translate` key and
+# value, qualified (a dotless key with `systems[1]`, a dotless value with
+# `systems[2]`), names a declared variable. Only a VALUE of `_var` or `B._var`
+# is exempt. An endpoint naming nothing is refused by validate and by flatten.
+@testset "flatten: every translate endpoint names a variable" begin
+    function doc(translate)
+        return Dict{String, Any}(
+            "esm" => "2.6.0", "metadata" => Dict("name" => "T"),
+            "models" => Dict(
+                "Chem" => Dict{String, Any}(
+                    "variables" => Dict("ozone" => Dict("type" => "unknown", "default" => 1.0)),
+                    "equations" => Any[Dict("lhs" => _jop("D", "ozone"; wrt = "t"), "rhs" => 0.0)]
+                ),
+                "Photo" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "O3" => Dict("type" => "unknown", "default" => 1.0),
+                        "j" => Dict("type" => "parameter", "default" => 2.0)
+                    ),
+                    "equations" => Any[Dict("lhs" => _jop("D", "O3"; wrt = "t"), "rhs" => _jop("*", "j", "O3"))]
+                )
+            ),
+            "coupling" => Any[
+                Dict(
+                    "type" => "operator_compose", "systems" => ["Chem", "Photo"],
+                    "translate" => translate, "require_match" => false
+                ),
+            ]
+        )
+    end
+    for translate in (
+            Dict("ozone" => "O3"), Dict("Chem.ozone" => Dict("var" => "Photo.O3", "factor" => 2.0)),
+            Dict("ozone" => "_var"), Dict("ozone" => "Photo._var"), Dict("ozone" => "j"),
+        )
+        file = EarthSciAST.load_document(doc(translate))
+        @test isempty(filter(e -> e.error_type == "unresolved_scoped_ref", validate(file).structural_errors))
+        @test EarthSciAST.flatten(file) isa FlattenedSystem
+    end
+    for (translate, endpoint) in (
+            (Dict("ozone" => "nonexistent_var"), "Photo.nonexistent_var"),
+            (Dict("ozon" => "O3"), "Chem.ozon"),
+            (Dict("ozone" => Dict("var" => "Photo.O4")), "Photo.O4"),
+            (Dict("ozone" => "Chem._var"), "Chem._var"),
+            (Dict("_var" => "O3"), "_var"),
+        )
+        file = EarthSciAST.load_document(doc(translate))
+        found = filter(e -> e.error_type == "unresolved_scoped_ref", validate(file).structural_errors)
+        @test length(found) == 1 && only(found).path == "/coupling/0" &&
+            only(found).details["reference"] == endpoint
+        err = try
+            EarthSciAST.flatten(file)
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && error_code(err) == "unresolved_scoped_ref" &&
+            occursin("'$endpoint'", sprint(showerror, err))
+    end
+end

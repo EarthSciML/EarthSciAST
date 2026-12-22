@@ -174,6 +174,82 @@ function validateCouplingRoleRefs(esmFile: EsmFile): StructuralError[] {
   return errors
 }
 
+/** One `operator_compose` `translate` pair, both endpoints qualified. */
+export interface TranslatePair {
+  /** The A-side (`systems[0]`) endpoint. */
+  key: string
+  /** The B-side (`systems[1]`) endpoint, or `undefined` for a malformed value. */
+  value: string | undefined
+  /** The conversion factor; `1` when the value is a bare string. */
+  factor: number
+}
+
+/**
+ * Qualify one `translate` endpoint (esm-spec §10.2): a dotless endpoint gets
+ * its system prefixed (a KEY belongs to `systems[0]`, a VALUE to `systems[1]`),
+ * a dotted one is taken as written, and the bare `_var` placeholder (esm-spec
+ * §6.4) is a global sentinel that is never prefixed.
+ */
+function qualifyTranslateEndpoint(name: string, system: string): string {
+  if (name === '' || name === '_var') return name
+  if (name.includes('.') || system === '') return name
+  return `${system}.${name}`
+}
+
+/**
+ * The `translate` pairs of an `operator_compose` entry in the authored
+ * direction, each endpoint qualified ({@link qualifyTranslateEndpoint}). A value
+ * is a string or an object whose `var` names the endpoint (the schema's
+ * `TranslateTarget`). Shared by validation and flatten so both read one map.
+ */
+export function qualifiedTranslatePairs(entry: unknown): TranslatePair[] {
+  const rec = entry as { systems?: unknown; translate?: unknown }
+  const translate = rec.translate
+  if (translate === null || typeof translate !== 'object') return []
+  const systems = Array.isArray(rec.systems) ? (rec.systems as string[]) : []
+  const aSys = systems[0] ?? ''
+  const bSys = systems[1] ?? ''
+  return Object.entries(translate as Record<string, unknown>).map(([k, v]) => {
+    let value: string | undefined
+    let factor = 1
+    if (typeof v === 'string') value = v
+    else if (v !== null && typeof v === 'object') {
+      const target = (v as { var?: unknown; factor?: unknown }).var
+      if (typeof target === 'string') value = target
+      const f = (v as { factor?: unknown }).factor
+      if (typeof f === 'number') factor = f
+    }
+    return {
+      key: qualifyTranslateEndpoint(k, aSys),
+      value: value === undefined ? undefined : qualifyTranslateEndpoint(value, bSys),
+      factor,
+    }
+  })
+}
+
+/**
+ * The qualified `translate` endpoints of an `operator_compose` entry that name
+ * no variable (esm-spec §10.2, "Every endpoint names a variable"), in authored
+ * order. `declares` says whether a qualified name is a declared variable,
+ * species or parameter. A VALUE of `_var` or `B._var` (the operator
+ * placeholder, B = `systems[1]`) is exempt; every other endpoint, `A._var`
+ * included, must resolve.
+ */
+export function unresolvedTranslateEndpoints(
+  entry: unknown,
+  declares: (name: string) => boolean,
+): string[] {
+  const systems = (entry as { systems?: unknown }).systems
+  const bSys = Array.isArray(systems) && typeof systems[1] === 'string' ? systems[1] : ''
+  const out: string[] = []
+  for (const { key, value } of qualifiedTranslatePairs(entry)) {
+    if (!declares(key)) out.push(key)
+    if (value === undefined || value === '_var' || value === `${bSys}._var`) continue
+    if (!declares(value)) out.push(value)
+  }
+  return out
+}
+
 /**
  * Check coupling entries reference integrity
  */
@@ -214,6 +290,17 @@ export function validateCouplingIntegrity(esmFile: EsmFile): StructuralError[] {
             code: ERROR_CODES.UNDEFINED_SYSTEM,
             message: `Coupling entry references nonexistent system "${systemName}"`,
             details: { system: systemName },
+          })
+        }
+      }
+      if (coupling.type === 'operator_compose') {
+        const declares = (name: string) => resolveScopedReference(name, esmFile)
+        for (const endpoint of unresolvedTranslateEndpoints(coupling, declares)) {
+          errors.push({
+            path: couplingPath,
+            code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
+            message: `operator_compose translate endpoint "${endpoint}" names no variable (esm-spec §10.2)`,
+            details: { reference: endpoint },
           })
         }
       }

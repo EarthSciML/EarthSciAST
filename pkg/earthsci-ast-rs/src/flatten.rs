@@ -358,15 +358,29 @@ pub enum FlattenError {
 
     /// A `couple` connector equation applies the `replacement` transform to a
     /// `to` target that is not algebraic: one with a `D(to)` tendency, a
-    /// parameter, or a name no component declares as an unknown (esm-spec
+    /// parameter, a name no component declares as an unknown, or an unknown
+    /// an implicit equation (such as `0 ~ f(to)`) mentions (esm-spec
     /// §10.3, esm-libraries-spec §4.7.2). `replacement` replaces the algebraic
-    /// value of `to`, and none of these has one to replace.
+    /// value of `to`, and none of these has one that can be replaced.
     #[error(
         "couple_replacement_not_algebraic: couple connector 'replacement' transform targets \
-         '{target}', which is not an unknown without a tendency, so it has no algebraic value to \
-         replace (esm-spec §10.3)."
+         '{target}', which is not an unknown without a tendency that no implicit equation \
+         mentions, so it has no algebraic value to replace (esm-spec §10.3)."
     )]
     CoupleReplacementNotAlgebraic { target: String },
+
+    /// An `operator_compose` `translate` endpoint, once qualified, names no
+    /// variable any component declares (esm-spec §10.2, "Every endpoint names a
+    /// variable"). Only a value spelled `_var` or `B._var` is exempt.
+    #[error(
+        "unresolved_scoped_ref: operator_compose({systems}) coupling entry {index}: translate \
+         endpoint '{reference}' names no variable (esm-spec §10.2)"
+    )]
+    UnresolvedTranslateEndpoint {
+        systems: String,
+        index: usize,
+        reference: String,
+    },
 
     /// An `operator_compose` entry merged NOTHING (esm-libraries-spec §4.7.1
     /// step 5).
@@ -488,6 +502,7 @@ impl FlattenError {
             FlattenError::CoupleReplacementNotAlgebraic { .. } => {
                 "couple_replacement_not_algebraic"
             }
+            FlattenError::UnresolvedTranslateEndpoint { .. } => codes::UNRESOLVED_SCOPED_REF,
             FlattenError::OperatorComposeNoMerge { .. } => "operator_compose_no_merge",
             FlattenError::OperatorComposeRequireMatchUnmatched { .. } => {
                 "operator_compose_require_match_unmatched"
@@ -1124,6 +1139,10 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // Mirrors Julia's `_check_variable_map_units` (coupling_apply.jl), run before
     // collection so an incoherent identity map fails fast.
     check_variable_map_units(file)?;
+    // esm-spec §10.2: every `translate` endpoint names a variable. Runs over
+    // the expanded coupling, so a library's endpoints are judged here, after
+    // `coupling_import` substituted its roles.
+    check_translate_endpoints(file)?;
 
     // esm-spec §8.5.1: a record shape structural validation could not decide
     // (a `param_to_var` target behind a `coupling_import`) is checked here,
@@ -4722,9 +4741,8 @@ fn compose_dependent(lhs: &Expr) -> Option<String> {
 /// matches nothing at all and the whole coupling entry is a silent no-op.
 ///
 /// A value is either a plain string (`"B.O3"`) or an object carrying the target
-/// and an optional conversion factor (`{"var": "B.O3", "factor": 1e-9}`); the
-/// `to` / `target` spellings of that key are accepted alongside `var`, as in
-/// the oracle. Anything else is ignored.
+/// and an optional conversion factor (`{"var": "B.O3", "factor": 1e-9}`), the
+/// schema's `TranslateTarget`. Anything else is ignored.
 fn build_translate_map(
     translate: Option<&serde_json::Value>,
     a_system: &str,
@@ -4741,9 +4759,7 @@ fn build_translate_map(
                 out.insert(qualify_translate_endpoint(b_name, b_system), (a_q, 1.0));
             }
             serde_json::Value::Object(spec) => {
-                let b_name = ["var", "to", "target"]
-                    .iter()
-                    .find_map(|k| spec.get(*k).and_then(|v| v.as_str()));
+                let b_name = spec.get("var").and_then(|v| v.as_str());
                 let factor = spec.get("factor").and_then(|f| f.as_f64()).unwrap_or(1.0);
                 if let Some(b_name) = b_name {
                     out.insert(qualify_translate_endpoint(b_name, b_system), (a_q, factor));
@@ -4778,7 +4794,7 @@ fn build_translate_map(
 /// nothing. `B._var` stays harmless (§10.2's redundancy invariant) because
 /// placeholder expansion runs first (esm-libraries-spec §4.7.1) and turns that
 /// equation into a DIRECT match, which takes precedence over this map.
-fn qualify_translate_endpoint(name: &str, system: &str) -> String {
+pub(crate) fn qualify_translate_endpoint(name: &str, system: &str) -> String {
     if name.is_empty() || name == VAR_PLACEHOLDER || name.contains('.') || system.is_empty() {
         return name.to_string();
     }
@@ -5699,8 +5715,8 @@ impl<'a> ConnectorTargets<'a> {
 /// * `multiplicative` scales the tendency, collapsing its list and the factor
 ///   into one contribution; with no tendency it is
 ///   [`FlattenError::CoupleMultiplicativeNoTendency`];
-/// * `replacement` needs an unknown (state or observed) some component declares
-///   and that has no tendency, else
+/// * `replacement` needs an unknown (state or observed) some component declares,
+///   that has no tendency and that no implicit equation mentions, else
 ///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition's list
 ///   becomes the one term; an unknown with no definition gains `to ~ term` in
 ///   the declaring component and becomes an observed.
@@ -5723,7 +5739,11 @@ fn inject_connector_term<'a>(
     let tendency = targets.tendencies.get(target).copied();
     let owner = targets.owners.get(target).copied();
     let refusal = match transform {
-        Some("replacement") if tendency.is_some() || owner.is_none() => {
+        Some("replacement")
+            if tendency.is_some()
+                || owner.is_none()
+                || mentioned_by_implicit_equation(per_system, target) =>
+        {
             Some(FlattenError::CoupleReplacementNotAlgebraic {
                 target: target.to_string(),
             })
@@ -5817,6 +5837,27 @@ fn inject_connector_term<'a>(
     };
     fe.set_contributions(contributions);
     Ok(())
+}
+
+/// Whether `target` occurs on either side of an IMPLICIT equation of the pool
+/// as it stands (esm-spec §10.3, esm-libraries-spec §4.7.2).
+///
+/// An equation is implicit when its left-hand side is none of the explicit
+/// forms: a bare variable, a `D(…)`, an `ic(…)`, an `index(…)` or a `faq`.
+/// The syntax cannot tell which unknown an implicit equation determines, so a
+/// `replacement` onto any unknown it mentions is refused: adding `to ~ term`
+/// beside it would define `to` twice and leave the system one equation over.
+fn mentioned_by_implicit_equation(per_system: &[SystemBlock], target: &str) -> bool {
+    let implicit = |lhs: &Expr| match lhs {
+        Expr::Variable(_) => false,
+        Expr::Operator(node) => !matches!(node.op.as_str(), "D" | "ic" | "index" | "faq"),
+        Expr::Number(_) | Expr::Integer(_) => true,
+    };
+    per_system.iter().flat_map(|b| &b.equations).any(|fe| {
+        implicit(&fe.eq.lhs)
+            && (crate::expression::contains(&fe.eq.lhs, target)
+                || crate::expression::contains(&fe.eq.rhs, target))
+    })
 }
 
 /// Deserialize one side (`lhs` / `rhs`) of a `couple` connector equation as an
@@ -6027,6 +6068,40 @@ fn check_variable_map_endpoints(
 /// conversion is declared, or the mapping does not imply unit equivalence at the
 /// site), and a missing or empty unit on either side is the valid (unchecked)
 /// case.
+/// Refuse the first `operator_compose` `translate` endpoint that names no
+/// variable, through the same resolver `validate` uses
+/// ([`crate::coupling::unresolved_translate_endpoints`]).
+fn check_translate_endpoints(file: &EsmFile) -> Result<(), FlattenError> {
+    let Some(coupling) = file.coupling.as_deref() else {
+        return Ok(());
+    };
+    let mut system_refs = None;
+    for (index, entry) in coupling.iter().enumerate() {
+        let CouplingEntry::OperatorCompose {
+            systems,
+            translate: Some(translate),
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let system_refs =
+            system_refs.get_or_insert_with(|| crate::validate::build_system_reference_map(file));
+        if let Some(reference) =
+            crate::coupling::unresolved_translate_endpoints(systems, Some(translate), system_refs)
+                .into_iter()
+                .next()
+        {
+            return Err(FlattenError::UnresolvedTranslateEndpoint {
+                systems: systems.join(" + "),
+                index,
+                reference,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn check_variable_map_units(file: &EsmFile) -> Result<(), FlattenError> {
     let Some(entries) = &file.coupling else {
         return Ok(());

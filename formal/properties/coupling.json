@@ -110,17 +110,6 @@
    "theorem": "Esm.Coupling.Couple.additive_adds"
   },
   {
-   "id": "P-couple-replacement-refused-iff",
-   "clauses": [
-    "spec.10.3.replacement-not-algebraic",
-    "spec.10.3.replacement-needs-algebraic-table"
-   ],
-   "statement": "A replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list or is not a declared unknown (a parameter or a name nothing declares), and succeeds exactly otherwise.",
-   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Couple.replacement_refused_iff"
-  },
-  {
    "id": "P-couple-replacement-sets-value",
    "clauses": [
     "spec.10.3.replacement-not-algebraic",
@@ -223,6 +212,17 @@
    "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), entry.value ≠ \"_var\" → entry.value ≠ b ++ \"._var\" → Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after) = Esm.Coupling.Compose.inverse a b rename before ++ (rename (Esm.Coupling.Compose.qualify b entry.value), rename (Esm.Coupling.Compose.qualify a entry.key), entry.factor) :: Esm.Coupling.Compose.inverse a b rename after",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.inverse_ordinary"
+  },
+  {
+   "id": "P-couple-replacement-refused-iff-implicit",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "A replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list, is not a declared unknown (a parameter or a name nothing declares), or occurs in an implicit equation of the list (one whose left side is not a bare name, D(…), ic(…), an index(…) element or a faq definition), and succeeds exactly otherwise.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false ∨ ∃ e ∈ eqs, ops.implicitMention e target = true) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true ∧ ∀ e ∈ eqs, ops.implicitMention e target = false)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.replacement_refused_iff_implicit"
   }
  ],
  "superseded_properties": [
@@ -333,6 +333,19 @@
    "superseded_by": "P-translate-consulted-by-b-name-renamed-exact-placeholder",
    "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
    "previous_status": "proven"
+  },
+  {
+   "id": "P-couple-replacement-refused-iff",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "A replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list or is not a declared unknown (a parameter or a name nothing declares), and succeeds exactly otherwise.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true)",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Couple.replacement_refused_iff",
+   "superseded_by": "P-couple-replacement-refused-iff-implicit",
+   "reason": "Q-148 ruling: a replacement is also refused when the target occurs in an implicit equation, so the old characterization of refusal is no longer true."
   }
  ]
 }

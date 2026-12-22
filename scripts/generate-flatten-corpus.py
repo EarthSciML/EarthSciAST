@@ -670,6 +670,28 @@ REFUSALS: list[dict[str, str]] = [
         ),
     },
     {
+        "fixture": "coupling/couple_replacement_implicit.esm",
+        "error": "CoupleReplacementNotAlgebraicError",
+        "code": "couple_replacement_not_algebraic",
+        "reason": (
+            "a `couple` replacement connector onto `Atm.c`, an unknown that occurs in the "
+            "implicit equation `0 ~ c - k`. Which unknown an implicit equation determines cannot "
+            "be read from its syntax, so adding `Atm.c ~ expression` could define `Atm.c` twice "
+            "(esm-spec \u00a710.3, libraries \u00a74.7.2; formal question Q-148)."
+        ),
+    },
+    {
+        "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
+        "error": "OperatorComposeUnresolvedTranslateError",
+        "code": "unresolved_scoped_ref",
+        "reason": (
+            "an `operator_compose` translate entry onto `ConflictingNamesSystem.nonexistent_var`, "
+            "which the document declares nowhere. It used to be ignored, so the composition "
+            "silently lacked the mapping its author wrote (esm-spec \u00a710.2, libraries "
+            "\u00a74.7.1 step 2; formal question Q-154). Schema-valid, refused at FLATTEN."
+        ),
+    },
+    {
         "fixture": "coupling/coupling_resolution_edge_cases.esm",
         "error": "VariableMapUnresolvedEndpointError",
         "reason": (

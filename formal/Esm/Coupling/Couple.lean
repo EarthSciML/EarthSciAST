@@ -66,6 +66,10 @@ structure Ops (H T : Type) where
   newDefinition : String → H
   /-- Where a new equation goes. -/
   place : Equation H T → List (Equation H T) → List (Equation H T)
+  /-- Whether an equation is implicit (its left-hand side is not a bare name,
+  `D(…)`, `ic(…)`, an `index(…)` element or a `faq` definition) and mentions
+  the name on either side (§10.3, Q-148). -/
+  implicitMention : Equation H T → String → Bool
   /-- A definition head is never a tendency head. -/
   definition_not_tendency : ∀ h x, definitionOf h = some x → tendencyOf h = none
   /-- A new definition defines its target. -/
@@ -100,7 +104,8 @@ def apply (ops : Ops H T) (eqs : List (Equation H T)) (target : String) (transfo
     | some i => .ok (eqs.modify i fun e => { e with terms := [ops.scale e.terms term] })
     | none => .error .multiplicativeNoTendency
   | .replacement =>
-    if (lastHead ops.tendencyOf eqs target).isSome || !ops.isUnknown target then
+    if (lastHead ops.tendencyOf eqs target).isSome || !ops.isUnknown target ||
+        eqs.any (ops.implicitMention · target) then
       .error .replacementNotAlgebraic
     else match lastHead ops.definitionOf eqs target with
       | some i => .ok (eqs.modify i fun e => { e with terms := [term] })
@@ -364,33 +369,43 @@ theorem additive_adds {V : Type} [CommSemiring V] (ops : Ops H T) (val : T → V
 /-! ## `replacement` -/
 
 /-- **A replacement connector is refused exactly when its target is not an
-unknown without a tendency**, with `couple_replacement_not_algebraic`. -/
-theorem replacement_refused_iff (ops : Ops H T) (eqs : List (Equation H T)) (target : String)
-    (term : T) :
+unknown without a tendency, or occurs in an implicit equation**, with
+`couple_replacement_not_algebraic`. -/
+theorem replacement_refused_iff_implicit (ops : Ops H T) (eqs : List (Equation H T))
+    (target : String) (term : T) :
     (apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔
-      (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false) ∧
+      (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false ∨
+        ∃ e ∈ eqs, ops.implicitMention e target = true) ∧
     ((∃ eqs', apply ops eqs target .replacement term = .ok eqs') ↔
-      (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true) := by
+      (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true ∧
+        ∀ e ∈ eqs, ops.implicitMention e target = false) := by
   have iff := lastHead_isSome_iff ops.tendencyOf eqs target
   have none_iff := lastHead_none_iff ops.tendencyOf eqs target
   unfold apply
-  by_cases refused : ((lastHead ops.tendencyOf eqs target).isSome || !ops.isUnknown target) = true
+  by_cases refused : ((lastHead ops.tendencyOf eqs target).isSome || !ops.isUnknown target ||
+      eqs.any (ops.implicitMention · target)) = true
   · simp only [refused, ite_true, true_iff, reduceCtorEq, exists_false, false_iff, not_and]
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at refused
-    rcases refused with t | u
+    simp only [Bool.or_eq_true, Bool.not_eq_true', List.any_eq_true] at refused
+    rcases refused with (t | u) | ⟨e, mem, m⟩
     · exact ⟨Or.inl (iff.1 t), fun none => absurd (iff.1 t) (by simpa using none)⟩
-    · exact ⟨Or.inr u, fun _ known => by rw [u] at known; cases known⟩
+    · exact ⟨Or.inr (Or.inl u), fun _ known => by rw [u] at known; cases known⟩
+    · exact ⟨Or.inr (Or.inr ⟨e, mem, m⟩), fun _ _ quiet => by rw [quiet e mem] at m; cases m⟩
   · simp only [refused, Bool.false_eq_true, ite_false]
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at refused
+    simp only [Bool.or_eq_true, Bool.not_eq_true', List.any_eq_true, not_or, not_exists,
+      not_and, Bool.not_eq_false] at refused
+    obtain ⟨⟨noTendency, known⟩, quiet⟩ := refused
     have absent : ∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target :=
-      none_iff.1 (by simpa using refused.1)
+      none_iff.1 (by simpa using noTendency)
+    have silent : ∀ e ∈ eqs, ops.implicitMention e target = false := fun e mem => by
+      simpa using quiet e mem
     constructor
     · constructor
       · intro h; split at h <;> cases h
-      · rintro (⟨e, mem, t⟩ | u)
+      · rintro (⟨e, mem, t⟩ | u | ⟨e, mem, m⟩)
         · exact absurd t (absent e mem)
-        · rw [refused.2] at u; cases u
-    · refine iff_of_true ?_ ⟨absent, refused.2⟩
+        · rw [known] at u; cases u
+        · rw [silent e mem] at m; cases m
+    · refine iff_of_true ?_ ⟨absent, known, silent⟩
       split
       · exact ⟨_, rfl⟩
       · exact ⟨_, rfl⟩
@@ -549,7 +564,10 @@ def Pool.apply {ops : Ops H T} (pool : Pool ops) (target : String) (transform : 
     | some i => .ok (pool.modify i (fun e => { e with terms := [ops.scale e.terms term] }) (fun _ => rfl))
     | none => .error .multiplicativeNoTendency
   | .replacement =>
-    if pool.tendencies[target]?.isSome || !ops.isUnknown target then
+    -- The implicit-equation scan is linear, as the specification's is; it runs
+    -- only for a `replacement`.
+    if pool.tendencies[target]?.isSome || !ops.isUnknown target ||
+        pool.equations.toList.any (ops.implicitMention · target) then
       .error .replacementNotAlgebraic
     else match pool.definitions[target]? with
       | some i => .ok (pool.modify i (fun e => { e with terms := [term] }) (fun _ => rfl))

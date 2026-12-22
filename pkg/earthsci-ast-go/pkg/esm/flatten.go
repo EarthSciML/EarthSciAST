@@ -108,7 +108,8 @@ func (e *CoupleAdditiveNoTendencyError) DiagnosticCode() string {
 // `replacement` replaces the algebraic value of `to`, so `to` must be an
 // unknown (a state or an observed) of some component with no `D(to)` equation.
 // A target with a tendency, a parameter, or an undeclared name has no algebraic
-// value to replace.
+// value to replace; a target that occurs in an implicit equation (`0 ~ f(to)`)
+// may already be determined by it, so it is refused too.
 type CoupleReplacementNotAlgebraicError struct {
 	// Target is the connector equation's `to` scoped reference.
 	Target  string
@@ -256,7 +257,9 @@ func (e *variableMapUnresolvedEndpointError) Error() string {
 // symbol the expression binds nor the independent variable, where every other
 // name MUST be fully scoped (ErrorUndefinedVariable). Pointer is the
 // expression's: `/coupling/<i>/transform` or
-// `/coupling/<i>/connector/equations/<j>/expression`. Unexported for the same
+// `/coupling/<i>/connector/equations/<j>/expression`. An `operator_compose`
+// `translate` endpoint that names no variable (§10.2) is reported the same way,
+// as ErrorUnresolvedScopedRef at `/coupling/<i>/translate`. Unexported for the same
 // reason as variableMapUnresolvedEndpointError; callers read the code through
 // DiagnosticError.
 type variableMapTransformError struct {
@@ -269,6 +272,11 @@ func (e *variableMapTransformError) Error() string {
 
 // DiagnosticCode returns the stable diagnostic code (DiagnosticError).
 func (e *variableMapTransformError) DiagnosticCode() string { return e.Code }
+
+// operatorComposeUnresolvedTranslateError is an `operator_compose` `translate`
+// endpoint that names no declared variable (esm-spec §10.2), code
+// `unresolved_scoped_ref`.
+type operatorComposeUnresolvedTranslateError struct{ variableMapTransformError }
 
 // checkExpressionTransform applies the esm-spec §10.4 reference rules to a
 // `variable_map` expression transform, on the authored node.
@@ -1739,27 +1747,63 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 	out := map[string]translateEntry{}
 	aSys, bSys := entry.Systems[0], entry.Systems[1]
 	for aName, v := range entry.Translate {
-		aQ := qualifyTranslateEndpoint(aName, aSys)
-		switch t := v.(type) {
-		case string:
-			if t != "" {
-				out[qualifyTranslateEndpoint(t, bSys)] = translateEntry{target: aQ, factor: 1.0}
+		bName, factor := translateValue(v)
+		if bName != "" {
+			out[qualifyTranslateEndpoint(bName, bSys)] = translateEntry{
+				target: qualifyTranslateEndpoint(aName, aSys), factor: factor}
+		}
+	}
+	return out
+}
+
+// translateValue reads one `translate` VALUE: the system-B name it names (a
+// string, or the `var` of an object) and its conversion factor (1 by default).
+func translateValue(v any) (string, float64) {
+	switch t := v.(type) {
+	case string:
+		return t, 1.0
+	case map[string]any:
+		bName := ""
+		for _, key := range []string{"to", "target", "var"} {
+			if s, ok := t[key].(string); ok && s != "" {
+				bName = s
+				break
 			}
-		case map[string]any:
-			bName := ""
-			for _, key := range []string{"to", "target", "var"} {
-				if s, ok := t[key].(string); ok && s != "" {
-					bName = s
-					break
-				}
-			}
-			factor := 1.0
-			if f, ok := exprNumber(t["factor"]); ok {
-				factor = f
-			}
-			if bName != "" {
-				out[qualifyTranslateEndpoint(bName, bSys)] = translateEntry{target: aQ, factor: factor}
-			}
+		}
+		factor := 1.0
+		if f, ok := exprNumber(t["factor"]); ok {
+			factor = f
+		}
+		return bName, factor
+	}
+	return "", 1.0
+}
+
+// unresolvedTranslateEndpoints returns, in authored key order, every qualified
+// `translate` endpoint of an `operator_compose` entry that names no variable
+// (esm-spec §10.2 "Every endpoint names a variable"). Each key and value is
+// qualified as qualifyTranslateEndpoint does; a VALUE that is the `_var`
+// placeholder (`_var` or `B._var`) is exempt. resolves reports whether a
+// qualified, dotted endpoint names a declared variable; a dotless one (only
+// a bare `_var` key can stay dotless) names nothing.
+func unresolvedTranslateEndpoints(entry OperatorComposeCoupling, keyOrder []string, resolves func(string) bool) []string {
+	aSys, bSys := entry.Systems[0], entry.Systems[1]
+	names := func(n string) bool { return strings.Contains(n, ".") && resolves(n) }
+	var out []string
+	for _, aName := range orderedKeys(entry.Translate, keyOrder) {
+		if a := qualifyTranslateEndpoint(aName, aSys); !names(a) {
+			out = append(out, a)
+		}
+		bName, _ := translateValue(entry.Translate[aName])
+		if bName == "" {
+			continue
+		}
+		b := qualifyTranslateEndpoint(bName, bSys)
+		if b == operatorPlaceholderVar || b == bSys+"."+operatorPlaceholderVar {
+			continue
+		}
+		if !names(b) {
+			out = append(out, b)
 		}
 	}
 	return out
@@ -2481,8 +2525,8 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // there is none. `replacement` acts on the LAST bare `to ~ g` equation, or adds
 // `to ~ expression` to the component that declares an unknown with no defining
 // equation, and fails with *CoupleReplacementNotAlgebraicError when `to` has a
-// `D(to)` equation, is a parameter, or names nothing (esm-spec §10.3,
-// esm-libraries-spec §4.7.2).
+// `D(to)` equation, is a parameter, names nothing, or occurs in an implicit
+// equation (esm-spec §10.3, esm-libraries-spec §4.7.2).
 func applyCouple(components map[string]*componentSystem, order []string, entry CouplingCouple, index int, independent string) error {
 	if len(entry.Connector.Equations) == 0 {
 		return nil
@@ -2559,6 +2603,18 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 							"(esm-spec §10.3).", ceq.To),
 				}
 			}
+			// An implicit equation (`0 ~ f(to)`) may be what determines `to`, and
+			// which unknown it determines cannot be read from its syntax, so
+			// adding `to ~ expression` could define `to` twice (§10.3, Q-148).
+			if implicitEquationMentions(components, order, ceq.To) {
+				return &CoupleReplacementNotAlgebraicError{
+					Target: ceq.To,
+					Message: fmt.Sprintf(
+						"couple connector 'replacement' transform targets %q, which occurs in an "+
+							"implicit equation, so its algebraic value cannot be replaced "+
+							"(esm-spec §10.3).", ceq.To),
+				}
+			}
 			if def, ok := definitions[ceq.To]; ok {
 				comp := components[def.system]
 				existing := comp.equations[def.index]
@@ -2613,6 +2669,38 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	return nil
 }
 
+// implicitEquationMentions reports whether name occurs, on either side, in an
+// implicit equation of the flattened pool (esm-spec §10.3): one whose left side
+// is not a bare variable name, a `D` derivative, `ic`, `index` or `faq`.
+func implicitEquationMentions(components map[string]*componentSystem, order []string, name string) bool {
+	for _, sysName := range order {
+		for _, eq := range components[sysName].equations {
+			if !isImplicitLHS(eq.LHS) {
+				continue
+			}
+			if exprReferencesVar(eq.LHS, name) || exprReferencesVar(eq.RHS, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isImplicitLHS reports whether an equation left side makes the equation
+// implicit: anything but a bare name or a `D`, `ic`, `index` or `faq` node.
+func isImplicitLHS(lhs Expression) bool {
+	if _, ok := lhs.(string); ok {
+		return false
+	}
+	if node, ok := asExprNode(lhs); ok {
+		switch node.Op {
+		case "D", "ic", "index", "faq":
+			return false
+		}
+	}
+	return true
+}
+
 // checkVariableMapEndpoints is the resolution preflight for every
 // `variable_map` entry: each endpoint must name a state, parameter or observed
 // the collected system carries, under its FULL dot path (esm-spec §4.6).
@@ -2632,17 +2720,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 // PARAMETER rather than an unknown. tests/valid/scoped_refs_coupling.esm maps
 // `param_to_var` onto a declared unknown, and tightening that is a separate
 // question from whether the endpoint resolves at all.
-func checkVariableMapEndpoints(components map[string]*componentSystem,
-	order []string, coupling []CouplingEntry) error {
-	declared := map[string]bool{}
-	for _, sysName := range order {
-		comp := components[sysName]
-		for _, t := range []*varTable{comp.stateVars, comp.parameters, comp.observed} {
-			for _, v := range t.slice() {
-				declared[v.Name] = true
-			}
-		}
-	}
+func checkVariableMapEndpoints(declared map[string]bool, coupling []CouplingEntry) error {
 	for _, entry := range coupling {
 		vm, ok := entry.(VariableMapCoupling)
 		if !ok {
@@ -2657,6 +2735,49 @@ func checkVariableMapEndpoints(components map[string]*componentSystem,
 			return &variableMapUnresolvedEndpointError{
 				From: vm.From, To: vm.To, Side: side.name, Endpoint: side.endpoint,
 			}
+		}
+	}
+	return nil
+}
+
+// declaredVariableNames is the namespaced name of every state, parameter and
+// observed the collected components carry, at any subsystem depth.
+func declaredVariableNames(components map[string]*componentSystem, order []string) map[string]bool {
+	declared := map[string]bool{}
+	for _, sysName := range order {
+		comp := components[sysName]
+		for _, t := range []*varTable{comp.stateVars, comp.parameters, comp.observed} {
+			for _, v := range t.slice() {
+				declared[v.Name] = true
+			}
+		}
+	}
+	return declared
+}
+
+// checkTranslateEndpoints is the resolution preflight for every
+// `operator_compose` `translate` endpoint (esm-spec §10.2 "Every endpoint names
+// a variable"): one that names no declared variable is `unresolved_scoped_ref`.
+// It used to be dropped silently, so a misspelled endpoint merged nothing. It
+// runs on the post-`coupling_import` list, so a library's substituted endpoints
+// are checked here.
+func checkTranslateEndpoints(file *ESMFile, declared map[string]bool, coupling []CouplingEntry) error {
+	for i, entry := range coupling {
+		oc, ok := entry.(OperatorComposeCoupling)
+		if !ok {
+			continue
+		}
+		pointer := fmt.Sprintf("/coupling/%d/translate", i)
+		missing := unresolvedTranslateEndpoints(oc, file.declarationOrder(pointer),
+			func(name string) bool { return declared[name] })
+		if len(missing) > 0 {
+			return &operatorComposeUnresolvedTranslateError{variableMapTransformError{
+				Code:    ErrorUnresolvedScopedRef,
+				Pointer: pointer,
+				Message: fmt.Sprintf(
+					"operator_compose translate endpoint '%s' names no variable (esm-spec §10.2)",
+					missing[0]),
+			}}
 		}
 	}
 	return nil
@@ -3330,7 +3451,11 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
 	// `translate` merge (§10.2) legitimately consumes one of two spellings of a
 	// quantity, so checking after it ran would flag a well-formed endpoint.
-	if err := checkVariableMapEndpoints(components, order, coupling); err != nil {
+	declared := declaredVariableNames(components, order)
+	if err := checkVariableMapEndpoints(declared, coupling); err != nil {
+		return err
+	}
+	if err := checkTranslateEndpoints(file, declared, coupling); err != nil {
 		return err
 	}
 

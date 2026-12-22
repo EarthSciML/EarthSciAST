@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import warnings
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -60,7 +60,14 @@ from .esm_types import (
     VariableMapCoupling,
     is_aggregate_op,
 )
-from .expr_walk import any_child, iter_children, iter_free_names, map_children, walk
+from .expr_walk import (
+    any_child,
+    iter_children,
+    iter_free_names,
+    map_children,
+    mentions_free,
+    walk,
+)
 
 # ``_expand_range`` moved to the dependency-free leaf :mod:`.index_ranges` (so
 # :mod:`.numpy_interpreter` can import it at module load instead of via three
@@ -72,6 +79,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
+    declared_scoped_members,
     duplicate_component_key_findings,
     judge_record_shapes,
     record_shape_findings,
@@ -200,6 +208,20 @@ class OperatorComposeAmbiguousBareNameError(FlattenError):
     """
 
     code = "operator_compose_ambiguous_bare_name"
+
+
+class OperatorComposeUnresolvedTranslateError(FlattenError):
+    """An ``operator_compose`` ``translate`` endpoint names no declared variable.
+
+    esm-spec §10.2 "Every endpoint names a variable". Ignored, a misspelled
+    endpoint would make an entry that matches nothing indistinguishable from one
+    that was never written. Checked over the expanded coupling list, so an
+    endpoint a ``coupling_import`` substituted is checked too. Not re-exported
+    from the package root, for the reason given on
+    :class:`VariableMapUnresolvedEndpointError`.
+    """
+
+    code = "unresolved_scoped_ref"
 
 
 class VariableMapUnresolvedEndpointError(FlattenError):
@@ -1858,6 +1880,56 @@ def _qualify_translate_endpoint(name: str, system: str) -> str:
     return f"{system}.{name}"
 
 
+def _translate_pairs(
+    systems: list[str] | None, translate: dict[str, Any] | None
+) -> Iterator[tuple[str, str | None, float]]:
+    """Each ``translate`` entry as ``(A endpoint, B endpoint, factor)``, both
+    endpoints qualified by :func:`_qualify_translate_endpoint` (a key against
+    ``systems[0]``, a value against ``systems[1]``). The B endpoint is ``None``
+    when an object value names no variable."""
+    systems = list(systems or [])
+    a_sys = systems[0] if len(systems) > 0 else ""
+    b_sys = systems[1] if len(systems) > 1 else ""
+    for a_name, v in (translate or {}).items():
+        a_q = _qualify_translate_endpoint(a_name, a_sys)
+        if isinstance(v, dict):
+            b_name = v.get("to") or v.get("target") or v.get("var")
+            b_q = _qualify_translate_endpoint(b_name, b_sys) if isinstance(b_name, str) else None
+            yield a_q, b_q, float(v.get("factor", 1.0))
+        elif isinstance(v, str):
+            yield a_q, _qualify_translate_endpoint(v, b_sys), 1.0
+
+
+def unresolved_translate_endpoints(
+    systems: list[str] | None,
+    translate: dict[str, Any] | None,
+    declared: Container[str],
+    mounts: Iterable[str] = (),
+) -> list[str]:
+    """The qualified ``translate`` endpoints that name no declared variable.
+
+    esm-spec §10.2 "Every endpoint names a variable": once qualified, every key
+    and every value names a variable some component declares (``declared``, the
+    keys of :func:`declared_scoped_members`). The only exemption is a VALUE of
+    ``_var`` or ``"<systems[1]>._var"``, the placeholder. An endpoint beneath a
+    mount not yet resolved (``mounts``) is deferred, as every other scoped
+    reference is.
+    """
+    systems = list(systems or [])
+    b_sys = systems[1] if len(systems) > 1 else ""
+    placeholders = {PLACEHOLDER_VAR, f"{b_sys}.{PLACEHOLDER_VAR}"}
+    mount_prefixes = tuple(f"{m}." for m in mounts)
+    out: list[str] = []
+    for a_q, b_q, _factor in _translate_pairs(systems, translate):
+        for name, is_value in ((a_q, False), (b_q, True)):
+            if name is None or (is_value and name in placeholders):
+                continue
+            if name in declared or name.startswith(mount_prefixes) or name in out:
+                continue
+            out.append(name)
+    return out
+
+
 def _build_translate_map(
     entry: OperatorComposeCoupling,
 ) -> dict[str, tuple[str, float]]:
@@ -1876,22 +1948,11 @@ def _build_translate_map(
     Both endpoints are put into namespaced form first; see
     :func:`_qualify_translate_endpoint`.
     """
-    out: dict[str, tuple[str, float]] = {}
-    if not entry.translate:
-        return out
-    systems = list(entry.systems or [])
-    a_sys = systems[0] if len(systems) > 0 else ""
-    b_sys = systems[1] if len(systems) > 1 else ""
-    for a_name, v in entry.translate.items():
-        a_q = _qualify_translate_endpoint(a_name, a_sys)
-        if isinstance(v, dict):
-            b_name = v.get("to") or v.get("target") or v.get("var")
-            factor = float(v.get("factor", 1.0))
-            if b_name:
-                out[_qualify_translate_endpoint(b_name, b_sys)] = (a_q, factor)
-        elif isinstance(v, str):
-            out[_qualify_translate_endpoint(v, b_sys)] = (a_q, 1.0)
-    return out
+    return {
+        b_q: (a_q, factor)
+        for a_q, b_q, factor in _translate_pairs(entry.systems, entry.translate)
+        if b_q
+    }
 
 
 def _compose_renames(acc: dict[str, str], new: dict[str, str]) -> None:
@@ -2475,6 +2536,25 @@ def _multiply_exprs(left: Expr, right: Expr) -> Expr:
     return ExprNode(op="*", args=[left, right])
 
 
+#: The left-hand-side ops that make an equation explicit for the ``replacement``
+#: refusal (esm-spec §10.3): a tendency, an initial condition, an indexed
+#: element, and a ``faq`` definition. A bare name is the fifth explicit form.
+_EXPLICIT_LHS_OPS = frozenset({"D", "ic", "index", "faq"})
+
+
+def _is_implicit_equation(eq: FlattenedEquation) -> bool:
+    """Whether ``eq`` is implicit in the sense of esm-spec §10.3.
+
+    Its left-hand side is none of: a bare name, ``D(…)`` (any argument),
+    ``ic(…)``, an ``index(…)`` element or a ``faq`` definition. So ``0 ~ f(x)``
+    and ``a - b ~ c`` are implicit. Which unknown such an equation determines
+    cannot be read from its syntax.
+    """
+    if isinstance(eq.lhs, str):
+        return False
+    return not (isinstance(eq.lhs, ExprNode) and eq.lhs.op in _EXPLICIT_LHS_OPS)
+
+
 def _apply_couple(
     components: OrderedDict[str, _ComponentSystem],
     entry: CouplingCouple,
@@ -2500,7 +2580,9 @@ def _apply_couple(
     are refused when there is none; ``replacement`` acts on the LAST bare
     ``to ~ g`` equation (or adds ``to ~ expression`` to the owner of an unknown
     with no defining equation) and is refused when ``to`` has a ``D(to)``
-    equation, is a parameter, or names nothing (§10.3, §4.7.2).
+    equation, is a parameter, names nothing, or occurs anywhere in an implicit
+    equation of the pool as it stands when the connector applies (§10.3,
+    §4.7.2).
     """
     if not entry.connector or not entry.connector.equations:
         return
@@ -2550,6 +2632,18 @@ def _apply_couple(
                     f"couple connector 'replacement' transform targets {target!r}, "
                     f"which is not an unknown without a tendency, so it has no algebraic "
                     f"value to replace (esm-spec §10.3)."
+                )
+            if any(
+                _is_implicit_equation(eq)
+                and (mentions_free(eq.lhs, target) or mentions_free(eq.rhs, target))
+                for comp in components.values()
+                for eq in comp.equations
+            ):
+                raise CoupleReplacementNotAlgebraicError(
+                    f"couple connector 'replacement' transform targets {target!r}, "
+                    f"which occurs in an implicit equation that may be the one "
+                    f"determining it, so a replacement could define it twice "
+                    f"(esm-spec §10.3)."
                 )
             if target not in definitions:
                 # The emitted bare LHS is inlined even if the variable is shaped.
@@ -3671,6 +3765,10 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     # over the expanded coupling list so imported edges are checked too.
     _check_variable_map_units(esm_file, coupling_entries)
 
+    # Step 0c: every `translate` endpoint names a declared variable (esm-spec
+    # §10.2), imported edges included.
+    _check_translate_endpoints(esm_file, coupling_entries)
+
     # Step 1: collect every component system into a per-system bag of variables.
     components, source_systems = _collect_components(esm_file)
     metadata = FlattenMetadata(
@@ -3725,6 +3823,28 @@ def flatten(esm_file: EsmFile, base_path: str = ".", load_ref=None) -> Flattened
     _normalize_angle_arguments(flat)
 
     return flat
+
+
+def _check_translate_endpoints(esm_file: EsmFile, coupling_entries: list[Any]) -> None:
+    """Refuse the first ``operator_compose`` ``translate`` endpoint that names
+    no declared variable (esm-spec §10.2), with
+    :class:`OperatorComposeUnresolvedTranslateError`."""
+    entries = [
+        (i, e)
+        for i, e in enumerate(coupling_entries)
+        if isinstance(e, OperatorComposeCoupling) and e.translate
+    ]
+    if not entries:
+        return
+    mounts: set[str] = set()
+    declared = declared_scoped_members(esm_file, mounts=mounts)
+    for i, entry in entries:
+        missing = unresolved_translate_endpoints(entry.systems, entry.translate, declared, mounts)
+        if missing:
+            raise OperatorComposeUnresolvedTranslateError(
+                f"coupling[{i}]: operator_compose translate endpoint {missing[0]!r} names "
+                f"no declared variable (esm-spec §10.2)."
+            )
 
 
 def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict[str, int]:

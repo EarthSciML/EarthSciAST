@@ -1351,14 +1351,39 @@ def _validate_ambiguous_assertion_parameters(
 def _validate_variable_map_targets(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
-    """Resolve inline variable_map targets against the loaded component tree."""
-    from .esm_types import VariableMapCoupling
+    """Resolve inline variable_map targets and operator_compose ``translate``
+    endpoints (esm-spec §10.2) against the loaded component tree. A coupling
+    library validated on its own names roles, so resolution is suspended
+    (§10.9)."""
+    from .esm_types import OperatorComposeCoupling, VariableMapCoupling
+    from .flatten import unresolved_translate_endpoints
     from .structural_checks import declared_scoped_members
 
     if esm_file.coupling_roles:
         return
-    declared = declared_scoped_members(esm_file)
+    mounts: set[str] = set()
+    declared = declared_scoped_members(esm_file, mounts=mounts)
     for i, coupling in enumerate(esm_file.coupling):
+        if isinstance(coupling, OperatorComposeCoupling):
+            for ref in unresolved_translate_endpoints(
+                coupling.systems, coupling.translate, declared, mounts
+            ):
+                structural_errors.append(
+                    ValidationError(
+                        path=f"/coupling/{i}",
+                        message=(
+                            f"operator_compose translate endpoint {ref!r} does not name "
+                            f"a declared variable (esm-spec §10.2)"
+                        ),
+                        code=ErrorCode.UNRESOLVED_SCOPED_REF.value,
+                        details={
+                            "reference": ref,
+                            "location": "translate",
+                            "coupling_type": "operator_compose",
+                        },
+                    )
+                )
+            continue
         if not isinstance(coupling, VariableMapCoupling):
             continue
         target = coupling.to_var

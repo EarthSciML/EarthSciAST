@@ -95,8 +95,10 @@ _flatten_message(io::IO, e::CoupleAdditiveNoTendencyError) = print(
 
 Raised when a `couple` connector equation applies the `replacement` transform to
 a variable with no algebraic value to replace: one with a tendency `D(to)`
-(its value is the integrator's), a parameter, or a name no component declares
-as an unknown (esm-spec §10.3, esm-libraries-spec §4.7.2).
+(its value is the integrator's), a parameter, a name no component declares
+as an unknown, or an unknown that occurs in an implicit equation (one whose
+left-hand side is not a bare name, `D`, `ic`, `index` or `faq`), which may
+already determine it (esm-spec §10.3, esm-libraries-spec §4.7.2).
 
 Fields: `code` (`couple_replacement_not_algebraic`) and `target`, the
 connector's `to`.

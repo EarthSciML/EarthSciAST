@@ -245,7 +245,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose A-side endpoint has no equation and so leaves B's variable
     // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
     expect(corpus.cases.length).toBe(72)
-    // 16 = template_import_lib, couple_multiplicative_no_tendency,
+    // 18 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
     // couple_replacement_not_algebraic (a target with a tendency), the
@@ -260,8 +260,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose candidates name different index sets, with `lift_two_grids_late`
     // and `lift_two_grids_late_disjoint`, the same seen only once the
     // component is lifted, and `variable_map_transform_missing_from`, a
-    // §10.4 transform that never reads its `from`.
-    expect(corpus.refusals.length).toBe(16)
+    // §10.4 transform that never reads its `from`, plus
+    // `couple_replacement_implicit`, a replacement onto an unknown that occurs
+    // in an implicit equation (Q-148), and
+    // `compose_translate_endpoint_unresolved`, a translate endpoint that names
+    // no variable (Q-154).
+    expect(corpus.refusals.length).toBe(18)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 

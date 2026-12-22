@@ -3104,6 +3104,7 @@ func (s *structuralScan) validateCouplingReferences() {
 		switch c := coupling.(type) {
 		case OperatorComposeCoupling:
 			s.validateCouplingSystems(c.Systems[:], allSystems, basePath, "operator_compose", i)
+			s.validateTranslateEndpoints(c, basePath, i)
 		case CouplingCouple:
 			s.validateCouplingSystems(c.Systems[:], allSystems, basePath, "couple", i)
 			// A CONNECTOR EQUATION's `expression` is the flux/transfer law of the
@@ -3350,6 +3351,38 @@ func (s *structuralScan) validateCouplingEndpoint(ref string, allSystems map[str
 			"direction":      direction,
 		},
 	})
+}
+
+// validateTranslateEndpoints reports `unresolved_scoped_ref` for every
+// `operator_compose` `translate` endpoint that names no declared variable
+// (esm-spec §10.2 "Every endpoint names a variable"). Endpoints are qualified
+// and the `_var` placeholder value exempted as in flatten
+// (unresolvedTranslateEndpoints); resolution is the scoped-reference walk the
+// other coupling endpoints use.
+func (s *structuralScan) validateTranslateEndpoints(c OperatorComposeCoupling, basePath string, couplingIndex int) {
+	if s.file == nil || len(c.Translate) == 0 {
+		return
+	}
+	resolves := func(name string) bool {
+		_, ok := resolveScopedReference(name, s.file, "")
+		return ok
+	}
+	for _, ref := range unresolvedTranslateEndpoints(c, s.file.declarationOrder(basePath+"/translate"), resolves) {
+		root, _, _ := strings.Cut(ref, ".")
+		s.addErr(StructuralError{
+			Path:    basePath,
+			Code:    ErrorUnresolvedScopedRef,
+			Message: fmt.Sprintf("Unresolved scoped reference '%s' in operator_compose translate", ref),
+			Details: map[string]any{
+				"variable":       ref,
+				"scoped_ref":     ref,
+				"system":         root,
+				"coupling_type":  "operator_compose",
+				"coupling_index": couplingIndex,
+				"location":       "translate",
+			},
+		})
+	}
 }
 
 // addUndefinedSystem records a coupling entry that names a system the document

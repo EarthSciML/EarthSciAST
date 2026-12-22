@@ -913,6 +913,18 @@ function validate_coupling_references(
                 )
             end
         end
+        # esm-spec §10.2: every qualified `translate` endpoint names a variable.
+        members = index === nothing ? nothing : index.members
+        for (ref, cause) in _unresolved_translate_endpoints(file, coupling_entry; members)
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, path,
+                "operator_compose translate endpoint '$ref' names no variable: $cause",
+                Dict{String, Any}(
+                    "reference" => ref, "coupling_type" => "operator_compose",
+                    "location" => "translate",
+                )
+            )
+        end
 
     elseif isa(coupling_entry, CouplingCouple)
         # Validate that all referenced systems exist

@@ -785,16 +785,57 @@ function _inverse_translate(
     out = Dict{String, Tuple{String, Float64}}()
     translate === nothing && return out
     for (a_var, v) in translate
-        a_q = _qualify_translate_endpoint(String(a_var), a_system)
-        if v isa AbstractString
-            out[_qualify_translate_endpoint(String(v), b_system)] = (a_q, 1.0)
-        elseif v isa AbstractDict
-            b_var = get(v, "var", get(v, "to", get(v, "target", nothing)))
-            b_var isa AbstractString || continue
-            f = get(v, "factor", 1.0)
-            out[_qualify_translate_endpoint(String(b_var), b_system)] =
-                (a_q, f isa Real ? Float64(f) : 1.0)
+        b_var = _translate_value_var(v)
+        b_var === nothing && continue
+        f = v isa AbstractDict ? get(v, "factor", 1.0) : 1.0
+        out[_qualify_translate_endpoint(b_var, b_system)] =
+            (_qualify_translate_endpoint(String(a_var), a_system), f isa Real ? Float64(f) : 1.0)
+    end
+    return out
+end
+
+# The B-side name a `translate` value carries: the string itself, or the `var`
+# of a `{"var": …, "factor": …}` object (esm-spec §10.2); `nothing` otherwise.
+function _translate_value_var(v)::Union{String, Nothing}
+    v isa AbstractString && return String(v)
+    v isa AbstractDict || return nothing
+    b_var = get(v, "var", nothing)
+    return b_var isa AbstractString ? String(b_var) : nothing
+end
+
+"""
+    _unresolved_translate_endpoints(file, entry; members) -> Vector{Tuple{String, String}}
+
+Every `translate` endpoint of an `operator_compose` entry that names no
+variable, as `(qualified endpoint, cause)` (esm-spec §10.2 "Every endpoint names
+a variable"). Each key and value is qualified as the matcher qualifies it
+([`_qualify_translate_endpoint`](@ref)) and resolved by the scoped-reference
+resolver validation uses for every coupling endpoint, so a mounted subsystem
+resolves the same way. A value of `_var` or `B._var` (`B` = `systems[2]`) is the
+placeholder and exempt; a KEY `_var` is not.
+"""
+function _unresolved_translate_endpoints(
+        file::EsmFile, entry::CouplingOperatorCompose; members = nothing
+    )::Vector{Tuple{String, String}}
+    out = Tuple{String, String}[]
+    (entry.translate === nothing || length(entry.systems) < 2) && return out
+    a, b = entry.systems[1], entry.systems[2]
+    placeholders = (PLACEHOLDER_VAR, string(b, ".", PLACEHOLDER_VAR))
+    function check(name, system, is_value)
+        q = _qualify_translate_endpoint(name, system)
+        is_value && q in placeholders && return
+        try
+            _resolve_qualified_reference(file, q, members)
+        catch e
+            e isa QualifiedReferenceError || rethrow()
+            push!(out, (q, e.message))
         end
+        return
+    end
+    for (k, v) in entry.translate
+        check(String(k), a, false)
+        b_var = _translate_value_var(v)
+        b_var === nothing || check(b_var, b, true)
     end
     return out
 end
@@ -1034,7 +1075,7 @@ function _apply_connector_transform!(
         _combine_tendency_term!(pool, tendency, expression, multiply, origin)
     elseif transform == "replacement"
         _replace_definition!(
-            targets, to, expression, origin; states = states, observeds = observeds
+            pool, targets, to, expression, origin; states = states, observeds = observeds
         )
     else
         throw(
@@ -1115,12 +1156,27 @@ function _combine_tendency_term!(
 end
 
 """
-    _replace_definition!(targets, to, expression, origin; states, observeds)
+    _implicit_lhs(lhs) -> Bool
+
+Whether an equation is IMPLICIT for the `couple` replacement rule (esm-spec
+§10.3, esm-libraries-spec §4.7.2): its left-hand side is not a bare name and
+its top operator is none of `D` (whatever its argument), `ic`, `index` or
+`faq`. A numeric literal, or a `+`, `-` or `*` at the top, is implicit.
+"""
+_implicit_lhs(lhs::ASTExpr)::Bool =
+    !(lhs isa VarExpr || (lhs isa OpExpr && lhs.op in ("D", "ic", "index", "faq")))
+
+"""
+    _replace_definition!(pool, targets, to, expression, origin; states, observeds)
 
 The `replacement` connector transform (esm-spec §10.3, esm-libraries-spec
 §4.7.2): replace the ALGEBRAIC value of `to`. `to` must be an unknown (a state
-or an observed) of a component and have no tendency `D(to)`; otherwise raise
-[`CoupleReplacementNotAlgebraicError`](@ref).
+or an observed) of a component, have no tendency `D(to)`, and occur in no
+implicit equation of `pool` ([`_implicit_lhs`](@ref)) — which unknown an
+implicit equation determines cannot be read from its syntax, so `to ~ expression`
+could define `to` twice. Otherwise raise
+[`CoupleReplacementNotAlgebraicError`](@ref). Equations staged by earlier
+replacements are bare definitions, never implicit, so only `pool` is scanned.
 
 If `to` has a definition — the LAST bare `to ~ …` equation of the pool — its
 contribution list becomes `[expression]`, authored by `origin`, and its
@@ -1131,6 +1187,7 @@ arrayed, as an authored arrayed observed would (esm-libraries-spec §4.7.5
 step 4).
 """
 function _replace_definition!(
+        pool::Vector{_FlatEq},
         targets::_ConnectorTargets,
         to::String, expression::ASTExpr, origin::TermOrigin;
         states::AbstractDict,
@@ -1138,14 +1195,18 @@ function _replace_definition!(
     )
     root = _component_root(to)
     declared = (haskey(states, to) || haskey(observeds, to)) && root in targets.components
-    if !declared || haskey(targets.tendencies, to)
+    if !declared || haskey(targets.tendencies, to) || any(
+            fe -> _implicit_lhs(fe.eq.lhs) &&
+                (to in free_variables(fe.eq.lhs) || to in free_variables(fe.eq.rhs)),
+            pool
+        )
         throw(CoupleReplacementNotAlgebraicError(to))
     end
     authored = _authored(expression, origin)
     definition = get(targets.definitions, to, nothing)
     if definition !== nothing
-        pool, idx = definition
-        pool[idx] = _with_contribs(pool[idx], authored)
+        owner_pool, idx = definition
+        owner_pool[idx] = _with_contribs(owner_pool[idx], authored)
         return
     end
     var = get(states, to, nothing)

@@ -571,7 +571,7 @@ def test_validate_inline_variable_map_target_after_loading():
 
     errors = [e for e in result.structural_errors if e.code == "unresolved_scoped_ref"]
     assert [(e.path, e.details["reference"]) for e in errors] == [
-        ("/coupling/8/to", "EmptySystem.nonexistent_param")
+        ("/coupling/7/to", "EmptySystem.nonexistent_param"),
     ]
     assert not validate(_subsystem_map_file("Wrap.inner.gain")).structural_errors
 

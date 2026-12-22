@@ -540,6 +540,12 @@ private def coupleOps (decls : Std.HashMap String Variable) :
     let owner := (decls[target]?.map (·.owner)).getD ""
     (owner, rootOf owner, .str target)
   place equation equations := equations ++ [equation]
+  implicitMention equation target :=
+    let lhs := equation.head.2.2
+    let implicit := match lhs with
+      | .str _ => false
+      | lhs => !(["D", "ic", "index", "faq"].contains ((opName lhs).getD ""))
+    implicit && (references target lhs || equation.terms.any fun (expr, _) => references target expr)
   definition_not_tendency head x defines := by
     obtain ⟨owner, slot, lhs⟩ := head
     cases lhs <;> simp_all [scalarTarget_str]
@@ -549,7 +555,8 @@ private def coupleOps (decls : Std.HashMap String Variable) :
 open Esm.Coupling.Couple in
 /-- The connector rules for the adapter's own instance: `additive` and
 `multiplicative` are refused exactly when no equation of the pool is
-`D(to)`, and `replacement` exactly when one is or `to` is no declared unknown.
+`D(to)`, and `replacement` exactly when one is, `to` is no declared unknown, or
+`to` occurs in an implicit equation of the pool.
 The value statements (`additive_adds`, `multiplicative_scales_last`,
 `replacement_sets_value`) hold of this instance too: they take a valuation of
 the JSON terms, and `multiplicative_scales_last` also the evaluator's law that
@@ -560,9 +567,10 @@ private theorem coupleOps_rules (decls : Std.HashMap String Variable)
       (apply (coupleOps decls) eqs target transform term = .error transform.noTendency ↔
         ∀ e ∈ eqs, scalarTarget e.head.2.2 "D" ≠ some target)) ∧
     (apply (coupleOps decls) eqs target .replacement term = .error .replacementNotAlgebraic ↔
-      (∃ e ∈ eqs, scalarTarget e.head.2.2 "D" = some target) ∨ (coupleOps decls).isUnknown target = false) :=
+      (∃ e ∈ eqs, scalarTarget e.head.2.2 "D" = some target) ∨ (coupleOps decls).isUnknown target = false ∨
+        ∃ e ∈ eqs, (coupleOps decls).implicitMention e target = true) :=
   ⟨fun transform scaling => (needs_tendency (coupleOps decls) eqs target term transform scaling).1,
-    (replacement_refused_iff (coupleOps decls) eqs target term).1⟩
+    (replacement_refused_iff_implicit (coupleOps decls) eqs target term).1⟩
 
 private def applyCouple (names : Std.HashSet String) (roots : List String) (time : String)
     (index : Nat) (flat : Flat) (entry : Json) : Except Failure Flat := do
@@ -614,7 +622,7 @@ private def readTranslate (index : Nat) (entry : Json) : Except Failure (List (E
   (← readEntries entry "translate").mapM fun (key, value) => match value with
     | .str name => pure ⟨key, name, int 1⟩
     | spec@(.obj _) =>
-      match ["var", "to", "target"].findSome? (fun field => get spec field >>= string?) with
+      match get spec "var" >>= string? with
       | some name => pure ⟨key, name, (get spec "factor").getD (int 1)⟩
       | none => throw (invalid s!"coupling[{index}].translate.{key} names no variable")
     | _ => throw (invalid s!"coupling[{index}].translate.{key} must be a name or an object")
@@ -644,6 +652,18 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
   for system in [a, b] do
     unless roots.contains system do throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].systems: {system}"⟩
   let translate ← readTranslate index entry
+  -- §10.2: once qualified, every endpoint names a declared variable (or one an
+  -- earlier merge renamed away); only a value of `_var` or `B._var` is exempt.
+  let previous := Std.HashMap.ofList flat.merged.reverse
+  let declared := Std.HashSet.ofList (flat.decls.map (·.name))
+  let resolves (name : String) := declared.contains name || previous.contains name
+  for e in translate do
+    let key := Esm.Coupling.Compose.qualify a e.key
+    unless resolves key do throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].translate: {key}"⟩
+    unless isPlaceholder b e.value do
+      let value := Esm.Coupling.Compose.qualify b e.value
+      unless resolves value do
+        throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].translate: {value}"⟩
   let requireMatch ← match get entry "require_match" with
     | none | some .null => pure RequireMatch.absent
     | some (.bool true) => pure .yes
@@ -668,7 +688,6 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
   -- only through the plan (`compose_of_plan`).
   let aEquations := equations.filter (·.slot == a)
   let bEquations := equations.filter (·.slot == b)
-  let previous := Std.HashMap.ofList flat.merged.reverse
   let absorb (old equation : Equation) (dep : String) (target : Target Json) :
       Except Failure Equation := do
     let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])

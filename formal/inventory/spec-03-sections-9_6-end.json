@@ -930,6 +930,15 @@
       "note": "A bare translate endpoint resolved against its side's system flattens identically to its fully scoped spelling."
     },
     {
+      "id": "spec.10.2.translate-endpoint-names-variable",
+      "section": "10.2",
+      "quote": "`unresolved_scoped_ref` naming the endpoint, by validation and by flatten",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Once qualified, every translate key and value names a declared variable; only a value of _var or B._var is exempt. Otherwise unresolved_scoped_ref (Q-154 ruling 2026-12-21)."
+    },
+    {
       "id": "spec.10.3.additive-needs-tendency-table",
       "section": "10.3",
       "quote": "Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one",
@@ -972,7 +981,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
-      "note": "A replacement connector equation whose target has a D(to) equation, is a parameter, or names nothing is rejected with couple_replacement_not_algebraic; otherwise the target's algebraic definition becomes to ~ expression, created for an unknown with none (Q-141 ruling 2026-12-21)."
+      "note": "A replacement connector equation whose target has a D(to) equation, is a parameter, names nothing, or occurs in an implicit equation (Q-148) is rejected with couple_replacement_not_algebraic; otherwise the target's algebraic definition becomes to ~ expression, created for an unknown with none (Q-141 ruling 2026-12-21)."
     },
     {
       "id": "spec.10.4.transform-refs-fully-scoped",

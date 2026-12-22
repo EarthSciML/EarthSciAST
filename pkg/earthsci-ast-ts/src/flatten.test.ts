@@ -24,6 +24,7 @@ import {
 import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
 import { loadPath, loadString } from './parse.js'
 import { printMath } from './document/index.js'
+import { validate } from './validate.js'
 import type { EsmFile } from './types.js'
 
 it('renders negated summands and compound call arguments in Typst', () => {
@@ -462,6 +463,44 @@ describe('operator_compose translate direction (§10.2 / §4.7.1 step 2)', () =>
     expect(bare.equations).toHaveLength(1)
     expect(redundant.equations).toHaveLength(1)
   })
+
+  it.each([
+    ['a misspelled bare key', { z: 'y' }, 'A.z'],
+    ['a misspelled bare value', { x: 'nope' }, 'B.nope'],
+    ['a misspelled object value', { x: { var: 'nope', factor: 2 } }, 'B.nope'],
+    ['a key in the wrong system', { y: 'y' }, 'A.y'],
+    ['an `A._var` key', { 'A._var': 'B.y' }, 'A._var'],
+    ['an `A._var` value', { x: 'A._var' }, 'A._var'],
+  ])('refuses %s as unresolved_scoped_ref (§10.2)', (_what, translate, endpoint) => {
+    const file = differentlyNamed(translate)
+    let caught: unknown
+    try {
+      flatten(file)
+    } catch (err) {
+      caught = err
+    }
+    expect((caught as FlattenError).code).toBe('unresolved_scoped_ref')
+    expect((caught as Error).message).toContain(`'${endpoint}'`)
+    const errors = validate(file).structural_errors.filter((e) => e.path === '/coupling/0')
+    expect(errors.map((e) => [e.code, (e.details as { reference: string }).reference])).toEqual([
+      ['unresolved_scoped_ref', endpoint],
+    ])
+  })
+
+  it('accepts bare endpoints and the `_var` / `B._var` placeholder values (§10.2)', () => {
+    expect(flatten(differentlyNamed({ x: 'y' })).equations).toHaveLength(1)
+    for (const translate of [{ x: 'y' }, { x: '_var' }, { x: 'B._var' }]) {
+      const file = differentlyNamed(translate)
+      // B has no `_var` equation here, so a placeholder value merges nothing and
+      // flatten refuses the entry, but not for an unresolved endpoint.
+      try {
+        flatten(file)
+      } catch (err) {
+        expect((err as FlattenError).code).not.toBe('unresolved_scoped_ref')
+      }
+      expect(validate(file).structural_errors.filter((e) => e.path === '/coupling/0')).toEqual([])
+    }
+  })
 })
 
 /**
@@ -610,6 +649,18 @@ describe('couple transforms require the right kind of target (§10.3)', () => {
     expect(caught).toBeInstanceOf(CoupleReplacementNotAlgebraicError)
     expect((caught as FlattenError).code).toBe('couple_replacement_not_algebraic')
     expect((caught as Error).message).toContain(to)
+  })
+
+  it('refuses `replacement` onto an unknown an implicit equation mentions (shared fixture)', () => {
+    let caught: unknown
+    try {
+      flatten(loadPath(fixturesDir('coupling', 'couple_replacement_implicit.esm')))
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CoupleReplacementNotAlgebraicError)
+    expect((caught as FlattenError).code).toBe('couple_replacement_not_algebraic')
+    expect((caught as Error).message).toContain('Atm.c')
   })
 
   it('replaces an observed definition and defines an undefined unknown', () => {

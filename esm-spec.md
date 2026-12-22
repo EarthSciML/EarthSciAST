@@ -6967,7 +6967,7 @@ Writing it MUST produce the same flattened system as omitting it — see `esm-li
 §4.7.1 step 3, where expansion runs before matching and a direct match takes precedence over a
 translation. Any other name ending in `._var`, such as `A._var` or `Other._var`, is not the
 placeholder: it is an ordinary scoped reference, and since `_var` is reserved (§6.4) and declared
-by no component, it names no variable.
+by no component, it names no variable and is refused as below.
 
 **Either name form is admitted, and both mean the scoped name.** An endpoint may be written bare
 (`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); §10.10.2 lists both key and value as
@@ -6976,6 +6976,12 @@ direction rule above — a key against `systems[0]`, a value against `systems[1]
 spellings denote the same variable and MUST produce the same flattened system. An endpoint that
 already contains a `.` is taken as written. A bare `_var` is exempt in either position, being a
 global sentinel (§6.4) that is never namespaced.
+
+**Every endpoint names a variable.** Once qualified, each key and each value names a variable a
+component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
+An endpoint that names no variable — a misspelling, say, or `A._var` — is refused with
+`unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
+entry that matches nothing indistinguishable from one that was never written.
 
 **"The same flattened system" means the same equations and declarations.** Both invariants above
 compare the flattened system's equations (with their contributions) and its variable declarations.
@@ -7007,9 +7013,14 @@ tendency to add to or to multiply, and a library MUST raise `couple_additive_no_
 the connector equation or creating a tendency for it (`esm-libraries-spec.md` §4.7.2).
 
 `replacement` is defined against the **algebraic value** of `to`. When `to` has a `D(to)` equation
-(its value is the integrator's, not an expression's), is a parameter, or names nothing, a library
-MUST raise `couple_replacement_not_algebraic` naming the target. An unknown with no defining
-equation takes `to ~ expression` as its definition.
+(its value is the integrator's, not an expression's), is a parameter, names nothing, or occurs in an
+implicit equation, a library MUST raise `couple_replacement_not_algebraic` naming the target.
+An **implicit equation** is one whose left-hand side is not a bare name, `D(…)`, `ic(…)`, an
+`index(…)` element or a `faq` definition — `0 ~ f(to)` or `g(to) ~ h(to)`, say. `to` occurs in one when either side mentions `to` anywhere. Such an
+equation may be the one that determines `to`, and which unknown an implicit equation determines
+cannot be read from its syntax, so a new `to ~ expression` could determine `to` twice. An unknown
+with no defining equation, occurring in no implicit equation, takes `to ~ expression` as its
+definition.
 
 **Names in a connector expression.** A connector equation's `expression` reads
 the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a

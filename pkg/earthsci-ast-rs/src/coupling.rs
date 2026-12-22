@@ -203,7 +203,9 @@ pub(crate) fn validate_coupling(
                     }
                 }
             }
-            crate::CouplingEntry::OperatorCompose { systems, .. } => {
+            crate::CouplingEntry::OperatorCompose {
+                systems, translate, ..
+            } => {
                 validate_pairwise_systems(
                     systems,
                     "OperatorCompose",
@@ -212,6 +214,24 @@ pub(crate) fn validate_coupling(
                     system_refs,
                     errors,
                 );
+                for reference in
+                    unresolved_translate_endpoints(systems, translate.as_ref(), system_refs)
+                {
+                    errors.push(StructuralError {
+                        path: coupling_path.clone(),
+                        code: StructuralErrorCode::UnresolvedScopedRef,
+                        message: format!(
+                            "operator_compose({}): translate endpoint '{reference}' names no \
+                             variable (esm-spec §10.2)",
+                            systems.join(" + ")
+                        ),
+                        details: serde_json::json!({
+                            "reference": reference,
+                            "coupling_type": "operator_compose",
+                            "location": "translate",
+                        }),
+                    });
+                }
             }
             // Exhaustive on purpose: a future CouplingEntry variant must
             // decide its validation story here rather than silently skipping.
@@ -252,6 +272,57 @@ pub(crate) fn variable_map_from_errors(
             );
         }
     }
+}
+
+/// The qualified `translate` endpoints of an `operator_compose` entry over
+/// `systems` that name no variable (esm-spec §10.2, "Every endpoint names a
+/// variable"), in document order, keys before their values.
+///
+/// Each key and value is qualified as the matcher qualifies it
+/// ([`crate::flatten::qualify_translate_endpoint`]: a dotless key against
+/// `systems[0]`, a dotless value against `systems[1]`, a dotted one as
+/// written) and must then resolve through the shared scoped-reference
+/// resolver to a variable, species or parameter at any subsystem depth. The
+/// one exemption is a value spelled as the `_var` placeholder, `_var` or
+/// `B._var`. An entry without two systems is the arity error's alone.
+pub(crate) fn unresolved_translate_endpoints(
+    systems: &[String],
+    translate: Option<&serde_json::Value>,
+    system_refs: &HashMap<String, SystemInfo>,
+) -> Vec<String> {
+    use crate::flatten::{VAR_PLACEHOLDER, qualify_translate_endpoint};
+    let (Some(a), Some(b), Some(map)) = (
+        systems.first(),
+        systems.get(1),
+        translate.and_then(|t| t.as_object()),
+    ) else {
+        return Vec::new();
+    };
+    let names = |q: &str| q.contains('.') && resolve_scoped_ref(q, system_refs).is_ok();
+    let placeholder = format!("{b}.{VAR_PLACEHOLDER}");
+    let mut unresolved = Vec::new();
+    for (key, value) in map {
+        let key = qualify_translate_endpoint(key, a);
+        if !names(&key) {
+            unresolved.push(key);
+        }
+        let value = match value {
+            serde_json::Value::String(v) => v.as_str(),
+            serde_json::Value::Object(spec) => match spec.get("var").and_then(|v| v.as_str()) {
+                Some(v) => v,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if value == VAR_PLACEHOLDER || value == placeholder {
+            continue;
+        }
+        let value = qualify_translate_endpoint(value, b);
+        if !names(&value) {
+            unresolved.push(value);
+        }
+    }
+    unresolved
 }
 
 /// The component a `bind` points a role at for `reference`, and the role(s) that

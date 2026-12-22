@@ -357,6 +357,23 @@ end
         @test err isa CoupleReplacementNotAlgebraicError && err.target == "Atm.CO2" &&
             error_code(err) == "couple_replacement_not_algebraic" &&
             occursin("Atm.CO2", sprint(showerror, err))
+        # An unknown in an implicit equation (`0 ~ c - k`) may already be
+        # determined by it, so replacing it could define it twice.
+        err = try
+            _tp_flatten(joinpath(_TP_TESTS, "coupling", "couple_replacement_implicit.esm"))
+            nothing
+        catch e
+            e
+        end
+        @test err isa CoupleReplacementNotAlgebraicError && err.target == "Atm.c" &&
+            error_code(err) == "couple_replacement_not_algebraic"
+        # Which left-hand sides make an equation implicit.
+        implicit = EarthSciAST._implicit_lhs
+        @test implicit(NumExpr(0.0))
+        @test implicit(OpExpr("-", ASTExpr[VarExpr("A.x"), VarExpr("A.y")]))
+        @test !implicit(VarExpr("A.x"))
+        @test !implicit(OpExpr("D", ASTExpr[OpExpr("*", ASTExpr[NumExpr(2.0), VarExpr("A.x")])]))
+        @test !implicit(OpExpr("index", ASTExpr[VarExpr("A.x"), IntExpr(1)]))
     end
 
     @testset "replacement definitions enter their component blocks once per batch" begin

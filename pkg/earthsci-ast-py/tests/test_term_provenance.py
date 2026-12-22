@@ -355,6 +355,13 @@ def test_replacement_couple_replaces_the_algebraic_value():
         _flatten(FIXTURES_ROOT / "coupling" / "couple_replacement_not_algebraic.esm")
 
 
+def test_replacement_couple_onto_an_implicitly_determined_unknown_is_refused():
+    # esm-spec §10.3: `Atm.c` occurs in the implicit equation `0 ~ c - k`, which
+    # may be the one determining it; adding `Atm.c ~ Ocean.f` could define it twice.
+    with pytest.raises(CoupleReplacementNotAlgebraicError, match=r"Atm\.c"):
+        _flatten(FIXTURES_ROOT / "coupling" / "couple_replacement_implicit.esm")
+
+
 def test_multiplicative_couple_collapses_to_the_union():
     eq = _equation(_flatten(TP_DIR / "couple_multiplicative.esm"), _ddt("Chem.O3"))
     assert len(eq.contributions) == 1

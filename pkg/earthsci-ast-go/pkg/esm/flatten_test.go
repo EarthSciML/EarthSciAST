@@ -416,6 +416,63 @@ func TestFlattenOperatorCompose_DirectMatchBeatsTranslate(t *testing.T) {
 	}
 }
 
+// TestOperatorCompose_UnresolvedTranslateEndpointIsRefused pins esm-spec §10.2
+// "Every endpoint names a variable": a key (qualified against systems[0]) or a
+// value (against systems[1]) naming nothing is `unresolved_scoped_ref`, at
+// validate and at flatten, naming the endpoint. A bare value and `B._var` are
+// fine; a bare `_var` KEY is not exempt.
+func TestOperatorCompose_UnresolvedTranslateEndpointIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		translate map[string]any
+		bad       string
+	}{
+		{"misspelled bare key", map[string]any{"xx": "y"}, "A.xx"},
+		{"misspelled bare value", map[string]any{"x": "yy"}, "B.yy"},
+		{"misspelled object var", map[string]any{"A.x": map[string]any{"var": "B.nope", "factor": 2.0}}, "B.nope"},
+		{"other system's placeholder", map[string]any{"A.x": "A._var"}, "A._var"},
+		{"bare _var key", map[string]any{"_var": "B.y"}, "_var"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := twoSystemComposeFile(tc.translate)
+			_, err := Flatten(file)
+			var de DiagnosticError
+			if !errors.As(err, &de) || de.DiagnosticCode() != ErrorUnresolvedScopedRef ||
+				!strings.Contains(err.Error(), "'"+tc.bad+"'") {
+				t.Fatalf("Flatten error = %v; want %s naming %q", err, ErrorUnresolvedScopedRef, tc.bad)
+			}
+			found := false
+			for _, se := range collectStructuralErrors(file) {
+				if se.Code == ErrorUnresolvedScopedRef && se.Path == "/coupling/0" && se.Details["variable"] == tc.bad {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("validate did not report %s for %q at /coupling/0", ErrorUnresolvedScopedRef, tc.bad)
+			}
+		})
+	}
+	for _, ok := range []map[string]any{
+		{"x": "y"},
+		{"A.x": "_var"},
+		{"A.x": "B._var"},
+	} {
+		// The placeholder entries merge nothing here (B has no `_var`
+		// equation), which is a different refusal; only the endpoint check is
+		// under test.
+		file := twoSystemComposeFile(ok)
+		var de DiagnosticError
+		if _, err := Flatten(file); errors.As(err, &de) && de.DiagnosticCode() == ErrorUnresolvedScopedRef {
+			t.Errorf("translate %v: Flatten: %v", ok, err)
+		}
+		for _, se := range collectStructuralErrors(file) {
+			if se.Code == ErrorUnresolvedScopedRef {
+				t.Errorf("translate %v: validate reported %v", ok, se)
+			}
+		}
+	}
+}
+
 // --- §10.3 / §4.7.2 `couple` transforms and their refusals ----------------
 
 // coupleTransformFile targets `to` with one connector equation of the given
@@ -699,6 +756,28 @@ func TestFlattenCouple_ReplacementNotAlgebraicIsAnError(t *testing.T) {
 					de.DiagnosticCode(), err, CodeCoupleReplacementNotAlgebraic)
 			}
 		})
+	}
+}
+
+// TestFlattenCouple_ReplacementImplicitIsAnError pins esm-spec §10.3 (Q-148):
+// a `replacement` target that occurs in an implicit equation (`0 ~ c - k`) is
+// refused, since that equation may already determine it.
+func TestFlattenCouple_ReplacementImplicitIsAnError(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoTestsDir(t), "coupling", "couple_replacement_implicit.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := LoadString(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Flatten(file)
+	var de *CoupleReplacementNotAlgebraicError
+	if !errors.As(err, &de) || de.Target != "Atm.c" {
+		t.Fatalf("got %v, want CoupleReplacementNotAlgebraicError naming Atm.c", err)
+	}
+	if !strings.Contains(err.Error(), CodeCoupleReplacementNotAlgebraic) {
+		t.Errorf("Error() = %q, want the %q code", err, CodeCoupleReplacementNotAlgebraic)
 	}
 }
 
