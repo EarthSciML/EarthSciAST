@@ -16,8 +16,10 @@ Every failure to certify is a failure of the run unless the ledger
   object, or that mounts a component this script cannot inspect (a `ref` that
   is a URL, missing or unreadable), keyed `<path>`.
 
-A ledger reason must appear in the refusal it excuses, so a system refused for
-a new reason fails too. A listed system that now certifies, or no longer
+A ledger reason must equal the reason line of the refusal it excuses (its last
+non-empty line, with the corpus root taken off every path), so a system refused
+for a new reason fails too; an empty reason fails. Every entry of a
+`reaction_systems` map is a system to certify, whatever it holds. A listed system that now certifies, or no longer
 exists, also fails, so the ledger stays exact. Nothing is written into the
 corpus.
 """
@@ -52,11 +54,18 @@ def counts(system):
 
 
 def is_reaction_system(component):
+    """Whether an inline subsystem, which carries no section, is a reaction system."""
     return isinstance(component, dict) and ("species" in component or "reactions" in component)
 
 
+SECTIONS = {"model": "models", "reaction_system": "reaction_systems"}
+
+
 def mounted(path, edge):
-    """(file, component) a `ref` subsystem mounts, or (None, problem)."""
+    """(file, component, is a reaction system) a `ref` subsystem mounts, or
+    (None, problem). A selector (`model` or `reaction_system`) names the
+    component; a selector naming a component the file lacks is a problem, never
+    a reason to try the other section."""
     ref = edge.get("ref")
     if not isinstance(ref, str) or "://" in ref:
         return None, f"mounts {ref!r}, which is not a local file"
@@ -66,25 +75,29 @@ def mounted(path, edge):
         return None, f"mounts {ref}, which {problem}"
     if not isinstance(document, dict):
         return None, f"mounts {ref}, which is not a JSON object"
-    sections = {
-        "model": document.get("models"),
-        "reaction_system": document.get("reaction_systems"),
-    }
+    sections = {kind: document.get(section) for kind, section in SECTIONS.items()}
     sections = {kind: entries for kind, entries in sections.items() if isinstance(entries, dict)}
-    for kind, entries in sections.items():
+    for kind in SECTIONS:
         selector = edge.get(kind)
         if isinstance(selector, str):
+            entries = sections.get(kind, {})
             if selector not in entries:
                 return None, f"mounts {ref}, which has no {kind} {selector!r}"
-            return (target, entries[selector]), None
-    candidates = [component for entries in sections.values() for component in entries.values()]
+            return (target, entries[selector], kind == "reaction_system"), None
+    candidates = [
+        (component, kind == "reaction_system")
+        for kind, entries in sections.items()
+        for component in entries.values()
+    ]
     if len(candidates) != 1:
         return None, f"mounts {ref}, which does not hold exactly one component"
-    return (target, candidates[0]), None
+    return (target, *candidates[0]), None
 
 
 def components(path, document):
-    """(component path, component) for every component, and the problems."""
+    """(component path, component, is a reaction system) for every component,
+    and the problems. Every entry of a `reaction_systems` map, and every
+    component mounted from one, is a reaction system whatever it holds."""
     found, problems = [], []
 
     def walk(prefix, component, where, mounting):
@@ -97,19 +110,20 @@ def components(path, document):
         for key, child in children.items():
             name = f"{prefix}.{key}"
             here = where
+            reaction = is_reaction_system(child)
             if isinstance(child, dict) and "ref" in child:
                 target, problem = mounted(where, child)
                 if problem:
                     problems.append(f"{name} {problem}")
                     continue
-                here, child = target
+                here, child, reaction = target
                 if here in mounting:
                     problems.append(f"{name} mounts {here.name} inside itself")
                     continue
             if not isinstance(child, dict):
                 problems.append(f"{name} is not an object")
                 continue
-            found.append((name, child))
+            found.append((name, child, reaction))
             walk(name, child, here, mounting | {here})
 
     for section in ("models", "reaction_systems"):
@@ -121,16 +135,17 @@ def components(path, document):
             continue
         for key, component in entries.items():
             here = path.resolve()
+            reaction = section == "reaction_systems"
             if isinstance(component, dict) and "ref" in component:
                 target, problem = mounted(path, component)
                 if problem:
                     problems.append(f"{key} {problem}")
                     continue
-                here, component = target
+                here, component, reaction = target
             if not isinstance(component, dict):
                 problems.append(f"{section}.{key} is not an object")
                 continue
-            found.append((key, component))
+            found.append((key, component, reaction))
             walk(key, component, here, {path.resolve(), here})
     return found, problems
 
@@ -152,10 +167,18 @@ def reaction_systems(root):
             continue
         found, file_problems = components(path, document)
         problems.extend((relative, problem) for problem in file_problems)
-        for name, component in found:
-            if is_reaction_system(component):
+        for name, component, reaction in found:
+            if reaction:
                 systems.append((relative, name, *counts(component)))
     return systems, problems
+
+
+def reason_line(root, error):
+    """The line of a refusal a ledger reason must equal: its last non-empty
+    line, with the corpus root taken off every path and `/` as separator."""
+    error = error.replace(f"{root}{os.sep}", "").replace(os.sep, "/")
+    lines = [line.strip() for line in error.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
 
 
 def certify(adapter, root, relative, component):
@@ -189,13 +212,17 @@ def main():
     results = []
     failures = []
     seen = set()
+    for key, reason in ledger.items():
+        if not isinstance(reason, str) or not reason.strip():
+            failures.append(f"{key}: the ledger gives no reason; write the refusal's reason line")
 
     def excused(key, error):
         reason = ledger.get(key)
+        line = reason_line(root, error)
         if reason is None:
-            failures.append(f"{key}: not certified and not in the ledger: {error}")
-        elif reason not in error:
-            failures.append(f"{key}: refusal changed: the ledger says {reason!r}, but now: {error}")
+            failures.append(f"{key}: not certified and not in the ledger: {line}")
+        elif isinstance(reason, str) and reason.strip() and reason.strip() != line:
+            failures.append(f"{key}: refusal changed: the ledger says {reason!r}, but now: {line!r}")
 
     systems, problems = reaction_systems(root)
     for relative, problem in problems:

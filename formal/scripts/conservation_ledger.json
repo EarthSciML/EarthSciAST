@@ -1,4 +1,4 @@
 {
-  "description": "Reaction systems and files of the EarthSciModels corpus that certify_conservation_corpus.py cannot certify, each with the reason: a system `esm-lean certify conservation` refuses, keyed '<path>#<component path>', or a file that cannot be read or whose mounts cannot be inspected, keyed '<path>'. The reason must appear in the refusal it excuses. The script fails on a failure missing here, on a reason that no longer matches, and on an entry that certifies or no longer exists.",
+  "description": "Reaction systems and files of the EarthSciModels corpus that certify_conservation_corpus.py cannot certify, each with the reason: a system `esm-lean certify conservation` refuses, keyed '<path>#<component path>', or a file that cannot be read or whose mounts cannot be inspected, keyed '<path>'. The reason must equal the reason line of the refusal it excuses (its last non-empty line, corpus-relative paths), and may not be empty. The script fails on a failure missing here, on a reason that no longer matches, and on an entry that certifies or no longer exists.",
   "refused": {}
 }
