@@ -100,6 +100,31 @@ end
     end
 end
 
+@testset "non-boolean precompile workload preference uses the default" begin
+    child = """
+    pushfirst!(LOAD_PATH, only(ARGS))
+    @assert Base.get_preferences(Base.identify_package("EarthSciAST").uuid)["precompile_workload"] == "false"
+    using EarthSciAST
+    @assert EarthSciAST._PRECOMPILE_WORKLOAD === true
+    """
+    mktempdir() do env
+        # Make the preference visible without shadowing the installed package.
+        write(
+            joinpath(env, "Project.toml"), """
+            [extras]
+            EarthSciAST = "c7bf5e87-b31b-4281-bdce-ffb8a46ec87c"
+
+            [preferences.EarthSciAST]
+            precompile_workload = "false"
+            """
+        )
+        # Avoid generating a package image for this one-use preference.
+        compiled_modules = VERSION >= v"1.11" ? "existing" : "no"
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --compiled-modules=$compiled_modules --compile=min -e $child $env`
+        @test success(pipeline(cmd; stderr))
+    end
+end
+
 @testset "property-corpus driver activates the conformance project" begin
     driver = joinpath(_ENV_REPO_ROOT, "scripts", "property_corpus", "roundtrip_julia.jl")
     corpus = joinpath(_ENV_REPO_ROOT, "tests", "property_corpus")
