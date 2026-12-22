@@ -606,7 +606,7 @@ def test_operand_with_an_index_set_absent_from_the_result_is_rejected() -> None:
     assert not report.is_valid
     assert "array_shape_mismatch" in _codes(doc)
     message = "\n".join(_errors(doc))
-    assert "'z1'" in message and "lev" in message
+    assert "'M.z1'" in message and "lev" in message
 
 
 def test_the_emitted_record_matches_the_shared_fixture_contract() -> None:
@@ -627,8 +627,8 @@ def test_the_emitted_record_matches_the_shared_fixture_contract() -> None:
     r = records[0]
     assert r.path == "/models/M/equations/0/rhs"  # JSON Pointer: /0/, not [0]
     assert r.message == (
-        "Operand 'z1' of the array-level expression for 'dp' is declared over "
-        "index set 'lev', which 'dp' is not shaped over"
+        "Operand 'M.z1' of the array-level expression for 'M.dp' is declared over "
+        "index set 'lev', which 'M.dp' is not shaped over"
     )
     assert r.details == {
         "variable": "dp",
@@ -703,7 +703,7 @@ def test_unalignable_operand_is_rejected_inside_a_compound_expression() -> None:
         _bare_eq({"op": "+", "args": [{"op": "*", "args": ["w2", 2.0]}, "z1"]}),
     )
     assert not validate_text(doc).is_valid
-    assert any("'z1'" in e for e in _errors(doc))
+    assert any("'M.z1'" in e for e in _errors(doc))
 
 
 def test_alignable_operands_do_not_trigger_the_error() -> None:
@@ -1004,7 +1004,7 @@ def test_a_one_element_axis_is_not_an_axis_of_the_result(rhs) -> None:
     ``D(y) = rhs``."""
     doc = _singleton_axis_doc(rhs)
     assert "array_shape_mismatch" in _codes(doc)
-    assert any("'s'" in m and "'one'" in m for m in _errors(doc))
+    assert any("'M.s'" in m and "'one'" in m for m in _errors(doc))
 
 
 @pytest.mark.parametrize("compiler", ["interpreter", "native"])

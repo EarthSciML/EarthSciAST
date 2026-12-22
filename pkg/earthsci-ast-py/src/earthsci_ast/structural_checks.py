@@ -50,6 +50,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping
+from functools import partial
 from typing import Any
 
 from . import index_alignment, op_registry, recurrence
@@ -535,8 +536,9 @@ def _check_join_key_kinds(ranges, clauses, index_sets, pointer, emit) -> None:
                 return
 
 
-def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit) -> None:
-    """Apply the same join checks to an authored or an instantiated FAQ."""
+def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit, qualify) -> None:
+    """Apply the same join checks to an authored or an instantiated FAQ.
+    ``qualify`` gives a data column's qualified name for a message."""
     clauses = agg.get("join")
     ranges = agg.get("ranges") or {}
     if not clauses or not isinstance(ranges, dict):
@@ -630,7 +632,7 @@ def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit) -> None:
                 if len(cands) == 2 and via_column:
                     continue
                 msg = (
-                    f"aggregate join key column {key!r} lives on index set "
+                    f"aggregate join key column {qualify(key)!r} lives on index set "
                     f"{set_name!r}, which {len(cands)} range symbols of this "
                     f"aggregate draw, so the document does not determine "
                     f"which one the key is read at; name the clause's two "
@@ -722,6 +724,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             else {}
         )
         scope = mname.replace("/subsystems/", ".")
+        qualify = partial(resolve_in_component, scope, m)
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
         # is not a "state" for the purposes of the continuous-relational guard.
@@ -755,7 +758,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                 emit(
                     FAQ_BARE_ARRAY_OPERAND,
                     _pointer(f"models/{mname}/equations[{i}]/rhs"),
-                    faq_bare_array_operand_message(field_name, name, axes),
+                    faq_bare_array_operand_message(field_name, qualify(name), axes),
                     {"field": field_name, "variable": name, "shape": list(axes)},
                 )
         for site in _model_expression_sites(m, mname):
@@ -831,7 +834,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                 if template_sites is not None:
                     continue
 
-                _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit)
+                _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit, qualify)
 
                 # --- relational_node_in_continuous: a distinct value-invention
                 # node under a relational semiring that reads a STATE variable.
@@ -846,7 +849,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                             pointer,
                             f"value-invention aggregate (distinct under "
                             f"{agg.get('semiring')!r}) reads state variable(s) "
-                            f"{sorted(hit)} in its key/expr, classifying the node "
+                            f"{sorted(map(qualify, hit))} in its key/expr, classifying the node "
                             f"CONTINUOUS; state-dependent relational topology may "
                             f"not run on the per-step hot path",
                             {
@@ -891,7 +894,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
                 pending.extend(child for _, child in iter_child_values(node))
         return False
 
-    def check(expr, top, location, var_shapes):
+    def check(expr, top, location, var_shapes, qualify=str):
         if not _contains_template_reference(expr):
             return
         owner = id(top)
@@ -904,32 +907,36 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
         expanded = template_sites(expr, top, location)
         pointer = _pointer(location)
         for agg in _iter_aggregate_nodes(expanded, set()):
-            _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit)
+            _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit, qualify)
 
     for section in ("models", "reaction_systems"):
         for name, component, top in _components_and_subsystems(data, section):
             if not top.get("operators"):
                 continue
             var_shapes = shapes(_members(component))
+            qualify = partial(resolve_in_component, name.replace("/subsystems/", "."), component)
             if section == "models":
                 for location, expr, *_ in _model_expression_sites(component, name):
-                    check(expr, top, location, var_shapes)
+                    check(expr, top, location, var_shapes, qualify)
             else:
                 for location, expr, *_ in _reaction_system_expression_sites(component, name):
-                    check(expr, top, location, var_shapes)
+                    check(expr, top, location, var_shapes, qualify)
                 for i, reaction in enumerate(component.get("reactions") or []):
                     check(
                         reaction.get("rate"),
                         top,
                         f"reaction_systems/{name}/reactions[{i}]/rate",
                         var_shapes,
+                        qualify,
                     )
                 for pname, param in (component.get("parameters") or {}).items():
                     for suffix, rule in _update_rules_with_paths(param.get("update")):
                         location = f"reaction_systems/{name}/parameters/{pname}/update{suffix}"
                         if isinstance(rule, dict):
                             for field in ("when", "expression"):
-                                check(rule.get(field), top, f"{location}/{field}", var_shapes)
+                                check(
+                                    rule.get(field), top, f"{location}/{field}", var_shapes, qualify
+                                )
                             binding = rule.get("from")
                             if isinstance(binding, dict):
                                 check(
@@ -937,6 +944,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
                                     top,
                                     f"{location}/from/unit_conversion",
                                     var_shapes,
+                                    qualify,
                                 )
 
     scoped_shapes = None
@@ -1054,6 +1062,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
         # `index` reads as causal reads, and the members' frames are compared
         # once every member has one.
         groups = recurrence_groups(m)
+        qualify = partial(resolve_in_component, mname, m)
         frames: list[tuple[int, str, tuple]] = []
         for i, eq in enumerate(m.get("equations") or []):
             if not isinstance(eq, dict):
@@ -1070,7 +1079,12 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
             group = next((g for g in groups if var in g), frozenset())
             try:
                 rec = recurrence.analyze_recurrence(
-                    var, eq.get("lhs"), eq.get("rhs"), symbol_bounds=bounds, peers=group
+                    var,
+                    eq.get("lhs"),
+                    eq.get("rhs"),
+                    symbol_bounds=bounds,
+                    peers=group,
+                    qualify=qualify,
                 )
             except recurrence.RecurrenceError as err:
                 errors.append(
@@ -1103,8 +1117,8 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                         (
                             RECURRENCE_GROUP_AXIS_MISMATCH,
                             _pointer(f"models/{mname}/equations[{i}]/rhs"),
-                            f"'{var}' and '{first_var}' read each other as a recurrence group, "
-                            f"but '{var}' does not sweep the same frame: every member shares one "
+                            f"'{qualify(var)}' and '{qualify(first_var)}' read each other as a "
+                            f"recurrence group, but '{qualify(var)}' does not sweep the same frame: every member shares one "
                             f"cell frame — the same `output_idx`, the same ranges — and one "
                             f"recurrence axis (esm-spec §4.3.1.2).",
                             {"variable": var, "group": sorted(g)},
@@ -1123,7 +1137,7 @@ def _check_recurrence_wellfoundedness(data: dict[str, Any], errors: list) -> Non
                         recurrence.RECURRENCE_NOT_WELLFOUNDED,
                         _pointer(f"models/{mname}/equations[{i}]/rhs"),
                         f"the members of a recurrence group read one another at the cell being "
-                        f"written in a cycle ({' -> '.join(cycle)}), so no order within the cell "
+                        f"written in a cycle ({' -> '.join(map(qualify, cycle))}), so no order within the cell "
                         f"satisfies them. Reads between members at the same position must be "
                         f"acyclic (esm-spec §4.3.1.2 rule 1).",
                         {"variable": var, "cycle": cycle},
@@ -1468,7 +1482,7 @@ def _check_observed_cycles(data: dict[str, Any], errors: list) -> None:
 
         found = _first_observed_cycle(successors)
         if found is not None:
-            joined = " -> ".join(found)
+            joined = " -> ".join(resolve_in_component(mname, m, name) for name in found)
             errors.append(
                 (
                     OBSERVED_CYCLE,
@@ -1659,12 +1673,13 @@ def _check_index_set_alignment(data: dict[str, Any], errors: list) -> None:
                 # reports the same way, and a per-axis fan-out would make the
                 # two bindings' record COUNTS differ on the shared fixture.
                 axis = extra[0]
+                target_name = resolve_in_component(mname, m, target)
                 errors.append(
                     (
                         _pointer(location),
-                        f"Operand '{leaf}' of the array-level expression for "
-                        f"'{target}' is declared over index set '{axis}', which "
-                        f"'{target}' is not shaped over",
+                        f"Operand '{resolve_in_component(mname, m, leaf)}' of the array-level "
+                        f"expression for '{target_name}' is declared over index set '{axis}', "
+                        f"which '{target_name}' is not shaped over",
                         {
                             "variable": target,
                             "operand": leaf,
@@ -1769,6 +1784,22 @@ def _build_symbol_tables(data: dict[str, Any]) -> dict[str, Any]:
         "all_systems": set(models.keys()) | set(reaction_systems.keys()),
         "ref_systems": ref_systems,
     }
+
+
+def resolve_in_component(path: str, component: Any, ref: str) -> str:
+    """The full scoped name ``ref`` names when written in the component at
+    ``path`` (esm-spec §4.6, "References inside a component", Q-150): a bare
+    name is the component's own; a dotted name whose first segment is one of
+    its own subsystem keys is relative to it, with no fallback to the top
+    level; any other dotted name is a top-level system path. Also how a message
+    names a component's variable (CONFORMANCE_SPEC §7.2), so a name already
+    written from the component's own path is not prefixed again."""
+    if "." not in ref:
+        return f"{path}.{ref}"
+    subsystems = _field(component, "subsystems") or {}
+    if isinstance(subsystems, Mapping) and ref.split(".", 1)[0] in subsystems:
+        return f"{path}.{ref}"
+    return ref
 
 
 def local_scoped_ref_problem(
@@ -2176,11 +2207,12 @@ def _check_variable_references(
                     # Report against the field that actually CARRIES the defect, in
                     # the corpus-pinned message/details shape. `details.variable` is
                     # the settled key across bindings (CONFORMANCE_SPEC row (j)).
+                    named = resolve_in_component(owner, m, ref)
                     if phrase is None:
                         errors.append(
                             (
                                 _pointer(location),
-                                f"Variable '{ref}' referenced in equation is not declared",
+                                f"Variable '{named}' referenced in equation is not declared",
                                 {"variable": ref, **extra},
                             )
                         )
@@ -2188,7 +2220,7 @@ def _check_variable_references(
                         errors.append(
                             (
                                 _pointer(location),
-                                f'Variable "{ref}" referenced in {phrase} but not declared',
+                                f'Variable "{named}" referenced in {phrase} but not declared',
                                 {"variable": ref},
                             )
                         )
@@ -2301,11 +2333,13 @@ def _inline_array_finding(
     pointer: str,
     label: str,
     variable: str,
+    qualified: str,
     section: str,
 ) -> tuple | None:
     """``inline_array_shape_mismatch`` for inline array ``value`` on a variable
     declared with ``shape``, or ``None`` when it matches or when some axis has no
-    load-time extent (the build decides it then)."""
+    load-time extent (the build decides it then). ``variable`` is the name as
+    written, for the details, and ``qualified`` the one the message gives."""
     if not isinstance(shape, list) or not shape:
         return None
     axes = [str(axis) for axis in shape]
@@ -2318,7 +2352,7 @@ def _inline_array_finding(
     return (
         ErrorCode.INLINE_ARRAY_SHAPE_MISMATCH.value,
         pointer,
-        f"{label} '{variable}': {fault} ({section})",
+        f"{label} '{qualified}': {fault} ({section})",
         {"variable": variable, "shape": axes, "extents": want},
     )
 
@@ -2422,6 +2456,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                                         path,
                                         label,
                                         key,
+                                        target,
                                         "esm-spec §6.6.2",
                                     )
                                     if finding is not None:
@@ -2455,12 +2490,13 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                         )
                     if "." in bare:
                         continue
+                    named = resolve_in_component(cname, component, bare)
                     if bare not in declared:
                         errors.append(
                             (
                                 "undefined_variable",
                                 f"{pointer}/variable",
-                                f'Variable "{bare}" referenced in assertion variable '
+                                f'Variable "{named}" referenced in assertion variable '
                                 f"but not declared",
                                 {"variable": bare},
                             )
@@ -2478,7 +2514,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                             (
                                 "assertion_rank_mismatch",
                                 pointer,
-                                f'Assertion on shaped variable "{bare}" selects no scalar '
+                                f'Assertion on shaped variable "{named}" selects no scalar '
                                 f"(give coords, reduce, or an element name)",
                                 {"variable": bare, "shape": shape},
                             )
@@ -2488,7 +2524,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                             (
                                 "assertion_rank_mismatch",
                                 pointer,
-                                f'Assertion on scalar variable "{bare}" carries coords or reduce',
+                                f'Assertion on scalar variable "{named}" carries coords or reduce',
                                 {"variable": bare, "shape": []},
                             )
                         )
@@ -2501,7 +2537,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                                 (
                                     ErrorCode.ASSERTION_COORDS_INVALID.value,
                                     pointer,
-                                    f'Assertion on "{bare}": {why} (esm-spec §6.6.5)',
+                                    f'Assertion on "{named}": {why} (esm-spec §6.6.5)',
                                     {"variable": bare, "shape": axes, "axis": axis},
                                 )
                             )
@@ -3325,6 +3361,7 @@ def written_records_per_sample(binding: Any, source: Any) -> tuple[Any, str | No
 
 def record_shape_findings(
     vname: str,
+    qualified: str,
     source_name: Any,
     source: Any,
     shapes: list[list[Any]],
@@ -3335,14 +3372,16 @@ def record_shape_findings(
     """The ``(code, message, details)`` findings of esm-spec §8.5.1 rules 2, 3
     and the ``records_per_sample`` agreement rule for one data rule, given the
     :func:`judge_record_shapes` verdict on its record shapes and the deprecated
-    value :func:`written_records_per_sample` found (None: not written). Shared
+    value :func:`written_records_per_sample` found (None: not written).
+    ``vname`` is the parameter's own name, for the details, and ``qualified``
+    its qualified name, for the message. Shared
     by structural validation and the ``flatten`` re-check, so both speak with
     one voice."""
     if misplaced:
         return [
             (
                 ErrorCode.RECORD_AXIS_MISPLACED.value,
-                f"Parameter '{vname}' has record shape(s) {shapes} that name a record "
+                f"Parameter '{qualified}' has record shape(s) {shapes} that name a record "
                 f'axis (an interval index set with "records": true) somewhere but '
                 f"first, or disagree about beginning with one",
                 {"variable": vname, "shapes": shapes},
@@ -3355,7 +3394,7 @@ def record_shape_findings(
             out.append(
                 (
                     ErrorCode.RECORD_AXIS_TIME_INVARIANT_SOURCE.value,
-                    f"Parameter '{vname}' receives two records (its record shape begins "
+                    f"Parameter '{qualified}' receives two records (its record shape begins "
                     f"with a record axis) from data source '{source_name}', which is "
                     f"time-invariant (it declares no temporal start) and so has no "
                     f"successor record",
@@ -3366,7 +3405,7 @@ def record_shape_findings(
         out.append(
             (
                 ErrorCode.RECORDS_PER_SAMPLE_INVALID.value,
-                f"Parameter '{vname}' has records_per_sample {written} written, but its "
+                f"Parameter '{qualified}' has records_per_sample {written} written, but its "
                 f"record shape(s) {shapes} give {count} record(s) per sample: two exactly "
                 f'when the first axis is an interval index set with "records": true',
                 {"variable": vname, "written": written, "records": count, "shapes": shapes},
@@ -3531,13 +3570,14 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                 binding = rule.get("from")
                 if not isinstance(binding, dict):
                     continue
+                qualified = resolve_in_component(scope, comp, vname)
                 at = f"{pointer}/{decls}/{vname}/update{suffix.replace('[', '/').replace(']', '')}"
                 if rule.get("kind") != "data":
                     if "records_per_sample" in binding:
                         errors.append(
                             (
                                 at,
-                                f"Parameter '{vname}' sets from.records_per_sample on a "
+                                f"Parameter '{qualified}' sets from.records_per_sample on a "
                                 f"'{rule.get('kind')}' rule; only a 'data' rule names a source "
                                 f"to read records from",
                                 {"variable": vname, "kind": rule.get("kind")},
@@ -3548,14 +3588,21 @@ def _check_records_per_sample(data: dict[str, Any], errors: list) -> None:
                 if not isinstance(source, dict):
                     continue  # data_source_undefined reports it
                 shapes, _complete = raw_record_shapes(
-                    data, vdef, f"{scope}.{vname}", p2v_targets, has_coupling_import
+                    data, vdef, qualified, p2v_targets, has_coupling_import
                 )
                 misplaced, count = judge_record_shapes(
                     index_sets, shapes, undeclared_is_plain=not refs_pending
                 )
                 written, _where = written_records_per_sample(binding, source)
                 for code, message, details in record_shape_findings(
-                    vname, rule.get("source"), source, shapes, misplaced, count, written
+                    vname,
+                    qualified,
+                    rule.get("source"),
+                    source,
+                    shapes,
+                    misplaced,
+                    count,
+                    written,
                 ):
                     errors.append((code, at, message, details))
         for sname, sub in (comp.get("subsystems") or {}).items():
@@ -3890,6 +3937,7 @@ def _check_inline_array_defaults(
                 if not isinstance(var, dict) or not isinstance(var.get("default"), list):
                     continue
                 path = f"{pointer}/variables/{name}/default"
+                named = resolve_in_component(owner, m, str(name))
                 if var.get("shape"):
                     finding = _inline_array_finding(
                         var["default"],
@@ -3898,6 +3946,7 @@ def _check_inline_array_defaults(
                         path,
                         "Variable",
                         str(name),
+                        named,
                         "esm-spec §6.3",
                     )
                     if finding is not None:
@@ -3906,7 +3955,7 @@ def _check_inline_array_defaults(
                 errors.append(
                     (
                         path,
-                        f"{owner} variable '{name}' has inline array data as its default "
+                        f"Variable '{named}' has inline array data as its default "
                         "but declares no shape; inline array data is a shaped variable's "
                         "value (esm-spec §6.3)",
                         {"variable": str(name), "variable_type": str(var.get("type"))},
@@ -3915,12 +3964,12 @@ def _check_inline_array_defaults(
         subsystems = m.get("subsystems")
         if isinstance(subsystems, dict):
             for sname in sorted(subsystems, key=str):
-                scan_model(subsystems[sname], f"{pointer}/subsystems/{sname}", f"Model '{sname}'")
+                scan_model(subsystems[sname], f"{pointer}/subsystems/{sname}", f"{owner}.{sname}")
 
     models = data.get("models")
     if isinstance(models, dict):
         for mname in sorted(models, key=str):
-            scan_model(models[mname], f"/models/{mname}", f"Model '{mname}'")
+            scan_model(models[mname], f"/models/{mname}", mname)
 
 
 def _check_duplicate_node_ids(data: dict[str, Any], errors: list) -> None:
@@ -3997,8 +4046,8 @@ def _check_event_affects_parameter(data: dict[str, Any], errors: list[str]) -> N
                         errors.append(
                             (
                                 f"/models/{mname}/{key}/{ei}/{side}/{ai}",
-                                f"Event '{event.get('name', '')}' affects '{lhs}', which is "
-                                f"a parameter; an event may affect unknowns only",
+                                f"Event '{event.get('name', '')}' affects "
+                                f"'{resolve_in_component(mname, m, lhs)}', which is a parameter; an event may affect unknowns only",
                                 details,
                             )
                         )
@@ -4114,6 +4163,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
 
     def visit(model: dict, mpath: list[str], ptr: str) -> None:
         names = set((model.get("variables") or {}).keys()) | meta_names | {"t"}
+        qualify = partial(resolve_in_component, ".".join(mpath), model)
         for k, eq in enumerate(model.get("equations") or []):
             if not isinstance(eq, dict):
                 continue
@@ -4127,7 +4177,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                     (
                         "equation_defines_parameter",
                         path,
-                        f"Equation {k} defines '{base}', which is a parameter; an equation "
+                        f"Equation {k} defines '{qualify(base)}', which is a parameter; an equation "
                         f"defines unknowns only",
                         {"variable": base},
                     )
@@ -4139,7 +4189,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
             free = _lhs_free_index_symbols(lhs, bound, names)
             defining = _lhs_defined_name(lhs) if free else None
             for sym in free:
-                what = f" (defining '{defining}')" if defining else ""
+                what = f" (defining '{qualify(defining)}')" if defining else ""
                 errors.append(
                     (
                         "unbound_index_symbol",
@@ -4272,8 +4322,8 @@ def _check_reaction_systems(data: dict[str, Any], errors: list[str]) -> None:
                             (
                                 "undefined_parameter",
                                 f"{reaction_pointer}/rate",
-                                f'Variable "{ref}" in rate expression is not declared '
-                                f"as species or parameter",
+                                f'Variable "{resolve_in_component(rsname, rs, ref)}" in rate '
+                                f"expression is not declared as species or parameter",
                                 {"variable": ref, "reaction_id": reaction_id},
                             )
                         )
@@ -4312,7 +4362,8 @@ def _check_event_references(
                             errors.append(
                                 (
                                     f"/models/{mname}/{kind}/{ei}/affects/{ai}/lhs",
-                                    f'Variable "{name}" in {evt_word} affects is not declared',
+                                    f'Variable "{resolve_in_component(mname, m, name)}" in '
+                                    f"{evt_word} affects is not declared",
                                     {"variable": name},
                                 )
                             )
