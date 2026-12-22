@@ -242,7 +242,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
     // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
-    expect(corpus.cases.length).toBe(70)
+    expect(corpus.cases.length).toBe(69)
     // 10 = template_import_lib, couple_multiplicative_no_tendency, the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
