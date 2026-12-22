@@ -531,6 +531,17 @@ because the guard repeats its operand and the branches of a model are
 differentiated into each term. Sharing definitions between documents, not
 simplification, is what shrinks those.
 
+**End to end.** The Rust integrator ran the ReSEACT plan (an 1,800 s window,
+8 threads) with the pass on and off. Both runs took the same 143 accepted and 19
+rejected steps, and the objective and every component of the parameter and
+initial-state gradients (52 and 85,176 values) have the same bits. The pass
+fired 6,684 times over the 16 builds. Loading the plan, which builds every
+document, took 124.4 s with the pass and 123.1 s without, a difference within
+the run-to-run noise; `simplify_expressions` on the largest document (62,065
+nodes) takes 0.24 s in Rust. The forward run took 26.6 s against 27.5 s and the
+gradient 97.8 s against 115.5 s; one run of each, so read these as "not
+slower", not as a measured speedup.
+
 ## 5. Tests
 
 - Rust: unit tests of the registry and the switch syntax
