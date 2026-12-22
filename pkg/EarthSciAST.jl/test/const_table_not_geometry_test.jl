@@ -127,14 +127,15 @@ const ESM_CTG = EarthSciAST
         @test build(d; named = true)[1].report.stats.n_mat_array_obs == d + 1
     end
 
-    @testset "a table reader stays under its consumer's guard" begin
-        _, du_guarded = build(2; named = true, partial = true)
-        table_entry = sum(stoich[1, i] * ion_species[i, 2] for i in 1:2)
-        reduction = sum(stoich[e, i] * ion_species[i, 1] for e in 1:2, i in 1:2)
-        @test du_guarded ≈ [
-            ics["M.u[$k]"] * (reduction + (f >= 1 ? table_entry * acosh(f) : 0.0))
-                for (k, f) in enumerate(F)
-        ]
+    # An array observed is a value over its whole range (esm-spec §4.3.3): a
+    # guard protects only the reads in its own expression. `a1` reads
+    # `acosh(F)` with no guard of its own, so it faults at the cell where
+    # `F < 1` although its only reader, `a2`, reads it there under a false
+    # guard, and the build raises in every configuration.
+    @testset "a consumer's guard does not protect an array observed's own reads" begin
+        for kw in ((; named = true), (; named = false), (; named = true, slots = true))
+            @test_throws DomainError build(2; kw..., partial = true)
+        end
     end
 end
 

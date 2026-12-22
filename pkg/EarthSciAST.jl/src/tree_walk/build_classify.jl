@@ -102,7 +102,6 @@ function _discover_geometry_vars(
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()
     inline_vars = Set{String}()
-    reclassified = Set{String}()
     if has_setup_geometry
         live_param_names = Set{String}(String(k) for k in keys(param_arrays))
         setup_vars, defs, live_tainted =
@@ -151,15 +150,14 @@ function _discover_geometry_vars(
                     name in live_tainted && (name in geom_derived || name in table_readers) && haskey(defs, name) &&
                     defs[name] isa OpExpr
             ) || continue
-            if name in geom_derived || _has_gated_aggregate(defs[name])
-                push!(inline_vars, name)
-            else
-                push!(reclassified, name)
-            end
+            # A table reader is an ordinary array observed, buffered over
+            # its whole range; one with a gated aggregate takes the gated
+            # route of the geometry observeds.
+            (name in geom_derived || _has_gated_aggregate(defs[name])) && push!(inline_vars, name)
         end
     end
     return (;
-        has_setup_geometry, setup_vars, defs, inline_vars, reclassified,
+        has_setup_geometry, setup_vars, defs, inline_vars,
     )
 end
 
@@ -213,106 +211,6 @@ function _setup_geometry(setup::Set{String}, g::_DefGraph, model::Model, index_s
         end
     end
     return geometry
-end
-
-# A newly reclassified producer can fill cells a lazy reader never reaches.
-# Prove the common dense elementwise case and propagate unproven reads to their
-# consumers. Setup tables have already been evaluated independently of guards.
-function _unsafe_guarded_fills(
-        candidates, setup, g, model, index_sets, derived_extents, const_arrays, param_arrays
-    )
-    sets = index_sets === nothing ? Dict{String, IndexSet}() : index_sets
-    function dense_range(spec)
-        spec isa AbstractVector && length(spec) != 2 && return nothing
-        return _cell_static_range(spec, sets, derived_extents)
-    end
-    function axes_of(name)
-        a = get(param_arrays, name, get(const_arrays, name, nothing))
-        a === nothing || return a isa Array ? axes(a) : nothing
-        v = get(model.variables, name, nothing)
-        (v !== nothing && v.shape !== nothing) || return nothing
-        shape_axes = map(s -> dense_range(IndexSetRef(s)), v.shape)
-        def = get(g.defs, name, nothing)
-        if def !== nothing
-            def isa OpExpr && _is_array_faq(def) && def.ranges !== nothing || return nothing
-            length(shape_axes) == length(def.output_idx) || return nothing
-            all(zip(shape_axes, def.output_idx)) do (axis, k)
-                k isa AbstractString && axis !== nothing && axis == dense_range(get(def.ranges, k, nothing))
-            end || return nothing
-        end
-        return shape_axes
-    end
-    fill_safety = IdDict{OpExpr, Bool}()
-    function safe_fill(e)
-        e isa OpExpr || return false
-        return get!(fill_safety, e) do
-            check_fill(e)
-        end
-    end
-    function check_fill(e)
-        _is_array_faq(e) && e.ranges !== nothing || return false
-        (
-            e.filter === nothing && e.join === nothing && e.join_gates === nothing &&
-                e.distinct !== true && e.reduce === nothing && e.semiring === nothing &&
-                length(e.output_idx) == length(e.ranges) &&
-                all(k -> k isa AbstractString && haskey(e.ranges, k), e.output_idx) &&
-                allunique(e.output_idx)
-        ) || return false
-        ranges = Dict(k => dense_range(r) for (k, r) in e.ranges)
-        all(r -> r isa AbstractUnitRange && first(r) == 1, values(ranges)) || return false
-        memo = IdDict{OpExpr, Bool}()
-        function safe(x)
-            x isa Union{NumExpr, IntExpr} && return true
-            x isa VarExpr && return haskey(ranges, x.name)
-            x isa OpExpr || return false
-            return get!(memo, x) do
-                safe_op(x)
-            end
-        end
-        function safe_op(x)
-            _tpl_structless(x) || return false
-            if x.op == "index"
-                length(x.args) >= 2 || return false
-                target = x.args[1]
-                ax = if target isa VarExpr && !haskey(ranges, target.name)
-                    axes_of(target.name)
-                elseif safe_fill(target)
-                    # Shape promotion can wrap an inline-ranged FAQ in a
-                    # second FAQ that gathers it on the synthetic axes.
-                    map(k -> dense_range(target.ranges[k]), target.output_idx)
-                else
-                    nothing
-                end
-                (ax !== nothing && length(ax) == length(x.args) - 1) || return false
-                return all(zip(ax, @view(x.args[2:end]))) do (axis, sub)
-                    axis === nothing && return false
-                    sub isa IntExpr && return sub.value in axis
-                    sub isa VarExpr && haskey(ranges, sub.name) || return false
-                    r = ranges[sub.name]
-                    return isempty(r) || (first(r) in axis && last(r) in axis)
-                end
-            end
-            if x.op == "^"
-                length(x.args) == 2 || return false
-                power = x.args[2]
-                return power isa IntExpr && power.value >= 0 && safe(x.args[1])
-            end
-            return x.op in ("+", "-", "*", "/", "abs", "exp", "min", "max", "ifelse", "<", "<=", ">", ">=", "==", "!=") &&
-                all(safe, x.args)
-        end
-        return e.expr_body !== nothing && safe(e.expr_body)
-    end
-    seen = Set{String}()
-    unsafe = Set{String}()
-    frontier = collect(candidates)
-    while !isempty(frontier)
-        n = pop!(frontier)
-        (n in seen || n in setup || !haskey(g.defs, n)) && continue
-        push!(seen, n)
-        safe_fill(g.defs[n]) || push!(unsafe, n)
-        append!(frontier, g.reads[n])
-    end
-    return union!(_readers_of(g, unsafe), unsafe)
 end
 
 # ---- Stage: live-field geometry observeds → the materialized path ----
