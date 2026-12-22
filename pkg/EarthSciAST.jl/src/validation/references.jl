@@ -38,35 +38,10 @@ function validate_reference_integrity(
     append!(errors, _local_scoped_ref_errors(file))
 
     # A reaction system's constraint equations, parameter update rules, events
-    # and inline tests are the same sites as a model's, and report `undefined_variable` as the model's do
-    # (only a reaction `rate` keeps `undefined_parameter`). Each is checked against
-    # the system's species and parameters plus the document's implicit names,
-    # widened to the document scope when the system is coupled, exactly as
-    # `validate_model_references` scopes a model.
+    # and inline tests (`_reaction_system_references`).
     if file.reaction_systems !== nothing
         for (rs_name, rs) in file.reaction_systems
-            isempty(rs.tests) && isempty(rs.constraint_equations) &&
-                isempty(rs.discrete_events) && isempty(rs.continuous_events) &&
-                all(p -> p.update === nothing, rs.parameters) && continue
-            is_coupled = rs_name ∈ names.coupled
-            scope = is_coupled ? copy(names.declared) :
-                Set{String}(vcat([sp.name for sp in rs.species], [p.name for p in rs.parameters]))
-            is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
-            union!(scope, keys(file.index_sets))
-            push!(scope, _indep_var(file))
-            union!(scope, names.coordinates)
-            union!(scope, names.injected)
-            reference_scope = nothing
-            foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
-                kind in _REFERENCE_CHECKED_SITES || return nothing
-                if kind === :test_reference
-                    reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
-                    append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
-                else
-                    append!(errors, validate_expression_references(file, e, at; scope))
-                end
-                return nothing
-            end
+            append!(errors, _reaction_system_references(file, rs_name, rs, names))
         end
     end
 
@@ -83,6 +58,39 @@ function validate_reference_integrity(
     # scoped-reference check MUST see the expanded edges.
     append!(errors, _validate_imported_coupling_edges(file))
 
+    return errors
+end
+
+# A reaction system's constraint equations, parameter update rules, events and
+# inline tests are the same sites as a model's, and report `undefined_variable`
+# as the model's do (only a reaction `rate` keeps `undefined_parameter`). Each
+# is checked against the system's species and parameters plus the document's
+# implicit names, widened to the document scope when the system is coupled,
+# exactly as `validate_model_references` scopes a model.
+function _reaction_system_references(file::EsmFile, rs_name::AbstractString, rs::ReactionSystem, names)
+    errors = StructuralError[]
+    isempty(rs.tests) && isempty(rs.constraint_equations) &&
+        isempty(rs.discrete_events) && isempty(rs.continuous_events) &&
+        all(p -> p.update === nothing, rs.parameters) && return errors
+    is_coupled = rs_name ∈ names.coupled
+    scope = is_coupled ? copy(names.declared) :
+        Set{String}(vcat([sp.name for sp in rs.species], [p.name for p in rs.parameters]))
+    is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
+    union!(scope, keys(file.index_sets))
+    push!(scope, _indep_var(file))
+    union!(scope, names.coordinates)
+    union!(scope, names.injected)
+    reference_scope = nothing
+    foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
+        kind in _REFERENCE_CHECKED_SITES || return nothing
+        if kind === :test_reference
+            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+            append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
+        else
+            append!(errors, validate_expression_references(file, e, at; scope))
+        end
+        return nothing
+    end
     return errors
 end
 
@@ -797,31 +805,49 @@ function _report_local_scoped_refs!(errors, c::Model, scope, e::ASTExpr, pointer
 end
 
 """
-    _undefined_subsystem_ref_errors(file::EsmFile) -> Vector{StructuralError}
+    _undefined_reference_errors(file::EsmFile) -> Vector{StructuralError}
 
-`undefined_variable` for every bare reference in a subsystem's equation, at any
-depth, that the subsystem does not declare (esm-spec §4.6: a bare reference
-names a variable of the component holding the equation, and nothing else is
-consulted). Namespacing leaves such a name unprefixed, naming nothing in the
-flattened system, so flatten refuses it. These are the findings
-[`validate_model_references`](@ref) reports at a subsystem's equation side; the
-subsystems of a coupled model are skipped, since validate widens a coupled
-model's names to the document's.
+`undefined_variable` for every reference, at any depth, in an equation (a
+component's `equations`, a reaction system's `constraint_equations`), an
+`update` rule's `when` / `expression` / `from.unit_conversion`, or a bound
+(`lb` / `ub`, either form) that resolves nowhere (esm-spec §4.6, §6.3.2). A bare
+name is read in the component that carries it, a dotted name by its first
+segment. Namespacing would emit such a name dangling, so flatten refuses it.
+These are exactly the findings `validate` reports at those sites, by the same
+walks and scopes: [`validate_model_references`](@ref) (a coupled component's
+scope widened to the document's names, as there),
+`_reaction_system_references`, `_check_update_unit_conversions!` and
+[`validate_variable_bounds`](@ref).
 """
-function _undefined_subsystem_ref_errors(file::EsmFile)::Vector{StructuralError}
-    errors = StructuralError[]
-    names = nothing
+function _undefined_reference_errors(file::EsmFile)::Vector{StructuralError}
+    found = StructuralError[]
+    names = _document_names(file)
+    conversion_scope = union(names.declared, keys(file.index_sets))
     for (name, model) in _sorted_models(file)
-        any(p -> p.second isa Model, model.subsystems) || continue
-        names === nothing && (names = _document_names(file))
-        name in names.coupled && continue
-        for e in validate_model_references(file, model, _pointer("", "models", name); model_name = name, names)
-            e.error_type == ERROR_CODES.UNDEFINED_VARIABLE &&
-                occursin(r"/subsystems/[^/]+/equations/\d+/(lhs|rhs)$", e.path) && push!(errors, e)
+        p = _pointer("", "models", name)
+        append!(
+            found, validate_model_references(
+                file, model, p; model_name = name, is_coupled = name in names.coupled, names
+            )
+        )
+        _check_update_unit_conversions!(found, file, model, p, conversion_scope)
+    end
+    if file.reaction_systems !== nothing
+        for rs_name in sort!(collect(keys(file.reaction_systems)))
+            append!(found, _reaction_system_references(file, rs_name, file.reaction_systems[rs_name], names))
         end
     end
-    return errors
+    append!(found, validate_variable_bounds(file))
+    return filter(
+        e -> e.error_type == ERROR_CODES.UNDEFINED_VARIABLE && occursin(_UNDEFINED_REFUSED_SITE, e.path),
+        found
+    )
 end
+
+# The pointers of the sites `_undefined_reference_errors` refuses at: an
+# equation side, an update rule's field, a bound.
+const _UNDEFINED_REFUSED_SITE =
+    r"/(equations|constraint_equations)/\d+/(lhs|rhs)$|/update(/\d+)?/(when|expression|from/unit_conversion)$|/(lb|ub)$"
 
 # Whether the subsystem path `segs[1:end-1]` below `c` declares the member
 # `segs[end]`; `nothing` when the walk meets an unresolved mount.

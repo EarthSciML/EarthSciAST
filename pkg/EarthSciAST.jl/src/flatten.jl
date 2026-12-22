@@ -1248,13 +1248,14 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref)
     # at load; this refuses one built in memory.
     # §4.9.1.5: a dotted independent variable can spell a flat variable name.
     # §4.6 (Q-132): a dotted reference whose head is a local subsystem names
-    # a member below it or nothing, and a subsystem's bare reference names its
-    # own variable or nothing; namespacing would emit a dangling name.
+    # a member below it or nothing; §4.6/§6.3.2: a reference in an equation,
+    # an update rule or a bound that resolves nowhere is `undefined_variable`.
+    # Namespacing would emit either as a dangling name.
     for e in vcat(
             _duplicate_component_key_errors(file.models, file.reaction_systems),
             _dotted_independent_variable_errors(_indep_var(file)),
             _local_scoped_ref_errors(file),
-            _undefined_subsystem_ref_errors(file),
+            _undefined_reference_errors(file),
         )
         throw(FlattenRefusal(e.error_type, "[$(e.error_type)] $(e.path): $(e.message) (esm-spec $(_NAME_RULE_SECTIONS[e.error_type]))"))
     end

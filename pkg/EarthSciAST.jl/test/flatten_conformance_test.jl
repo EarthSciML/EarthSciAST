@@ -273,6 +273,9 @@ const _FC_REFUSAL_TYPES = Dict{String, Type}(
     # The flatten-time balance and an arrayed unknown's region cover (esm-spec
     # §4.9.4 item 2), refused as `equation_count_mismatch`.
     "EquationCountMismatchError" => EarthSciAST.FlattenRefusal,
+    # A reference that resolves nowhere (esm-spec §4.6, §6.3.2), refused as
+    # `undefined_variable`.
+    "StructuralValidationError" => EarthSciAST.FlattenRefusal,
 )
 
 _fc_skips(id) = get(_FC_DIVERGENCES, id, String[])

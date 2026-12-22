@@ -48,7 +48,7 @@ end
 
 # The esm-spec section a refusal cites for each naming rule: those
 # `_component_key_errors` checks, and the owner-relative reference rule
-# (`_local_scoped_ref_errors`, `_undefined_subsystem_ref_errors`) flatten
+# (`_local_scoped_ref_errors`, `_undefined_reference_errors`) flatten
 # refuses with.
 const _NAME_RULE_SECTIONS = Dict(
     ERROR_CODES.UNRESOLVED_SCOPED_REF => "§4.6",
