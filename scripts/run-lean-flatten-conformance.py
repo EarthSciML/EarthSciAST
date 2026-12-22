@@ -221,10 +221,19 @@ def check_couple_refusals(adapter):
         ("couple_replacement_implicit.esm", "couple_replacement_not_algebraic", "Atm.c"),
     ):
         expect_failure(adapter, TESTS / "coupling" / fixture, code, name)
+    implicit = json.loads((TESTS / "coupling/couple_replacement_implicit.esm").read_bytes())
     fixture = TESTS / "conformance/term_provenance/fixtures/couple_additive_tendency.esm"
     document = json.loads(fixture.read_bytes())
     connector = document["coupling"][1]["connector"]["equations"][0]
     with tempfile.TemporaryDirectory() as directory:
+        # Q-148 also finds a target read only by a later operand of the residual.
+        implicit["models"]["Atm"]["equations"][0]["rhs"]["args"].reverse()
+        expect_failure(
+            adapter,
+            write_document(Path(directory) / "later_operand.esm", implicit),
+            "couple_replacement_not_algebraic",
+            "Atm.c",
+        )
         path = Path(directory) / "connector_names.esm"
         # esm-libraries-spec §4.7.2: a `to` naming nothing declared has no
         # tendency, so it is refused by transform, not as an unresolved name.

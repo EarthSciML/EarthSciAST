@@ -336,10 +336,61 @@ private def Equation.encode (equation : Equation) : Json :=
     ("contributions", .arr (equation.contributions.map fun (expr, origins) =>
       .obj [("expr", expr), ("origins", .arr origins)]))]
 
-private partial def referenceNames (expr : Json) : List String :=
-  match expr with
+private theorem argument_smaller {fields : Entries} {arg : Json} {args : List Json}
+    (found : fields.lookup "args" = some (.arr args)) (member : arg ∈ args) :
+    sizeOf arg < sizeOf (Json.obj fields) := by
+  obtain ⟨before, after, rfl, _⟩ := List.lookup_eq_some_iff.mp found
+  have field := List.sizeOf_lt_of_mem
+    (show ("args", Json.arr args) ∈ before ++ ("args", .arr args) :: after by simp)
+  have operand := List.sizeOf_lt_of_mem member
+  simp only [Json.obj.sizeOf_spec, Json.arr.sizeOf_spec, Prod.mk.sizeOf_spec] at field ⊢
+  omega
+
+private def referenceNames : Json → List String
   | .str name => [name]
-  | _ => ((arguments expr).getD []).flatMap referenceNames
+  | .obj fields => match _found : fields.lookup "args" with
+    | some (.arr args) => args.attach.flatMap fun arg => referenceNames arg.val
+    | _ => []
+  | _ => []
+termination_by expr => sizeOf expr
+decreasing_by exact argument_smaller _found arg.property
+
+/-- Scalar references are name leaves reached through any operand.
+Other fields, including an operator's name and literal metadata, are not operands. -/
+inductive ScalarOccurs (name : String) : Json → Prop where
+  | ref : ScalarOccurs name (.str name)
+  | operand {fields : Entries} {arg : Json} {args : List Json} :
+      fields.lookup "args" = some (.arr args) → arg ∈ args →
+      ScalarOccurs name arg → ScalarOccurs name (.obj fields)
+
+private theorem mem_referenceNames (name : String) (expr : Json) :
+    name ∈ referenceNames expr ↔ ScalarOccurs name expr := by
+  cases expr <;> simp only [referenceNames]
+  case str s =>
+    exact List.mem_singleton.trans ⟨fun h => h ▸ .ref, fun h => by cases h; rfl⟩
+  case obj fields =>
+    split
+    · rename_i args found
+      simp only [List.mem_flatMap]
+      constructor
+      · rintro ⟨arg, _, mem⟩
+        have := argument_smaller found arg.property
+        exact .operand found arg.property ((mem_referenceNames name arg.val).mp mem)
+      · intro h
+        cases h with
+        | operand found' member occurs =>
+          rw [found] at found'
+          cases found'
+          have := argument_smaller found member
+          exact ⟨⟨_, member⟩, List.mem_attach _ _, (mem_referenceNames name _).mpr occurs⟩
+    · rename_i missing
+      simp only [List.not_mem_nil, false_iff]
+      intro h
+      cases h with
+      | operand found _ _ => exact missing _ found
+  all_goals constructor <;> intro h <;> cases h
+termination_by sizeOf expr
+decreasing_by all_goals assumption
 
 def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
 
@@ -592,10 +643,10 @@ theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
     (coupleOps decls).implicitMention equation x = true ↔
       ((∀ name, equation.head.2.2 ≠ .str name) ∧
         (opName equation.head.2.2).getD "" ∉ ["D", "ic", "index", "faq"]) ∧
-      (references x equation.head.2.2 = true ∨ ∃ t ∈ equation.terms, references x t.1 = true) := by
+      (ScalarOccurs x equation.head.2.2 ∨ ∃ t ∈ equation.terms, ScalarOccurs x t.1) := by
   obtain ⟨⟨owner, slot, lhs⟩, terms⟩ := equation
   simp only [Esm.Coupling.Couple.Ops.implicitMention, Esm.Coupling.Couple.Ops.implicitNames,
-    coupleOps, references]
+    coupleOps]
   cases lhs with
   | str name => simp [scalarTarget_str]
   | obj fields =>
@@ -603,9 +654,9 @@ theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
     · have hop : opName (.obj fields) = some "D" := opName_of_scalarTarget (Option.get_mem hD)
       simp [hD, hop]
     · simp only [Bool.not_eq_true] at hD
-      simp [hD, List.mem_flatMap]
+      simp [hD, List.mem_flatMap, mem_referenceNames]
   | _ => simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields,
-      List.mem_flatMap]
+      List.mem_flatMap, mem_referenceNames]
 
 /-- What `applyCouple` runs is the specification: one indexed step of the pool
 equals `apply (coupleOps decls)` on the pool's equation list, since `coupleOps`
