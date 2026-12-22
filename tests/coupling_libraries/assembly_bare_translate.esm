@@ -92,7 +92,7 @@
       "type": "coupling_import",
       "ref": "./lib_bare_translate.esm",
       "bind": {
-        "Gas": "Chem",
+        "O3": "Chem",
         "Sink": "Dep"
       }
     }

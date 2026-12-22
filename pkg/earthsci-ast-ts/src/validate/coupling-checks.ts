@@ -29,7 +29,11 @@ import {
 } from './expr-utils.js'
 import { isExpressionLike } from '../traverse.js'
 import { unboundNames } from '../expression.js'
-import { collectRoleSegments, expandCouplingImports } from '../coupling-imports.js'
+import {
+  collectRoleSegments,
+  emptyCouplingLibraryPayload,
+  expandCouplingImports,
+} from '../coupling-imports.js'
 import { derivativeTarget } from '../classification.js'
 import { observedDefinitionReads } from './observed-checks.js'
 import { recurrenceGroups } from '../recurrence.js'
@@ -143,10 +147,14 @@ function systemPathExists(ref: string, esmFile: EsmFile): boolean {
  * sites naming the same set of sites.
  */
 function validateCouplingRoleRefs(esmFile: EsmFile): StructuralError[] {
-  const errors: StructuralError[] = []
-  const roles = new Set(Object.keys(esmFile.coupling_roles || {}))
-  const used = new Set<string>()
+  const roleNames = Object.keys(esmFile.coupling_roles || {})
   const entries = esmFile.coupling || []
+  const payloadError = emptyCouplingLibraryPayload(roleNames.length, entries.length)
+  if (payloadError) return [payloadError]
+
+  const errors: StructuralError[] = []
+  const roles = new Set(roleNames)
+  const used = new Set<string>()
   for (let i = 0; i < entries.length; i++) {
     const segments = collectRoleSegments(entries[i])
     for (const segment of segments) used.add(segment)
