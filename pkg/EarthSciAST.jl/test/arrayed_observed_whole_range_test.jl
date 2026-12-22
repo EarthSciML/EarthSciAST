@@ -121,10 +121,12 @@ end
                     "rhs" => jfaq(jop("ifelse", jop("==", "i", 1), jidx("b", "i"), 0.0), ("i",), nodes)
                 ),
             ]
-            doc = jdoc(vars, eqs; index_sets = Dict(
-                "nodes" => Dict("kind" => "interval", "size" => n),
-                "one" => Dict("kind" => "interval", "size" => 1)
-            ))
+            doc = jdoc(
+                vars, eqs; index_sets = Dict(
+                    "nodes" => Dict("kind" => "interval", "size" => n),
+                    "one" => Dict("kind" => "interval", "size" => 1)
+                )
+            )
             b, du = _aow_du(doc, :interpreter)
             @test du ≈ [0.5 * n * exp(0.5); zeros(n - 1)]
             @test b.report.stats.n_mat_array_obs == 2
