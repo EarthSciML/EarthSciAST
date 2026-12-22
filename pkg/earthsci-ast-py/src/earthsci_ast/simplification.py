@@ -482,9 +482,9 @@ class _Simplifier:
 def simplify_expressions(doc: Any) -> tuple[Any, int]:
     """Simplify resolved document JSON or a standalone expression.
 
-    Documents with match rules, operator imports, or calls by name to
-    shape-constrained operators are returned unchanged. Resolve those calls
-    and rules before simplifying to preserve load-time matching.
+    Documents with match rules, operator imports, or pending calls by name
+    are returned unchanged. Resolve those rules and calls before simplifying
+    to preserve load-time matching and substitution.
     Returns the rewritten value and rule count.
     """
     if _unresolved(doc):
@@ -508,7 +508,7 @@ def _document_fields(v: dict, names: bool):
 
 
 def _unresolved(doc: Any) -> bool:
-    constrained: set[str] = set()
+    callable_names: set[str] = set()
     roots: list[Any] = []
 
     def scan(v: Any, names: bool = False) -> bool:
@@ -529,22 +529,18 @@ def _unresolved(doc: Any) -> bool:
                     return True
                 if k in _DEFINITION_MAPS and isinstance(x, dict):
                     for name, decl in x.items():
-                        if (
-                            isinstance(decl, dict)
-                            and decl.get("where")
-                            and not _is_reference_only(decl)
-                        ):
-                            constrained.add(_definition_defines(name, decl))
+                        if isinstance(decl, dict) and not _is_reference_only(decl):
+                            callable_names.add(_definition_defines(name, decl))
             if scan(x, child_names):
                 return True
         return False
 
     if scan(doc):
         return True
-    if not constrained:
+    if not callable_names:
         return False
-    # A pending by-name call can select a different definition if an operand
-    # becomes a bare variable. Explicit references already fix that choice.
+    # Rewriting operands before call resolution can change overload selection
+    # or the syntactic form of an argument that is substituted into a body.
     seen = set()
     while roots:
         node = roots.pop()
@@ -552,7 +548,7 @@ def _unresolved(doc: Any) -> bool:
             continue
         seen.add(id(node))
         op = node.get("op")
-        if isinstance(op, str) and op in constrained:
+        if isinstance(op, str) and op in callable_names:
             return True
         roots.extend(child for _, child in iter_child_values(node))
     return False

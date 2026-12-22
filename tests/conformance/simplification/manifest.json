@@ -15,6 +15,13 @@
       "input": "conformance/simplification/fixtures/keeps.esm",
       "fires": false,
       "tags": ["core", "simplification", "not_rewritten"]
+    },
+    {
+      "id": "simplification/pending_shape_overload",
+      "input": "conformance/simplification/fixtures/pending_shape_overload.esm",
+      "golden": "conformance/simplification/fixtures/pending_shape_overload.esm",
+      "fired": 0,
+      "tags": ["simplification", "operator_call_by_name", "shape_overload"]
     }
   ]
 }

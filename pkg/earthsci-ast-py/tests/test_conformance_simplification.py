@@ -268,13 +268,8 @@ def test_json_preserves_pending_template_matches():
 
 
 def test_json_preserves_pending_shape_overloads():
-    path = _TESTS_DIR / "conformance/expression_templates/operator_call_by_name/fixture.esm"
-    fixture = json.loads(path.read_text())
-    doc = _regression_document(_op("*", _op("index", _op("div", _op("*", "F", 1)), 1), 1))
-    doc["index_sets"] = fixture["index_sets"]
-    model = doc["models"]["op"]
-    model["variables"]["F"] = fixture["models"]["m"]["variables"]["F"]
-    model["operators"] = fixture["models"]["m"]["operators"]
+    path = _TESTS_DIR / "conformance/simplification/fixtures/pending_shape_overload.esm"
+    doc = json.loads(path.read_text())
 
     rewritten, count = simplify_expressions(doc)
     for candidate in (doc, rewritten):
@@ -289,16 +284,21 @@ def test_json_preserves_pending_shape_overloads():
     assert simplify_expressions(resolved)[1] == 1
 
 
-@pytest.mark.parametrize("nested", [False, True], ids=["const-body", "reference-body"])
-def test_json_preserves_gather_through_operator_definitions(nested):
-    ref = _op("apply_operator", name="table", bindings={})
-    doc = _regression_document(_op("index", ref, 3))
+@pytest.mark.parametrize("call_kind", ["const-body", "reference-body", "by-name"])
+def test_json_preserves_gather_through_operator_definitions(call_kind):
     base = _op("const", value=[1, 2])
-    operators = doc["models"]["op"]["operators"] = {}
-    if nested:
-        operators["data"] = {"params": [], "body": base}
-        base = _op("apply_operator", name="data", bindings={})
-    operators["table"] = {"params": [], "body": _op("*", base, 1)}
+    if call_kind == "by-name":
+        ref = _op("identity", _op("*", base, 1))
+        operators = {"identity": {"params": ["a"], "body": "a"}}
+    else:
+        ref = _op("apply_operator", name="table", bindings={})
+        operators = {}
+        if call_kind == "reference-body":
+            operators["data"] = {"params": [], "body": base}
+            base = _op("apply_operator", name="data", bindings={})
+        operators["table"] = {"params": [], "body": _op("*", base, 1)}
+    doc = _regression_document(_op("index", ref, 3))
+    doc["models"]["op"]["operators"] = operators
 
     for candidate in (doc, simplify_expressions(doc)[0]):
         problem = esm.esm_problem(

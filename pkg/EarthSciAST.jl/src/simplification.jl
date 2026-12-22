@@ -436,8 +436,9 @@ end
     simplify_expressions(doc) -> (rewritten, fired)
 
 Simplify resolved document JSON or a standalone expression. Documents with
-match rules or operator imports are returned unchanged to preserve load-time
-matching. Returns the rewritten value and rule count.
+match rules, operator imports, or pending calls by name are returned unchanged
+to preserve load-time matching and substitution. Returns the rewritten value
+and rule count.
 """
 function simplify_expressions(doc)
     _simp_unresolved(doc) && return (doc, 0)
@@ -447,17 +448,54 @@ end
 
 _simp_name_map(k) = k in _DOCUMENT_MAP_KEYS || k == "expression_templates"
 
-_simp_unresolved(v, names = false) = false
-_simp_unresolved(v::AbstractVector, names = false) = any(_simp_unresolved, v)
-function _simp_unresolved(v::AbstractDict, names = false)
-    !names && get(v, "op", nothing) isa AbstractString && return false
+function _simp_unresolved(doc)
+    roots = Any[]
+    callable_names = Set{String}()
+    _simp_scan_document!(roots, callable_names, doc, false) && return true
+    isempty(callable_names) && return false
+    seen = IdDict{Any, Nothing}()
+    return any(x -> _simp_has_pending_call(x, callable_names, seen), roots)
+end
+
+_simp_scan_document!(roots, callable_names, v, names) = false
+_simp_scan_document!(roots, callable_names, v::AbstractVector, names) =
+    any(x -> _simp_scan_document!(roots, callable_names, x, false), v)
+function _simp_scan_document!(roots, callable_names, v::AbstractDict, names)
+    if !names && get(v, "op", nothing) isa AbstractString
+        push!(roots, v)
+        return false
+    end
     return any(v) do (k, x)
         !names && k in _DOCUMENT_FREE_KEYS && return false
         !names && k == "match" && x !== nothing && return true
-        if !names && k in ("operator_imports", "expression_template_imports") && !isempty(x)
+        if !names && k in ("operator_imports", "expression_template_imports") &&
+                x isa Union{AbstractVector, AbstractDict} && !isempty(x)
             return true
         end
-        return _simp_unresolved(x, !names && _simp_name_map(k))
+        if !names && k in ("operators", "expression_templates") && x isa AbstractDict
+            for (name, decl) in x
+                if decl isa AbstractDict && !_is_reference_only(decl)
+                    push!(callable_names, _definition_defines(name, decl))
+                end
+            end
+        end
+        return _simp_scan_document!(roots, callable_names, x, !names && _simp_name_map(k))
+    end
+end
+
+_simp_has_pending_call(v, callable_names, seen) = false
+_simp_has_pending_call(v::AbstractVector, callable_names, seen) =
+    any(x -> _simp_has_pending_call(x, callable_names, seen), v)
+function _simp_has_pending_call(v::AbstractDict, callable_names, seen)
+    haskey(seen, v) && return false
+    seen[v] = nothing
+    get(v, "op", nothing) in callable_names && return true
+    return any(v) do (k, x)
+        if k == "bindings" && x isa AbstractDict
+            return any(b -> _simp_has_pending_call(b, callable_names, seen), values(x))
+        end
+        return (k in _OPERAND_FIELDS || k in _OPERAND_LIST_FIELDS || k == "regions") &&
+            _simp_has_pending_call(x, callable_names, seen)
     end
 end
 

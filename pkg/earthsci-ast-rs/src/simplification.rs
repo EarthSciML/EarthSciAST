@@ -19,13 +19,14 @@
 //! over a document's JSON, which the conformance corpus
 //! (`tests/conformance/simplification/`) pins.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use crate::Expr;
 use crate::flatten::FlattenedSystem;
+use crate::lower_expression_templates::{definition_defines, is_reference_only};
 use crate::types::{AffectEquation, DiscreteEventTrigger, Equation, ExpressionNode};
 
 /// A numeric literal: an integer or a float, compared by value.
@@ -886,31 +887,83 @@ fn opaque(key: &str) -> bool {
     crate::canonicalize::DOCUMENT_FREE_KEYS.contains(&key)
 }
 
-fn unresolved(v: &Value, names: bool) -> bool {
+fn scan_document<'a>(
+    v: &'a Value,
+    names: bool,
+    roots: &mut Vec<&'a Value>,
+    callable_names: &mut HashSet<String>,
+) -> bool {
     match v {
-        Value::Array(items) => items.iter().any(|x| unresolved(x, false)),
-        Value::Object(map) if names || Json::op(v).is_none() => map.iter().any(|(k, x)| {
-            (names || !opaque(k))
-                && ((!names
-                    && match k.as_str() {
-                        "match" => !x.is_null(),
-                        "operator_imports" | "expression_template_imports" => {
-                            x.as_array().is_some_and(|xs| !xs.is_empty())
-                                || x.as_object().is_some_and(|xs| !xs.is_empty())
+        Value::Array(items) => items
+            .iter()
+            .any(|x| scan_document(x, false, roots, callable_names)),
+        Value::Object(_) if !names && Json::op(v).is_some() => {
+            roots.push(v);
+            false
+        }
+        Value::Object(map) => map.iter().any(|(k, x)| {
+            if !names {
+                if opaque(k) {
+                    return false;
+                }
+                match k.as_str() {
+                    "match" if !x.is_null() => return true,
+                    "operator_imports" | "expression_template_imports" => {
+                        if x.as_array().is_some_and(|xs| !xs.is_empty())
+                            || x.as_object().is_some_and(|xs| !xs.is_empty())
+                        {
+                            return true;
                         }
-                        _ => false,
-                    })
-                    || unresolved(x, !names && name_map(k)))
+                    }
+                    "operators" | "expression_templates" => {
+                        if let Some(defs) = x.as_object() {
+                            for (name, decl) in defs {
+                                if decl.is_object() && !is_reference_only(decl) {
+                                    callable_names.insert(definition_defines(name, decl));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            scan_document(x, !names && name_map(k), roots, callable_names)
         }),
         _ => false,
     }
 }
 
+fn has_pending_call(v: &Value, callable_names: &HashSet<String>) -> bool {
+    match v {
+        Value::Array(items) => items.iter().any(|x| has_pending_call(x, callable_names)),
+        Value::Object(map) => {
+            Json::op(v).is_some_and(|op| callable_names.contains(op))
+                || map.iter().any(|(key, child)| match key.as_str() {
+                    "args" | "values" | "expr" | "filter" | "lower" | "upper" | "key"
+                    | "regions" => has_pending_call(child, callable_names),
+                    "bindings" => child.as_object().is_some_and(|bindings| {
+                        bindings
+                            .values()
+                            .any(|x| has_pending_call(x, callable_names))
+                    }),
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Simplify resolved document JSON or a standalone expression and return the
-/// rewritten value and rule count. Documents with match rules or operator
-/// imports are returned unchanged to preserve load-time matching.
+/// rewritten value and rule count. Documents with match rules, operator
+/// imports, or pending calls by name are returned unchanged to preserve
+/// load-time matching and substitution.
 pub fn simplify_expressions(doc: &Value) -> (Value, usize) {
-    if unresolved(doc, false) {
+    let mut roots = Vec::new();
+    let mut callable_names = HashSet::new();
+    if scan_document(doc, false, &mut roots, &mut callable_names)
+        || (!callable_names.is_empty()
+            && roots.iter().any(|x| has_pending_call(x, &callable_names)))
+    {
         return (doc.clone(), 0);
     }
     let mut s = Simplifier::<Json>::new();

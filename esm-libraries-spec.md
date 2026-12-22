@@ -979,9 +979,10 @@ a value (`may_change` is `nan_payload`).
 
 Each binding exposes `simplify_expressions(doc) -> (rewritten, fired)` for
 resolved document JSON, including the bodies of retained operator definitions.
-A document with a match rule or a nonempty operator import is returned
-unchanged with a count of zero, since the rewrite could otherwise change which
-patterns match when the document loads. Fixtures:
+A document with a match rule, a nonempty operator import, or a pending call
+by name to a declared operator is returned unchanged with a count of zero.
+Resolve rules and calls first to preserve which definition matches and the
+syntactic form of its arguments at substitution. Fixtures:
 `tests/conformance/simplification/`.
 
 **No pass introduces data-dependent control flow or data-dependent array

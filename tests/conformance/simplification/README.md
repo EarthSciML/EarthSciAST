@@ -31,6 +31,11 @@ does not make because they would change a value at some input (`x + 0`,
 `x * 0`, `x - x`, a negation moved out of a sum), regroup a fold, or need a
 shape.
 
+`pending_shape_overload.esm` uses `div(F * 1)` to select the fallback
+overload. Its input is also its golden because the call must be resolved
+before the JSON pass can simplify it. The build resolves the call before
+running the pass.
+
 Runners: Rust `pkg/earthsci-ast-rs/tests/simplification_conformance.rs`,
 Julia `pkg/EarthSciAST.jl/test/conformance_simplification_test.jl`, Python
 `pkg/earthsci-ast-py/tests/test_conformance_simplification.py`.
