@@ -386,7 +386,10 @@ structure Equation (R L : Type) where
   rhs : Term R L
 
 /-- A declaration's update rules, each the list of its expressions (`when`,
-`expression`, `unit_conversion`, and the declaration's `lb`/`ub`). -/
+`expression`, `unit_conversion`, and the declaration's `lb`/`ub`). A bound is
+any expression (esm-spec §6.3.2, Q-151), so it is a term like the others; a
+number or a single name is the special case. All of them are read in the
+scope of the declaring component (§4.6, Q-150). -/
 abbrev Rules (R L : Type) := List (List (Term R L))
 
 /-- A model: each declaration carries its rules, each component its equations. -/

@@ -1327,13 +1327,31 @@
       "note": "Q-134 ruling 2026-12-21: per top-level model (with its inline subsystems) at validate, and once over the whole flattened system at flatten, leaving out a reaction-system species no equation targets. The flatten adapter checks the flat count; P-flatten-balance-is-per-model-sum proves per-model balance gives flat balance on coupling-free documents."
     },
     {
-      "id": "spec.4.9.4.flatten-balance-skips-arrays",
+      "id": "spec.4.9.4.array-region-cover",
       "section": "4.9.4",
-      "quote": "a flatten MUST NOT refuse a system with an arrayed unknown on this count",
+      "quote": "The regions MUST NOT overlap, and together they MUST cover the index space",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Q-149 is open. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before counting, so the rule is vacuous there."
+      "note": "Q-149 ruling 2026-12-21: an arrayed unknown counts as one unknown, and its equations as one, when their left-hand regions cover its index space exactly once. The Lean flatten adapter refuses every arrayed declaration as unsupported_construct before the count, so it does not model the cover."
+    },
+    {
+      "id": "spec.4.9.4.flatten-refuses-gap-or-overlap",
+      "section": "4.9.4",
+      "quote": "A flatten MUST refuse a gap or an overlap with `equation_count_mismatch`",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-149 ruling 2026-12-21. Pinned across bindings by the flatten corpus's refusals (tests/conformance/array_region_cover)."
+    },
+    {
+      "id": "spec.4.9.4.unanalysable-region-not-refused",
+      "section": "4.9.4",
+      "quote": "A binding MUST NOT refuse a system on the cover of such an unknown",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-149 ruling 2026-12-21: a left-hand side outside the analysable forms (strided or ragged ranges, other subscripts) leaves the unknown's cover unchecked."
     },
     {
       "id": "spec.4.6.local-head-no-top-level-fallback",

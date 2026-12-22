@@ -348,7 +348,8 @@ The adapter reads the components into the tree of `Esm/Flatten/Namespacing.lean`
 and takes its component list, flat names and per-reference resolution from
 there. For scalar components with derivative or bare-variable equations, the
 model proves that namespacing keeps every right-hand side and every update
-expression's value and refuses exactly the references that resolve nowhere,
+expression's value (the `update` fields and the bounds `lb`/`ub`, which may be
+any expression by Q-151, all read in the declaring component's scope by Q-150) and refuses exactly the references that resolve nowhere,
 each reference read as esm-spec §4.6 says (its first segment decides: a local
 subsystem key is read below the owner only), against a hierarchical system
 defined by recursion on the tree; and that the flat counts of unknowns and
