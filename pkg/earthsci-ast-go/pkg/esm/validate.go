@@ -3218,17 +3218,19 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 		for role, component := range imp.Bind {
 			rolesByComponent[component] = append(rolesByComponent[component], role)
 		}
-		roleLabels := make(map[string]string, len(rolesByComponent))
-		for component, roles := range rolesByComponent {
-			sort.Strings(roles)
-			roleLabels[component] = strings.Join(roles, ", ")
-		}
+		roleLabels := make(map[string]string)
 		for _, se := range sub.errors {
 			if se.Code != ErrorUnresolvedScopedRef {
 				continue
 			}
 			ref, _ := se.Details["scoped_ref"].(string)
-			component, role := boundComponentFor(roleLabels, ref)
+			component := boundComponentFor(rolesByComponent, ref)
+			role, labeled := roleLabels[component]
+			if roles, bound := rolesByComponent[component]; bound && !labeled {
+				sort.Strings(roles)
+				role = strings.Join(roles, ", ")
+				roleLabels[component] = role
+			}
 			se.Path = fmt.Sprintf("/coupling/%d", i)
 			se.Message = fmt.Sprintf("coupling_import '%s' binds role '%s' to '%s', which does not provide '%s' referenced by the library: %s",
 				imp.Ref, role, component, ref, se.Message)
@@ -3246,16 +3248,15 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 	}
 }
 
-// boundComponentFor names the component a `bind` points a role at for `ref`, and
-// the role(s) that point there, joined by ", " when one component carries more
-// than one. A bind value may be a dotted subsystem path (`Parent.Child`,
+// boundComponentFor names the component a `bind` points a role at for `ref`.
+// A bind value may be a dotted subsystem path (`Parent.Child`,
 // esm-spec §10.10.1), so the LONGEST bound component that prefixes the reference
 // wins; a reference no bind covers falls back to its own head segment.
-func boundComponentFor(roleLabels map[string]string, ref string) (string, string) {
+func boundComponentFor(rolesByComponent map[string][]string, ref string) string {
 	component := ref
 	for component != "" {
-		if roles, ok := roleLabels[component]; ok {
-			return component, roles
+		if _, ok := rolesByComponent[component]; ok {
+			break
 		}
 		dot := strings.LastIndexByte(component, '.')
 		if dot < 0 {
@@ -3263,7 +3264,7 @@ func boundComponentFor(roleLabels map[string]string, ref string) (string, string
 		}
 		component = component[:dot]
 	}
-	return component, roleLabels[component]
+	return component
 }
 
 // validateCouplingEventAffectsUnknown reports `event_affects_parameter` for a

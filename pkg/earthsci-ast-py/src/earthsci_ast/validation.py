@@ -1402,14 +1402,20 @@ def _validate_coupling_endpoints(
     _validate_imported_coupling_edges(esm_file, structural_errors, declared, mounts)
 
 
-def _binding_role_labels(bind: dict[str, str] | None) -> dict[str, str]:
-    roles_by_component: dict[str, list[str]] = {}
+def _binding_roles_by_component(bind: dict[str, str] | None) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
     for role, component in (bind or {}).items():
         if isinstance(component, str):
-            roles_by_component.setdefault(component, []).append(role)
-    return {
-        component: ", ".join(sorted(roles)) for component, roles in roles_by_component.items()
-    }
+            groups.setdefault(component, []).append(role)
+    return groups
+
+
+def _binding_role_label(
+    roles_by_component: dict[str, list[str]], role_labels: dict[str, str], component: str
+) -> str:
+    if component in roles_by_component and component not in role_labels:
+        role_labels[component] = ", ".join(sorted(roles_by_component[component]))
+    return role_labels.get(component, "")
 
 
 def _validate_imported_coupling_edges(
@@ -1463,21 +1469,22 @@ def _validate_imported_coupling_edges(
             edges = expand_coupling_imports(single)
         except Exception:  # noqa: BLE001 — flatten owns the §10.11 diagnostics
             continue
-        role_labels = None
+        roles_by_component = None
+        role_labels: dict[str, str] = {}
         for edge in edges:
             if isinstance(edge, OperatorComposeCoupling):
                 for ref in unresolved_translate_endpoints(
                     edge.systems, edge.translate, declared, mounts
                 ):
-                    if role_labels is None:
-                        role_labels = _binding_role_labels(entry.bind)
+                    if roles_by_component is None:
+                        roles_by_component = _binding_roles_by_component(entry.bind)
                     # A translate endpoint belongs to the deepest bound parent.
                     system = ref
                     while "." in system:
                         system = system.rpartition(".")[0]
-                        if system in role_labels:
+                        if system in roles_by_component:
                             break
-                    roles = role_labels.get(system, "")
+                    roles = _binding_role_label(roles_by_component, role_labels, system)
                     structural_errors.append(
                         ValidationError(
                             path=f"/coupling/{i}",
@@ -1505,9 +1512,9 @@ def _validate_imported_coupling_edges(
                 system, var, status = _resolve_scoped_ref(ref, tables)
                 if status not in ("no_system", "no_var"):
                     continue
-                if role_labels is None:
-                    role_labels = _binding_role_labels(entry.bind)
-                roles = role_labels.get(system, "")
+                if roles_by_component is None:
+                    roles_by_component = _binding_roles_by_component(entry.bind)
+                roles = _binding_role_label(roles_by_component, role_labels, system)
                 structural_errors.append(
                     ValidationError(
                         path=f"/coupling/{i}",

@@ -810,6 +810,53 @@ def test_validate_reports_dangling_imported_translate_at_the_import():
     assert error.details["role"] == "Sink"
 
 
+def test_validate_sorts_only_the_roles_used_in_import_diagnostics(monkeypatch, tmp_path):
+    from earthsci_ast import validation
+
+    forcing_roles = ["Forcing3", "Forcing1", "Forcing2"]
+    bind = {
+        "Source": "Chem",
+        "Sink": "Dep",
+        "Alias": "Dep",
+        **dict.fromkeys(forcing_roles, "Shared"),
+    }
+    library = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Forcing"},
+        "coupling_roles": {role: {} for role in bind},
+        "coupling": [
+            {
+                "type": "operator_compose",
+                "systems": ["Source", "Sink"],
+                "translate": {"Source.O3": "Sink.ozone", "Source.NO2": "Sink.no2"},
+            },
+            *[
+                {"type": "operator_compose", "systems": [role, "Alias"]}
+                for role in forcing_roles
+            ],
+        ],
+    }
+    _write(tmp_path, "forcing.esm", library)
+    assembly = json.loads((Path(_CORPUS) / "import_misbind_translate.esm").read_text())
+    assembly["models"]["Shared"] = _param_model()
+    assembly["coupling"][0].update(ref="./forcing.esm", bind=bind)
+    esm = load_document(assembly, base_path=str(tmp_path))
+
+    sorted_groups = []
+
+    def record_sort(roles):
+        sorted_groups.append(set(roles))
+        return sorted(roles)
+
+    monkeypatch.setattr(validation, "sorted", record_sort, raising=False)
+    findings = [e for e in validate(esm).structural_errors if (e.details or {}).get("role")]
+    assert [(e.details["reference"], e.details["role"]) for e in findings] == [
+        ("Dep.ozone", "Alias, Sink"),
+        ("Dep.no2", "Alias, Sink"),
+    ]
+    assert sorted_groups == [{"Alias", "Sink"}]
+
+
 def test_missing_translate_endpoints_deduplicate_without_pairwise_comparisons():
     from earthsci_ast.flatten import unresolved_translate_endpoints
 

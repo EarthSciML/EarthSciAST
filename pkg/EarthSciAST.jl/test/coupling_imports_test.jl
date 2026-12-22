@@ -796,11 +796,11 @@ end
 end
 
 @testset "import diagnostic uses the deepest bound component and sorted roles" begin
-    labels = EarthSciAST._binding_role_labels(
+    roles = EarthSciAST._binding_roles_by_component(
         Dict("Root" => "Grid", "Sink" => "Grid.α", "Alias" => "Grid.α")
     )
-    @test EarthSciAST._bound_component_for(labels, "Grid.α.missing") == ("Grid.α", "Alias, Sink")
-    @test EarthSciAST._bound_component_for(labels, "Grid.α") == ("Grid.α", "Alias, Sink")
-    @test EarthSciAST._bound_component_for(labels, "Grid.α2.missing") == ("Grid", "Root")
-    @test EarthSciAST._bound_component_for(labels, "Other.child.missing") == ("Other", "")
+    @test EarthSciAST._bound_component_for(roles, "Grid.α.missing") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(roles, "Grid.α") == ("Grid.α", "Alias, Sink")
+    @test EarthSciAST._bound_component_for(roles, "Grid.α2.missing") == ("Grid", "Root")
+    @test EarthSciAST._bound_component_for(roles, "Other.child.missing") == ("Other", "")
 end
