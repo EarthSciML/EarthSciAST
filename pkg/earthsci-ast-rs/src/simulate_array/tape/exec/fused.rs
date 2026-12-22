@@ -3021,6 +3021,10 @@ const FRAMES_MAX_RUNS: usize = 256;
 #[derive(Default)]
 pub(in crate::simulate_array::tape) struct FramesScratch {
     regs: Vec<f64>,
+    /// The register files of the pool's workers in a split group, one per
+    /// share past the first (which uses `regs`), grown by the first split
+    /// that needs them.
+    peer_regs: Vec<Vec<f64>>,
     /// Frame-major: frame `k`'s scalars, inputs and outputs.
     svals: Vec<f64>,
     bases: Vec<*const f64>,
@@ -3044,6 +3048,13 @@ unsafe impl Send for FramesScratch {}
 /// and each frame's inputs are read from (and outputs written to) its own
 /// storage.
 ///
+/// Under width `ways` a group with the work splits across the pool: each
+/// worker takes a range of the elements of every frame, or, when the frames
+/// hold too few elements to give each worker its floor, a range of the
+/// frames. The group is elementwise, so each element is still computed by
+/// the same kernels from the same operands, whichever worker and chunk
+/// computes it, and the result is the serial one bitwise.
+///
 /// # Safety
 /// As for [`exec_fused`], for every frame.
 #[allow(clippy::too_many_arguments)]
@@ -3056,6 +3067,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
     simd: SimdLevel,
     fx: &mut FramesScratch,
     to: Option<(usize, &[*mut f64])>,
+    ways: usize,
 ) {
     let fs = &prog.fused[spec];
     let nk = envs.n;
@@ -3067,6 +3079,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         .count();
     let FramesScratch {
         regs,
+        peer_regs,
         svals,
         bases,
         outs,
@@ -3122,40 +3135,193 @@ pub(super) unsafe fn exec_fused_frames<'s>(
     }
     let w = FramesWork {
         fs,
-        nk,
         svals,
         bases,
         outs,
         runs,
     };
-    match simd {
-        SimdLevel::Generic => unsafe { fused_frames_generic(&w, regs) },
-        #[cfg(target_arch = "x86_64")]
-        SimdLevel::Avx2 => unsafe { fused_frames_avx2(&w, regs) },
-        #[cfg(target_arch = "x86_64")]
-        SimdLevel::Avx512 => unsafe { fused_frames_avx512(&w, regs) },
+    let n_run: usize = runs.iter().map(|r| r.len as usize).sum();
+    let all = FramesWindow {
+        frames: 0..nk,
+        elems: 0..n_run,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let cut = frames_cut(fs, nk, n_run, ways);
+        if cut.ways > 1 {
+            #[cfg(test)]
+            super::par::note_body_split(true);
+            while peer_regs.len() < cut.ways - 1 {
+                peer_regs.push(vec![0.0; regs_len]);
+            }
+            for r in peer_regs.iter_mut() {
+                if r.len() < regs_len {
+                    r.resize(regs_len, 0.0);
+                }
+            }
+            let job = FramesJob {
+                w: &w,
+                main: regs.as_mut_ptr(),
+                peers: peer_regs.as_mut_ptr(),
+                regs_len,
+                precision: crate::precision::active(),
+            };
+            let job = &job;
+            super::pool::run(cut.ways, &move |share| {
+                // The whole job, not its fields (which are not `Sync`).
+                let job: &FramesJob = job;
+                let _p = crate::precision::enter(job.precision);
+                // SAFETY: share `share` runs once per dispatch, so each
+                // register file has one user; the windows of the shares are
+                // disjoint, so no two write the same output element.
+                unsafe {
+                    let regs = if share == 0 {
+                        std::slice::from_raw_parts_mut(job.main, job.regs_len)
+                    } else {
+                        let r = &mut *job.peers.add(share - 1);
+                        &mut r[..job.regs_len]
+                    };
+                    run_frames_window(job.w, regs, simd, &cut.window(share, nk, n_run));
+                }
+            });
+            return;
+        }
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ways, peer_regs);
+    unsafe { run_frames_window(&w, regs, simd, &all) }
 }
 
 /// What [`fused_frames`] runs: one group, its frames' resolved operands.
 struct FramesWork<'a> {
     fs: &'a FusedSpec,
-    nk: usize,
     svals: &'a [f64],
     bases: &'a [*const f64],
     outs: &'a [*mut f64],
     runs: &'a [FusedRun],
 }
 
+/// The part of a group over the frames one share computes: the frames
+/// `frames`, at the positions `elems` of the group's runs laid end to end.
+struct FramesWindow {
+    frames: std::ops::Range<usize>,
+    elems: std::ops::Range<usize>,
+}
+
+/// How a group over the frames splits: `ways` shares (1: whole), each a
+/// range of the elements of every frame (`by_elems`) or a range of the
+/// frames.
+#[cfg(not(target_arch = "wasm32"))]
+struct FramesCut {
+    ways: usize,
+    by_elems: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FramesCut {
+    /// Share `w`'s window of a group of `nk` frames, `n_run` elements each.
+    /// Element cuts fall on multiples of a cache line of elements.
+    fn window(&self, w: usize, nk: usize, n_run: usize) -> FramesWindow {
+        let cut = |n: usize, k: usize, align: usize| -> usize {
+            if k >= self.ways {
+                n
+            } else {
+                (n * k / self.ways) / align * align
+            }
+        };
+        if self.by_elems {
+            FramesWindow {
+                frames: 0..nk,
+                elems: cut(n_run, w, 8)..cut(n_run, w + 1, 8),
+            }
+        } else {
+            FramesWindow {
+                frames: cut(nk, w, 1)..cut(nk, w + 1, 1),
+                elems: 0..n_run,
+            }
+        }
+    }
+}
+
+/// The split of a group over `nk` frames of `n_run` elements under width
+/// `ways`: as wide as [`super::par::fused_ways`] makes the group's work over
+/// all its frames, by elements when every share gets enough of them, else by
+/// frames, at most one share a frame.
+#[cfg(not(target_arch = "wasm32"))]
+fn frames_cut(fs: &FusedSpec, nk: usize, n_run: usize, ways: usize) -> FramesCut {
+    const WHOLE: FramesCut = FramesCut {
+        ways: 1,
+        by_elems: true,
+    };
+    if ways <= 1 {
+        return WHOLE;
+    }
+    let w = super::par::fused_ways(
+        nk.saturating_mul(n_run),
+        || super::par::fused_cost(fs),
+        ways,
+    );
+    if w <= 1 {
+        return WHOLE;
+    }
+    // A share of the elements must still fill a few chunks' cache lines.
+    let floor = if super::par::forced() { 1 } else { 64 };
+    if n_run >= w * floor {
+        return FramesCut {
+            ways: w,
+            by_elems: true,
+        };
+    }
+    match w.min(nk) {
+        0 | 1 => WHOLE,
+        w => FramesCut {
+            ways: w,
+            by_elems: false,
+        },
+    }
+}
+
+/// A split group's operands and register files, shared with the pool's
+/// workers.
+#[cfg(not(target_arch = "wasm32"))]
+struct FramesJob<'a> {
+    w: &'a FramesWork<'a>,
+    main: *mut f64,
+    peers: *mut Vec<f64>,
+    regs_len: usize,
+    precision: crate::precision::Precision,
+}
+
+// SAFETY: the pointers address the frames' slabs, their arguments and the
+// register files, which outlive the dispatch that uses them; every share
+// reads the operands and writes only its own window's outputs and its own
+// register file.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl Sync for FramesJob<'_> {}
+
+/// Run window `win` of group `w` through the SIMD clone `simd`.
+///
+/// # Safety
+/// As for [`exec_fused_frames`].
+unsafe fn run_frames_window(w: &FramesWork, regs: &mut [f64], simd: SimdLevel, win: &FramesWindow) {
+    match simd {
+        SimdLevel::Generic => unsafe { fused_frames_generic(w, regs, win) },
+        #[cfg(target_arch = "x86_64")]
+        SimdLevel::Avx2 => unsafe { fused_frames_avx2(w, regs, win) },
+        #[cfg(target_arch = "x86_64")]
+        SimdLevel::Avx512 => unsafe { fused_frames_avx512(w, regs, win) },
+    }
+}
+
 #[inline(never)]
-unsafe fn fused_frames_generic(w: &FramesWork, regs: &mut [f64]) {
-    unsafe { fused_frames(w, regs) }
+unsafe fn fused_frames_generic(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
+    unsafe { fused_frames(w, regs, win) }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn fused_frames_avx2(w: &FramesWork, regs: &mut [f64]) {
-    unsafe { fused_frames(w, regs) }
+unsafe fn fused_frames_avx2(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
+    unsafe { fused_frames(w, regs, win) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3165,40 +3331,46 @@ unsafe fn fused_frames_avx2(w: &FramesWork, regs: &mut [f64]) {
     enable = "avx512dq",
     enable = "avx512bw"
 )]
-unsafe fn fused_frames_avx512(w: &FramesWork, regs: &mut [f64]) {
-    unsafe { fused_frames(w, regs) }
+unsafe fn fused_frames_avx512(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
+    unsafe { fused_frames(w, regs, win) }
 }
 
-/// The chunk loop of [`exec_fused_frames`]. Each run of the schedule is cut
-/// into chunks of at most [`FCHUNK`] elements; each micro-op is dispatched
-/// once per chunk and applied to every frame's part of it in turn, its
-/// operands read in place: a register holds frame `k`'s part at `k * cc`, an
-/// input is read from frame `k`'s own source, a scalar is frame `k`'s value,
-/// and an output the micro-op writes last (`FusedSpec::direct`) is written
-/// straight into frame `k`'s storage.
+/// The chunk loop of [`exec_fused_frames`], over window `win`. Each run of
+/// the schedule is cut into chunks of at most [`FCHUNK`] elements; each
+/// micro-op is dispatched once per chunk and applied to every frame's part
+/// of it in turn, its operands read in place: a register holds frame `k`'s
+/// part at `k * cc`, an input is read from frame `k`'s own source, a scalar
+/// is frame `k`'s value, and an output the micro-op writes last
+/// (`FusedSpec::direct`) is written straight into frame `k`'s storage.
 #[inline(always)]
-unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64]) {
+unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
     let FramesWork {
         fs,
-        nk,
         svals,
         bases,
         outs,
         runs,
     } = *w;
+    let (f0, nk) = (win.frames.start, win.frames.end);
     let (ni, nsc, no) = (fs.inputs.len(), fs.scalars.len(), fs.outputs.len());
     let cs = FCHUNK;
     let rp = regs.as_mut_ptr();
     // Frames per pass: a register holds one chunk of every frame of a pass.
-    let per = nk.min(cs);
-    let mut g0 = 0usize;
+    let per = (nk - f0.min(nk)).min(cs);
+    let mut g0 = f0;
     while g0 < nk {
         let fk = (nk - g0).min(per);
         let cw = (cs / fk).max(1);
         let base = |k: usize, i: usize| bases[(g0 + k) * ni + i];
+        // The run's first position among the runs laid end to end.
+        let mut pos = 0usize;
         for run in runs {
             let len = run.len as usize;
-            let mut done = 0usize;
+            let first = pos;
+            pos += len;
+            // This window's part of the run: `done..len`.
+            let len = win.elems.end.min(pos).saturating_sub(first);
+            let mut done = win.elems.start.max(first) - first;
             while done < len {
                 let cc = (len - done).min(cw);
                 let at = run.out_off as usize + done;

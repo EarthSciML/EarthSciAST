@@ -102,6 +102,120 @@ fn split_calls_are_bit_identical_to_serial() {
     }
 }
 
+#[test]
+fn a_concat_of_scalar_regions_stays_whole() {
+    use super::super::ir::{Cadence, Instr};
+    use super::super::test_support::{compile, d_eq, doc, idx};
+    use serde_json::json;
+
+    let n = 4096;
+    let compiled = compile(doc(
+        json!({"u": {"type": "unknown", "shape": ["i"]}, "s": {"type": "unknown"}}),
+        vec![
+            d_eq(
+                "u",
+                n,
+                idx(
+                    json!({"op": "concat", "args": vec!["s"; n as usize], "axis": 0}),
+                    &[json!("i")],
+                ),
+            ),
+            json!({"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 0}),
+        ],
+    ));
+    let (prog, _) = taped(compiled.build_tape(&HashSet::new()));
+    let ins = prog.instrs[prog.section_range(Cadence::Continuous)]
+        .iter()
+        .find(|ins| {
+            matches!(ins, Instr::Assemble { table, .. }
+            if prog.tables.assemblies[*table as usize].parts.len() == n as usize)
+        })
+        .expect("one assembly with a region for each scalar");
+    assert_eq!(super::par::split_width(&prog, ins, 4), 1);
+}
+
+#[test]
+fn a_multidimensional_concat_visits_only_window_rows() {
+    use super::super::test_support::{assert_bits_eq, compile, d_eq_over, idx};
+    use super::par::take_assembly_rows;
+    use super::pool::run;
+    use crate::simulate_array::RhsStats;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let m = 1025;
+    let input = |name| {
+        d_eq_over(
+            name,
+            &["i", "j", "k"],
+            json!({"i": [1, 2], "j": [1, m], "k": [1, 2]}),
+            json!(0),
+        )
+    };
+    let concat = d_eq_over(
+        "u",
+        &["i", "j", "l"],
+        json!({"i": [1, 2], "j": [1, m], "l": [1, 4]}),
+        idx(
+            json!({"op": "concat", "args": ["a", "b"], "axis": 2}),
+            &[json!("i"), json!("j"), json!("l")],
+        ),
+    );
+    let compiled = compile(json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "multidimensional_concat"},
+        "index_sets": {
+            "i": {"kind": "interval", "size": 2},
+            "j": {"kind": "interval", "size": m},
+            "k": {"kind": "interval", "size": 2},
+            "l": {"kind": "interval", "size": 4}
+        },
+        "models": {"M": {
+            "variables": {
+                "a": {"type": "unknown", "shape": ["i", "j", "k"]},
+                "b": {"type": "unknown", "shape": ["i", "j", "k"]},
+                "u": {"type": "unknown", "shape": ["i", "j", "l"]}
+            },
+            "equations": [input("a"), input("b"), concat]
+        }}
+    }));
+    let n = compiled.state_variable_names().len();
+    let state: Vec<_> = (1..=n).map(|k| k as f64).collect();
+    let params = compiled.debug_resolve_params(&HashMap::new());
+    let eval = |ways| {
+        let mut scratch = compiled.debug_new_scratch_taped().expect("a tape");
+        let mut stats = RhsStats::default();
+        let mut dy = vec![f64::NAN; n];
+        force_split(Some(ways));
+        compiled.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        run(ways, &|_| {
+            take_assembly_rows();
+        });
+        dy.fill(f64::NAN);
+        compiled.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        dy
+    };
+    let serial = eval(1);
+    let ways = 3;
+    let split = with_test_pool(|| {
+        let split = eval(ways);
+        let rows = AtomicUsize::new(0);
+        run(ways, &|_| {
+            rows.fetch_add(take_assembly_rows(), Ordering::Relaxed);
+        });
+        let rows = rows.into_inner();
+        // Each row start belongs to one window. Each cut can add one row
+        // check on either side in each of the two regions.
+        assert!(
+            (4 * m..=4 * m + 4 * (ways - 1)).contains(&rows),
+            "visited {rows} rows"
+        );
+        split
+    });
+    assert_bits_eq(&split, &serial, "split multidimensional concat");
+}
+
 /// The scaling regrid's apply — the gather of the source field at each
 /// admitted pair, the product with its weight, the segmented sum and the
 /// fused group over the target cells — is one chain, so a threaded steady
@@ -217,13 +331,13 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
 
     // Populate the calling thread's cache in the old layout and exercise
     // a hit across fresh slab and output borrows.
-    ctx.exec.serial = true;
+    ctx.set_serial();
     for _ in 0..2 {
         dy.fill(f64::NAN);
         run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
         assert_bits_eq(&dy, &expected, "initial slab layout");
     }
-    ctx.exec.serial = false;
+    ctx.exec.max_threads = None;
     with_test_pool(|| {
         for ways in [2, 3] {
             force_split(Some(ways));
@@ -240,7 +354,7 @@ fn fused_operands_follow_a_replan_in_the_same_slab() {
     assert_eq!(ctx.exec.slot_off[slot], next.slot_off[slot]);
 
     // A serial call must also use the planner's new layout.
-    ctx.exec.serial = true;
+    ctx.set_serial();
     dy.fill(f64::NAN);
     run_tape_inputs(&mut ctx, &input, &mut dy, ZeroDy::Unwritten);
     assert_bits_eq(&dy, &expected, "serial after replanning");

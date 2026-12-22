@@ -391,7 +391,7 @@ pub(super) fn run_range(
                 // execution. SAFETY: as for the instruction loop: this thread
                 // alone runs the calls now.
                 let n = calls_at(prog, pc).min(range.end - pc);
-                unsafe { exec_calls(env, slab, pc, n, &mut scratch.funcs) };
+                unsafe { exec_calls(env, slab, pc, n, &mut scratch.funcs, call_split) };
                 pc += n;
                 continue;
             }
@@ -1296,7 +1296,10 @@ pub(super) fn calls_at(prog: &TapeProgram, pc: usize) -> usize {
 /// of calls of one function, [`TapeProgram::call_batches`]) as one execution
 /// of their function with this thread's function contexts `funcs`: resolve
 /// each call's arguments to its caller's views and values, run the function
-/// over them, and copy each call's result into its `out`.
+/// over them, and copy each call's result into its `out`. `ways` is the
+/// width the function's body may split at (1: it runs whole on this
+/// thread): the calling thread's call width when it runs the calls outside
+/// any fork, 1 for a task of a fork (see `par`).
 ///
 /// # Safety
 /// As for [`exec_straight`]: nothing another thread runs meanwhile writes
@@ -1307,6 +1310,7 @@ pub(super) unsafe fn exec_calls(
     pc: usize,
     n: usize,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
+    ways: usize,
 ) {
     let prog = env.prog;
     let calls = &prog.instrs[pc..pc + n];
@@ -1317,7 +1321,7 @@ pub(super) unsafe fn exec_calls(
         ff.args
             .push(&prog.tables.calls[call_of(ins) as usize], env, slab, target);
     }
-    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true) } {
+    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true, ways) } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }
@@ -1406,6 +1410,14 @@ impl super::FrameArgs {
 /// including one from priming a nested call, reaches the row's fault scope.
 /// The caller then replays the sweep in cell order.
 ///
+/// `ways` is the width the caller allows (1: the body runs whole on this
+/// thread). The body's own width is set by its work over the frames
+/// ([`super::par::body_ways`]); at it, each large instruction of the body
+/// splits as a call's own does, and a fused group run over the frames at
+/// once splits its frames or its elements ([`super::fused::exec_fused_frames`]).
+/// Every split divides independent elements, each computed as on the serial
+/// path, so the frames' results are the serial results bitwise.
+///
 /// # Safety
 /// The array arguments must stay live and unwritten while it runs, and the
 /// targets must be the callers' result slots, which nothing reads meanwhile.
@@ -1415,6 +1427,7 @@ pub(super) unsafe fn run_frames(
     forcing: super::ForcingView,
     declared: &HashSet<String>,
     replay_faults: bool,
+    ways: usize,
 ) -> bool {
     let super::FuncFrames {
         ctx,
@@ -1457,6 +1470,24 @@ pub(super) unsafe fn run_frames(
     };
     let prime_end = (prog.n_const + prog.n_segment) as usize;
     let end = prog.instrs.len();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ways = {
+        let w = super::par::body_ways(exec.call_work, n, ways);
+        // Every instruction of the body, run by the loop or below, splits
+        // at this width.
+        exec.scratch.fscratch.workers.call_ways = w;
+        exec.scratch.fscratch.workers.threads = w;
+        #[cfg(test)]
+        if w > 1 {
+            super::par::note_body_split(false);
+        }
+        w
+    };
+    #[cfg(target_arch = "wasm32")]
+    let ways = {
+        let _ = ways;
+        1
+    };
     let mut no_dy: [f64; 0] = [];
     if !*primed {
         exec.frame_off = 0;
@@ -1546,6 +1577,7 @@ pub(super) unsafe fn run_frames(
                         frames,
                         &mut scratch.funcs,
                         replay_faults,
+                        ways,
                     )
                 };
                 pc += len;
@@ -1588,6 +1620,7 @@ pub(super) unsafe fn run_frames(
                         *simd,
                         fx,
                         to,
+                        ways,
                     )
                 };
             }
@@ -1614,8 +1647,9 @@ pub(super) unsafe fn run_frames(
                         layout: *layout,
                     };
                     // SAFETY: every instruction before it has run in this
-                    // frame, and this thread alone runs the frames.
-                    unsafe { exec_straight(&cx, ins, scratch, 1) };
+                    // frame, and this thread alone runs the frames (a split
+                    // waits for its shares).
+                    unsafe { exec_straight(&cx, ins, scratch, ways) };
                 }
             }
             // An instruction the calling thread orders (a fault, a forcing
@@ -1704,10 +1738,11 @@ impl Frames<'_> {
 /// [`exec_calls`] inside a batched execution: the calls `pc..pc + len` of
 /// function program `prog`, each in every frame of `envs` (frame `k`'s slab
 /// in `frames`), as one execution of their function over `len × frames`
-/// frames.
+/// frames, its body allowed width `ways`.
 ///
 /// # Safety
 /// As for [`run_frames`].
+#[allow(clippy::too_many_arguments)]
 unsafe fn exec_calls_frames(
     prog: &TapeProgram,
     pc: usize,
@@ -1716,6 +1751,7 @@ unsafe fn exec_calls_frames(
     mut frames: Frames,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
     replay_faults: bool,
+    ways: usize,
 ) {
     let calls = &prog.instrs[pc..pc + len];
     let mut ff = take_frames(prog, pc, funcs);
@@ -1730,7 +1766,16 @@ unsafe fn exec_calls_frames(
         }
     }
     let env0 = &envs.base;
-    if unsafe { run_frames(&mut ff, env0.t, env0.forcing, env0.declared, replay_faults) } {
+    if unsafe {
+        run_frames(
+            &mut ff,
+            env0.t,
+            env0.forcing,
+            env0.declared,
+            replay_faults,
+            ways,
+        )
+    } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }

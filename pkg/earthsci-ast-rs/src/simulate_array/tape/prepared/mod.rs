@@ -67,6 +67,15 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// Per state variable, the column-major strides of its box: its block
     /// in the flat state vector and in `dy`.
     pub(in crate::simulate_array::tape) state_cm: Vec<super::super::DimI>,
+    /// Whether running the program can latch a fault
+    /// ([`TapeProgram::can_fault`]): read by every execution context of a
+    /// function, of which a call tree makes one per call site and thread.
+    pub(in crate::simulate_array::tape) can_fault: bool,
+    /// The estimated element-operations of one call's continuous section
+    /// (`exec::program_work`), which sets how wide a call or a function's
+    /// body splits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::simulate_array::tape) work: usize,
 }
 
 pub(in crate::simulate_array::tape) struct WholeReads {
@@ -144,6 +153,9 @@ impl Prepared {
         Prepared {
             #[cfg(not(target_arch = "wasm32"))]
             seg_chains,
+            can_fault: prog.can_fault(),
+            #[cfg(not(target_arch = "wasm32"))]
+            work: super::exec::program_work(prog),
             block_cuts,
             dy: dy::DyPlacement::of(prog, &guarded),
             plan_full: plans_full(prog),

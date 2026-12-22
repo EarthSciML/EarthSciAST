@@ -2227,8 +2227,9 @@ impl RowCx<'_> {
         let _p = (rc.prec != crate::precision::active()).then(|| crate::precision::enter(rc.prec));
         let scope = crate::simulate_array::eval::FaultScope::enter();
         // SAFETY: the array arguments are sources the body does not
-        // write, and each target is this call's register at its lane.
-        let direct = unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, false) };
+        // write, and each target is this call's register at its lane. A row
+        // splits its lanes across threads itself: the body runs whole.
+        let direct = unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, false, 1) };
         let faulted = scope.take().is_some();
         drop(scope);
         if faulted {
