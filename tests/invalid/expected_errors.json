@@ -5062,5 +5062,35 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a74.9.1.6 (editorial, decided 2026-12-21 for the PR #1121 review). The schema also refuses the key (`$defs/ComponentKey` minLength); its finding is not pinned."
+  },
+  "scoped_ref_local_head_no_fallback_nested.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/subsystems/S/equations/0/rhs",
+        "code": "unresolved_scoped_ref",
+        "details": {
+          "variable": "B.k",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6 (Q-132 ruling 2026-12-21), one level down: `B` is a subsystem key of `A.S`, so `B.k` is read below `A.S` only. Found by the hollow-proof review of PR #1130 (Python flatten emitted `A.S.B.k`; Go and Rust validate missed it)."
+  },
+  "undefined_variable_in_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/A/subsystems/S/equations/0/rhs",
+        "code": "undefined_variable",
+        "details": {
+          "variable": "zzz",
+          "equation_index": 0
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6: a bare reference in a subsystem's equation names a variable of that subsystem. Found by the hollow-proof review of PR #1130 (Python, Go, TypeScript and Rust flatten emitted `A.S.zzz`)."
   }
 }

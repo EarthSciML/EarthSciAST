@@ -80,6 +80,8 @@ INVALID_DOCUMENTS = (
     "undefined_variable_named_like_op.esm",
     "unknown_variable_ref.esm",
     "scoped_ref_local_head_no_fallback.esm",
+    "scoped_ref_local_head_no_fallback_nested.esm",
+    "undefined_variable_in_subsystem.esm",
     "unresolved_scoped_ref.esm",
     "unresolved_scoped_ref_in_variable_map_transform.esm",
     "unresolved_scoped_ref_missing_system.esm",
