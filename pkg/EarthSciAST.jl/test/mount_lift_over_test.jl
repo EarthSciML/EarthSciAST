@@ -236,4 +236,39 @@ include("testutils.jl")
             failure.structural_errors
         )
     end
+
+    # esm-spec §4.7 item 2: `index(E, s…)` at a lifted cell is `E` with that
+    # cell's inputs, indexed on `E`'s own axes. Lifted over 1 and 3 columns
+    # each fed its own `a` and `b`: each column is the column alone.
+    @testset "an index into an expression, $columns column(s)" for columns in (1, 3)
+        dir = dirname(host_path)
+        lifted = load_path(joinpath(dir, "index-forms-host-$columns.esm"))
+        host_vars = JSON3.read(read(joinpath(dir, "index-forms-host-$columns.esm"), String), Dict{String, Any})["models"]["Host"]["variables"]
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(lifted; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 4 * 6 * columns
+            @test all(r -> r.passed, results)
+            prob = esm_problem(lifted, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            for x in 1:columns
+                column = JSON3.read(read(joinpath(dir, "index-forms-column.esm"), String), Dict{String, Any})
+                column["models"]["Col"]["variables"]["a"]["default"] = host_vars["A"]["default"][x]
+                column["models"]["Col"]["variables"]["b"]["default"] = host_vars["B"]["default"][x]
+                path = joinpath(mktempdir(), "column.esm")
+                write(path, JSON3.write(column))
+                alone_prob = esm_problem(load_path(path), (0.0, 1.0); compiler)
+                alone = similar(alone_prob.u0)
+                alone_prob.f!(alone, alone_prob.u0, alone_prob.p, 0.0)
+                for v in ("yp", "ye", "yw", "yq"), k in 1:3, s in 1:2
+                    @test du[prob.var_map["Col.$v[$x,$k,$s]"]] === alone[alone_prob.var_map["Col.$v[$k,$s]"]]
+                end
+            end
+        end
+    end
+
+    @testset "a nested makearray of another rank is still refused" begin
+        failure = validate_path(joinpath(dirname(host_path), "index-forms-refused-nested-rank-host.esm"))
+        @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+    end
 end

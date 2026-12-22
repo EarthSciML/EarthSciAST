@@ -582,3 +582,146 @@ fn region_values_that_do_not_fit_are_refused() {
         );
     }
 }
+
+const INDEX_FORMS: [&str; 4] = ["yp", "ye", "yw", "yq"];
+
+/// `index-forms-column.esm` alone, its inputs set to column `x` of `host`.
+fn index_forms_alone(host: &Value, x: usize) -> earthsci_ast::EsmFile {
+    let vars = &host["models"]["Host"]["variables"];
+    let mut col: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-forms-column.esm")).unwrap())
+            .unwrap();
+    col["models"]["Col"]["variables"]["a"]["default"] = vars["A"]["default"][x].clone();
+    col["models"]["Col"]["variables"]["b"]["default"] = vars["B"]["default"][x].clone();
+    load_string(&col.to_string()).expect("column loads alone")
+}
+
+/// esm-spec §4.7 item 2: `index(E, s…)` at a lifted cell is `E` with that
+/// cell's inputs, indexed on `E`'s own axes. `index-forms-column.esm` indexes
+/// a `makearray` of scalar values, elementwise operations and `ifelse` over
+/// whole arrays, and a `makearray` whose region values are arrays of lower
+/// rank than their regions. Lifted over 1 and over 3 columns that each read
+/// their own `a` and `b`, every column's right-hand side is bit for bit the
+/// column's alone on that input, under both compilers, and the shared
+/// assertions hold.
+#[test]
+fn an_index_into_an_expression_reads_the_expression_at_the_cell() {
+    for n in [1usize, 3] {
+        let name = format!("index-forms-host-{n}.esm");
+        let host: Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture(&name)).unwrap()).unwrap();
+        let lifted_file = load_path(fixture(&name)).expect("lifted index forms load");
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let lifted = rhs(&lifted_file, compiler);
+            for x in 0..n {
+                let alone = rhs(&index_forms_alone(&host, x), compiler);
+                for v in INDEX_FORMS {
+                    let key = format!("Col.{v}");
+                    let (got, want) = (&lifted[&key], &alone[&key]);
+                    assert_eq!(got.len(), 6 * n, "{name} {key}");
+                    for k in 0..3 {
+                        for s in 0..2 {
+                            let g = got[x + n * (k + 3 * s)];
+                            let w = want[k + 3 * s];
+                            assert_eq!(
+                                g.to_bits(),
+                                w.to_bits(),
+                                "{name} {compiler:?} {key}[{x},{k},{s}]: {g} vs {w}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let results = earthsci_ast::run_inline_tests(
+            &lifted_file,
+            Some("Host"),
+            &earthsci_ast::SolveOptions::default(),
+        );
+        assert_eq!(results.len(), 4 * 6 * n, "{name}");
+        for r in &results {
+            assert!(r.passed, "{name}: {r:?}");
+        }
+    }
+}
+
+/// The cost condition of §4.7 item 2: at one column the lifted program is
+/// the column's own. `a` and `b` are made states (each held by `D = 0`) so
+/// that every form is evaluated at run time rather than folded at build, and
+/// the native program of the column lifted over one column has the same
+/// operations, arithmetic and selects as the column's alone.
+#[test]
+fn an_index_into_an_expression_costs_what_the_column_costs() {
+    let census = |file: &earthsci_ast::EsmFile| {
+        let opts = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        };
+        let prob = esm_problem(file, (0.0, 1.0), opts).expect("esm_problem");
+        rhs_program(&prob)
+            .expect("rhs_program")
+            .tape_census()
+            .expect("a native census")
+    };
+    let mut col: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("index-forms-column.esm")).unwrap())
+            .unwrap();
+    let model = &mut col["models"]["Col"];
+    for v in ["a", "b"] {
+        model["variables"][v]["type"] = json!("unknown");
+        model["equations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"lhs": {"op": "D", "args": [v], "wrt": "t"}, "rhs": 0.0}));
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let leaf = dir.path().join("index-forms-states.esm");
+    std::fs::write(&leaf, col.to_string()).unwrap();
+    let host = json!({
+        "esm": col["esm"],
+        "metadata": {"name": "index_forms_states_host"},
+        "index_sets": {
+            "x": {"kind": "interval", "size": 1},
+            "lev": {"kind": "interval", "size": 3},
+            "sp": {"kind": "interval", "size": 2}
+        },
+        "models": {"Col": {"ref": leaf.to_string_lossy(), "lift_over": ["x"]}}
+    });
+    let lifted = census(&load_string(&host.to_string()).expect("lifted column loads"));
+    let alone = census(&load_string(&col.to_string()).expect("column loads alone"));
+    eprintln!(
+        "lifted: dispatches {} arithmetic {} moves {} selects {} operations {:?} instructions {:?}",
+        lifted.dispatches,
+        lifted.arithmetic,
+        lifted.moves,
+        lifted.selects,
+        lifted.operations,
+        lifted.instructions
+    );
+    eprintln!(
+        "alone:  dispatches {} arithmetic {} moves {} selects {} operations {:?} instructions {:?}",
+        alone.dispatches,
+        alone.arithmetic,
+        alone.moves,
+        alone.selects,
+        alone.operations,
+        alone.instructions
+    );
+    assert!(alone.arithmetic > 0, "the forms are evaluated at run time");
+    assert_eq!(lifted.operations, alone.operations);
+    assert_eq!(lifted.arithmetic, alone.arithmetic);
+    assert_eq!(lifted.selects, alone.selects);
+}
+
+/// A nested `makearray` whose rank is not the result's has no per-column
+/// reading (§4.7, pipeline and checks), and stays refused.
+#[test]
+fn a_nested_makearray_of_another_rank_is_still_refused() {
+    let err = load_path(fixture("index-forms-refused-nested-rank-host.esm"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("lift_over_unsupported") && err.contains("nested `makearray`"),
+        "{err}"
+    );
+}

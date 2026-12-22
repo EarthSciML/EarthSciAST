@@ -350,25 +350,17 @@ function _lift_expr_node(cell, node, bound, memo)
             end
             base = _expand_all(base, cell.refs.registry, cell.refs.where)
         end
-        if _lift_var(cell, base, bound) !== nothing
-            indices = vcat(cell.lift_loops, indices)
-        elseif _lift_reads_component(cell, base, bound)
-            if _lift_op(base) == "faq" && !isempty(indices) && length(_lift_output_slots(base)) == length(indices)
-                # An array written in a twin's body and read by element: the
-                # same, when it does not depend on the reading element.
-                hv = cell.ctx === nothing ? nothing : _lift_anon_array(cell, base, bound, memo)
-                if hv !== nothing
-                    out = copy(node)
-                    out["args"] = Any[hv, cell.lift_loops..., indices...]
-                    return out
-                end
-                base = _lift_indexed_faq(cell, base, bound)
-            else
-                _mount_lift_fail(cell.where, "cannot read an `index` into a component expression per cell")
-            end
-        end
+        distributed = _lift_distribute_index(cell, base, @view(args[2:end]), bound)
+        distributed === nothing || return _lift_at_cell(cell, distributed, bound, memo)
+        # esm-spec §4.7 item 2: `index(E, s…)` at the cell is `E` with this
+        # cell's inputs, indexed on `E`'s own axes (`_lift_read_array`). An
+        # array over the lift axes then its own (a component variable, or an
+        # array written in a twin's body that does not depend on the reading
+        # element) keeps the direct form `index(v, q…, s…)`.
+        read = _lift_read_array(cell, base, bound, memo; indices = length(indices))
         out = copy(node)
-        out["args"] = Any[base, indices...]
+        out["args"] = read isa _LiftColumns ? Any[read.base, cell.lift_loops..., indices...] :
+            Any[read, indices...]
         return out
     elseif op == "faq"
         return _lift_nested_faq(cell, node, bound)
@@ -390,6 +382,135 @@ function _lift_expr_node(cell, node, bound, memo)
     end
     return out
 end
+
+# `index(op(x…), s…)` for an elementwise `op` whose every array operand has
+# the rank of the subscripts: `op(index(x, s…)…)`, each scalar operand as
+# written, so each element is the column's own arithmetic. `nothing` for any
+# other base, which is read as an array at the cell (`_lift_read_array`).
+function _lift_distribute_index(cell, base, subscripts, bound)
+    (_is_object(base) && !isempty(subscripts)) || return nothing
+    op = _lift_op(base)
+    (op isa AbstractString && _is_scalar_op(op)) || return nothing
+    _lift_reads_component(cell, base, bound) || return nothing
+    args = Any[]
+    for a in _raw_get(base, "args", Any[])
+        rank = _lift_array_rank(cell, a, bound)
+        if rank === nothing
+            push!(args, a)
+        elseif rank == length(subscripts)
+            push!(args, OrderedDict{String, Any}("op" => "index", "args" => Any[a, subscripts...]))
+        else
+            return nothing
+        end
+    end
+    out = copy(base)
+    out["args"] = args
+    return out
+end
+
+# An array over the lift axes then its own, read at the cell's lift
+# coordinates: a component variable, or a twin's lifted array.
+struct _LiftColumns
+    base::Any
+end
+
+# The rank of an array-valued expression over its own axes (`nothing` for a
+# scalar). An elementwise operation's is its operands' largest (§4.3.4 rule 2
+# pads the others).
+function _lift_array_rank(cell, e, bound)
+    if e isa AbstractString
+        key = _lift_var(cell, e, bound)
+        key === nothing && return nothing
+        shape = get(cell.shapes, key, nothing)
+        return shape === nothing || isempty(shape) ? nothing : length(shape)
+    end
+    e isa AbstractDict || return nothing
+    op = _lift_op(e)
+    args = get(e, "args", Any[])
+    if op == "faq"
+        n = length(_lift_output_slots(e))
+        return n > 0 ? n : nothing
+    elseif op == "makearray"
+        regions = get(e, "regions", Any[])
+        return isempty(regions) ? nothing : length(first(regions))
+    elseif op == "index"
+        isempty(args) && return nothing
+        r = _lift_array_rank(cell, first(args), bound)
+        r === nothing && return nothing
+        rest = r - (length(args) - 1)
+        return rest > 0 ? rest : nothing
+    elseif op in ("transpose", "concat")
+        return isempty(args) ? nothing : _lift_array_rank(cell, first(args), bound)
+    elseif op == "reshape"
+        n = length(get(e, "shape", Any[]))
+        return n > 0 ? n : nothing
+    elseif isempty(op) || op in ("const", "D", "ic", "Pre") || _is_apply_node(e)
+        return nothing
+    end
+    ranks = [r for r in (_lift_array_rank(cell, a, bound) for a in args) if r !== nothing]
+    return isempty(ranks) ? nothing : maximum(ranks)
+end
+
+# An array-valued expression read as an array at the cell (§4.7 item 2): the
+# expression with this cell's inputs, over its own axes. A component variable
+# is a `_LiftColumns`, read by the caller at the lift coordinates; an
+# array-valued `faq` keeps its output loops with its body read at the cell (or,
+# read by element in a twin's body with `indices` subscripts and independent
+# of the reading element, is the twin's lifted array); a `makearray` keeps its
+# regions with each value read at the cell; any other operation keeps its op
+# with each array operand read the same way and each scalar one read at the
+# cell. A `reshape`, `transpose` or `concat` stays refused.
+function _lift_read_array(cell, e, bound, memo; indices = -1)
+    _lift_var(cell, e, bound) !== nothing && return _LiftColumns(e)
+    (e isa AbstractDict && _lift_reads_component(cell, e, bound)) || return e
+    op = _lift_op(e)
+    if op == "faq"
+        slots = _lift_output_slots(e)
+        isempty(slots) && return _lift_at_cell(cell, e, bound, memo)
+        if cell.ctx !== nothing && length(slots) == indices
+            hv = _lift_anon_array(cell, e, bound, memo)
+            hv === nothing || return _LiftColumns(hv)
+        end
+        return _lift_indexed_faq(cell, e, bound)
+    elseif op == "index" || _is_apply_node(e)
+        return _lift_at_cell(cell, e, bound, memo)
+    elseif op in _MOUNT_LIFT_SHAPE_OPS
+        # Read at the cell, the operand would read the enclosing lift loop; read
+        # over every column, the op's shape, perm or axis would need renumbering.
+        _mount_lift_fail(cell.where, "cannot read whole-array `$op` of a component variable per cell")
+    elseif op == "makearray"
+        out = copy(e)
+        out["values"] = Any[_lift_array_operand(cell, v, bound, memo) for v in e["values"]]
+        return out
+    elseif haskey(e, "args")
+        out = copy(e)
+        out["args"] = Any[_lift_array_operand(cell, a, bound, memo) for a in e["args"]]
+        return out
+    end
+    return e
+end
+
+# `_lift_read_array` as a value: a component variable becomes the array over
+# its own axes at the cell, a `faq` over its own index sets.
+function _lift_array_value(cell, e, bound, memo)
+    read = _lift_read_array(cell, e, bound, memo)
+    read isa _LiftColumns || return read
+    key = _lift_var(cell, read.base, bound)
+    shape = cell.shapes[key]
+    used = union(Set{String}(bound), cell.lift_loops, cell.own_loops, [String(read.base)])
+    loops = _fresh_loops(used, length(shape))
+    ranges = OrderedDict{String, Any}(l => OrderedDict{String, Any}("from" => a) for (l, a) in zip(loops, shape))
+    return OrderedDict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[loops...], "ranges" => ranges,
+        "expr" => _lift_index(read.base, Any[cell.lift_loops..., loops...]),
+    )
+end
+
+# An operand of an array read at the cell: an array one read as an array, a
+# scalar one read at the cell.
+_lift_array_operand(cell, e, bound, memo) =
+    _lift_array_rank(cell, e, bound) === nothing ? _lift_at_cell(cell, e, bound, memo) :
+    _lift_array_value(cell, e, bound, memo)
 
 function _lift_faq_body(cell, node, bound)
     out = copy(node)

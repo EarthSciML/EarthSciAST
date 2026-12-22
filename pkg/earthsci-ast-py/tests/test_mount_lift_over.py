@@ -468,3 +468,50 @@ def test_lifted_region_values_that_do_not_fit_are_refused(name, reason):
     with pytest.raises(SubsystemRefError, match=reason) as refused:
         load_path(FIXTURES / f"region-forms-refused-{name}-host.esm")
     assert refused.value.code == "lift_over_unsupported"
+
+
+_INDEX_FORMS = ("yp", "ye", "yw", "yq")
+
+
+# The interpreter only: this binding's native compiler refuses the column's own
+# `p` (an index into a makearray at symbolic subscripts), lifted or not.
+@pytest.mark.parametrize("compiler", ["interpreter"])
+@pytest.mark.parametrize("columns", [1, 3])
+def test_an_index_into_an_expression_reads_the_expression_at_the_cell(compiler, columns):
+    """esm-spec §4.7 item 2: ``index(E, s…)`` at a lifted cell is ``E`` with that
+    cell's inputs, indexed on ``E``'s own axes. Lifted over 1 and 3 columns, each fed
+    its own ``a`` and ``b``: the shared assertions hold, and each column's right-hand
+    side is bit for bit the column's alone on its input."""
+    name = f"index-forms-host-{columns}.esm"
+    loaded = load_path(FIXTURES / name)
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 4 * 6 * columns
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
+
+    cells = list(product(range(1, 4), range(1, 3)))
+    state = {
+        f"Col.{v}[{x},{k},{s}]": 0.0
+        for v in _INDEX_FORMS
+        for x in range(1, columns + 1)
+        for k, s in cells
+    }
+    lifted = evaluate_rhs(loaded, state, compiler=compiler)
+    host = load_fixture(FIXTURES / name)["models"]["Host"]["variables"]
+    for x in range(1, columns + 1):
+        column = load_fixture(FIXTURES / "index-forms-column.esm")
+        column["models"]["Col"]["variables"]["a"]["default"] = host["A"]["default"][x - 1]
+        column["models"]["Col"]["variables"]["b"]["default"] = host["B"]["default"][x - 1]
+        alone = evaluate_rhs(
+            load_document(column),
+            {f"Col.{v}[{k},{s}]": 0.0 for v in _INDEX_FORMS for k, s in cells},
+            compiler=compiler,
+        )
+        for v in _INDEX_FORMS:
+            for k, s in cells:
+                assert lifted[f"Col.{v}[{x},{k},{s}]"].hex() == alone[f"Col.{v}[{k},{s}]"].hex()
+
+
+def test_a_nested_makearray_of_another_rank_is_still_refused():
+    with pytest.raises(SubsystemRefError, match="nested makearray") as refused:
+        load_path(FIXTURES / "index-forms-refused-nested-rank-host.esm")
+    assert refused.value.code == "lift_over_unsupported"

@@ -340,6 +340,14 @@ fn add_offset(coordinate: Value, offset: i64) -> Value {
     }
 }
 
+/// An array-valued expression read at the cell ([`Cell::read_array`]).
+enum ArrayRead {
+    /// A component variable, read at the cell's lift coordinates.
+    Variable(String),
+    /// Any other array: the expression with the cell's inputs.
+    Expr(Value),
+}
+
 /// The rewrite of one equation's right-hand side at the cell.
 struct Cell<'a> {
     table: &'a Table<'a>,
@@ -412,10 +420,7 @@ impl Cell<'_> {
                 )),
                 Some(op @ ("reshape" | "transpose" | "concat")) => {
                     if self.reads_component(e, bound) {
-                        Err(self.fail(format!(
-                            "'{op}' consumes a whole array of the component, which has no \
-                             per-column reading"
-                        )))
+                        Err(self.whole_array_op(op))
                     } else {
                         Ok(e.clone())
                     }
@@ -456,6 +461,164 @@ impl Cell<'_> {
         }
     }
 
+    /// A `reshape`, `transpose` or `concat` of an array that reads the
+    /// component. Read at the cell, its operand would read the enclosing lift
+    /// loop, which a shape operation's operand may not; read over every column
+    /// instead, its `shape`, `perm` or `axis` would have to be renumbered past
+    /// the lift axes. Neither is this rule's.
+    fn whole_array_op(&self, op: &str) -> DiagnosticError {
+        self.fail(format!(
+            "'{op}' consumes a whole array of the component, which has no per-column reading"
+        ))
+    }
+
+    /// The rank of an array-valued expression over its own axes, when the
+    /// expression is array-valued and its rank can be read (`None` for a
+    /// scalar). A component variable's is its own shape's; an elementwise
+    /// operation's is its operands' largest (§4.3.4 rule 2 pads the others).
+    fn array_rank(&self, e: &Value, bound: &HashSet<String>) -> Option<usize> {
+        match e {
+            Value::String(n) if !bound.contains(n) => {
+                let key = self.table.resolve(self.path, n)?;
+                let shape = self.table.shapes.get(&key)?;
+                (!shape.is_empty()).then_some(shape.len())
+            }
+            Value::Object(o) => {
+                let args: &[Value] = o
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map_or(&[], Vec::as_slice);
+                match o.get("op").and_then(Value::as_str)? {
+                    "faq" => (faq_rank(o) > 0).then(|| faq_rank(o)),
+                    "makearray" => o
+                        .get("regions")
+                        .and_then(Value::as_array)
+                        .and_then(|r| r.first())
+                        .and_then(Value::as_array)
+                        .map(Vec::len),
+                    "index" => {
+                        let rank = self.array_rank(args.first()?, bound)?;
+                        rank.checked_sub(args.len() - 1).filter(|&r| r > 0)
+                    }
+                    "transpose" | "concat" => self.array_rank(args.first()?, bound),
+                    "reshape" => o.get("shape").and_then(Value::as_array).map(Vec::len),
+                    "const" | "D" | "ic" | "Pre" | "apply_operator" => None,
+                    _ => args.iter().filter_map(|a| self.array_rank(a, bound)).max(),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// An array-valued expression that reads the component, read as an
+    /// array at the cell (§4.7 item 2): the expression with this cell's
+    /// inputs, over its own axes. A component variable is the variable
+    /// itself, read by [`Cell::read_array`]'s caller at the cell's lift
+    /// coordinates; an array-valued `faq` keeps its output loops with its
+    /// body read at the cell; a `makearray` keeps its regions with each value
+    /// read at the cell; any other operation keeps its op with each array
+    /// operand read the same way and each scalar one read at the cell. A
+    /// `reshape`, `transpose` or `concat` stays refused
+    /// ([`Cell::whole_array_op`]).
+    fn read_array(&self, e: &Value, bound: &HashSet<String>) -> Result<ArrayRead, DiagnosticError> {
+        match e {
+            Value::String(n)
+                if !bound.contains(n) && self.table.resolve(self.path, n).is_some() =>
+            {
+                Ok(ArrayRead::Variable(n.clone()))
+            }
+            Value::Object(o) if self.reads_component(e, bound) => {
+                match o.get("op").and_then(Value::as_str) {
+                    Some("faq") if faq_rank(o) > 0 => Ok(ArrayRead::Expr(Value::Object(
+                        self.rewrite_indexed_faq(o, bound)?,
+                    ))),
+                    Some("faq") => Ok(ArrayRead::Expr(self.rewrite(e, bound)?)),
+                    Some("index") => Ok(ArrayRead::Expr(self.rewrite_index(o, bound)?)),
+                    Some("apply_operator") => Err(self.fail(
+                        "a definition reference survived expansion; it cannot be read per cell"
+                            .to_string(),
+                    )),
+                    Some(op @ ("reshape" | "transpose" | "concat")) => Err(self.whole_array_op(op)),
+                    Some("makearray") => {
+                        let mut out = o.clone();
+                        let values = o
+                            .get("values")
+                            .and_then(Value::as_array)
+                            .map(|vs| {
+                                vs.iter()
+                                    .map(|v| self.array_operand(v, bound))
+                                    .collect::<Result<Vec<_>, _>>()
+                            })
+                            .transpose()?;
+                        if let Some(values) = values {
+                            out.insert("values".to_string(), Value::Array(values));
+                        }
+                        Ok(ArrayRead::Expr(Value::Object(out)))
+                    }
+                    Some(_) => {
+                        let mut out = o.clone();
+                        if let Some(args) = o.get("args").and_then(Value::as_array) {
+                            let args = args
+                                .iter()
+                                .map(|a| self.array_operand(a, bound))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            out.insert("args".to_string(), Value::Array(args));
+                        }
+                        Ok(ArrayRead::Expr(Value::Object(out)))
+                    }
+                    None => Ok(ArrayRead::Expr(e.clone())),
+                }
+            }
+            _ => Ok(ArrayRead::Expr(e.clone())),
+        }
+    }
+
+    /// [`Cell::read_array`] as a value: a component variable becomes the
+    /// array over its own axes at the cell, a `faq` over its own index sets.
+    fn array_value(&self, e: &Value, bound: &HashSet<String>) -> Result<Value, DiagnosticError> {
+        match self.read_array(e, bound)? {
+            ArrayRead::Expr(v) => Ok(v),
+            ArrayRead::Variable(n) => {
+                let key = self
+                    .table
+                    .resolve(self.path, &n)
+                    .expect("a component variable");
+                let shape = self.table.shapes.get(&key).ok_or_else(|| {
+                    self.fail(format!("the shape of '{n}' could not be determined"))
+                })?;
+                let mut used = bound.clone();
+                used.extend(self.q.iter().cloned());
+                used.extend(self.own.iter().cloned());
+                used.insert(n.clone());
+                let loops = fresh_loops(&used, shape.len());
+                let ranges: Map<String, Value> = loops
+                    .iter()
+                    .zip(shape)
+                    .map(|(l, axis)| (l.clone(), from_range(axis)))
+                    .collect();
+                let subs = self.qs().chain(loops.iter().map(|l| json!(l)));
+                Ok(
+                    json!({"op": "faq", "args": [], "output_idx": loops, "ranges": ranges,
+                          "expr": index_of(json!(n), subs)}),
+                )
+            }
+        }
+    }
+
+    /// An operand of an array read at the cell: an array one read as an
+    /// array, a scalar one read at the cell.
+    fn array_operand(&self, e: &Value, bound: &HashSet<String>) -> Result<Value, DiagnosticError> {
+        if self.array_rank(e, bound).is_some() {
+            self.array_value(e, bound)
+        } else {
+            self.rewrite(e, bound)
+        }
+    }
+
+    /// `index(E, s…)` at the cell is `E` with this cell's inputs, indexed by
+    /// `s…` on `E`'s own axes (§4.7 item 2): `E` read by
+    /// [`Cell::read_array`]. A component variable keeps the direct form
+    /// `index(v, q…, s…)`.
     fn rewrite_index(
         &self,
         o: &Map<String, Value>,
@@ -469,47 +632,131 @@ impl Cell<'_> {
         let Some(base) = args.first() else {
             return Ok(Value::Object(o.clone()));
         };
+        if let Some(distributed) = self.distribute_index(base, &args[1..], bound) {
+            return self.rewrite(&distributed, bound);
+        }
+        if let Some(base) = self.place_region_values(base, &args[1..], bound)? {
+            let mut out = o.clone();
+            let mut new_args = vec![base];
+            for s in &args[1..] {
+                new_args.push(self.rewrite(s, bound)?);
+            }
+            out.insert("args".to_string(), Value::Array(new_args));
+            return Ok(Value::Object(out));
+        }
         let subs: Vec<Value> = args[1..]
             .iter()
             .map(|s| self.rewrite(s, bound))
             .collect::<Result<_, _>>()?;
-        let mut out = o.clone();
-        let new_args: Vec<Value> = match base {
-            Value::String(n)
-                if !bound.contains(n) && self.table.resolve(self.path, n).is_some() =>
-            {
-                let mut a = vec![base.clone()];
+        let mut new_args = match self.read_array(base, bound)? {
+            ArrayRead::Variable(n) => {
+                let mut a = vec![Value::String(n)];
                 a.extend(self.qs());
-                a.extend(subs);
                 a
             }
-            Value::Object(b)
-                if args.len() > 1
-                    && faq_rank(b) == args.len() - 1
-                    && self.reads_component(base, bound) =>
-            {
-                // The index and its FAQ base keep separate scopes. Read
-                // the FAQ's body at the column, and let the index select
-                // from the actual array with its authored output loops.
-                let mut a = vec![Value::Object(self.rewrite_indexed_faq(b, bound)?)];
-                a.extend(subs);
-                a
-            }
-            _ if self.reads_component(base, bound) => {
-                return Err(self.fail(
-                    "an `index` into an expression that reads the component has no \
-                     per-column form"
-                        .to_string(),
-                ));
-            }
-            _ => {
-                let mut a = vec![base.clone()];
-                a.extend(subs);
-                a
-            }
+            ArrayRead::Expr(v) => vec![v],
         };
+        new_args.extend(subs);
+        let mut out = o.clone();
         out.insert("args".to_string(), Value::Array(new_args));
         Ok(Value::Object(out))
+    }
+
+    /// `index(op(x…), s…)` for an elementwise `op` whose every array operand
+    /// has the rank of the subscripts: `op(index(x, s…)…)`, each scalar
+    /// operand as written. The index is read operand by operand, so each
+    /// element is the same arithmetic the column does, with no array built
+    /// at the cell (§4.7 item 2). `None` for any other base, which is read
+    /// as an array at the cell ([`Cell::read_array`]).
+    fn distribute_index(
+        &self,
+        base: &Value,
+        subs: &[Value],
+        bound: &HashSet<String>,
+    ) -> Option<Value> {
+        let o = base.as_object()?;
+        let op = o.get("op").and_then(Value::as_str)?;
+        if !crate::op_registry::is_scalar_operator(op)
+            || subs.is_empty()
+            || !self.reads_component(base, bound)
+        {
+            return None;
+        }
+        let args = o.get("args").and_then(Value::as_array)?;
+        let mut out = Vec::with_capacity(args.len());
+        for a in args {
+            match self.array_rank(a, bound) {
+                None => out.push(a.clone()),
+                Some(r) if r == subs.len() => {
+                    let mut ix = vec![a.clone()];
+                    ix.extend(subs.iter().cloned());
+                    out.push(json!({"op": "index", "args": ix}));
+                }
+                Some(_) => return None,
+            }
+        }
+        let mut node = o.clone();
+        node.insert("args".to_string(), Value::Array(out));
+        Some(Value::Object(node))
+    }
+
+    /// `index(makearray(R, V), s…)` reading the component, with a region
+    /// value that is an array: the same `makearray` with each array value
+    /// replaced by its element at `s…`, placed in its region by §4.3.2's rule
+    /// ([`Cell::gather_region_faq`]), and each other value read at the cell.
+    /// Every value is then one number per cell, which is how the column
+    /// alone evaluates it; an array value read at the cell over its own axes
+    /// would read the enclosing lift loop inside a nested `faq`. `None` when
+    /// no region value is an array, or a region is not `s…`'s rank with
+    /// integer bounds.
+    fn place_region_values(
+        &self,
+        base: &Value,
+        subs: &[Value],
+        bound: &HashSet<String>,
+    ) -> Result<Option<Value>, DiagnosticError> {
+        let Some(o) = base.as_object() else {
+            return Ok(None);
+        };
+        if op_of(base) != Some("makearray") || !self.reads_component(base, bound) {
+            return Ok(None);
+        }
+        let regions = o.get("regions").and_then(Value::as_array);
+        let values = o.get("values").and_then(Value::as_array);
+        let (Some(regions), Some(values)) = (regions, values) else {
+            return Ok(None);
+        };
+        if !values.iter().any(|v| {
+            v.as_object()
+                .is_some_and(|vo| op_of(v) == Some("faq") && faq_rank(vo) > 0)
+        }) {
+            return Ok(None);
+        }
+        let mut placed = Vec::with_capacity(values.len());
+        for (region, value) in regions.iter().zip(values) {
+            let dims = region.as_array().map(Vec::as_slice).unwrap_or_default();
+            if dims.len() != subs.len() {
+                return Ok(None);
+            }
+            let mut bounds = Vec::with_capacity(dims.len());
+            for d in dims {
+                match d.as_array().map(Vec::as_slice) {
+                    Some([lo, hi]) if lo.is_i64() && hi.is_i64() => {
+                        bounds.push((lo.as_i64().unwrap(), hi.as_i64().unwrap()));
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            placed.push(match value.as_object() {
+                Some(vo) if op_of(value) == Some("faq") && faq_rank(vo) > 0 => {
+                    self.gather_region_faq(vo, subs, &bounds, bound)?
+                }
+                _ => self.rewrite(value, bound)?,
+            });
+        }
+        let mut out = o.clone();
+        out.insert("values".to_string(), Value::Array(placed));
+        Ok(Some(Value::Object(out)))
     }
 
     /// The loop symbols a faq binds, plus `bound`.
