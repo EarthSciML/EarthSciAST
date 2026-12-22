@@ -3017,14 +3017,11 @@ fn frame_regs_len(fs: &FusedSpec) -> usize {
 /// schedule is kept expanded).
 const FRAMES_MAX_RUNS: usize = 256;
 
-/// The scratch of [`exec_fused_frames`], kept by a function's context.
+/// The scratch of [`exec_fused_frames`], kept by a function's context. It
+/// holds no register file: each share of a group's run is lent its
+/// thread's ([`super::regfile`]).
 #[derive(Default)]
 pub(in crate::simulate_array::tape) struct FramesScratch {
-    regs: Vec<f64>,
-    /// The register files of the pool's workers in a split group, one per
-    /// share past the first (which uses `regs`), grown by the first split
-    /// that needs them.
-    peer_regs: Vec<Vec<f64>>,
     /// Frame-major: frame `k`'s scalars, inputs and outputs.
     svals: Vec<f64>,
     bases: Vec<*const f64>,
@@ -3078,8 +3075,6 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         .filter(|i| i.gather.as_deref().is_some_and(|g| g.whole))
         .count();
     let FramesScratch {
-        regs,
-        peer_regs,
         svals,
         bases,
         outs,
@@ -3130,9 +3125,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
     }
     let runs = runs[spec].get_or_insert_with(|| fs.schedule.expanded());
     let regs_len = frame_regs_len(fs);
-    if regs.len() < regs_len {
-        regs.resize(regs_len, 0.0);
-    }
+    let mut regs = super::regfile::RegFile::take(regs_len);
     let w = FramesWork {
         fs,
         svals,
@@ -3151,18 +3144,9 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         if cut.ways > 1 {
             #[cfg(test)]
             super::par::note_body_split(true);
-            while peer_regs.len() < cut.ways - 1 {
-                peer_regs.push(vec![0.0; regs_len]);
-            }
-            for r in peer_regs.iter_mut() {
-                if r.len() < regs_len {
-                    r.resize(regs_len, 0.0);
-                }
-            }
             let job = FramesJob {
                 w: &w,
                 main: regs.as_mut_ptr(),
-                peers: peer_regs.as_mut_ptr(),
                 regs_len,
                 precision: crate::precision::active(),
             };
@@ -3174,12 +3158,13 @@ pub(super) unsafe fn exec_fused_frames<'s>(
                 // SAFETY: share `share` runs once per dispatch, so each
                 // register file has one user; the windows of the shares are
                 // disjoint, so no two write the same output element.
+                // A share past the first runs with the file of the thread
+                // that runs it.
+                let mut own = (share != 0).then(|| super::regfile::RegFile::take(job.regs_len));
                 unsafe {
-                    let regs = if share == 0 {
-                        std::slice::from_raw_parts_mut(job.main, job.regs_len)
-                    } else {
-                        let r = &mut *job.peers.add(share - 1);
-                        &mut r[..job.regs_len]
+                    let regs = match own.as_deref_mut() {
+                        None => std::slice::from_raw_parts_mut(job.main, job.regs_len),
+                        Some(r) => &mut r[..job.regs_len],
                     };
                     run_frames_window(job.w, regs, simd, &cut.window(share, nk, n_run));
                 }
@@ -3188,8 +3173,8 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (ways, peer_regs);
-    unsafe { run_frames_window(&w, regs, simd, &all) }
+    let _ = ways;
+    unsafe { run_frames_window(&w, &mut regs, simd, &all) }
 }
 
 /// What [`fused_frames`] runs: one group, its frames' resolved operands.
@@ -3286,8 +3271,8 @@ fn frames_cut(fs: &FusedSpec, nk: usize, n_run: usize, ways: usize) -> FramesCut
 #[cfg(not(target_arch = "wasm32"))]
 struct FramesJob<'a> {
     w: &'a FramesWork<'a>,
+    /// The calling thread's register file, share 0's.
     main: *mut f64,
-    peers: *mut Vec<f64>,
     regs_len: usize,
     precision: crate::precision::Precision,
 }

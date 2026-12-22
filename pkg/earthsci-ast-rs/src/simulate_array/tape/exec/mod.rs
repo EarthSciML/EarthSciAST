@@ -81,6 +81,7 @@ mod plan;
 mod pool;
 mod probe;
 pub(crate) use probe::SelectProbe;
+mod regfile;
 mod resolve;
 mod rows;
 #[cfg(test)]
@@ -97,7 +98,6 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
@@ -303,9 +303,6 @@ pub(crate) struct TapeExec {
 /// One thread's mutable scratch for straight-line instructions (see
 /// [`interp::exec_straight`]): the calling thread's lives in [`TapeExec`].
 pub(super) struct Scratch {
-    /// Step 4: chunk register file for fused groups
-    /// (`max n_regs over specs × FCHUNK` doubles, recycled across groups).
-    fregs: Vec<f64>,
     /// A fused group's resolved operands, sized for the largest group so a
     /// call never allocates.
     fscratch: fused::FusedScratch,
@@ -477,12 +474,6 @@ impl TapeExec {
         let slab = vec![0.0f64; prog.slab.total_elems];
         let obs: ArrMap = ArrMap::default();
         let parked = vec![true; prog.exports.len()];
-        let max_fregs = prog
-            .fused
-            .iter()
-            .map(|f| f.n_regs as usize + f.n_load_regs as usize)
-            .max()
-            .unwrap_or(0);
         let idx_tables = fused::index_tables_for(prog);
         if let Some(reach) = &prog.kept_reach {
             reach.refresh_by_slot.get_or_init(|| {
@@ -524,7 +515,6 @@ impl TapeExec {
             primed_forcing_epoch: 0,
             reach: Default::default(),
             scratch: Scratch {
-                fregs: vec![0.0f64; max_fregs * FCHUNK],
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),

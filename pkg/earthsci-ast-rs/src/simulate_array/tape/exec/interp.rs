@@ -1851,9 +1851,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             return;
         }
     }
-    let Scratch {
-        fregs, fscratch, ..
-    } = scratch;
+    let Scratch { fscratch, .. } = scratch;
     #[cfg(target_arch = "wasm32")]
     let _ = call_split;
     match ins {
@@ -2278,7 +2276,14 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             // are also what a contiguous write over the source's box walks.
             unsafe { copy_strided(dst, sv.strides, sv.ptr, sv.strides, sv.shape) };
         }
-        Instr::Fused { spec } => unsafe { exec_fused(*spec as usize, cx, fregs, fscratch) },
+        Instr::Fused { spec } => {
+            // This thread's register file, lent for the group's run.
+            let fs = &prog.fused[*spec as usize];
+            let mut fregs = super::regfile::RegFile::take(
+                (fs.n_regs as usize + fs.n_load_regs as usize) * super::fused::FCHUNK,
+            );
+            unsafe { exec_fused(*spec as usize, cx, &mut fregs, fscratch) }
+        }
         Instr::DyWrite { write } => {
             let w = &prog.tables.dy_writes[*write as usize];
             // Its fused group already stored the slot into `dy`.

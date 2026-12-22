@@ -1,0 +1,82 @@
+//! Register files of fused groups, held by the thread that runs them.
+//!
+//! A fused group's register file is scratch: each run of a group writes a
+//! register before it reads it, and nothing in it is read after the run
+//! (the files were already shared by every group of a program, each run
+//! finding what the last one left). So a file need not belong to the
+//! execution context that runs the group. Held per context, a program
+//! calling many functions, each with a context per thread and per caller,
+//! held one file per (function, thread, caller) for the life of the
+//! contexts; held per thread, it holds one file per thread, as large as
+//! the largest group that thread has run.
+//!
+//! [`RegFile::take`] lends a file for one group's run; dropping it gives it
+//! back. A thread that starts a run while it holds a file (a run that calls
+//! back into the executor) is lent another one, so a run never shares its
+//! file with another run.
+
+use std::cell::RefCell;
+
+thread_local! {
+    /// The files this thread is not using, most recently returned last.
+    static FREE: RefCell<Vec<Vec<f64>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A register file lent by the calling thread's pool (module docs).
+pub(super) struct RegFile(Vec<f64>);
+
+impl RegFile {
+    /// A file of at least `len` elements.
+    pub(super) fn take(len: usize) -> RegFile {
+        let mut v = FREE
+            .try_with(|f| f.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if v.len() < len {
+            v.resize(len, 0.0);
+        }
+        RegFile(v)
+    }
+}
+
+impl std::ops::Deref for RegFile {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for RegFile {
+    fn deref_mut(&mut self) -> &mut [f64] {
+        &mut self.0
+    }
+}
+
+impl Drop for RegFile {
+    fn drop(&mut self) {
+        let v = std::mem::take(&mut self.0);
+        // At thread exit the pool may be gone; the file is then freed.
+        let _ = FREE.try_with(|f| f.borrow_mut().push(v));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RegFile;
+
+    #[test]
+    fn a_returned_file_is_lent_again_and_a_nested_take_gets_another() {
+        let p = {
+            let a = RegFile::take(64);
+            assert!(a.len() >= 64);
+            a.as_ptr()
+        };
+        let a = RegFile::take(16);
+        assert_eq!(a.as_ptr(), p, "the returned file is lent again");
+        assert!(a.len() >= 64, "a lent file keeps its size");
+        let b = RegFile::take(32);
+        assert_ne!(b.as_ptr(), a.as_ptr(), "a file in use is not lent twice");
+        assert!(b.len() >= 32);
+    }
+}
