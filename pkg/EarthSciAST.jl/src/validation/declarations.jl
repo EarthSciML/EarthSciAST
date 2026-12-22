@@ -292,7 +292,7 @@ _component_key_errors(doc)::Vector{StructuralError} = vcat(
 )
 
 """
-    _check_array_defaults!(errors, file, model, path, owner)
+    _check_array_defaults!(errors, file, model, path)
 
 The two checks on a `default` that is inline ARRAY data (esm-spec §6.3), for
 every variable of `model` and of its subsystems, in sorted order as every
@@ -305,27 +305,26 @@ with an axis sized only at build is left to the build, which refuses the same
 mismatch with the same code.
 """
 function _check_array_defaults!(
-        errors::Vector{StructuralError}, file::EsmFile, model::Model, path::String,
-        owner::AbstractString
+        errors::Vector{StructuralError}, file::EsmFile, model::Model, path::String
     )
-    _foreach_component(model, path; sorted = true) do m, p, k
-        _check_array_defaults_here!(errors, file, m, p, k === nothing ? owner : "Model '$k'")
+    _foreach_component(model, path; sorted = true) do m, p, _
+        _check_array_defaults_here!(errors, file, m, p)
     end
     return errors
 end
 
 function _check_array_defaults_here!(
-        errors::Vector{StructuralError}, file::EsmFile, model::Model,
-        path::String, owner::AbstractString
+        errors::Vector{StructuralError}, file::EsmFile, model::Model, path::String
     )
     for name in sort!(collect(keys(model.variables)))
         var = model.variables[name]
         is_inline_array(var.default) || continue
         at = _pointer(path, "variables", name, "default")
+        subject = "Variable '$(_qualified_name(path, name))'"
         if var.shape === nothing || isempty(var.shape)
             _report!(
                 errors, ERROR_CODES.ARRAY_DEFAULT_WITHOUT_SHAPE, at,
-                "$owner variable '$name' has inline array data as its default but declares " *
+                "$subject has inline array data as its default but declares " *
                     "no shape; inline array data is a shaped variable's value (esm-spec §6.3)",
                 Dict{String, Any}(
                     "variable" => name,
@@ -334,7 +333,7 @@ function _check_array_defaults_here!(
             )
         else
             _report_inline_shape_mismatch!(
-                errors, file, at, "Variable '$name'", name, var.shape, var.default, "§6.3"
+                errors, file, at, subject, name, var.shape, var.default, "§6.3"
             )
         end
     end
@@ -383,7 +382,7 @@ end
 # `inline_array_shape_mismatch` at `path` for the inline array data `value` on
 # the variable `variable` declared over `shape`, when every axis has a
 # load-time extent and the data does not match it (`_inline_shape_fault`).
-# `subject` opens the message (`Variable 'k'`, `Override 'k'`); `section` is
+# `subject` opens the message (`Variable 'M.k'`, `Override 'M.k'`); `section` is
 # the spec section it cites.
 function _report_inline_shape_mismatch!(
         errors, file::EsmFile, path, subject, variable, shape, value, section

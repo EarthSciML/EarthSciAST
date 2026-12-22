@@ -315,7 +315,7 @@ end
 
 function _ragged_read_scope(file::EsmFile, model::Model, path::String)
     any(iset -> iset isa IndexSet && iset.kind == "ragged", values(file.index_sets)) || return nothing
-    prefix = join(split(path, '/'; keepempty = false)[2:2:end], '.') * "."
+    prefix = _component_scope(path) * "."
     observed = Set(observed_unknowns(model))
     aliases = Dict{String, String}(
         eq.lhs.name => eq.rhs.name for eq in model.equations
@@ -452,12 +452,17 @@ function _faq_bare_walk!(found, e::ASTExpr, shaped, bound::Set{String}, visited,
     return found
 end
 
-"""The `faq_bare_array_operand` message, shared by `validate` and the build."""
-faq_bare_array_operand_message(field::AbstractString, name::AbstractString, shape) =
+"""
+The `faq_bare_array_operand` message, shared by `validate` and the build. The
+prose says `name`; the suggested code says `written`, the name the author writes.
+"""
+faq_bare_array_operand_message(
+    field::AbstractString, name::AbstractString, shape, written::AbstractString = name
+) =
     "faq `$field` reads '$name', declared over [$(join(shape, ", "))], by bare name. " *
     "A faq names its axes by its range symbols, and its `$field` is evaluated once " *
     "per index tuple, so a whole array there does not say which symbol each of its " *
-    "axes is. Read it through `index`, e.g. index($name, <symbol>…) (esm-spec §4.3.1)"
+    "axes is. Read it through `index`, e.g. index($written, <symbol>…) (esm-spec §4.3.1)"
 
 """
     faq_bare_exempt_names(lhs) -> Set{String}
@@ -491,7 +496,7 @@ function _check_faq_bare_array_operands!(
         _report!(
             errors, ERROR_CODES.FAQ_BARE_ARRAY_OPERAND,
             anchor,
-            faq_bare_array_operand_message(field, name, shape),
+            faq_bare_array_operand_message(field, _qualified_name(anchor, name), shape, name),
             Dict{String, Any}("field" => field, "variable" => name, "shape" => shape)
         )
     end
@@ -678,7 +683,7 @@ function _check_join_sides!(
                 # Three or more: never.
                 (length(cands) < 2 || (length(cands) == 2 && via_column)) && continue
                 msg = via_column ?
-                    "aggregate join key column '$key' lives on index set '$set_name', which " *
+                    "aggregate join key column '$(_qualified_name(anchor, key))' lives on index set '$set_name', which " *
                     "$(length(cands)) range symbols of this aggregate draw, so the document " *
                     "does not determine which one the key is read at; name the clause's two " *
                     "sides with `syms`" :
@@ -821,7 +826,7 @@ function _check_relational_in_continuous!(
     _report!(
         errors, ERROR_CODES.RELATIONAL_NODE_IN_CONTINUOUS,
         anchor,
-        "distinct/value-invention aggregate reads state variable '$hit' in its " *
+        "distinct/value-invention aggregate reads state variable '$(_qualified_name(anchor, hit))' in its " *
             "key/body, classifying it CONTINUOUS — a relational node may not run on " *
             "the per-step hot path (§5.7 guard 2)",
         Dict{String, Any}("variable" => hit)

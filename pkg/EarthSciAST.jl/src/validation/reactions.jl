@@ -41,7 +41,7 @@ function _validate_reaction_consistency_here(
                     _report!(
                         errors, ERROR_CODES.UNDEFINED_SPECIES,
                         _pointer(reaction_path, "substrates", j, "species"),
-                        "Species '$(entry.species)' not declared",
+                        "Species '$(_qualified_name(path, entry.species))' not declared",
                         Dict{String, Any}("species" => entry.species)
                     )
                 end
@@ -51,7 +51,7 @@ function _validate_reaction_consistency_here(
                     _report!(
                         errors, ERROR_CODES.INVALID_STOICHIOMETRY,
                         _pointer(reaction_path, "substrates", j, "species"),
-                        "Species '$(entry.species)' has non-positive stoichiometry $(entry.stoichiometry)"
+                        "Species '$(_qualified_name(path, entry.species))' has non-positive stoichiometry $(entry.stoichiometry)"
                     )
                 end
             end
@@ -66,7 +66,7 @@ function _validate_reaction_consistency_here(
                     _report!(
                         errors, ERROR_CODES.UNDEFINED_SPECIES,
                         _pointer(reaction_path, "products", j, "species"),
-                        "Species '$(entry.species)' not declared",
+                        "Species '$(_qualified_name(path, entry.species))' not declared",
                         Dict{String, Any}("species" => entry.species)
                     )
                 end
@@ -76,7 +76,7 @@ function _validate_reaction_consistency_here(
                     _report!(
                         errors, ERROR_CODES.INVALID_STOICHIOMETRY,
                         _pointer(reaction_path, "products", j, "species"),
-                        "Species '$(entry.species)' has non-positive stoichiometry $(entry.stoichiometry)"
+                        "Species '$(_qualified_name(path, entry.species))' has non-positive stoichiometry $(entry.stoichiometry)"
                     )
                 end
             end
@@ -109,7 +109,7 @@ function _validate_reaction_consistency_here(
             _report!(
                 errors, ERROR_CODES.UNDEFINED_PARAMETER,
                 "$reaction_path/rate",
-                "Parameter '$name' referenced in rate expression is not declared",
+                "Parameter '$(_qualified_name(path, name))' referenced in rate expression is not declared",
                 Dict{String, Any}("variable" => name)
             )
         end

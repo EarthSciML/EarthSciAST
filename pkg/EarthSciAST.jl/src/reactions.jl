@@ -177,7 +177,7 @@ function mass_action_rate(reaction::Reaction, species::Vector{Species})::ASTExpr
 end
 
 """
-    lower_reactions_to_equations(reactions, species) -> Vector{Equation}
+    lower_reactions_to_equations(reactions, species; scope = "") -> Vector{Equation}
 
 The equations a set of reactions induces by mass-action kinetics,
 `D(X) = Σ_j stoich_Xj · rate_j`, for `derive_odes` and `flatten` alike. The
@@ -195,11 +195,13 @@ out makes it the algebraic unknown it is, where `D(X) = 0` would make it a
 differential unknown that never moves.
 
 A substrate or product the system does not declare is `undefined_species`
-(esm-spec §7.2), a `ParseError`.
+(esm-spec §7.2), a `ParseError`, which names it by its qualified name when
+`scope`, the reaction system's scoped name, is given.
 """
 function lower_reactions_to_equations(
         reactions::Vector{Reaction},
-        species::Vector{Species}
+        species::Vector{Species};
+        scope::AbstractString = ""
     )::Vector{Equation}
     equations = Equation[]
     species_names = [sp.name for sp in species]
@@ -227,7 +229,7 @@ function lower_reactions_to_equations(
                 i == 0 && throw(
                     ParseError(
                         "[$(ERROR_CODES.UNDEFINED_SPECIES)] reaction '$(rxn.id)' names species " *
-                            "'$sp', which the reaction system does not declare";
+                            "'$(_scoped_name(scope, sp))', which the reaction system does not declare";
                         code = ERROR_CODES.UNDEFINED_SPECIES,
                         details = Dict{String, Any}("species" => sp, "reaction_id" => rxn.id)
                     )
