@@ -2069,13 +2069,13 @@ func declaredShapeOf(file *ESMFile, scoped string) (shape []string, found bool) 
 	}
 	name, path := parts[len(parts)-1], parts[1:len(parts)-1]
 	var subsystems map[string]any
-	var tables []string
+	var table string
 	if model, ok := file.Models[parts[0]]; ok {
 		if len(path) == 0 {
 			v, ok := model.Variables[name]
 			return v.Dims(), ok
 		}
-		subsystems, tables = model.Subsystems, []string{"variables"}
+		subsystems, table = model.Subsystems, "variables"
 	} else if rs, ok := file.ReactionSystems[parts[0]]; ok {
 		if len(path) == 0 {
 			if p, ok := rs.Parameters[name]; ok {
@@ -2084,23 +2084,26 @@ func declaredShapeOf(file *ESMFile, scoped string) (shape []string, found bool) 
 			_, ok := rs.Species[name]
 			return nil, ok
 		}
-		subsystems, tables = rs.Subsystems, []string{"parameters", "species"}
+		subsystems, table = rs.Subsystems, "parameters"
 	} else {
 		return nil, false
 	}
-	node, ok := subsystems[path[0]].(map[string]any)
-	for _, seg := range path[1:] {
+	var node map[string]any
+	for _, seg := range path {
+		var ok bool
+		node, ok = subsystems[seg].(map[string]any)
 		if !ok {
-			break
+			return nil, false
 		}
-		subs, _ := node["subsystems"].(map[string]any)
-		node, ok = subs[seg].(map[string]any)
-	}
-	if !ok {
-		return nil, false
+		table = recordDeclarationTable(node, table)
+		subsystems, _ = node["subsystems"].(map[string]any)
 	}
 	if _, _, isRef := extractRefWithBindings(node); isRef {
 		return nil, false
+	}
+	tables := []string{table}
+	if table == "parameters" {
+		tables = []string{"parameters", "species"}
 	}
 	for _, table := range tables {
 		vars, _ := node[table].(map[string]any)
@@ -2207,6 +2210,18 @@ func visitUpdateRules(scoped, varName, varPath string, update any, shape *[]stri
 	}
 }
 
+// recordDeclarationTable selects the table that holds parameters in a raw
+// subsystem, defaulting to the parent's table for partial maps.
+func recordDeclarationTable(node map[string]any, parentTable string) string {
+	if isReactionSystemMap(node) {
+		return "parameters"
+	}
+	if _, hasVariables := node["variables"]; hasVariables {
+		return "variables"
+	}
+	return parentTable
+}
+
 // walkRawSubsystemSites visits the sites of raw (inline) subsystem raw and of
 // its own subsystems, recursively, in sorted order. The subsystem's kind
 // selects the declaration table, with the parent's table as the default for
@@ -2220,11 +2235,7 @@ func walkRawSubsystemSites(raw any, table, scope, basePath string, visit func(re
 	if !ok {
 		return
 	}
-	if isReactionSystemMap(node) {
-		table = "parameters"
-	} else if _, hasVariables := node["variables"]; hasVariables {
-		table = "variables"
-	}
+	table = recordDeclarationTable(node, table)
 	vars, _ := node[table].(map[string]any)
 	for _, name := range sortedKeys(vars) {
 		decl, ok := vars[name].(map[string]any)

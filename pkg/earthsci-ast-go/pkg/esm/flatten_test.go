@@ -863,3 +863,49 @@ func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
 		t.Errorf("equations = %+v, want D(Chem.X) with rate %s", flat.Equations, rate)
 	}
 }
+
+func TestFlatten_InheritsRecordShapeFromMountedModel(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "forcing.esm"), json.RawMessage(`{
+		"esm": "1.0.0",
+		"metadata": {"name": "Forcing"},
+		"models": {"Forcing": {
+			"variables": {"T": {"type": "parameter", "shape": ["rec"]}},
+			"equations": []
+		}}
+	}`))
+	n := 2
+	file := &ESMFile{
+		Models: map[string]Model{"Met": {Variables: map[string]ModelVariable{
+			"T": {Type: VarTypeParameter, Update: ParameterUpdate{
+				Kind: "data", Source: "weather", From: &DataSourceBinding{FileVariable: "t2m"},
+			}},
+		}}},
+		ReactionSystems: map[string]ReactionSystem{
+			"Chem": {Subsystems: map[string]any{"Forcing": map[string]any{"ref": "forcing.esm"}}},
+		},
+		Coupling: []CouplingEntry{VariableMapCoupling{
+			Type: "variable_map", From: "Met.T", To: "Chem.Forcing.T", Transform: "param_to_var",
+		}},
+		IndexSets: map[string]IndexSet{"rec": {Kind: "interval", Size: &n, Records: boolPtr(true)}},
+		DataSources: map[string]DataSource{"weather": {
+			Kind:     "grid",
+			Temporal: &DataSourceTemporal{Start: strPtr("2024-05-01T00:00:00Z")},
+		}},
+	}
+	if err := ResolveSubsystemRefs(file, dir); err != nil {
+		t.Fatal(err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Parameters) != 1 || flat.Parameters[0].Name != "Met.T" ||
+		!slices.Equal(flat.Parameters[0].Shape, []string{"rec"}) {
+		t.Errorf("parameters = %+v, want Met.T with shape [rec]", flat.Parameters)
+	}
+	if len(flat.LoaderFields) != 1 || flat.LoaderFields[0].Name != "Met.T" ||
+		flat.LoaderFields[0].RecordsPerSample != 2 {
+		t.Errorf("loader fields = %+v, want Met.T with two records per sample", flat.LoaderFields)
+	}
+}
