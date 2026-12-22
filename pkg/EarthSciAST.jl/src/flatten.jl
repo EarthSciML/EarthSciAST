@@ -1094,6 +1094,27 @@ function _map_equation_sides(f::F, eqs::Vector{Equation}) where {F}
     return out === nothing ? eqs : out
 end
 
+# esm-spec §10.2: every `operator_compose` `translate` endpoint names a declared
+# variable, imported entries included once their roles are substituted.
+function _refuse_unresolved_translate_endpoints(file::EsmFile)
+    members = nothing
+    for (i, entry) in enumerate(file.coupling)
+        entry isa CouplingOperatorCompose || continue
+        (entry.translate === nothing || isempty(entry.translate)) && continue
+        members === nothing && (members = _scoped_index(file).members)
+        for (ref, cause) in _unresolved_translate_endpoints(file, entry; members)
+            throw(
+                FlattenRefusal(
+                    ERROR_CODES.UNRESOLVED_SCOPED_REF,
+                    "$(_pointer("", "coupling", i, "translate")): operator_compose translate " *
+                        "endpoint '$ref' names no variable: $cause (esm-spec §10.2)."
+                )
+            )
+        end
+    end
+    return
+end
+
 # Stage 0: expand `coupling_import` entries (esm-spec §10.10.3), so imported
 # edges take part in every later step as inline ones do; re-check the record
 # shapes against the expanded `param_to_var` edges (esm-spec §8.5.1, "When rules
@@ -1103,6 +1124,7 @@ end
 function _flatten_preflight(file::EsmFile; base_path, load_ref)
     expanded = expand_coupling_imports(file; base_path = base_path, load_ref = load_ref)
     expanded === file.coupling || (file = reconstruct(file; coupling = expanded))
+    _refuse_unresolved_translate_endpoints(file)
     records = _check_flattened_record_shapes(file)
     # A document whose only payload is an `expression_templates` registry is a
     # template library (esm-spec §9.7): its metaparameters bind per import edge,
@@ -1295,8 +1317,9 @@ function _apply_coupling!(st::FlattenState)
         entry isa CouplingCouple || continue
         _apply_couple!(
             st.equations, _retarget_pending_entry(entry, st.merged_renames),
-            st.opaque_refs; index = k - 1, states = st.states,
-            components = st.components, independent = independent
+            st.opaque_refs; index = k - 1, states = st.states, params = st.params,
+            observeds = st.observeds, components = st.components,
+            independent = independent
         )
     end
 

@@ -67,7 +67,9 @@ const ERROR_CODES = (
     #    Each named flatten error type carries the snake_case of its name;
     #    the operator_compose and couple codes are shared with TypeScript,
     #    Python and Go. ─────────────────────────────────────────────────────
+    COUPLE_ADDITIVE_NO_TENDENCY = "couple_additive_no_tendency",
     COUPLE_MULTIPLICATIVE_NO_TENDENCY = "couple_multiplicative_no_tendency",
+    COUPLE_REPLACEMENT_NOT_ALGEBRAIC = "couple_replacement_not_algebraic",
     CYCLIC_PROMOTION = "cyclic_promotion",
     DIMENSION_PROMOTION = "dimension_promotion",
     DOMAIN_EXTENT_MISMATCH = "domain_extent_mismatch",

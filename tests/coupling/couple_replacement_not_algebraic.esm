@@ -1,0 +1,93 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CoupleReplacementNotAlgebraic",
+    "description": "A `couple` replacement connector onto Atm.CO2, which has a tendency D(Atm.CO2). replacement replaces an algebraic value (esm-spec 10.3), and a state's value is the integrator's, so flatten MUST refuse with couple_replacement_not_algebraic naming Atm.CO2. Refused at FLATTEN, so it lives in tests/coupling/."
+  },
+  "models": {
+    "Atm": {
+      "variables": {
+        "CO2": {
+          "type": "unknown",
+          "units": "ppm",
+          "default": 400.0
+        },
+        "ratio": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "mix": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "kloss": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.001
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "CO2"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "kloss"
+                ]
+              },
+              "CO2"
+            ]
+          }
+        },
+        {
+          "lhs": "ratio",
+          "rhs": {
+            "op": "/",
+            "args": [
+              "CO2",
+              1000.0
+            ]
+          }
+        }
+      ]
+    },
+    "Ocean": {
+      "variables": {
+        "R": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.4
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "Ocean",
+        "Atm"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "Ocean.R",
+            "to": "Atm.CO2",
+            "transform": "replacement",
+            "expression": "Ocean.R"
+          }
+        ]
+      }
+    }
+  ]
+}

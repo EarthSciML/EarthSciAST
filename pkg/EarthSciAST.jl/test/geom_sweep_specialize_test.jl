@@ -9,6 +9,7 @@
 using Test
 include("testutils.jl")
 using EarthSciAST
+using ForwardDiff
 const EA = EarthSciAST
 
 # ---- small JSON AST builders ----
@@ -42,9 +43,23 @@ const ENV0 = Dict{String, Any}(
 )
 const SHAPES = Dict{String, Vector{String}}("kI" => ["I"], "kJ" => ["J"])
 
+struct _GeoCheckedVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+    checks::Base.RefValue{Int}
+end
+Base.size(a::_GeoCheckedVector) = size(a.data)
+Base.IndexStyle(::Type{_GeoCheckedVector}) = IndexLinear()
+Base.@propagate_inbounds function Base.getindex(a::_GeoCheckedVector, i::Int)
+    @boundscheck begin
+        a.checks[] += 1
+        checkbounds(a.data, i)
+    end
+    return @inbounds a.data[i]
+end
+
 # Materialize `json` under the default compiler.
-materialize(json, env = ENV0, idx = IDX) =
-    EA._materialize_geom_array(EA.expression_from_json(json), copy(env), nothing, idx, SHAPES)
+materialize(json, env = ENV0, idx = IDX; kwargs...) =
+    EA._materialize_geom_array(EA.expression_from_json(json), copy(env), nothing, idx, SHAPES; kwargs...)
 
 # The contracted indices in the order the sweep nests them (first fastest).
 contracted(json) = (
@@ -53,6 +68,79 @@ contracted(json) = (
 )
 
 @testset "geometry sweep rank specialization" begin
+
+    @testset "setup materialization honors supplied boundary policies" begin
+        model = EA.Model(Dict{String, EA.ModelVariable}(), EA.Equation[])
+        rhs = EA.expression_from_json(_agg(["i"], ["i" => "I"], jidx("tbl", jop("+", "i", 1))))
+        for (policy, last) in ((:periodic, 10.0), (:clamp, 40.0))
+            out = EA._materialize_geometry_setup(
+                Set(["shifted"]), Dict("shifted" => rhs), model,
+                Dict("tbl" => [10.0, 20.0, 30.0, 40.0]), Dict{String, EA.IndexSet}(), Dict("I" => 4);
+                const_array_boundaries = Dict("tbl" => [policy])
+            )
+            @test out["shifted"] == [20.0, 30.0, 40.0, last]
+        end
+    end
+
+    @testset "slice faults keep the source and original axis" begin
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                for (row, col, dim) in ((6, 1, 1), (1, 5, 2))
+                    body = jidx(jidx("A", row), col)
+                    rhs = _agg(["i"], ["i" => "I"], body)
+                    @test_throws EA.TreeWalkError(
+                        "E_TREEWALK_CONSTARRAY_OOB",
+                        "const array 'A' index $(dim == 1 ? row : col) out of range 1..$(size(A, dim)) in dim $dim"
+                    ) materialize(rhs)
+                end
+                bounded = EA._wrap_bounded_const(A, [:periodic, :clamp], "A")
+                rhs = _agg(["i"], ["i" => "I"], jidx(jidx("A", jop("+", "i", 1)), 5))
+                @test materialize(rhs, Dict("A" => bounded)) == A[[2, 3, 4, 5, 1], 4]
+            end
+        end
+    end
+
+    @testset "renamed gathers reuse the kernel and report their own names" begin
+        cache = EA._GeoKernelCache()
+        gather(name) = _agg(["i"], ["i" => "I"], jidx(name, jop("+", "i", 1), 1))
+        @test materialize(gather("A"), ENV0, Dict("I" => 4); kernel_cache = cache) == A[2:5, 1]
+        @test materialize(gather("B"), ENV0, Dict("I" => 4); kernel_cache = cache) == B[2:5, 1]
+        @test_throws EA.TreeWalkError(
+            "E_TREEWALK_CONSTARRAY_OOB", "const array 'B' index 6 out of range 1..5 in dim 1"
+        ) materialize(gather("B"); kernel_cache = cache)
+        @test length(cache.byshape) == length(cache.byexpr) == 1
+    end
+
+    @testset "lifted gather names survive diagnostic escaping" begin
+        name = "\0hoist\0a1\0M.y"
+        env = Dict(name => A)
+        rhs = _agg(["i"], ["i" => "I"], jidx(name, jop("+", "i", 1), 1))
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                @test materialize(rhs, env, Dict("I" => 4)) == A[2:5, 1]
+                @test_throws EA.TreeWalkError(
+                    "E_TREEWALK_CONSTARRAY_OOB", "const array '$name' index 6 out of range 1..5 in dim 1"
+                ) materialize(rhs, env)
+            end
+        end
+    end
+
+    @testset "only the final gather load is inbounds" begin
+        checked = _GeoCheckedVector([10.0, 20.0, 30.0, 40.0, 50.0], Ref(0))
+        @test materialize(_agg(["i"], ["i" => "I"], jidx("tbl", "i")), Dict("tbl" => checked)) == checked.data
+        @test checked.checks[] == (Base.JLOptions().check_bounds == 1 ? 5 : 0)
+
+        rhs = _agg(["i"], ["i" => "I"], jidx("A", jidx("kI", jop("+", "i", 1)), 1))
+        # All inner reads before the last cell yield a valid outer row.
+        env = merge(ENV0, Dict("kI" => ones(5)))
+        for compiler in (:interpreter, :native)
+            EA._with_compiler_plan(EA._compiler_plan(compiler)) do
+                @test_throws EA.TreeWalkError(
+                    "E_TREEWALK_CONSTARRAY_OOB", "const array 'kI' index 6 out of range 1..5 in dim 1"
+                ) materialize(rhs, env)
+            end
+        end
+    end
 
     @testset "zero codegen budget walks small geometry sweeps in a non-strict build" begin
         doc = _agg(["i", "j"], ["i" => "I", "j" => "J"], jop("*", jidx("A", "i", "j"), "s"))
@@ -247,7 +335,7 @@ contracted(json) = (
     end
 
     @testset "narrowed and generic gather arms agree" begin
-        # `_geo_gather_value` / `_geo_ring_value` narrow an `Array{Float64,1..3}`
+        # `_geo_gather_value` narrows an `Array{Float64,1..3}`
         # payload with a concrete `isa` so the read dispatches statically; every
         # other source type keeps the generic call. Both sweeps in this file go
         # through those arms, so the kill switch cannot oracle them — feed the
@@ -319,6 +407,45 @@ contracted(json) = (
         @test count(!iszero, fast) == 6          # each src square sits in one tgt
         @test any(iszero, fast)                  # ... and the rest are exact zero
         @test all(x -> !(x === -0.0), fast)
+    end
+
+    @testset "a setup-geometry gather is never evaluated with Dual arguments" begin
+        # `y[i] = ifelse(i <= m, tbl[i + k], tbl[i - k])` reads only parameters, so
+        # the build fills it once, through the geometry gather, whose frame is the
+        # sweep's `Vector{Float64}`. `f!` reads the filled array: differentiating it
+        # in `u` or in `p` must leave the gather alone.
+        path = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "const_array_gather_bounds",
+            "fixtures", "branch_gather_per_cell_in_range.esm"
+        )
+        # Also exercise a live term, a*s[i], alongside the materialized gather.
+        live = JSON3.read(read(path, String), Dict{String, Any})
+        model = live["models"]["M"]
+        model["variables"]["a"] = Dict("type" => "parameter", "default" => 2.0)
+        rhs = model["equations"][2]["rhs"]
+        rhs["expr"] = jop("+", rhs["expr"], jop("*", "a", jidx("s", "i")))
+
+        y = [30.0, 40.0, 10.0, 20.0, 30.0]
+        @testset "$compiler, a = $a" for compiler in (:interpreter, :native), (input, a) in ((path, 0.0), (live, 2.0))
+            f!, u0, p, _, _, rep = EA.Internal.build(input; compiler)
+            @test rep.products.setup_arrays["M.y"] == y
+            @test haskey(p, Symbol("M.a")) == (a != 0.0)
+            u = u0 .+ (1:length(u0))
+            expected = y .+ a .* u
+            function checked_rhs(uu, pp)
+                du = zeros(promote_type(eltype(uu), eltype(values(pp))), length(u))
+                f!(du, uu, pp, 0.0)
+                @test ForwardDiff.value.(du) == expected
+                return du
+            end
+            checked_rhs(u, p)
+            Ju = ForwardDiff.jacobian(uu -> checked_rhs(uu, p), u)
+            Jp = ForwardDiff.jacobian(
+                pv -> checked_rhs(u, NamedTuple{keys(p)}(Tuple(pv))), collect(Float64, values(p))
+            )
+            @test Ju == [i == j ? a : 0.0 for i in eachindex(u), j in eachindex(u)]
+            @test Jp == [k == Symbol("M.a") ? ui : 0.0 for ui in u, k in keys(p)]
+        end
     end
 
 end

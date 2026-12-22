@@ -108,7 +108,7 @@ function _check_balance!(errors, ctx)
 end
 
 _check_references!(errors, ctx) =
-    append!(errors, validate_reference_integrity(ctx.file; views = ctx.models, tables = ctx.tables, names = ctx))
+    append!(errors, validate_reference_integrity(ctx.file; views = ctx.models, tables = ctx.tables, names = ctx, index = ctx.index))
 
 # An inline test's assertion targets, override keys and assertion ranks
 # (esm-spec §6.6.2, §6.6.3, §6.6.5).

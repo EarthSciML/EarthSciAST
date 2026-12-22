@@ -16,6 +16,7 @@
  */
 
 import type { EsmFile, CouplingEntry, CouplingImport, Expression } from './types.js'
+import type { StructuralError } from './validate/types.js'
 import { EXPRESSION_CHILD_KEYS } from './expression.js'
 import { numericValue } from './numeric-literal.js'
 import { deepClone, isObject } from './object-utils.js'
@@ -121,10 +122,14 @@ function rewriteExprInPlace(expr: unknown, fn: RefFn): unknown {
 }
 
 /**
- * Apply `structFn` to every structural system/scoped reference of a coupling
- * entry and `exprFn` to every scoped reference inside its Expression fields
- * (esm-spec §10.10.2). Mutates `entry` in place (callers pass a clone). Its
- * read-only twin {@link forEachEntryRef} MUST visit the same occurrence set.
+ * Apply `structFn` to every ref of a coupling entry that is ALWAYS a role site
+ * (`systems[]`, `from`/`to`) and `exprFn` to every ref that is a role site
+ * only when SCOPED (esm-spec §10.10.2): the strings inside its Expression
+ * fields, each `translate` key and value, and an event affect's left side. A
+ * bare translate endpoint (`"O3"`) and the `_var` placeholder carry no
+ * top-level system segment, so `exprFn` must pass a dotless ref through.
+ * Mutates `entry` in place (callers pass a clone). Its read-only twin
+ * {@link forEachEntryRef} MUST visit the same occurrence set.
  */
 function rewriteEntryInPlace(entry: Record<string, unknown>, structFn: RefFn, exprFn: RefFn): void {
   switch (entry.type) {
@@ -151,11 +156,11 @@ function rewriteEntryInPlace(entry: Record<string, unknown>, structFn: RefFn, ex
       if (isObject(entry.translate)) {
         const next: Record<string, unknown> = {}
         for (const [k, v] of Object.entries(entry.translate)) {
-          const nk = structFn(k)
-          if (typeof v === 'string') next[nk] = structFn(v)
+          const nk = exprFn(k)
+          if (typeof v === 'string') next[nk] = exprFn(v)
           else if (isObject(v)) {
             const vv = { ...v }
-            if (typeof vv.var === 'string') vv.var = structFn(vv.var)
+            if (typeof vv.var === 'string') vv.var = exprFn(vv.var)
             next[nk] = vv
           } else next[nk] = v
         }
@@ -169,7 +174,7 @@ function rewriteEntryInPlace(entry: Record<string, unknown>, structFn: RefFn, ex
       }
       const rewriteAffect = (a: unknown): unknown => {
         if (!isObject(a)) return a
-        if (typeof a.lhs === 'string') a.lhs = structFn(a.lhs)
+        if (typeof a.lhs === 'string') a.lhs = exprFn(a.lhs)
         if (a.rhs !== undefined) a.rhs = rewriteExprInPlace(a.rhs, exprFn)
         return a
       }
@@ -260,9 +265,9 @@ function forEachEntryRef(
       if (Array.isArray(entry.systems)) visitSystems(entry.systems)
       if (isObject(entry.translate)) {
         for (const [k, v] of Object.entries(entry.translate)) {
-          structVisit(k)
-          if (typeof v === 'string') structVisit(v)
-          else if (isObject(v) && typeof v.var === 'string') structVisit(v.var)
+          exprVisit(k)
+          if (typeof v === 'string') exprVisit(v)
+          else if (isObject(v) && typeof v.var === 'string') exprVisit(v.var)
         }
       }
       break
@@ -273,7 +278,7 @@ function forEachEntryRef(
       }
       const visitAffect = (a: unknown): void => {
         if (!isObject(a)) return
-        if (typeof a.lhs === 'string') structVisit(a.lhs)
+        if (typeof a.lhs === 'string') exprVisit(a.lhs)
         if (a.rhs !== undefined) forEachExprRef(a.rhs, exprVisit)
       }
       if (Array.isArray(entry.affects)) entry.affects.forEach(visitAffect)
@@ -294,9 +299,11 @@ function forEachEntryRef(
 
 /**
  * Collect the top-level role segments a library edge references. Structural
- * ref fields (systems[], from/to, translate keys, event var lists) always name
- * a role; Expression strings name a role only when they are scoped references
- * (contain a dot) — bare Expression operands like `"t"` are incidental.
+ * ref fields (`systems[]`, `from`/`to`) always name a role; Expression strings,
+ * translate keys and values, and event affect left sides name a role only when
+ * they are scoped references (contain a dot). A bare operand like `"t"`, a bare
+ * translate endpoint like `"O3"` and the `_var` placeholder name no role, so
+ * they neither need declaring nor count as a use of one (esm-spec §10.10.2).
  * Purely READS the edge (no clone, no mutation) via {@link forEachEntryRef}.
  */
 export function collectRoleSegments(edge: unknown): Set<string> {
@@ -404,6 +411,31 @@ export function rejectImpureCouplingLibrary(doc: unknown, ref = '<root>'): void 
   }
 }
 
+/** Check the required payload before inspecting any role references (§10.9). */
+export function emptyCouplingLibraryPayload(
+  roleCount: number,
+  edgeCount: number,
+  ref = '<root>',
+): StructuralError | undefined {
+  if (roleCount === 0) {
+    return {
+      path: '/coupling_roles',
+      code: ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+      message: `coupling-library '${ref}' declares no roles (esm-spec §10.9: \`coupling_roles\` is required, non-empty)`,
+      details: {},
+    }
+  }
+  if (edgeCount === 0) {
+    return {
+      path: '/coupling',
+      code: ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+      message: `coupling-library '${ref}' has an empty \`coupling\` array (esm-spec §10.9: required, non-empty)`,
+      details: {},
+    }
+  }
+  return undefined
+}
+
 /**
  * Validate a resolved coupling-library document and expand one `coupling_import`
  * entry into its concrete edges, bound to `bind`. Raises the esm-spec §10.11
@@ -426,19 +458,9 @@ function expandOne(
   rejectImpureCouplingLibrary(doc, ref)
 
   const roles = isObject(doc.coupling_roles) ? Object.keys(doc.coupling_roles) : []
-  if (roles.length === 0) {
-    throw new EsmMachineryError(
-      ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-      `coupling-library '${ref}' declares no roles (esm-spec §10.9: \`coupling_roles\` is required, non-empty)`,
-    )
-  }
   const edges = Array.isArray(doc.coupling) ? (doc.coupling as unknown[]) : []
-  if (edges.length === 0) {
-    throw new EsmMachineryError(
-      ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-      `coupling-library '${ref}' has an empty \`coupling\` array (esm-spec §10.9: required, non-empty)`,
-    )
-  }
+  const payloadError = emptyCouplingLibraryPayload(roles.length, edges.length, ref)
+  if (payloadError) throw new EsmMachineryError(payloadError.code, payloadError.message)
 
   // Edge-type + role-scope checks over the declared roles.
   const roleSet = new Set(roles)
@@ -508,11 +530,14 @@ function expandOne(
   }
 
   // Expand: substitute bound actuals for role names, one simultaneous rewrite.
+  // Only the sites {@link collectRoleSegments} counts are substituted, so a
+  // dotless ref at a scoped-only site is left alone.
   const rw: RefFn = (r) => rewriteScopedRef(r, bind)
+  const rwScoped: RefFn = (r) => (r.includes('.') ? rw(r) : r)
   const expanded: CouplingEntry[] = []
   for (const edge of edges) {
     const clone = deepClone(edge) as Record<string, unknown>
-    rewriteEntryInPlace(clone, rw, rw)
+    rewriteEntryInPlace(clone, rw, rwScoped)
     expanded.push(clone as unknown as CouplingEntry)
   }
   return expanded

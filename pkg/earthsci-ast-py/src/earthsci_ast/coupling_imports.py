@@ -178,15 +178,21 @@ def _rewrite_entry_in_place(entry: dict[str, Any], struct_fn: RefFn, expr_fn: Re
             entry["systems"] = [struct_fn(s) if isinstance(s, str) else s for s in entry["systems"]]
         translate = entry.get("translate")
         if _is_object(translate):
+            # Only a SCOPED translate endpoint carries a role segment; a bare
+            # endpoint (``"O3"``) or the placeholder ``_var`` is neither checked
+            # nor substituted (esm-spec §10.10.2, §10.2).
+            def endpoint_fn(ref: str) -> str:
+                return struct_fn(ref) if "." in ref else ref
+
             nxt: dict[str, Any] = {}
             for k, v in translate.items():
-                nk = struct_fn(k)
+                nk = endpoint_fn(k)
                 if isinstance(v, str):
-                    nxt[nk] = struct_fn(v)
+                    nxt[nk] = endpoint_fn(v)
                 elif _is_object(v):
                     vv = dict(v)
                     if isinstance(vv.get("var"), str):
-                        vv["var"] = struct_fn(vv["var"])
+                        vv["var"] = endpoint_fn(vv["var"])
                     nxt[nk] = vv
                 else:
                     nxt[nk] = v
@@ -199,7 +205,9 @@ def _rewrite_entry_in_place(entry: dict[str, Any], struct_fn: RefFn, expr_fn: Re
         def rewrite_affect(a: Any) -> Any:
             if not _is_object(a):
                 return a
-            if isinstance(a.get("lhs"), str):
+            # Only a SCOPED left side is a role site; a bare one, ``_var``
+            # included, is neither checked nor substituted (esm-spec §10.10.2).
+            if isinstance(a.get("lhs"), str) and "." in a["lhs"]:
                 a["lhs"] = struct_fn(a["lhs"])
             if a.get("rhs") is not None:
                 a["rhs"] = _rewrite_expr(a["rhs"], expr_fn)
@@ -224,9 +232,12 @@ def _rewrite_entry_in_place(entry: dict[str, Any], struct_fn: RefFn, expr_fn: Re
 
 def _collect_role_segments(edge: Any) -> set[str]:
     """Collect the top-level role segments a library edge references. Structural
-    ref fields (systems[], from/to, translate keys, event var lists) always name
-    a role; Expression strings name a role only when they are scoped references
-    (contain a dot) — bare Expression operands like ``"t"`` are incidental."""
+    ref fields (systems[], from/to) always name a role; translate endpoints,
+    event affect left sides and Expression strings name a role only when they
+    are scoped references (contain a dot) — a bare translate endpoint like
+    ``"O3"``, a bare left side like ``_var`` or a bare Expression operand like
+    ``"t"`` is not a role site, so it neither fails the role check nor counts
+    as a use (esm-spec §10.10.2)."""
     seen: set[str] = set()
     clone = copy.deepcopy(edge)
 
@@ -421,10 +432,16 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
     def rw(r: str) -> str:
         return _rewrite_scoped_ref(r, bind)
 
+    # Inside an Expression only a SCOPED reference carries a role segment; a
+    # bare operand spelled like a role is left alone, exactly as
+    # `_collect_role_segments` does not count it (esm-spec §10.10.2).
+    def rw_expr(r: str) -> str:
+        return rw(r) if "." in r else r
+
     expanded: list[dict[str, Any]] = []
     for edge in edges:
         clone = copy.deepcopy(edge)
-        _rewrite_entry_in_place(clone, rw, rw)
+        _rewrite_entry_in_place(clone, rw, rw_expr)
         expanded.append(clone)
     return expanded
 

@@ -65,11 +65,6 @@ private partial def mentionsOp (name : String) : Json → Bool
     (get node "op" >>= string?) == some name || fields.any fun (_, value) => mentionsOp name value
   | _ => false
 
-/-- §4.9.1.3 (Q-124): a key that scoped references walk never contains `.`. -/
-private def checkWalkedKeys (path field : String) (keys : List String) : Except Failure Unit := do
-  if let some key := keys.find? (·.contains '.') then
-    throw ⟨"dotted_declaration_key", s!"{path}{field}/{key}"⟩
-
 /-- A model's `equations`, with its deprecated `initialization_equations` moved in
 (§11.4.4). The parameter-default and no-time-derivative rewrites are not modelled. -/
 private def modelEquations (root : Json) (path : String) (node : Json) :
@@ -125,8 +120,9 @@ private def checkEventAffects (path : String) (node : Json) : Except Failure Uni
 
 private partial def readComponent (root : Json) (path : String) (reaction : Bool) (node : Json) :
     Except Failure (Esm.Flatten.Tree Json Payload) := do
-  for field in ["variables", "species", "parameters", "subsystems"] do
-    checkWalkedKeys path s!"/{field}" ((← readEntries node field).map Prod.fst)
+  let declaredVariables ← readEntries node "variables"
+  discard (readEntries node "species")
+  discard (readEntries node "parameters")
   checkEventAffects path node
   if ["continuous_events", "discrete_events", "guesses"].any (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
@@ -140,7 +136,7 @@ private partial def readComponent (root : Json) (path : String) (reaction : Bool
       let (model, participants) ← (Reactions.lower node).mapError invalid
       pure (model, some (participants.map (scopedName path)))
     else pure (node, none)
-  let decls ← readEntries model "variables"
+  let decls ← if reaction then readEntries model "variables" else pure declaredVariables
   for (name, declaration) in decls do
     match get declaration "type" with
     | some (.str "unknown") | some (.str "parameter") => pure ()
@@ -156,7 +152,7 @@ private partial def readComponent (root : Json) (path : String) (reaction : Bool
     return (name, ← readComponent root (scopedName path name) ((get child "species").isSome) child)
   return .mk decls ⟨equations, participants⟩ children
 
-private structure Variable where
+structure Variable where
   name : String
   owner : String
   declaration : Json
@@ -178,7 +174,7 @@ private def qualify (names : Std.HashSet String) (time owner name : String) : Ex
   let code := if name.contains '.' || owner.isEmpty then "unresolved_scoped_ref" else "undefined_variable"
   throw ⟨code, if owner.isEmpty then name else s!"{owner}: {name}"⟩
 
-private def opName (node : Json) : Option String := get node "op" >>= string?
+def opName (node : Json) : Option String := get node "op" >>= string?
 
 private def arguments (node : Json) : Option (List Json) :=
   match get node "args" with
@@ -253,7 +249,7 @@ private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) : Except 
 
 /-- One summand of a right-hand side and its authors (esm-libraries-spec
 §4.7.5, "Per-term provenance"). -/
-private abbrev Contribution := Json × List Json
+abbrev Contribution := Json × List Json
 
 private def isInt (value : Int) : Json → Bool
   | .num (.int z) => z == value
@@ -340,12 +336,63 @@ private def Equation.encode (equation : Equation) : Json :=
     ("contributions", .arr (equation.contributions.map fun (expr, origins) =>
       .obj [("expr", expr), ("origins", .arr origins)]))]
 
-private partial def referenceNames (expr : Json) : List String :=
-  match expr with
-  | .str name => [name]
-  | _ => ((arguments expr).getD []).flatMap referenceNames
+private theorem argument_smaller {fields : Entries} {arg : Json} {args : List Json}
+    (found : fields.lookup "args" = some (.arr args)) (member : arg ∈ args) :
+    sizeOf arg < sizeOf (Json.obj fields) := by
+  obtain ⟨before, after, rfl, _⟩ := List.lookup_eq_some_iff.mp found
+  have field := List.sizeOf_lt_of_mem
+    (show ("args", Json.arr args) ∈ before ++ ("args", .arr args) :: after by simp)
+  have operand := List.sizeOf_lt_of_mem member
+  simp only [Json.obj.sizeOf_spec, Json.arr.sizeOf_spec, Prod.mk.sizeOf_spec] at field ⊢
+  omega
 
-private def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
+private def referenceNames : Json → List String
+  | .str name => [name]
+  | .obj fields => match _found : fields.lookup "args" with
+    | some (.arr args) => args.attach.flatMap fun arg => referenceNames arg.val
+    | _ => []
+  | _ => []
+termination_by expr => sizeOf expr
+decreasing_by exact argument_smaller _found arg.property
+
+/-- Scalar references are name leaves reached through any operand.
+Other fields, including an operator's name and literal metadata, are not operands. -/
+inductive ScalarOccurs (name : String) : Json → Prop where
+  | ref : ScalarOccurs name (.str name)
+  | operand {fields : Entries} {arg : Json} {args : List Json} :
+      fields.lookup "args" = some (.arr args) → arg ∈ args →
+      ScalarOccurs name arg → ScalarOccurs name (.obj fields)
+
+private theorem mem_referenceNames (name : String) (expr : Json) :
+    name ∈ referenceNames expr ↔ ScalarOccurs name expr := by
+  cases expr <;> simp only [referenceNames]
+  case str s =>
+    exact List.mem_singleton.trans ⟨fun h => h ▸ .ref, fun h => by cases h; rfl⟩
+  case obj fields =>
+    split
+    · rename_i args found
+      simp only [List.mem_flatMap]
+      constructor
+      · rintro ⟨arg, _, mem⟩
+        have := argument_smaller found arg.property
+        exact .operand found arg.property ((mem_referenceNames name arg.val).mp mem)
+      · intro h
+        cases h with
+        | operand found' member occurs =>
+          rw [found] at found'
+          cases found'
+          have := argument_smaller found member
+          exact ⟨⟨_, member⟩, List.mem_attach _ _, (mem_referenceNames name _).mpr occurs⟩
+    · rename_i missing
+      simp only [List.not_mem_nil, false_iff]
+      intro h
+      cases h with
+      | operand found _ _ => exact missing _ found
+  all_goals constructor <;> intro h <;> cases h
+termination_by sizeOf expr
+decreasing_by all_goals assumption
+
+def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
 
 private def rewriteExprField (f : NameMap) (node : Json) (key : String)
     (context : ExprContext := .value) : Except Failure Json :=
@@ -508,7 +555,7 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
 
 /-! ### `couple` (esm-spec §10.3, esm-libraries-spec §4.7.2) -/
 
-private abbrev Head := String × String × Json
+abbrev Head := String × String × Json
 
 private def Equation.toCouple (equation : Equation) : Esm.Coupling.Couple.Equation Head Contribution :=
   ⟨(equation.owner, equation.slot, equation.lhs), equation.contributions⟩
@@ -522,6 +569,131 @@ private def definitionTarget (equation : Equation) : Option String :=
   | .str name => some name
   | lhs => scalarTarget lhs "D"
 
+private theorem scalarTarget_str (name head : String) : scalarTarget (.str name) head = none := by
+  simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields]
+
+private theorem opName_of_scalarTarget {node : Json} {head v : String}
+    (h : scalarTarget node head = some v) : opName node = some head := by
+  unfold scalarTarget at h
+  split at h
+  · rename_i name _ hop _
+    split at h
+    · simp_all
+    · simp at h
+  · simp at h
+
+/-- The adapter's instance of the generic connector application over JSON
+terms. `applyCouple` runs it on the whole equation pool; a new definition goes
+last and is filed in its owner's slot afterwards (`appendInSlots`). The laws
+are proven here, so every theorem of `Esm.Coupling.Couple` holds of this
+instance, about the pool the connector acts on. -/
+def coupleOps (decls : Std.HashMap String Variable) :
+    Esm.Coupling.Couple.Ops Head Contribution where
+  tendencyOf head := scalarTarget head.2.2 "D"
+  definitionOf head := match head.2.2 with
+    | .str name => some name
+    | _ => none
+  isUnknown target := match decls[target]? with
+    | some var => !var.isParameter
+    | none => false
+  scale terms term := (times (foldTerms terms) term.1, unionOrigins terms term.2)
+  newDefinition target :=
+    let owner := (decls[target]?.map (·.owner)).getD ""
+    (owner, rootOf owner, .str target)
+  place equation equations := equations ++ [equation]
+  implicitReads equation :=
+    let lhs := equation.head.2.2
+    let implicit := match lhs with
+      | .str _ => false
+      | lhs => !(["D", "ic", "index", "faq"].contains ((opName lhs).getD ""))
+    if implicit then referenceNames lhs ++ equation.terms.flatMap (referenceNames ∘ Prod.fst)
+    else []
+  definition_not_tendency head x defines := by
+    obtain ⟨owner, slot, lhs⟩ := head
+    cases lhs <;> simp_all [scalarTarget_str]
+  newDefinition_defines _ := rfl
+  place_inserts equation equations := ⟨equations, [], by simp, rfl⟩
+
+open Esm.Coupling.Couple in
+/-- The connector rules for the adapter's own instance: `additive` and
+`multiplicative` are refused exactly when no equation of the pool is
+`D(to)`, and `replacement` exactly when one is, `to` is no declared unknown, or
+`to` occurs in an implicit equation of the pool.
+The value statements (`additive_adds`, `multiplicative_scales_last`,
+`replacement_sets_value`) hold of this instance too: they take a valuation of
+the JSON terms, and `multiplicative_scales_last` also the evaluator's law that
+the collapsed term is the product. -/
+private theorem coupleOps_rules (decls : Std.HashMap String Variable)
+    (eqs : List (Esm.Coupling.Couple.Equation Head Contribution)) (target : String) (term : Contribution) :
+    (∀ transform, transform ≠ .replacement →
+      (apply (coupleOps decls) eqs target transform term = .error transform.noTendency ↔
+        ∀ e ∈ eqs, scalarTarget e.head.2.2 "D" ≠ some target)) ∧
+    (apply (coupleOps decls) eqs target .replacement term = .error .replacementNotAlgebraic ↔
+      (∃ e ∈ eqs, scalarTarget e.head.2.2 "D" = some target) ∨ (coupleOps decls).isUnknown target = false ∨
+        ∃ e ∈ eqs, (coupleOps decls).implicitMention e target = true) :=
+  ⟨fun transform scaling => (needs_tendency (coupleOps decls) eqs target term transform scaling).1,
+    (replacement_refused_iff_implicit (coupleOps decls) eqs target term).1⟩
+
+/-- The adapter's implicit-equation test is exactly the Q-148 one (esm-spec
+§10.3): the left side is not a bare name and its `op` is not `D`, `ic`, `index`
+or `faq`, and `x` is referenced on the left side or in a contribution of the
+right side. -/
+theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
+    (equation : Esm.Coupling.Couple.Equation Head Contribution) (x : String) :
+    (coupleOps decls).implicitMention equation x = true ↔
+      ((∀ name, equation.head.2.2 ≠ .str name) ∧
+        (opName equation.head.2.2).getD "" ∉ ["D", "ic", "index", "faq"]) ∧
+      (ScalarOccurs x equation.head.2.2 ∨ ∃ t ∈ equation.terms, ScalarOccurs x t.1) := by
+  obtain ⟨⟨owner, slot, lhs⟩, terms⟩ := equation
+  simp only [Esm.Coupling.Couple.Ops.implicitMention, Esm.Coupling.Couple.Ops.implicitNames,
+    coupleOps]
+  cases lhs with
+  | str name => simp [scalarTarget_str]
+  | obj fields =>
+    by_cases hD : (scalarTarget (.obj fields) "D").isSome
+    · have hop : opName (.obj fields) = some "D" := opName_of_scalarTarget (Option.get_mem hD)
+      simp [hD, hop]
+    · simp only [Bool.not_eq_true] at hD
+      simp [hD, List.mem_flatMap, mem_referenceNames]
+  | _ => simp [scalarTarget, opName, Esm.Rewrite.Imports.get, Esm.Rewrite.Imports.objectFields,
+      List.mem_flatMap, mem_referenceNames]
+
+/-- What `applyCouple` runs is the specification: one indexed step of the pool
+equals `apply (coupleOps decls)` on the pool's equation list, since `coupleOps`
+places a new definition last. -/
+theorem coupleOps_pool_apply (decls : Std.HashMap String Variable)
+    (pool : Esm.Coupling.Couple.Pool (coupleOps decls)) (target : String)
+    (transform : Esm.Coupling.Couple.Transform) (term : Contribution) :
+    (pool.apply target transform term).map (·.equations.toList) =
+      Esm.Coupling.Couple.apply (coupleOps decls) pool.equations.toList target transform term :=
+  pool.apply_eq_apply (fun _ _ => rfl) target transform term
+
+/-- The same over a whole sequence of connector equations, as `applyCouple`'s
+loop runs them: folding the indexed steps over a pool equals folding `apply`
+over its equation list, the first refusal included. -/
+theorem coupleOps_pool_fold (decls : Std.HashMap String Variable)
+    (steps : List (String × Esm.Coupling.Couple.Transform × Contribution))
+    (pool : Esm.Coupling.Couple.Pool (coupleOps decls)) :
+    (steps.foldlM (fun (p : Esm.Coupling.Couple.Pool (coupleOps decls)) s => p.apply s.1 s.2.1 s.2.2)
+        pool).map (·.equations.toList) =
+      steps.foldlM (fun eqs s => Esm.Coupling.Couple.apply (coupleOps decls) eqs s.1 s.2.1 s.2.2)
+        pool.equations.toList := by
+  induction steps generalizing pool with
+  | nil => rfl
+  | cons s rest ih =>
+    obtain ⟨target, transform, term⟩ := s
+    have h := coupleOps_pool_apply decls pool target transform term
+    simp only [List.foldlM_cons]
+    cases hp : pool.apply target transform term with
+    | error e =>
+      rw [hp] at h
+      rw [← h]
+      rfl
+    | ok next =>
+      rw [hp] at h
+      rw [← h]
+      exact ih next
+
 private def applyCouple (names : Std.HashSet String) (roots : List String) (time : String)
     (index : Nat) (flat : Flat) (entry : Json) : Except Failure Flat := do
   let systems ← (← readList entry "systems").mapM fun system => match system with
@@ -529,61 +701,37 @@ private def applyCouple (names : Std.HashSet String) (roots : List String) (time
     | _ => throw (invalid s!"coupling[{index}].systems must name systems")
   let some connector := get entry "connector" | throw (invalid s!"coupling[{index}] has no connector")
   let updates ← readList connector "equations"
-  let mut equations := flat.equations.toArray
+  -- The rules run on the whole equation pool. A new definition goes last
+  -- and is filed in its owner's slot afterwards (`appendInSlots`).
   let decls := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var))
+  let mut pool := Esm.Coupling.Couple.Pool.ofList (coupleOps decls)
+    (flat.equations.map Equation.toCouple)
   let merged := Std.HashMap.ofList flat.merged.reverse
-  let mut tendencies : Std.HashMap String Nat := {}
-  let mut defined : Std.HashSet String := {}
-  for (equation, i) in flat.equations.zipIdx do
-    if let some target := definitionTarget equation then
-      defined := defined.insert target
-      if opName equation.lhs == some "D" then
-        tendencies := tendencies.insert target i
   for (connectorEquation, j) in updates.zipIdx do
     let site := s!"coupling[{index}].connector.equations[{j}]"
     let some source := get connectorEquation "from" >>= string? | throw (invalid s!"{site} has no from")
     let some target := get connectorEquation "to" >>= string? | throw (invalid s!"{site} has no to")
-    for endpoint in [source, target] do
-      unless names.contains endpoint do throw ⟨"unresolved_scoped_ref", s!"{site}: {endpoint}"⟩
+    -- An undeclared `to` is refused by the transform's own rule (§4.7.2:
+    -- "or simply an undefined name"), not as an unresolved reference.
+    unless names.contains source do throw ⟨"unresolved_scoped_ref", s!"{site}: {source}"⟩
     let rename := fun name => merged[name]?.getD name
     let target := rename target
     let expression ← mapExpr (qualifyScoped names time s!"{site}.expression" rename) .equation
       ((get connectorEquation "expression").getD (.str source))
-    let transform ← match get connectorEquation "transform" >>= string? with
-      | some "additive" => pure Esm.Coupling.Couple.Transform.additive
-      | some "multiplicative" => pure .multiplicative
-      | some "replacement" => throw (unsupported s!"{site}: the replacement transform (Q-141)")
-      | _ => throw (invalid s!"{site} has no connector transform")
-    let position := tendencies[target]?
-    let old := position.bind (equations[·]?)
-    let targetVariable := decls[target]?
-    let ops : Esm.Coupling.Couple.Ops Head Contribution := {
-      tendencyOf := fun head => scalarTarget head.2.2 "D"
-      scale := fun terms term => (times (foldTerms terms) term.1, unionOrigins terms term.2)
-      newHead := fun target =>
-        let owner := (targetVariable.map (·.owner)).getD ""
-        (owner, rootOf owner, .obj [("op", .str "D"), ("args", .arr [.str target]), ("wrt", .str "t")])
-      place := List.cons
-      absent := fun _ =>
-        match targetVariable with
-        | some var => if var.isParameter then .skip else if defined.contains target then .refuse else .create
-        | none => .refuse
-    }
-    -- The core operation only needs the indexed tendency, if any.
-    match Esm.Coupling.Couple.apply ops (old.map Equation.toCouple).toList target transform
+    let transform ← match (get connectorEquation "transform" >>= string?).getD "additive" with
+      | "additive" | "" => pure Esm.Coupling.Couple.Transform.additive
+      | "multiplicative" => pure .multiplicative
+      | "replacement" => pure .replacement
+      | other => throw (invalid s!"{site} has an unknown connector transform {other}")
+    match pool.apply target transform
         (expression, [.obj [("coupling", int index)]]) with
-    | .ok [updated] =>
-      let equation := Equation.ofCouple updated
-      if let some i := position then
-        equations := equations.set! i equation
-      else
-        tendencies := tendencies.insert target equations.size
-        equations := equations.push equation
-    | .ok _ => pure ()
-    | .error .noTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
-    | .error .notCreatable =>
-      throw (unsupported s!"{site}: additive term onto {target}, which has no tendency (Q-140)")
-  let (original, added) := equations.toList.splitAt flat.equations.length
+    | .ok updated => pool := updated
+    | .error .additiveNoTendency => throw ⟨"couple_additive_no_tendency", target⟩
+    | .error .multiplicativeNoTendency => throw ⟨"couple_multiplicative_no_tendency", target⟩
+    | .error .replacementNotAlgebraic => throw ⟨"couple_replacement_not_algebraic", target⟩
+  -- Every pool equation folds its right-hand side from its contributions, so
+  -- reading one back changes only the equations a connector rewrote.
+  let (original, added) := (pool.equations.toList.map Equation.ofCouple).splitAt flat.equations.length
   let ordered := appendInSlots roots original added
   let rule := s!"couple({" <-> ".intercalate systems})"
   return { flat with equations := ordered, couplingRules := flat.couplingRules ++ [(index, rule)] }
@@ -596,7 +744,7 @@ private def readTranslate (index : Nat) (entry : Json) : Except Failure (List (E
   (← readEntries entry "translate").mapM fun (key, value) => match value with
     | .str name => pure ⟨key, name, int 1⟩
     | spec@(.obj _) =>
-      match ["var", "to", "target"].findSome? (fun field => get spec field >>= string?) with
+      match get spec "var" >>= string? with
       | some name => pure ⟨key, name, (get spec "factor").getD (int 1)⟩
       | none => throw (invalid s!"coupling[{index}].translate.{key} names no variable")
     | _ => throw (invalid s!"coupling[{index}].translate.{key} must be a name or an object")
@@ -612,11 +760,6 @@ private def retarget (renames : List (String × String)) (decls : List Variable)
   let decls ← (decls.filter fun var => !names.contains var.name).mapM (Variable.mapNames f)
   return (decls, equations)
 
--- The suffix fallback accepts a match after any dot, including in a nested path.
-private def dependentSuffixes : List String → List String
-  | [] | [_] => []
-  | _ :: rest => ".".intercalate rest :: dependentSuffixes rest
-
 /-- The factor rendered as the coupling-rule metadata spells it (a float). -/
 private def renderFactor (factor : Json) : String :=
   match factor with
@@ -631,6 +774,18 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
   for system in [a, b] do
     unless roots.contains system do throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].systems: {system}"⟩
   let translate ← readTranslate index entry
+  -- §10.2: once qualified, every endpoint names a declared variable (or one an
+  -- earlier merge renamed away); only a value of `_var` or `B._var` is exempt.
+  let previous := Std.HashMap.ofList flat.merged.reverse
+  let declared := Std.HashSet.ofList (flat.decls.map (·.name))
+  let resolves (name : String) := declared.contains name || previous.contains name
+  for e in translate do
+    let key := Esm.Coupling.Compose.qualify a e.key
+    unless resolves key do throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].translate: {key}"⟩
+    unless isPlaceholder b e.value do
+      let value := Esm.Coupling.Compose.qualify b e.value
+      unless resolves value do
+        throw ⟨"unresolved_scoped_ref", s!"coupling[{index}].translate: {value}"⟩
   let requireMatch ← match get entry "require_match" with
     | none | some .null => pure RequireMatch.absent
     | some (.bool true) => pure .yes
@@ -648,51 +803,31 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
         expanded := expanded.push (← Equation.mapNames (replaceName [("_var", .str state.name)]) equation)
     else expanded := expanded.push equation
   let equations := expanded.toList
-  -- Steps 2-3: the plan, on A's and B's equations as they now stand.
+  -- Steps 2-4: the match decisions, on A's and B's equations as they now
+  -- stand, then each matched equation of B merges into A's last equation for
+  -- its target. `Compose.composeTables` computes both through hash tables and
+  -- is `Compose.compose` (`composeTables_eq_compose`), which reads `translate`
+  -- only through the plan (`compose_of_plan`).
   let aEquations := equations.filter (·.slot == a)
   let bEquations := equations.filter (·.slot == b)
-  let mut positions : Std.HashMap String Nat := {}
-  let mut suffixes : Std.HashMap String String := {}
-  for (equation, i) in aEquations.zipIdx do
-    if let some dep := definitionTarget equation then
-      positions := positions.insert dep i
-      for suffix in dependentSuffixes (dep.splitOn ".") do
-        unless suffixes.contains suffix do suffixes := suffixes.insert suffix dep
-  let previous := Std.HashMap.ofList flat.merged.reverse
-  let translations := Std.HashMap.ofList (inverse a b (fun name => previous[name]?.getD name) translate).reverse
-  let matchTarget := findMatchWith positions.contains (fun name => translations[name]?)
-    (fun suffix => suffixes[suffix]?)
-  -- Step 4: merge each matched equation of B into A's last equation for its target.
-  let mut aMerged := (aEquations.map (·, false)).toArray
-  let mut bKept : List Equation := []
-  let mut moved : List (String × String) := []
-  let mut bare : List (String × String) := []
-  let mut authored := 0
-  let mut unmatched : List String := []
-  for equation in bEquations do
-    match definitionTarget equation with
-    | none => bKept := equation :: bKept
-    | some dep =>
-      authored := authored + 1
-      match matchTarget dep with
-      | none =>
-        unmatched := dep :: unmatched
-        bKept := equation :: bKept
-      | some target =>
-        let some position := positions[target.dep]?
-          | throw (invalid s!"operator_compose target {target.dep} has no equation")
-        let some (old, _) := aMerged[position]? | throw (invalid "operator_compose position")
-        let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
-        let terms := match target.factor with
-          | some factor =>
-            if isInt 1 factor then onto.contributions
-            else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
-          | none => onto.contributions
-        let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
-        aMerged := aMerged.set! position (({ old with lhs }.withTerms (old.contributions ++ terms)), true)
-        if target.dep != dep then
-          moved := (dep, target.dep) :: moved
-          if target.bare then bare := (dep, target.dep) :: bare
+  let absorb (old equation : Equation) (dep : String) (target : Target Json) :
+      Except Failure Equation := do
+    let onto ← equation.mapNames (replaceName [(dep, .str target.dep)])
+    let terms := match target.factor with
+      | some factor =>
+        if isInt 1 factor then onto.contributions
+        else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
+      | none => onto.contributions
+    let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
+    return { old with lhs }.withTerms (old.contributions ++ terms)
+  let result ← composeTables definitionTarget absorb a b (fun name => previous[name]?.getD name)
+    translate aEquations bEquations
+  let aMerged := result.a
+  let bKept := result.bKept
+  let mut moved := result.moved
+  let bare := result.bare
+  let authored := result.authored
+  let unmatched := result.unmatched
   -- Step 5: report what the entry merged.
   let where_ := s!"operator_compose({a} + {b})"
   let names := ", ".intercalate unmatched.reverse
@@ -883,16 +1018,11 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
     ("initialization_equations", .arr (initialization.map Equation.encode)),
     ("system_kind", .str kind)]
 
-/-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
-scoped parameter updates and provenance, with the warnings flattening reports
-(`operator_compose_partial_merge`). The scalar subset has no spatial promotion. -/
-def flattenReporting (document authored : Json) : Except Failure (Json × List Json) := do
+/-- Flatten a resolved document after its declaration keys have been checked. -/
+private def flattenChecked (document authored : Json) : Except Failure (Json × List Json) := do
   let models ← readEntries document "models"
   let reactions ← readEntries document "reaction_systems"
-  checkWalkedKeys "" "/models" (models.map Prod.fst)
-  checkWalkedKeys "" "/reaction_systems" (reactions.map Prod.fst)
-  checkWalkedKeys "" "/coupling_roles" ((← readEntries document "coupling_roles").map Prod.fst)
-  SubsystemMounts.checkComponentKeys document
+  discard (readEntries document "coupling_roles")
   let roots := (models ++ reactions).map Prod.fst
   if roots.isEmpty then throw (invalid "flatten requires a model or reaction system")
   let modelTrees ← models.mapM fun (name, node) => return (name, ← readComponent document name false node)
@@ -942,6 +1072,14 @@ def flattenReporting (document authored : Json) : Except Failure (Json × List J
       throw (unsupported s!"{equation.owner}: the _var placeholder outside an operator_compose")
   return (← encode document roots flat, flat.warnings)
 
+/-- Flatten resolved scalar models and reaction systems, retaining ordered declarations,
+scoped parameter updates and provenance, with the warnings flattening reports
+(`operator_compose_partial_merge`). The scalar subset has no spatial promotion. -/
+def flattenReporting (document authored : Json) : Except Failure (Json × List Json) := do
+  SubsystemMounts.checkComponentKeys document
+  SubsystemMounts.checkDottedDeclarationKeys document
+  flattenChecked document authored
+
 def flatten (document authored : Json) : Except Failure Json :=
   (flattenReporting document authored).map Prod.fst
 
@@ -954,7 +1092,7 @@ private def load (file : System.FilePath) : IO (Except Failure (Json × Json)) :
     | .ok authored => pure authored
   if (get authored "coupling_roles").isSome then
     -- §4.9.1.3 walks a role key before the library's payload is judged.
-    return readEntries authored "coupling_roles" >>= (checkWalkedKeys "" "/coupling_roles" <| ·.map Prod.fst) >>=
+    return readEntries authored "coupling_roles" >>= SubsystemMounts.checkWalkedKeys "" "coupling_roles" >>=
       fun () => CouplingImports.checkLibrary file.toString authored >>= fun () =>
       .error (invalid "flatten requires a model or reaction system")
   let hasImports := (get authored "coupling").any fun
@@ -970,7 +1108,7 @@ def main (args : List String) : IO UInt32 := do
   let [file] := args | IO.eprintln "usage: esm-lean flatten <document.esm>"; return 2
   let result : Except Failure (Json × List Json) ← try
       pure ((← load (System.FilePath.mk file)) >>= fun (document, authored) =>
-        flattenReporting document authored)
+        flattenChecked document authored)
     catch error => pure (.error (invalid error.toString))
   match result with
   | .ok (output, warnings) =>

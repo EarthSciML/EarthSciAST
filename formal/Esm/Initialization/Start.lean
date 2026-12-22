@@ -5,9 +5,12 @@ import Std.Data.HashMap.Lemmas
 
 `chain` finds the chain of observeds through which a name read by an
 initialization equation reaches a state (`ic_reads_state` names it);
-`solve` is forward substitution over a triangular initialization system.
-Neither is run by the flatten adapter, which carries initialization
-equations through without building them. -/
+`solve` is forward substitution over an initialization system already in an
+order in which it is triangular. Finding that order is not modelled.
+
+The flatten adapter runs neither: it does not build initialization. It passes
+`ic` equations through as `field_ics` and refuses `initialization_equations`
+and `guesses`. These are models of the checks a building binding runs. -/
 
 namespace Esm.Initialization
 
@@ -315,6 +318,65 @@ private def chainBfs (fuel : Nat) (name : String) : Option (List String) :=
   rw [chainBfs, ← readsState_eq_bfs]
   cases result : chain observed isState fuel name <;> simp [readsState, List.findSome?, result]
 
+/-! ## Completeness at a sufficient depth
+
+Every chain can be shortened to one that repeats no name, and such a chain
+holds at most one name per observed plus the final state. So once `fuel`
+exceeds the number of observeds, `readsState` finds a chain whenever one
+exists, of any length. -/
+
+/-- From any name on a chain, the rest of the chain is a chain. -/
+theorem reaches_suffix : ∀ {name : String} {path : List String},
+    Reaches observed isState name path → ∀ other ∈ path,
+      ∃ rest, Reaches observed isState other rest ∧ rest <:+ path
+  | _, _, .state s, other, mem => by
+    rw [List.mem_singleton] at mem
+    subst mem
+    exact ⟨_, .state s, List.suffix_refl _⟩
+  | _, _, .through notState o read rest, other, mem => by
+    rcases List.mem_cons.1 mem with rfl | inRest
+    · exact ⟨_, .through notState o read rest, List.suffix_refl _⟩
+    · obtain ⟨tail, reaches, suffix⟩ := reaches_suffix rest other inRest
+      exact ⟨tail, reaches, suffix.trans (List.suffix_cons _ _)⟩
+
+/-- A chain that repeats no name exists wherever a chain does. -/
+theorem reaches_nodup : ∀ {name : String} {path : List String},
+    Reaches observed isState name path → ∃ short, Reaches observed isState name short ∧ short.Nodup
+  | _, _, .state s => ⟨_, .state s, by simp⟩
+  | name, _, .through notState o read rest => by
+    obtain ⟨tail, reaches, distinct⟩ := reaches_nodup rest
+    by_cases again : name ∈ tail
+    · obtain ⟨short, back, suffix⟩ := reaches_suffix observed isState reaches name again
+      exact ⟨short, back, distinct.sublist suffix.sublist⟩
+    · exact ⟨_, .through notState o read reaches, List.nodup_cons.2 ⟨again, distinct⟩⟩
+
+/-- Every name of a chain but the last is an observed. -/
+theorem reaches_length : ∀ {name : String} {path : List String},
+    Reaches observed isState name path →
+      path.length ≤ (path.filter fun step => (observed step).isSome).length + 1
+  | _, _, .state _ => by simp
+  | _, _, .through _ o _ rest => by
+    have := reaches_length rest
+    simp only [List.filter_cons, o, Option.isSome_some, ite_true, List.length_cons]
+    omega
+
+/-- **`ic_reads_state` is complete once the depth exceeds the observeds.** If
+`observeds` lists every name that has a definition, and `fuel` is more than
+its length, then whenever some read name reaches a state by any chain, the
+check refuses. -/
+theorem readsState_complete (observeds : List String)
+    (listed : ∀ name, (observed name).isSome → name ∈ observeds) (fuel : Nat)
+    (deep : observeds.length < fuel) (reads : List String)
+    (reaching : ∃ name ∈ reads, ∃ path, Reaches observed isState name path) :
+    (readsState observed isState fuel reads).isSome := by
+  obtain ⟨name, mem, path, reaches⟩ := reaching
+  obtain ⟨short, reachesShort, distinct⟩ := reaches_nodup observed isState reaches
+  have bound := reaches_length observed isState reachesShort
+  have fits : (short.filter fun step => (observed step).isSome).length ≤ observeds.length :=
+    List.Nodup.length_le_of_subset (List.Pairwise.filter _ distinct) fun step inFilter =>
+      listed step (by simpa using (List.mem_filter.1 inFilter).2)
+  exact (readsState_spec observed isState fuel reads).2 ⟨name, mem, short, reachesShort, by omega⟩
+
 /-! ## Triangular initialization systems (§11.4.3) -/
 
 section Triangular
@@ -349,7 +411,8 @@ theorem solve_other (name : String) : ∀ (equations : List (Equation α)) (star
     rw [solve, solve_other name rest _ fresh.2, Function.update_of_ne fresh.1]
 
 /-- **Solving a triangular initialization system by substitution satisfies
-every equation.** For any start values, the values forward substitution
+every equation.** For a system listed in an order in which it is triangular
+(finding that order is not modelled) and any start values, the values forward substitution
 produces give each target exactly its right-hand side evaluated over those
 same values, and leave every name that no equation defines at its start
 value. -/

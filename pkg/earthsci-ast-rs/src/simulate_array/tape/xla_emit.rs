@@ -337,10 +337,12 @@ pub fn emit_rhs(compiled: &ArrayCompiled) -> Result<EmittedRhs, XlaEmitError> {
 
 /// [`emit_rhs`] for a caller that checks the program's fail-closed faults on
 /// the host after every call ([`RuntimeCheck`]): a computed-subscript gather
-/// that can fault, and a fault scan, outside every branch, are then emitted
-/// rather than refused, and the program's one output is `du` followed by the
-/// values each check reads. `discrete_forcing` is the tape's discrete-forcing
-/// set, as `ArrayCompiled::strict_tape` takes it.
+/// or run-time-subscript read that can fault, a fault scan, and a fault
+/// raised inside a branch are then emitted rather than refused, and the
+/// program's one output is `du` followed by the values each check reads (for
+/// a check inside a branch, first whether its arm is taken).
+/// `discrete_forcing` is the tape's discrete-forcing set, as
+/// `ArrayCompiled::strict_tape` takes it.
 ///
 /// The fragment the program is wrapped around is dropped: a caller that
 /// wants it builds it again ([`XlaFragment::build`]) rather than every
@@ -535,17 +537,51 @@ impl FragmentCheck {
     /// caller has to refuse.
     pub fn fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
         let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
+        let unguarded = self.unguarded_fault()?;
+        if !self.check.guarded {
+            return Some(unguarded);
+        }
+        // Inside a branch: a fault only where the arm is taken.
+        Some((|| {
+            let f = unguarded?;
+            let g = &self.values[0];
+            let b = g.builder().clone();
+            let taken = g
+                .reshape(&[])
+                .and_then(|x| x.ne(&b.c0(0.0f64)?))
+                .map_err(err)?;
+            f.and(&taken).map_err(err)
+        })())
+    }
+
+    /// [`Self::fault`] before its guard: whether the check's values, read as
+    /// if its arm were taken, raise a fault.
+    fn unguarded_fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
+        let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
+        let values = &self.values[usize::from(self.check.guarded)..];
         let (kind, shape) = match &self.check.what {
+            FaultCheckKind::Raise(..) => {
+                return Some((|| {
+                    let g = self
+                        .values
+                        .first()
+                        .ok_or_else(|| XlaEmitError::new("<check>", "a raise with no guard"))?;
+                    g.builder()
+                        .c0(1i32)
+                        .and_then(|x| x.convert(PrimitiveType::Pred))
+                        .map_err(err)
+                })());
+            }
             FaultCheckKind::Gather(spec) => (&spec.kind, spec.src_shape.as_slice()),
             FaultCheckKind::ScalarRead { spec, shape } => (&spec.kind, shape.as_slice()),
             FaultCheckKind::Sweep(check) => {
-                return Some(check.device_fault(&self.values).map_err(err));
+                return Some(check.device_fault(values).map_err(err));
             }
             FaultCheckKind::Scan { .. } => return None,
         };
         Some((|| {
             use crate::value_invention::BoundaryKind;
-            let b = match self.values.first() {
+            let b = match values.first() {
                 Some(v) => v.builder().clone(),
                 None => return Err(XlaEmitError::new("<check>", "a check with no values")),
             };
@@ -562,7 +598,7 @@ impl FragmentCheck {
                 if resolves && n >= 1 {
                     continue;
                 }
-                let Some(v) = self.values.get(d) else {
+                let Some(v) = values.get(d) else {
                     continue;
                 };
                 // `subscript_of(v)` (round half away from zero; NaN and
@@ -629,7 +665,7 @@ pub struct XlaFragment {
     hoisted: Option<Hoisted>,
     /// [`hoist`]'s results for called functions, keyed by function program
     /// address inside `prog` (stable: `prog` is behind an `Arc`).
-    func_hoists: Mutex<HashMap<usize, Option<Hoisted>>>,
+    func_hoists: Mutex<FuncHoists>,
     checked: bool,
     forcing_layout: Vec<(ForcingRef, usize)>,
     forcing_len: usize,
@@ -1006,6 +1042,10 @@ pub(crate) struct RuntimeCheck {
     lens: Vec<usize>,
     /// The values are stored axis-reversed ([`TapeProgram::col_major`]).
     col_major: bool,
+    /// The check sits inside a `JmpIfZero` arm: its slice of the output
+    /// starts with one more element, `1` where the arm is taken and `0`
+    /// where it is not, and the check runs only where it is `1`.
+    guarded: bool,
 }
 
 /// The fault a [`RuntimeCheck`] found, positioned as the tape latches it
@@ -1016,7 +1056,7 @@ pub(crate) type CheckedFault = (u32, FaultOrderKey, String);
 impl RuntimeCheck {
     /// Elements of the program's output this check reads.
     pub(crate) fn len(&self) -> usize {
-        self.lens.iter().sum()
+        self.lens.iter().sum::<usize>() + usize::from(self.guarded)
     }
 
     /// The rule the check belongs to.
@@ -1024,13 +1064,28 @@ impl RuntimeCheck {
         &self.rule
     }
 
-    /// The fault the tape would latch first among the values `out` (this
-    /// check's slice of the output), as the tape latches it. A recurrence
-    /// sweep's check can also find that the compiled walk itself failed
-    /// ([`CheckLatch::Runtime`]).
-    pub(crate) fn latch_of(&self, out: &[f64]) -> Option<CheckLatch> {
+    /// The fault to offer to the tape latch from this check's slice of the
+    /// output. A sweep may use the rule of an earlier ordered fault to pick
+    /// a replacement. It can also report failure of the compiled walk itself.
+    pub(crate) fn latch_of(
+        &self,
+        out: &[f64],
+        latched_rule: impl FnOnce() -> Option<u32>,
+    ) -> Option<CheckLatch> {
+        let out = if self.guarded {
+            // Not taken: the tape never ran the instruction.
+            if out.first().is_none_or(|&g| g == 0.0) {
+                return None;
+            }
+            &out[1..]
+        } else {
+            out
+        };
         match &self.what {
-            FaultCheckKind::Sweep(check) => check.first(out).map(|f| match f {
+            FaultCheckKind::Raise(rule, key, msg) => {
+                Some(CheckLatch::Ordered((*rule, key.clone(), msg.clone())))
+            }
+            FaultCheckKind::Sweep(check) => check.first(out, latched_rule).map(|f| match f {
                 sweep::SweepFault::Ordered(rule, key, msg) => CheckLatch::Ordered((rule, key, msg)),
                 sweep::SweepFault::Plain(msg) => CheckLatch::Plain(msg),
                 sweep::SweepFault::Runtime(msg) => CheckLatch::Runtime(msg),
@@ -1051,7 +1106,7 @@ impl RuntimeCheck {
     /// Faults without a position carry rule ordinal `u32::MAX` and an empty
     /// key. [`Self::latch_of`] preserves their latch kind.
     pub(crate) fn first_fault(&self, out: &[f64]) -> Option<CheckedFault> {
-        self.latch_of(out).map(|l| match l {
+        self.latch_of(out, || None).map(|l| match l {
             CheckLatch::Ordered(f) => f,
             CheckLatch::Plain(msg) | CheckLatch::Runtime(msg) => {
                 (u32::MAX, FaultOrderKey::new(), msg)
@@ -1087,7 +1142,9 @@ impl RuntimeCheck {
                     }
                 })
                 .map(|(key, msg)| (spec.rule, key, msg)),
-            FaultCheckKind::Sweep(_) | FaultCheckKind::ScalarRead { .. } => {
+            FaultCheckKind::Sweep(_)
+            | FaultCheckKind::ScalarRead { .. }
+            | FaultCheckKind::Raise(..) => {
                 unreachable!("handled by latch_of")
             }
         }
@@ -1110,7 +1167,14 @@ pub(crate) enum CheckLatch {
 /// values, each flattened, in the order the check reads them.
 fn flatten_check(em: &Emitter, check: FaultCheck) -> R<(RuntimeCheck, Vec<XlaOp>)> {
     let mut lens = Vec::with_capacity(check.vals.len());
-    let mut vals = Vec::with_capacity(check.vals.len());
+    let mut vals = Vec::with_capacity(check.vals.len() + 1);
+    if let Some(g) = &check.guard {
+        let g = em.wrap(
+            g.convert(PrimitiveType::F64).and_then(|x| x.reshape(&[1])),
+            "runtime check: guard",
+        )?;
+        vals.push(g);
+    }
     for v in &check.vals {
         let n: usize = em.dims(v)?.iter().product::<usize>();
         vals.push(em.wrap(v.reshape(&[n as i64]), "runtime check: flatten")?);
@@ -1118,6 +1182,7 @@ fn flatten_check(em: &Emitter, check: FaultCheck) -> R<(RuntimeCheck, Vec<XlaOp>
     }
     let check = RuntimeCheck {
         rule: check.rule,
+        guarded: check.guard.is_some(),
         what: check.what,
         lens,
         col_major: em.prog.col_major,
@@ -1236,7 +1301,7 @@ fn constant_slots_in(prog: &TapeProgram, args_const: bool) -> Vec<bool> {
 }
 
 /// The phrase every refusal of a fault raised on every call carries, so that
-/// one found while hoisting a called function propagates as that refusal.
+/// one found while hoisting a called function propagates through unguarded calls.
 const FAULTS_ON_EVERY_CALL: &str = "raises a fail-closed evaluation fault on every call";
 
 /// A faulting computed-subscript gather [`hoist`] emitted as a constant: its
@@ -1247,9 +1312,17 @@ struct FaultCheck {
     what: FaultCheckKind,
     /// The values the host reads, each flattened row-major.
     vals: Vec<XlaOp>,
+    /// For a check inside a `JmpIfZero` arm, the scalar `PRED` under which
+    /// the tape runs it ([`Emitter::guard`]): the program returns it ahead of
+    /// `vals`, and the host runs the check only where it holds.
+    guard: Option<XlaOp>,
 }
 
 enum FaultCheckKind {
+    /// An [`Instr::Fault`] inside a branch: it faults whenever its arm is
+    /// taken, so it reads no values beyond its guard. Its rule ordinal and
+    /// order key ([`TapeTables::fault_order`]) and its message.
+    Raise(u32, FaultOrderKey, String),
     /// A faulting computed-subscript gather: `vals` are its subscripts over
     /// its box.
     Gather(Box<DataGatherSpec>),
@@ -1534,6 +1607,7 @@ fn hoist(prog: &TapeProgram, model: &ModelLayout) -> R<Option<Hoisted>> {
 // ---------------------------------------------------------------------------
 
 type R<T> = Result<T, XlaEmitError>;
+type FuncHoists = HashMap<usize, R<Option<Hoisted>>>;
 
 struct Emitter<'a> {
     b: &'a XlaBuilder,
@@ -1572,16 +1646,19 @@ struct Emitter<'a> {
     /// Per called function program (keyed by its address): what [`hoist`]
     /// evaluated of its constant section, computed once and shared by every
     /// call of it, nested calls included.
-    func_hoists: Rc<RefCell<HashMap<usize, Option<Hoisted>>>>,
+    func_hoists: Rc<RefCell<FuncHoists>>,
     /// Set only while [`hoist`] emits a constant section: a faulting gather
     /// is then emitted and its subscripts recorded for the host to check,
     /// instead of refused.
     fault_checks: Option<FaultChecks>,
-    /// How many `JmpIfZero` arms enclose the instruction being lowered. A
-    /// fault check is recorded only at depth 0: both arms of a branch are
-    /// evaluated (`select`), so a check inside one could fire for the arm the
-    /// tape never takes.
+    /// How many `JmpIfZero` arms enclose the instruction being lowered.
     branch_depth: usize,
+    /// Inside a `JmpIfZero` arm: the scalar `PRED` under which the tape runs
+    /// the instruction being lowered, the conjunction of the enclosing
+    /// branches' conditions, each in the sense of the arm it is in. Both arms
+    /// are evaluated (`select`), so a fault check recorded inside one carries
+    /// it and the host runs the check only where it holds ([`FaultCheck`]).
+    guard: Option<XlaOp>,
     /// Only the `du` blocks the program writes are outputs (subset form and
     /// fragments); a write of a literal `+0.0` into an unwritten block is
     /// dropped. Otherwise every block is an output, zero when unwritten.
@@ -1822,6 +1899,7 @@ impl<'a> Emitter<'a> {
             func_hoists: Rc::new(RefCell::new(HashMap::new())),
             fault_checks: None,
             branch_depth: 0,
+            guard: None,
             written_only,
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
@@ -2474,6 +2552,14 @@ impl<'a> Emitter<'a> {
     /// an explicit tuple of every live value crossing the branch, for no
     /// difference in the numbers.)
     ///
+    /// The tape's fail-closed faults are not maps: an untaken out-of-range
+    /// gather must not fault. Each arm is emitted under its guard
+    /// ([`Emitter::guard`]), the enclosing guard and this condition in the
+    /// arm's sense, and a fault check made inside the arm carries it, so the
+    /// host reports the fault only where the arm is taken. The untaken
+    /// arm's gathers still read a defined element (their positions are
+    /// clamped into the source), whose value the `select` discards.
+    ///
     /// A branch carrying a side effect — a `DyWrite` or an `Export` — is
     /// refused rather than guessed at.
     fn emit_branch(&mut self, cond: &Operand, t0: usize, f0: usize, f1: usize) -> R<()> {
@@ -2497,16 +2583,31 @@ impl<'a> Emitter<'a> {
         let cz = self.c(0.0)?;
         let pred0 = self.wrap(c.ne(&cz), "JmpIfZero: cond != 0")?;
 
+        // Each arm's guard: the enclosing guard and this condition, in the
+        // arm's sense (a fault check inside an arm runs only where it holds).
+        let outer = self.guard.clone();
+        let pred_f = self.wrap(pred0.not(), "JmpIfZero: cond == 0")?;
+        let within = |em: &Self, p: XlaOp| -> R<XlaOp> {
+            match &outer {
+                None => Ok(p),
+                Some(o) => em.wrap(o.and(&p), "JmpIfZero: nested guard"),
+            }
+        };
+        let (guard_t, guard_f) = (within(self, pred0.clone())?, within(self, pred_f)?);
+
         let before = self.slots.clone();
         let blocks_before = self.blocks.clone();
         self.branch_depth += 1;
+        self.guard = Some(guard_t);
         let arms = self.emit_range(t0, f0).map(|()| {
             let after_t = std::mem::replace(&mut self.slots, before.clone());
             let blocks_t = std::mem::replace(&mut self.blocks, blocks_before.clone());
             (after_t, blocks_t)
         });
+        self.guard = Some(guard_f);
         let arms = arms.and_then(|t| self.emit_range(f0, f1).map(|()| t));
         self.branch_depth -= 1;
+        self.guard = outer;
         let (after_t, blocks_t) = arms?;
         let after_f = std::mem::take(&mut self.slots);
         let blocks_f = std::mem::take(&mut self.blocks);
@@ -2968,18 +3069,36 @@ impl<'a> Emitter<'a> {
                 let v = self.wrap(s.reshape(&d), "reshape")?;
                 self.define(*out, v);
             }
+            Instr::Fault { fault } if self.guard.is_some() && self.fault_checks.is_some() => {
+                // Inside a branch it faults exactly when its arm is taken:
+                // the host checks the arm's guard after the call.
+                if let Some(checks) = &self.fault_checks {
+                    let (rule, key) = &self.prog.tables.fault_order[*fault as usize];
+                    checks.borrow_mut().push(FaultCheck {
+                        rule: self.cur_rule.clone(),
+                        what: FaultCheckKind::Raise(
+                            *rule,
+                            key.clone(),
+                            self.prog.tables.faults[*fault as usize].clone(),
+                        ),
+                        vals: Vec::new(),
+                        guard: self.guard.clone(),
+                    });
+                }
+            }
             Instr::Fault { fault } => {
-                // A computation has no channel to latch a fault through: its
-                // one output is `du`. The model is refused with the fault it
-                // would raise rather than compiled to return the `NaN` the
-                // interpreter substitutes WITHOUT the error that goes with it.
+                // Outside every branch it faults on every call; with no host
+                // check channel there is no way to report it at all. The model
+                // is refused with the fault it would raise rather than compiled
+                // to return the `NaN` the interpreter substitutes WITHOUT the
+                // error that goes with it.
                 return Err(self.err(format!(
                     "the program raises a fail-closed evaluation fault, which a compiled \
                      program cannot report: {}",
                     self.prog.tables.faults[*fault as usize]
                 )));
             }
-            Instr::FaultScan { spec } if self.fault_checks.is_some() && self.branch_depth == 0 => {
+            Instr::FaultScan { spec } if self.fault_checks.is_some() => {
                 // Emitted for a host-side check: the program returns every
                 // operand the scan reads, and the host resolves the scan on
                 // them ([`RuntimeCheck`]) — once, when hoisting a constant
@@ -3007,6 +3126,7 @@ impl<'a> Emitter<'a> {
                             ops,
                         },
                         vals,
+                        guard: self.guard.clone(),
                     });
                 }
             }
@@ -3032,10 +3152,7 @@ impl<'a> Emitter<'a> {
                 out,
                 faults,
             } => {
-                if *faults
-                    && self.branch_depth == 0
-                    && let Some(checks) = &self.fault_checks
-                {
+                if *faults && let Some(checks) = &self.fault_checks {
                     let gs = self.prog.tables.data_gathers[*spec as usize].clone();
                     let dims = self.out_dims(*out);
                     let subs = gs
@@ -3047,6 +3164,7 @@ impl<'a> Emitter<'a> {
                         rule: self.cur_rule.clone(),
                         what: FaultCheckKind::Gather(Box::new(gs)),
                         vals: subs,
+                        guard: self.guard.clone(),
                     });
                 } else if *faults {
                     return Err(self.err(
@@ -3071,11 +3189,7 @@ impl<'a> Emitter<'a> {
                     .collect::<R<Vec<_>>>()?;
                 let (v, fault) = self.runtime_gather(&s, &shape, &subs, &sp.kind, &[])?;
                 if fault.is_some() {
-                    let Some(checks) = self
-                        .fault_checks
-                        .as_ref()
-                        .filter(|_| self.branch_depth == 0)
-                    else {
+                    let Some(checks) = self.fault_checks.as_ref() else {
                         return Err(self.err(
                             "a run-time-subscript read (`ScalarRead`) can raise a \
                             fail-closed fault, which a compiled program cannot report",
@@ -3088,6 +3202,7 @@ impl<'a> Emitter<'a> {
                             shape,
                         },
                         vals: subs,
+                        guard: self.guard.clone(),
                     });
                 }
                 self.define(*out, v);
@@ -3170,13 +3285,18 @@ impl<'a> Emitter<'a> {
         };
         let key = std::ptr::from_ref(f) as usize;
         let cached = self.func_hoists.borrow().get(&key).cloned();
-        let hoisted = match cached {
+        let hoist_result = match cached {
             Some(h) => h,
             None => {
-                let h = hoist(f, self.model)?;
+                let h = hoist(f, self.model);
                 self.func_hoists.borrow_mut().insert(key, h.clone());
                 h
             }
+        };
+        let hoisted = match hoist_result {
+            // Keep the faulting instructions so they can inherit the caller's guard.
+            Err(e) if self.guard.is_some() && e.reason.contains(FAULTS_ON_EVERY_CALL) => None,
+            result => result?,
         };
         let mut sub = Emitter {
             b: self.b,
@@ -3198,6 +3318,7 @@ impl<'a> Emitter<'a> {
             func_hoists: Rc::clone(&self.func_hoists),
             fault_checks: self.fault_checks.clone(),
             branch_depth: self.branch_depth,
+            guard: self.guard.clone(),
             written_only: false,
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
@@ -3575,7 +3696,7 @@ impl<'a> Emitter<'a> {
     /// `kind`: out of range reads the zero ghost, or follows the const
     /// array's boundary policy. Also returns, for a const array with an axis
     /// that can fault (`error`, or an empty extent), where the read faults
-    /// (`PRED` over `dims`); the value there is meaningless.
+    /// (`PRED` over `dims`); those positions read as NaN, as on the native tape.
     fn runtime_gather(
         &self,
         s: &XlaOp,
@@ -3680,6 +3801,13 @@ impl<'a> Emitter<'a> {
                 let zero = self.splat(0.0, dims)?;
                 self.wrap(gh.select(&zero, &g), "data gather: zero ghost")?
             }
+        };
+        let v = match &fault {
+            None => v,
+            Some(bad) => self.wrap(
+                bad.select(&self.splat(f64::NAN, dims)?, &v),
+                "data gather: fault value",
+            )?,
         };
         Ok((v, fault))
     }
@@ -4598,6 +4726,87 @@ mod tests {
             let got = run_flat(&comp, &[lit]);
             let host = check.first_fault(&got[1..]);
             assert_eq!(got[0] != 0.0, host.is_some(), "u = {u:?}: host {host:?}");
+        }
+    }
+
+    #[test]
+    fn guarded_fragment_device_checks_follow_the_branch() {
+        use super::super::test_support::compile;
+        use serde_json::json;
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return;
+        }
+        for raise in [false, true] {
+            let taken = if raise {
+                json!({"op": "apply_operator", "args": [], "name": "lookup", "bindings": {"j": "u"}})
+            } else {
+                json!({"op": "index", "args": ["tbl", "u"]})
+            };
+            let c = compile(json!({
+                "esm": "2.4.0",
+                "metadata": {"name": "guarded_check", "authors": ["test"]},
+                "index_sets": {"rows": {"kind": "interval", "size": 4}},
+                "models": {"M": {
+                    "variables": {
+                        "u": {"type": "unknown", "default": 0.0},
+                        "tbl": {"type": "parameter", "shape": ["rows"], "default": [10, 20, 30, 40]}
+                    },
+                    "operators": {"lookup": {"params": ["j"], "body": {"op": "index", "args": ["tbl", 12]}}},
+                    "equations": [{
+                        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                        "rhs": {"op": "ifelse", "args": [{"op": ">", "args": ["t", 0]}, taken, 0]}
+                    }]
+                }}
+            }));
+            let frag = XlaFragment::build(&c, &HashSet::new(), true).expect("fragment");
+            let b = XlaBuilder::new("guarded_check");
+            let s = b.parameter(0, f64::TY, &[1], "s").expect("s");
+            let t = b.parameter(1, f64::TY, &[], "t").expect("t");
+            let p = b.c1(&vec![0.0f64; frag.params_len()]).expect("p");
+            let mut bind = StateBinding::new();
+            for (name, vs) in &c.var_shapes {
+                bind.bind(name.clone(), 0, vs.flat_offset);
+            }
+            let out = frag
+                .emit(
+                    &b,
+                    &bind,
+                    FragmentArgs {
+                        slots: &[s],
+                        p,
+                        t,
+                        forcing: None,
+                    },
+                )
+                .expect("emit");
+            let [check] = out.checks.as_slice() else {
+                panic!("expected one guarded check");
+            };
+            assert!(check.check.guarded);
+            assert!(if raise {
+                matches!(check.check.what, FaultCheckKind::Raise(..))
+            } else {
+                matches!(check.check.what, FaultCheckKind::Gather(..))
+            });
+            let flag = check
+                .fault()
+                .expect("device predicate")
+                .expect("fault")
+                .convert(PrimitiveType::F64)
+                .expect("numeric flag");
+            let comp = b.build(&flag).expect("build");
+            for (u, t, fault) in [
+                (5.0f64, -1.0f64, false),
+                (5.0, 1.0, true),
+                (1.0, 1.0, raise),
+            ] {
+                assert_eq!(
+                    run_flat(&comp, &[xla::Literal::vec1(&[u]), xla::Literal::scalar(t)]),
+                    vec![if fault { 1.0 } else { 0.0 }],
+                    "raise={raise}, u={u}, t={t}"
+                );
+            }
         }
     }
 

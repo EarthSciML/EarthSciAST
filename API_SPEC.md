@@ -1708,10 +1708,17 @@ program) behave as above; `halo`, `tile`, `lanes` and `cell_program` of it are
 executable is shared, and a workspace holds only host buffers (a forcing set's
 packed values stay on the device until its epoch changes). A fail-closed fault
 the compiled program cannot raise (a computed-subscript gather that can go out
-of range, or a fault scan) is checked on the host after the call from values
-the program returns, and is returned as `RhsError::Fault` with the code and
-message the `native` program returns, naming the same element. Such a check
-inside a branch is refused at build with `compiler_refused_rule`. A failure of
+of range, a run-time-subscript read, a fault scan, or a fault its rule raises
+outright) is checked on the host after the call from values the program
+returns, and is returned as `RhsError::Fault` with the code and message the
+`native` program returns, naming the same element. The program evaluates both
+arms of a branch and selects; a check inside a branch also returns whether the
+tape takes the arm it is in (the conjunction of the enclosing branches'
+conditions), and the host reports its fault only where it does. A faulting
+gather keeps physical reads in bounds and returns NaN to subsequent tape
+instructions, as the native runner does. The build refuses a recurrence sweep
+inside a branch with `compiler_refused_rule`. It refuses an unconditional
+fault with that fault's diagnostic. A failure of
 the XLA runtime is `RhsError::Runtime`. Julia has no `xla` program, and none
 is planned: Julia's XLA route is the Problem's own compiler.
 
@@ -2689,7 +2696,9 @@ reading that as a gap.
 | `conflicting_derivative_error` | error | `ConflictingDerivativeError` | `ConflictingDerivativeError` | `ConflictingDerivativeError` | – | `ConflictingDerivativeError` |
 | `contains` | function | – | `contains` | `contains` | `contains` | `Contains` |
 | `continuous_event` | type | `ContinuousEvent` | – | `ContinuousEvent` | `ContinuousEvent` | `ContinuousEvent` |
+| `couple_additive_no_tendency_error` | error | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | `CoupleAdditiveNoTendencyError` | – | `CoupleAdditiveNoTendencyError` |
 | `couple_multiplicative_no_tendency_error` | error | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | `CoupleMultiplicativeNoTendencyError` | – | `CoupleMultiplicativeNoTendencyError` |
+| `couple_replacement_not_algebraic_error` | error | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | `CoupleReplacementNotAlgebraicError` | – | `CoupleReplacementNotAlgebraicError` |
 | `coupling_entry` | type | `CouplingEntry` | – | `CouplingEntry` | `CouplingEntry` | `CouplingEntry` |
 | `data_source` | type | `DataSource` | – | `DataSource` | `DataSource` | `DataSource` |
 | `data_source_binding` | type | `DataSourceBinding` | – | `DataSourceBinding` | `DataSourceBinding` | `DataSourceBinding` |

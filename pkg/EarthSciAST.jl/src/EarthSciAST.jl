@@ -288,7 +288,8 @@ export
     operator_ir, OperatorIR, RhsSelection, Whole, Tile, Lanes, KernelOutputs,
     ir_layout, emit_fragment, gather_lanes, scatter_lanes, forcing_reach, tile_classes,
     # Flatten errors, named as in the other bindings
-    FlattenError, CoupleMultiplicativeNoTendencyError,
+    FlattenError, CoupleAdditiveNoTendencyError, CoupleMultiplicativeNoTendencyError,
+    CoupleReplacementNotAlgebraicError,
     ConflictingDerivativeError, DimensionPromotionError, UnmappedDomainError,
     UnsupportedMappingError, DomainUnitMismatchError,
     DomainExtentMismatchError, SliceOutOfDomainError, CyclicPromotionError,

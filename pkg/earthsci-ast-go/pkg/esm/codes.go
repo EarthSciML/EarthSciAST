@@ -275,11 +275,23 @@ const (
 	// dropping the connector equation — what this binding did before — is the
 	// one outcome a coupling mis-specification must not have: the document
 	// declares a coupling and the flattened system carries no trace of it.
-	//
-	// `additive` deliberately has NO counterpart code: zero is the additive
-	// identity, so an additive term against an absent tendency simply becomes
-	// the tendency. There is no multiplicative identity that would do the same.
 	CodeCoupleMultiplicativeNoTendency = "couple_multiplicative_no_tendency"
+
+	// CodeCoupleAdditiveNoTendency: a `couple` connector equation applies the
+	// `additive` transform (also the default when `transform` is absent) to a
+	// `to` target with no `D(to)` equation in the flattened system — a
+	// parameter, an observed, an algebraic unknown, an unknown with no
+	// equation, or an undeclared name. esm-spec §10.3 and §4.7.2 define
+	// `additive`, like `multiplicative`, against the target's EXISTING tendency;
+	// an additive term neither creates one nor is dropped.
+	CodeCoupleAdditiveNoTendency = "couple_additive_no_tendency"
+
+	// CodeCoupleReplacementNotAlgebraic: a `couple` connector equation applies
+	// the `replacement` transform to a `to` target that is not an unknown
+	// without a tendency — a state with a `D(to)` equation, a parameter, or an
+	// undeclared name. `replacement` replaces an algebraic value (esm-spec
+	// §10.3, §4.7.2), and such a target has none.
+	CodeCoupleReplacementNotAlgebraic = "couple_replacement_not_algebraic"
 
 	// CodeOperatorComposeNoMerge is an ERROR (esm-libraries-spec §4.7.1 step 5):
 	// an `operator_compose` entry merged NONE of the equations Systems[1]
@@ -786,11 +798,12 @@ const (
 
 // DiagnosticError is implemented by the package's code-bearing error types
 // (EvaluationError, ExpressionTemplateError, RuleEngineError, EnumLoweringError,
-// CoupleMultiplicativeNoTendencyError, OperatorComposeNoMergeError,
+// CoupleMultiplicativeNoTendencyError, CoupleAdditiveNoTendencyError,
+// CoupleReplacementNotAlgebraicError, OperatorComposeNoMergeError,
 // OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError). It
 // lets a caller recover the stable diagnostic code from any of them uniformly —
 // errors.As(err, &de) then de.DiagnosticCode() — without switching over the
-// concrete types. All eight render Error() in the shared "[code] message" form.
+// concrete types. Each renders Error() in the shared "[code] message" form.
 type DiagnosticError interface {
 	error
 	DiagnosticCode() string
@@ -804,6 +817,8 @@ var (
 	_ DiagnosticError = (*RuleEngineError)(nil)
 	_ DiagnosticError = (*EnumLoweringError)(nil)
 	_ DiagnosticError = (*CoupleMultiplicativeNoTendencyError)(nil)
+	_ DiagnosticError = (*CoupleAdditiveNoTendencyError)(nil)
+	_ DiagnosticError = (*CoupleReplacementNotAlgebraicError)(nil)
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)

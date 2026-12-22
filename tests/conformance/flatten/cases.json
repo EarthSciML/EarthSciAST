@@ -4249,8 +4249,113 @@
         "coupling_rules": [
           "operator_compose(ChemistrySystem + AdvectionSystem)",
           "operator_compose(ChemistrySystem + DiffusionSystem) [translate: O3->ozone_conc*1.0, NO->nitrogen_oxide*1.0]",
-          "operator_compose(ChemistrySystem + AdvectionSystem) [translate: O3->O3*1.0, NO->NO*0.5, NO2->NO2*2.0]",
-          "operator_compose(DiffusionSystem + DepositionSystem) [translate: ozone_conc->O3*1.0]"
+          "operator_compose(ChemistrySystem + AdvectionSystem)",
+          "operator_compose(DiffusionSystem + DepositionSystem)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "operator_compose_translate_target_without_equation",
+      "tier": "operator_compose",
+      "fixture": "coupling/compose_translate_target_without_equation.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "A.x",
+          "role": "state",
+          "units": null,
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        },
+        {
+          "name": "B.x",
+          "role": "state",
+          "units": null,
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "B"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "A.k",
+          "role": "parameter",
+          "units": null,
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "A"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["A.x"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [{"op": "-", "args": ["A.k"]}, "A.x"]},
+          "source_system": "A",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["A.k"]}, "A.x"]},
+              "origins": [
+                {
+                  "component": "A"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["B.x"], "wrt": "t"},
+          "rhs": 1,
+          "source_system": "B",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "B"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "A",
+          "B"
+        ],
+        "coupling_rules": [
+          "operator_compose(A + B) [translate: A.k->B.x]"
         ],
         "operator_applies": [],
         "callbacks": []
@@ -10401,9 +10506,9 @@
       "lifted_shapes": {}
     },
     {
-      "id": "term_provenance_couple_additive",
+      "id": "term_provenance_couple_additive_tendency",
       "tier": "term_provenance",
-      "fixture": "conformance/term_provenance/fixtures/couple_additive.esm",
+      "fixture": "conformance/term_provenance/fixtures/couple_additive_tendency.esm",
       "system_kind": "ode",
       "independent_variables": [
         "t"
@@ -10414,18 +10519,6 @@
           "role": "state",
           "units": "ppm",
           "default": 400.0,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Atm"
-        },
-        {
-          "name": "Atm.O2",
-          "role": "state",
-          "units": "ppm",
-          "default": 200000.0,
           "shape": null,
           "update_kinds": [],
           "distribution_kind": null,
@@ -10448,42 +10541,6 @@
           "source_system": "Atm"
         },
         {
-          "name": "Atm.flux",
-          "role": "parameter",
-          "units": "ppm/s",
-          "default": 0.0,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Atm"
-        },
-        {
-          "name": "Ocean.G",
-          "role": "parameter",
-          "units": "ppm/s",
-          "default": 0.25,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Ocean"
-        },
-        {
-          "name": "Ocean.H",
-          "role": "parameter",
-          "units": "1/s",
-          "default": 0.0001,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Ocean"
-        },
-        {
           "name": "Ocean.Fref",
           "role": "parameter",
           "units": "ppm/s",
@@ -10500,7 +10557,7 @@
       "algebraic_variables": [],
       "brownian_parameters": [],
       "discrete_parameters": [],
-      "equation_count": 2,
+      "equation_count": 1,
       "equations": [
         {
           "lhs": {"op": "D", "args": ["Atm.CO2"], "wrt": "t"},
@@ -10524,25 +10581,148 @@
               ]
             }
           ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Atm",
+          "Ocean"
+        ],
+        "coupling_rules": [
+          "variable_map(Ocean.Fref -> Ocean.F, transform=param_to_var)",
+          "couple(Ocean <-> Atm)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "term_provenance_couple_replacement",
+      "tier": "term_provenance",
+      "fixture": "conformance/term_provenance/fixtures/couple_replacement.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Atm.CO2",
+          "role": "state",
+          "units": "ppm",
+          "default": 400.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Atm"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Atm.kloss",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.001,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Atm"
         },
         {
-          "lhs": {"op": "D", "args": ["Atm.O2"], "wrt": "t"},
-          "rhs": {"op": "+", "args": ["Ocean.G", {"op": "*", "args": [{"op": "-", "args": ["Ocean.H"]}, "Atm.O2"]}]},
+          "name": "Ocean.R",
+          "role": "parameter",
+          "units": "1",
+          "default": 0.4,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Ocean"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Atm.ratio",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Atm"
+        },
+        {
+          "name": "Atm.mix",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Atm"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Atm.CO2"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [{"op": "-", "args": ["Atm.kloss"]}, "Atm.CO2"]},
           "source_system": "Atm",
           "contributions": [
             {
-              "rhs": "Ocean.G",
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Atm.kloss"]}, "Atm.CO2"]},
               "origins": [
                 {
-                  "coupling": 1
+                  "component": "Atm"
                 }
               ]
-            },
+            }
+          ]
+        },
+        {
+          "lhs": "Atm.ratio",
+          "rhs": "Ocean.R",
+          "source_system": "Atm",
+          "contributions": [
             {
-              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Ocean.H"]}, "Atm.O2"]},
+              "rhs": "Ocean.R",
               "origins": [
                 {
-                  "coupling": 1
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Atm.mix",
+          "rhs": {"op": "*", "args": [2, "Ocean.R"]},
+          "source_system": "Atm",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Ocean.R"]},
+              "origins": [
+                {
+                  "coupling": 0
                 }
               ]
             }
@@ -10558,7 +10738,6 @@
           "Ocean"
         ],
         "coupling_rules": [
-          "variable_map(Ocean.Fref -> Ocean.F, transform=param_to_var)",
           "couple(Ocean <-> Atm)"
         ],
         "operator_applies": [],
@@ -12768,6 +12947,36 @@
       "fixture": "coupling/couple_multiplicative_no_tendency.esm",
       "error": "CoupleMultiplicativeNoTendencyError",
       "reason": "a `couple` connector applies `multiplicative` to `Surface.resistance`, a constant parameter with no `D(...)` tendency. esm-spec §10.3 and libraries §4.7.2 both define the transform against the target's EXISTING ODE RHS, so there is nothing to multiply. Four of five bindings used to drop the connector equation SILENTLY -- the document declared a coupling and the flattened system carried no trace of it. This case exists so `couple_multiplicative_no_tendency` cannot rot the way `operator_compose` did: every fixture that used the idiom was migrated to the §10.4 `variable_map` spelling, which left the diagnostic with no fixture at all. It lives in tests/coupling/ and NOT in tests/invalid/ because it is schema-valid and structurally valid -- `tests/invalid/` means `validate()` must reject, and this document is refused at FLATTEN. Same placement rule as valid/template_import_lib.esm."
+    },
+    {
+      "fixture": "coupling/couple_additive_unknown_no_tendency.esm",
+      "error": "CoupleAdditiveNoTendencyError",
+      "code": "couple_additive_no_tendency",
+      "reason": "a `couple` additive connector onto `Atm.O2`, an unknown with no `D(Atm.O2)` equation. esm-spec §10.3 and libraries §4.7.2 define `additive`, like `multiplicative`, against the target's EXISTING tendency, and an additive term does not create one. This fixture used to be the term_provenance case `couple_additive` and pinned the opposite (the term became the tendency, and a parameter target was skipped silently); the ruling on formal question Q-140 made it a refusal. The additive provenance it also pinned is now `couple_additive_tendency.esm`."
+    },
+    {
+      "fixture": "coupling/couple_additive_no_tendency.esm",
+      "error": "CoupleAdditiveNoTendencyError",
+      "code": "couple_additive_no_tendency",
+      "reason": "a `couple` additive connector onto `Atm.ratio`, an OBSERVED: its definition is not a tendency, and adding the term to it would change what the observed means (esm-spec §10.3, libraries §4.7.2)."
+    },
+    {
+      "fixture": "coupling/couple_replacement_not_algebraic.esm",
+      "error": "CoupleReplacementNotAlgebraicError",
+      "code": "couple_replacement_not_algebraic",
+      "reason": "a `couple` replacement connector onto `Atm.CO2`, a state. `replacement` replaces an algebraic value (esm-spec §10.3, libraries §4.7.2; formal question Q-141), and a state's value is the integrator's."
+    },
+    {
+      "fixture": "coupling/couple_replacement_implicit.esm",
+      "error": "CoupleReplacementNotAlgebraicError",
+      "code": "couple_replacement_not_algebraic",
+      "reason": "a `couple` replacement connector onto `Atm.c`, an unknown that occurs in the implicit equation `0 ~ c - k`. Which unknown an implicit equation determines cannot be read from its syntax, so adding `Atm.c ~ expression` could define `Atm.c` twice (esm-spec §10.3, libraries §4.7.2; formal question Q-148)."
+    },
+    {
+      "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
+      "error": "OperatorComposeUnresolvedTranslateError",
+      "code": "unresolved_scoped_ref",
+      "reason": "an `operator_compose` translate entry onto `ConflictingNamesSystem.nonexistent_var`, which the document declares nowhere. It used to be ignored, so the composition silently lacked the mapping its author wrote (esm-spec §10.2, libraries §4.7.1 step 2; formal question Q-154). Schema-valid, refused at FLATTEN."
     },
     {
       "fixture": "coupling/coupling_resolution_edge_cases.esm",

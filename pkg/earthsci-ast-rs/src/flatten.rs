@@ -330,9 +330,8 @@ pub enum FlattenError {
     /// no trace of it, and nothing downstream can distinguish "applied" from
     /// "ignored".
     ///
-    /// `additive` deliberately has no counterpart error — zero is the additive
-    /// identity, so an additive term against an absent tendency simply BECOMES
-    /// the tendency. There is no multiplicative identity that would do the same.
+    /// `additive` is refused in the same situation, with
+    /// [`FlattenError::CoupleAdditiveNoTendency`].
     #[error(
         "couple_multiplicative_no_tendency: couple connector 'multiplicative' transform targets \
          '{target}', which has no tendency (D({target})) to multiply (esm-spec §10.3). To scale a \
@@ -340,6 +339,48 @@ pub enum FlattenError {
          (esm-spec §10.4) instead."
     )]
     CoupleMultiplicativeNoTendency { target: String },
+
+    /// A `couple` connector equation applies the `additive` transform (the
+    /// default when `transform` is absent or empty) to a `to` target that has
+    /// NO `D(to)` tendency in the flattened system — a parameter, an observed,
+    /// an algebraic unknown, an unknown with no equation, or an undefined name
+    /// (esm-spec §10.3, esm-libraries-spec §4.7.2).
+    ///
+    /// `additive` is defined against the target's EXISTING ODE right-hand
+    /// side, exactly as `multiplicative` is: the term neither creates a
+    /// tendency nor is dropped.
+    #[error(
+        "couple_additive_no_tendency: couple connector 'additive' transform targets '{target}', \
+         which has no tendency (D({target})) to add to (esm-spec §10.3). To set a parameter from \
+         another system, use a variable_map entry (esm-spec §10.4) instead."
+    )]
+    CoupleAdditiveNoTendency { target: String },
+
+    /// A `couple` connector equation applies the `replacement` transform to a
+    /// `to` target that is not algebraic: one with a `D(to)` tendency, a
+    /// parameter, a name no component declares as an unknown, or an unknown
+    /// an implicit equation (such as `0 ~ f(to)`) mentions (esm-spec
+    /// §10.3, esm-libraries-spec §4.7.2). `replacement` replaces the algebraic
+    /// value of `to`, and none of these has one that can be replaced.
+    #[error(
+        "couple_replacement_not_algebraic: couple connector 'replacement' transform targets \
+         '{target}', which is not an unknown without a tendency that no implicit equation \
+         mentions, so it has no algebraic value to replace (esm-spec §10.3)."
+    )]
+    CoupleReplacementNotAlgebraic { target: String },
+
+    /// An `operator_compose` `translate` endpoint, once qualified, names no
+    /// variable any component declares (esm-spec §10.2, "Every endpoint names a
+    /// variable"). Only a value spelled `_var` or `B._var` is exempt.
+    #[error(
+        "unresolved_scoped_ref: operator_compose({systems}) coupling entry {index}: translate \
+         endpoint '{reference}' names no variable (esm-spec §10.2)"
+    )]
+    UnresolvedTranslateEndpoint {
+        systems: String,
+        index: usize,
+        reference: String,
+    },
 
     /// An `operator_compose` entry merged NOTHING (esm-libraries-spec §4.7.1
     /// step 5).
@@ -457,6 +498,11 @@ impl FlattenError {
             FlattenError::CoupleMultiplicativeNoTendency { .. } => {
                 "couple_multiplicative_no_tendency"
             }
+            FlattenError::CoupleAdditiveNoTendency { .. } => "couple_additive_no_tendency",
+            FlattenError::CoupleReplacementNotAlgebraic { .. } => {
+                "couple_replacement_not_algebraic"
+            }
+            FlattenError::UnresolvedTranslateEndpoint { .. } => codes::UNRESOLVED_SCOPED_REF,
             FlattenError::OperatorComposeNoMerge { .. } => "operator_compose_no_merge",
             FlattenError::OperatorComposeRequireMatchUnmatched { .. } => {
                 "operator_compose_require_match_unmatched"
@@ -1093,6 +1139,10 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // Mirrors Julia's `_check_variable_map_units` (coupling_apply.jl), run before
     // collection so an incoherent identity map fails fast.
     check_variable_map_units(file)?;
+    // esm-spec §10.2: every `translate` endpoint names a variable. Runs over
+    // the expanded coupling, so a library's endpoints are judged here, after
+    // `coupling_import` substituted its roles.
+    check_translate_endpoints(file)?;
 
     // esm-spec §8.5.1: a record shape structural validation could not decide
     // (a `param_to_var` target behind a `coupling_import`) is checked here,
@@ -4691,9 +4741,8 @@ fn compose_dependent(lhs: &Expr) -> Option<String> {
 /// matches nothing at all and the whole coupling entry is a silent no-op.
 ///
 /// A value is either a plain string (`"B.O3"`) or an object carrying the target
-/// and an optional conversion factor (`{"var": "B.O3", "factor": 1e-9}`); the
-/// `to` / `target` spellings of that key are accepted alongside `var`, as in
-/// the oracle. Anything else is ignored.
+/// and an optional conversion factor (`{"var": "B.O3", "factor": 1e-9}`), the
+/// schema's `TranslateTarget`. Anything else is ignored.
 fn build_translate_map(
     translate: Option<&serde_json::Value>,
     a_system: &str,
@@ -4710,9 +4759,7 @@ fn build_translate_map(
                 out.insert(qualify_translate_endpoint(b_name, b_system), (a_q, 1.0));
             }
             serde_json::Value::Object(spec) => {
-                let b_name = ["var", "to", "target"]
-                    .iter()
-                    .find_map(|k| spec.get(*k).and_then(|v| v.as_str()));
+                let b_name = spec.get("var").and_then(|v| v.as_str());
                 let factor = spec.get("factor").and_then(|f| f.as_f64()).unwrap_or(1.0);
                 if let Some(b_name) = b_name {
                     out.insert(qualify_translate_endpoint(b_name, b_system), (a_q, factor));
@@ -4739,18 +4786,16 @@ fn build_translate_map(
 /// An endpoint that already carries a dot is left ALONE: it is either already
 /// namespaced or names a subsystem path, and re-prefixing it would break it.
 ///
-/// `_var` is exempt in both positions. It is a GLOBAL sentinel (esm-spec §6.4),
-/// never namespaced; a value of `"B._var"` is the redundant spelling §10.2
-/// requires to stay harmless, and it stays harmless because placeholder
-/// expansion has already turned that equation into a DIRECT match, which takes
-/// precedence over this map.
-fn qualify_translate_endpoint(name: &str, system: &str) -> String {
-    if name.is_empty()
-        || name == VAR_PLACEHOLDER
-        || name.ends_with(&format!(".{VAR_PLACEHOLDER}"))
-        || name.contains('.')
-        || system.is_empty()
-    {
+/// Only the BARE `_var` is exempt: it is a GLOBAL sentinel (esm-spec §6.4),
+/// never namespaced. The placeholder spellings of a translate VALUE are exactly
+/// `_var` and `B._var`, with `B` the edge's `systems[1]`; a dotted name is left
+/// alone anyway, so `B._var` needs no case of its own. Any other `X._var` is an
+/// ordinary name, which names nothing because `_var` is reserved, so it matches
+/// nothing. `B._var` stays harmless (§10.2's redundancy invariant) because
+/// placeholder expansion runs first (esm-libraries-spec §4.7.1) and turns that
+/// equation into a DIRECT match, which takes precedence over this map.
+pub(crate) fn qualify_translate_endpoint(name: &str, system: &str) -> String {
+    if name.is_empty() || name == VAR_PLACEHOLDER || name.contains('.') || system.is_empty() {
         return name.to_string();
     }
     format!("{system}.{name}")
@@ -5535,6 +5580,7 @@ fn apply_couple(
     };
     let block_name = format!("couple({})", systems.join(","));
     let mut new_equations = Vec::new();
+    let mut targets = None;
     for (eq_idx, eq_val) in eqs_json.iter().enumerate() {
         // esm-spec §10.3: a connector `expression` names what it reads the way
         // a variable_map transform does (§10.4); a bare name would reach the
@@ -5566,21 +5612,41 @@ fn apply_couple(
         if eq_val.get("lhs").is_some() || eq_val.get("rhs").is_some() {
             let lhs = parse_connector_side(eq_val, "lhs", systems)?;
             let rhs = parse_connector_side(eq_val, "rhs", systems)?;
+            let eq = Equation {
+                comment: None,
+                lhs,
+                rhs,
+            };
+            if let Some(targets) = &mut targets {
+                ConnectorTargets::index_implicit_reads(targets, &eq);
+            }
             new_equations.push(FlatEq::authored(
-                Equation {
-                    comment: None,
-                    lhs,
-                    rhs,
-                },
+                eq,
                 TermOrigin::Coupling { coupling: index },
             ));
         } else if eq_val.get("to").is_some() {
-            inject_connector_term(eq_val, expression, systems, index, per_system, independent)?;
+            let targets = targets.get_or_insert_with(|| {
+                let mut targets = ConnectorTargets::new(per_system, eqs_json);
+                for fe in &new_equations {
+                    targets.index_implicit_reads(&fe.eq);
+                }
+                targets
+            });
+            inject_connector_term(eq_val, expression, systems, index, per_system, targets)?;
         } else {
             return Err(FlattenError::MalformedConnectorEquation {
                 systems: systems.join(","),
                 side: "lhs".to_string(),
             });
+        }
+    }
+    if let Some(targets) = targets {
+        // A new bare definition removes its unknown from the solved-for vector.
+        // Retain the other states in declaration order in one pass per block.
+        for (block, names) in targets.promoted {
+            per_system[block]
+                .state_vars
+                .retain(|name, _| !names.contains(name.as_str()));
         }
     }
     if !new_equations.is_empty() {
@@ -5598,84 +5664,143 @@ fn apply_couple(
     Ok(())
 }
 
-/// The `(block, equation)` position of the LAST equation in document order
-/// whose dependent variable is `target` — restricted to a `D(target, t)` left
-/// side when `tendency_only` (a multiplicative factor scales the tendency,
-/// never a bare `target ~ …` equation, esm-libraries-spec §4.7.2).
-fn last_defining_equation(
-    per_system: &[SystemBlock],
-    target: &str,
-    tendency_only: bool,
-) -> Option<(usize, usize)> {
-    use crate::classification::{LhsForm, lhs_form};
-    let mut found = None;
-    for (b, block) in per_system.iter().enumerate() {
-        for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
-            let dep = match lhs_form(&eq.lhs) {
-                LhsForm::Derivative(name) => name,
-                LhsForm::Bare(name) if !tendency_only => name,
-                _ => continue,
-            };
-            if dep == target {
-                found = Some((b, i));
+/// Connector lookups use the last equation of each form and the first block
+/// declaring each unknown, in document order.
+#[derive(Default)]
+struct ConnectorTargets<'a> {
+    tendencies: HashMap<&'a str, (usize, usize)>,
+    definitions: HashMap<&'a str, (usize, usize)>,
+    owners: HashMap<&'a str, usize>,
+    promoted: HashMap<usize, HashSet<&'a str>>,
+    replacement_targets: HashSet<&'a str>,
+    implicit_reads: HashSet<&'a str>,
+}
+
+impl<'a> ConnectorTargets<'a> {
+    fn new(per_system: &[SystemBlock], connectors: &'a [serde_json::Value]) -> Self {
+        use crate::classification::{LhsFormRef, lhs_form_ref};
+
+        // Borrow names from the connectors so the index can outlive mutations
+        // to the equation pool and need only keep entries for requested targets.
+        let wanted: HashSet<&str> = connectors
+            .iter()
+            .filter_map(|eq| eq.get("to")?.as_str())
+            .collect();
+        let mut targets = Self {
+            replacement_targets: connectors
+                .iter()
+                .filter_map(|eq| {
+                    (eq.get("transform")?.as_str()? == "replacement")
+                        .then(|| eq.get("to")?.as_str())
+                        .flatten()
+                })
+                .collect(),
+            ..Self::default()
+        };
+        for (b, block) in per_system.iter().enumerate() {
+            for (i, FlatEq { eq, .. }) in block.equations.iter().enumerate() {
+                let (name, index) = match lhs_form_ref(&eq.lhs) {
+                    LhsFormRef::Derivative(name) => (name, &mut targets.tendencies),
+                    LhsFormRef::Bare(name) => (name, &mut targets.definitions),
+                    LhsFormRef::Expression => {
+                        targets.index_implicit_reads(eq);
+                        continue;
+                    }
+                };
+                if let Some(&target) = wanted.get(name) {
+                    index.insert(target, (b, i));
+                }
+            }
+            for name in block.state_vars.keys().chain(block.observed_vars.keys()) {
+                if let Some(&target) = wanted.get(name.as_str()) {
+                    targets.owners.entry(target).or_insert(b);
+                }
+            }
+        }
+        targets
+    }
+
+    fn index_implicit_reads(&mut self, eq: &Equation) {
+        let explicit = match &eq.lhs {
+            Expr::Variable(_) => true,
+            Expr::Operator(node) => matches!(node.op.as_str(), "D" | "ic" | "index" | "faq"),
+            Expr::Number(_) | Expr::Integer(_) => false,
+        };
+        if self.replacement_targets.is_empty() || explicit {
+            return;
+        }
+        for expr in [&eq.lhs, &eq.rhs] {
+            for name in crate::dependency::Reads::of(expr).all() {
+                if let Some(&target) = self.replacement_targets.get(name.as_str()) {
+                    self.implicit_reads.insert(target);
+                }
             }
         }
     }
-    found
 }
 
 /// Fold one INJECTED connector equation — `{from, to, transform, expression}`
-/// (esm-spec §4.7.2) — into the equation that already defines its `to` target.
+/// (esm-spec §4.7.2) — into the flattened system.
 ///
 /// `from` / `to` are scoped references (`A.x`) and the `expression`'s own
 /// references are, by contract, already fully scoped, so nothing is namespaced
 /// here — the term is used verbatim, exactly as the Python oracle uses it.
 ///
-/// The target equation is found by its LHS DEPENDENT VARIABLE, read through the
-/// crate's canonical [`crate::classification::lhs_form`], so `D(x, t)`,
-/// `D(x[i], t)`, a bare `x`, and the `faq`-wrapped spellings all resolve
-/// to `x`; when several equations define `to`, the LAST in document order
-/// takes the term. An `additive` term whose `to` is an UNKNOWN no equation
-/// defines BECOMES its tendency, a new `D(to, t) ~ term` (§4.7.2). Any other
-/// `to` that names no equation's LHS — a parameter, a name no component owns,
-/// or the target of a `replacement` — is SKIPPED, not an error, as in the
-/// oracle.
+/// The target's TENDENCY is its LAST `D(to, t)` equation and its DEFINITION its
+/// LAST bare `to ~ …` equation, in document order (esm-spec §10.3,
+/// esm-libraries-spec §4.7.2). `transform` selects what the term does:
 ///
-/// `transform` selects how the term combines with the existing RHS: `additive`
-/// sums, `multiplicative` multiplies, `replacement` overwrites. An absent or
-/// unrecognised transform falls through to `additive`, mirroring the oracle.
+/// * `additive` (also an absent, empty or unrecognised transform) appends the
+///   term to the tendency's contribution list, even when a definition comes
+///   later; with no tendency it is
+///   [`FlattenError::CoupleAdditiveNoTendency`];
+/// * `multiplicative` scales the tendency, collapsing its list and the factor
+///   into one contribution; with no tendency it is
+///   [`FlattenError::CoupleMultiplicativeNoTendency`];
+/// * `replacement` needs an unknown (state or observed) some component declares,
+///   that has no tendency and that no implicit equation mentions, else
+///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition's list
+///   becomes the one term; an unknown with no definition gains `to ~ term` in
+///   the declaring component and becomes an observed.
 ///
-/// `multiplicative` is the ONE transform with a precondition: esm-spec §10.3
-/// and esm-libraries-spec §4.7.2 define it against the target's EXISTING ODE
-/// right-hand side, so a `to` with no `D(to)` tendency raises
-/// [`FlattenError::CoupleMultiplicativeNoTendency`] rather than taking the
-/// skip. The check runs BEFORE the skip and is keyed on a TENDENCY
-/// specifically, not on "some equation defines `to`" — an observed or an
-/// algebraic unknown has a defining equation and still has nothing to multiply.
-/// For the same reason the factor scales the LAST `D(to, t)` equation, even
-/// when a bare `to ~ …` equation comes after it.
-fn inject_connector_term(
-    eq_val: &serde_json::Value,
+/// Every check is keyed on the equations as they stand, so an equation an
+/// earlier connector equation created is visible to the next one.
+fn inject_connector_term<'a>(
+    eq_val: &'a serde_json::Value,
     expression: Option<Result<Expr, serde_json::Error>>,
     systems: &[String],
     index: usize,
     per_system: &mut [SystemBlock],
-    independent: &str,
+    targets: &mut ConnectorTargets<'a>,
 ) -> Result<(), FlattenError> {
     let Some(target) = eq_val.get("to").and_then(|v| v.as_str()) else {
         return Ok(());
     };
 
     let transform = eq_val.get("transform").and_then(|v| v.as_str());
-    let multiplicative = transform == Some("multiplicative");
-    // The target equation: the LAST whose dependent variable is `to`, and for
-    // a multiplicative factor the last whose left side is `D(to, t)` — the
-    // presence check below and the fold read the same lookup.
-    let found = last_defining_equation(per_system, target, multiplicative);
-    if multiplicative && found.is_none() {
-        return Err(FlattenError::CoupleMultiplicativeNoTendency {
+    let tendency = targets.tendencies.get(target).copied();
+    let owner = targets.owners.get(target).copied();
+    let refusal = match transform {
+        Some("replacement")
+            if tendency.is_some() || owner.is_none() || targets.implicit_reads.contains(target) =>
+        {
+            Some(FlattenError::CoupleReplacementNotAlgebraic {
+                target: target.to_string(),
+            })
+        }
+        Some("replacement") => None,
+        Some("multiplicative") if tendency.is_none() => {
+            Some(FlattenError::CoupleMultiplicativeNoTendency {
+                target: target.to_string(),
+            })
+        }
+        _ if tendency.is_none() => Some(FlattenError::CoupleAdditiveNoTendency {
             target: target.to_string(),
-        });
+        }),
+        _ => None,
+    };
+    if let Some(err) = refusal {
+        return Err(err);
     }
 
     // The term: the declared `expression`, or a bare reference to `from` when
@@ -5701,44 +5826,39 @@ fn inject_connector_term(
         origins: vec![TermOrigin::Coupling { coupling: index }],
     };
 
-    let Some((b, i)) = found else {
-        // No equation defines `to`. An additive term onto an UNKNOWN BECOMES
-        // its tendency (§4.7.2), filed with the top-level component `to`'s
-        // first path segment names. A parameter target, a name no component
-        // owns, or any other transform has nothing to fold into and is skipped.
-        if !matches!(transform, None | Some("additive") | Some("")) {
+    if transform == Some("replacement") {
+        if let Some((b, i)) = targets.definitions.get(target).copied() {
+            per_system[b].equations[i].set_contributions(vec![authored]);
             return Ok(());
         }
-        let root = target.split('.').next().unwrap_or(target);
-        let Some(owner) = per_system
-            .iter_mut()
-            .find(|blk| blk.name == root && blk.state_vars.contains_key(target))
-        else {
-            return Ok(());
-        };
-        let lhs = Expr::operator(ExpressionNode {
-            op: "D".to_string(),
-            args: vec![Expr::Variable(target.to_string())],
-            wrt: Some(independent.to_string()),
-            ..Default::default()
-        });
+        // The new definition has a bare LHS, so it is inlined even if shaped.
+        let b = owner.expect("checked above");
+        let owner = &mut per_system[b];
+        if let Some(var) = owner.state_vars.get(target).cloned() {
+            owner.observed_vars.insert(target.to_string(), var);
+            targets.promoted.entry(b).or_default().insert(target);
+        }
+        targets
+            .definitions
+            .insert(target, (b, owner.equations.len()));
         owner.equations.push(FlatEq {
             eq: Equation {
                 comment: None,
-                lhs,
+                lhs: Expr::Variable(target.to_string()),
                 rhs: term,
             },
             contributions: vec![authored],
             lifted: false,
         });
         return Ok(());
-    };
+    }
 
+    let (b, i) = tendency.expect("checked above");
     let fe = &mut per_system[b].equations[i];
-    let contributions = match transform {
+    let contributions = if transform == Some("multiplicative") {
         // Non-additive: the existing list and the factor collapse into one
         // indivisible contribution whose origins are the union.
-        Some("multiplicative") => vec![Contribution {
+        vec![Contribution {
             expr: Expr::operator(ExpressionNode {
                 op: "*".to_string(),
                 args: vec![fe.body().clone(), term],
@@ -5748,14 +5868,12 @@ fn inject_connector_term(
                 &fe.contributions,
                 Some(TermOrigin::Coupling { coupling: index }),
             ),
-        }],
-        Some("replacement") => vec![authored],
+        }]
+    } else {
         // `additive`, absent, or unrecognised.
-        _ => {
-            let mut list = std::mem::take(&mut fe.contributions);
-            list.push(authored);
-            list
-        }
+        let mut list = std::mem::take(&mut fe.contributions);
+        list.push(authored);
+        list
     };
     fe.set_contributions(contributions);
     Ok(())
@@ -5969,6 +6087,40 @@ fn check_variable_map_endpoints(
 /// conversion is declared, or the mapping does not imply unit equivalence at the
 /// site), and a missing or empty unit on either side is the valid (unchecked)
 /// case.
+/// Refuse the first `operator_compose` `translate` endpoint that names no
+/// variable, through the same resolver `validate` uses
+/// ([`crate::coupling::unresolved_translate_endpoints`]).
+fn check_translate_endpoints(file: &EsmFile) -> Result<(), FlattenError> {
+    let Some(coupling) = file.coupling.as_deref() else {
+        return Ok(());
+    };
+    let mut system_refs = None;
+    for (index, entry) in coupling.iter().enumerate() {
+        let CouplingEntry::OperatorCompose {
+            systems,
+            translate: Some(translate),
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let system_refs =
+            system_refs.get_or_insert_with(|| crate::validate::build_system_reference_map(file));
+        if let Some(reference) =
+            crate::coupling::unresolved_translate_endpoints(systems, Some(translate), system_refs)
+                .into_iter()
+                .next()
+        {
+            return Err(FlattenError::UnresolvedTranslateEndpoint {
+                systems: systems.join(" + "),
+                index,
+                reference,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn check_variable_map_units(file: &EsmFile) -> Result<(), FlattenError> {
     let Some(entries) = &file.coupling else {
         return Ok(());
