@@ -1,0 +1,30 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ImportMisbindTranslate",
+    "description": "The Sink role is bound to Dep, which declares no ozone for the library's bare translate value."
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "O3": { "type": "unknown", "default": 1 },
+        "NO2": { "type": "unknown", "default": 1 }
+      },
+      "equations": [
+        { "lhs": { "op": "D", "args": ["O3"] }, "rhs": 0 },
+        { "lhs": { "op": "D", "args": ["NO2"] }, "rhs": 0 }
+      ]
+    },
+    "Dep": {
+      "variables": { "k": { "type": "parameter", "default": 1 } },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./lib_bare_translate.esm",
+      "bind": { "O3": "Chem", "Sink": "Dep" }
+    }
+  ]
+}

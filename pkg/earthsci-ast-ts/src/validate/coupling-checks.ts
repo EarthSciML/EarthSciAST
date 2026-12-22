@@ -410,21 +410,26 @@ export function validateCouplingIntegrity(esmFile: EsmFile): StructuralError[] {
  * reference wins; a reference no bind covers falls back to its own head segment.
  */
 function boundComponentFor(
-  bind: Record<string, string> | undefined,
+  rolesByComponent: ReadonlyMap<string, string[]>,
+  roleLabels: Map<string, string>,
   reference: string,
 ): { component: string; role: string } {
-  let component = ''
-  for (const bound of Object.values(bind ?? {})) {
-    if (reference !== bound && !reference.startsWith(`${bound}.`)) continue
-    if (bound.length > component.length) component = bound
+  let component = reference
+  while (component !== '') {
+    if (rolesByComponent.has(component)) break
+    const dot = component.lastIndexOf('.')
+    if (dot === -1) break
+    component = component.slice(0, dot)
   }
-  if (component === '') component = reference.split('.')[0] ?? reference
-  const role = Object.entries(bind ?? {})
-    .filter(([, bound]) => bound === component)
-    .map(([r]) => r)
-    .sort()
-    .join(', ')
-  return { component, role }
+  let role = roleLabels.get(component)
+  if (role === undefined) {
+    const roles = rolesByComponent.get(component)
+    if (roles !== undefined) {
+      role = roles.sort().join(', ')
+      roleLabels.set(component, role)
+    }
+  }
+  return { component, role: role ?? '' }
 }
 
 /**
@@ -466,11 +471,20 @@ function validateImportedCouplingEdges(esmFile: EsmFile): StructuralError[] {
       continue
     }
     if (!edges || edges.length === 0) continue
-    for (const e of validateCouplingIntegrity({ ...esmFile, coupling: edges } as EsmFile)) {
+    const errors = validateCouplingIntegrity({ ...esmFile, coupling: edges } as EsmFile)
+    if (errors.length === 0) continue
+    const rolesByComponent = new Map<string, string[]>()
+    for (const [role, component] of Object.entries(imp.bind ?? {})) {
+      const roles = rolesByComponent.get(component)
+      if (roles === undefined) rolesByComponent.set(component, [role])
+      else roles.push(role)
+    }
+    const roleLabels = new Map<string, string>()
+    for (const e of errors) {
       if (e.code !== ERROR_CODES.UNRESOLVED_SCOPED_REF) continue
       const details = (e.details ?? {}) as Record<string, unknown>
       const reference = typeof details.reference === 'string' ? details.reference : ''
-      const { component, role } = boundComponentFor(imp.bind, reference)
+      const { component, role } = boundComponentFor(rolesByComponent, roleLabels, reference)
       findings.push({
         ...e,
         path: `/coupling/${i}`,

@@ -329,28 +329,29 @@ pub(crate) fn unresolved_translate_endpoints(
 /// point there. A bind value may be a dotted subsystem path (`Parent.Child`,
 /// esm-spec §10.10.1), so the LONGEST bound component that prefixes the
 /// reference wins; a reference no bind covers falls back to its own head segment.
-fn bound_component_for(
-    bind: Option<&HashMap<String, String>>,
-    reference: &str,
-) -> (String, String) {
-    let mut component = String::new();
-    for bound in bind.into_iter().flatten().map(|(_, v)| v) {
-        let covers = reference == bound || reference.starts_with(&format!("{bound}."));
-        if covers && bound.len() > component.len() {
-            component = bound.clone();
+fn bound_component_for<'a>(
+    roles_by_component: &'a mut HashMap<&str, (Vec<&str>, Option<String>)>,
+    reference: &'a str,
+) -> (&'a str, &'a str) {
+    let mut component = reference;
+    while !component.is_empty() {
+        if roles_by_component.contains_key(component) {
+            break;
         }
+        let Some((parent, _)) = component.rsplit_once('.') else {
+            break;
+        };
+        component = parent;
     }
-    if component.is_empty() {
-        component = reference.split('.').next().unwrap_or(reference).to_string();
-    }
-    let mut roles: Vec<&str> = bind
-        .into_iter()
-        .flatten()
-        .filter(|(_, bound)| **bound == component)
-        .map(|(role, _)| role.as_str())
-        .collect();
-    roles.sort_unstable();
-    let role = roles.join(", ");
+    let role = roles_by_component
+        .get_mut(component)
+        .map_or("", |(roles, label)| {
+            label.get_or_insert_with(|| {
+                let mut roles = std::mem::take(roles);
+                roles.sort_unstable();
+                roles.join(", ")
+            })
+        });
     (component, role)
 }
 
@@ -397,6 +398,17 @@ pub(crate) fn validate_imported_coupling(
         };
         let mut found = Vec::new();
         validate_coupling(&edges, system_refs, esm_file, &mut found);
+        if found.is_empty() {
+            continue;
+        }
+        let mut roles_by_component: HashMap<&str, (Vec<&str>, Option<String>)> = HashMap::new();
+        for (role, component) in bind.iter().flatten() {
+            roles_by_component
+                .entry(component)
+                .or_default()
+                .0
+                .push(role);
+        }
         for mut e in found {
             if !matches!(e.code, StructuralErrorCode::UnresolvedScopedRef) {
                 continue;
@@ -407,7 +419,7 @@ pub(crate) fn validate_imported_coupling(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let (component, role) = bound_component_for(bind.as_ref(), &scoped);
+            let (component, role) = bound_component_for(&mut roles_by_component, &scoped);
             e.message = format!(
                 "coupling_import '{reference}' binds role '{role}' to '{component}', which does \
                  not provide '{scoped}' referenced by the library: {}",

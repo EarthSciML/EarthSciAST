@@ -2098,11 +2098,25 @@ function applyCouple(
   // later; `replacement` reads the second.
   const tendencies = new Map<string, [string, number]>()
   const definitions = new Map<string, [string, number]>()
+  const replacements = connectorEquations.some(
+    (eq) => (eq as { transform?: string }).transform === 'replacement',
+  )
+  const owners = new Map<string, ComponentSystem>()
+  const implicitReads = new Set<string>()
   for (const [sysName, comp] of Object.entries(components)) {
+    if (replacements) {
+      for (const name of [...Object.keys(comp.stateVars), ...Object.keys(comp.observed)]) {
+        if (!owners.has(name)) owners.set(name, comp)
+      }
+    }
     comp.equations.forEach((eq, i) => {
       const target = derivativeTarget(eq.lhs)
       if (target !== undefined) tendencies.set(target, [sysName, i])
       else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
+      else if (replacements && isImplicitLhs(eq.lhs)) {
+        for (const name of unboundNames(eq.lhs)) implicitReads.add(name)
+        for (const name of unboundNames(eq.rhs)) implicitReads.add(name)
+      }
     })
   }
 
@@ -2126,9 +2140,7 @@ function applyCouple(
     if (transform === 'replacement') {
       // The component that declares `to` as an unknown (a state or an
       // observed); a parameter or an undeclared name has none.
-      const owner = Object.values(components).find(
-        (comp) => Object.hasOwn(comp.stateVars, target) || Object.hasOwn(comp.observed, target),
-      )
+      const owner = owners.get(target)
       if (tendencies.has(target) || owner === undefined) {
         throw new CoupleReplacementNotAlgebraicError(
           `couple connector 'replacement' transform targets '${target}', which is ` +
@@ -2136,7 +2148,7 @@ function applyCouple(
             `replace (esm-spec §10.3).`,
         )
       }
-      if (mentionedByImplicitEquation(components, target)) {
+      if (implicitReads.has(target)) {
         throw new CoupleReplacementNotAlgebraicError(
           `couple connector 'replacement' transform targets '${target}', which an ` +
             `implicit equation (one whose left side is not a bare name, D, ic, index ` +
@@ -2205,27 +2217,11 @@ function applyCouple(
  */
 const EXPLICIT_LHS_OPS: ReadonlySet<string> = new Set(['D', 'ic', 'index', 'faq'])
 
-/**
- * Whether some IMPLICIT equation of the flattened pool mentions `target` on
- * either side. An implicit equation's left side is neither a bare name nor an
- * `EXPLICIT_LHS_OPS` node (a literal `0`, a `+`, …), so which unknown it
- * determines cannot be read from its syntax, and `replacement` must not add a
- * second definition beside it (esm-spec §10.3, esm-libraries-spec §4.7.2).
- */
-function mentionedByImplicitEquation(
-  components: Record<string, ComponentSystem>,
-  target: string,
-): boolean {
-  for (const comp of Object.values(components)) {
-    for (const eq of comp.equations) {
-      const lhs = eq.lhs
-      if (typeof lhs === 'string') continue
-      const op = typeof lhs === 'object' && lhs !== null ? (lhs as { op?: unknown }).op : undefined
-      if (typeof op === 'string' && EXPLICIT_LHS_OPS.has(op)) continue
-      if (unboundNames(lhs).has(target) || unboundNames(eq.rhs).has(target)) return true
-    }
-  }
-  return false
+/** Whether the left side leaves the solved-for name implicit (esm-spec §10.3). */
+function isImplicitLhs(lhs: Expression): boolean {
+  if (typeof lhs === 'string') return false
+  const op = typeof lhs === 'object' && lhs !== null ? (lhs as { op?: unknown }).op : undefined
+  return typeof op !== 'string' || !EXPLICIT_LHS_OPS.has(op)
 }
 
 /**
@@ -2692,13 +2688,16 @@ function checkTranslateEndpoints(
   components: Record<string, ComponentSystem>,
   composes: CouplingEntry[],
 ): void {
-  const declares = (name: string): boolean =>
-    Object.values(components).some(
-      (comp) =>
-        Object.hasOwn(comp.stateVars, name) ||
-        Object.hasOwn(comp.parameters, name) ||
-        Object.hasOwn(comp.observed, name),
+  const declares = (name: string): boolean => {
+    const root = name.split('.', 1)[0]
+    if (!Object.hasOwn(components, root)) return false
+    const comp = components[root]
+    return (
+      Object.hasOwn(comp.stateVars, name) ||
+      Object.hasOwn(comp.parameters, name) ||
+      Object.hasOwn(comp.observed, name)
     )
+  }
   for (const entry of composes) {
     const [endpoint] = unresolvedTranslateEndpoints(entry, declares)
     if (endpoint === undefined) continue

@@ -1747,8 +1747,8 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 	out := map[string]translateEntry{}
 	aSys, bSys := entry.Systems[0], entry.Systems[1]
 	for aName, v := range entry.Translate {
-		bName, factor := translateValue(v)
-		if bName != "" {
+		bName, factor, present := translateValue(v)
+		if present {
 			out[qualifyTranslateEndpoint(bName, bSys)] = translateEntry{
 				target: qualifyTranslateEndpoint(aName, aSys), factor: factor}
 		}
@@ -1757,26 +1757,31 @@ func buildTranslateMap(entry OperatorComposeCoupling) map[string]translateEntry 
 }
 
 // translateValue reads one `translate` VALUE: the system-B name it names (a
-// string, or the `var` of an object) and its conversion factor (1 by default).
-func translateValue(v any) (string, float64) {
+// string, or the `var` of an object), its conversion factor (1 by default),
+// and whether the entry supplies a string name, which may be empty.
+func translateValue(v any) (string, float64, bool) {
 	switch t := v.(type) {
 	case string:
-		return t, 1.0
+		return t, 1.0, true
 	case map[string]any:
 		bName := ""
+		present := false
 		for _, key := range []string{"to", "target", "var"} {
-			if s, ok := t[key].(string); ok && s != "" {
+			if s, ok := t[key].(string); ok {
+				present = true
 				bName = s
-				break
+				if s != "" {
+					break
+				}
 			}
 		}
 		factor := 1.0
 		if f, ok := exprNumber(t["factor"]); ok {
 			factor = f
 		}
-		return bName, factor
+		return bName, factor, present
 	}
-	return "", 1.0
+	return "", 1.0, false
 }
 
 // unresolvedTranslateEndpoints returns, in authored key order, every qualified
@@ -1794,8 +1799,8 @@ func unresolvedTranslateEndpoints(entry OperatorComposeCoupling, keyOrder []stri
 		if a := qualifyTranslateEndpoint(aName, aSys); !names(a) {
 			out = append(out, a)
 		}
-		bName, _ := translateValue(entry.Translate[aName])
-		if bName == "" {
+		bName, _, present := translateValue(entry.Translate[aName])
+		if !present {
 			continue
 		}
 		b := qualifyTranslateEndpoint(bName, bSys)
@@ -2554,14 +2559,36 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	// later; `replacement` reads the second.
 	tendencies := map[string]eqRef{}
 	definitions := map[string]eqRef{}
+	replacements := false
+	for _, ceq := range entry.Connector.Equations {
+		if ceq.Transform == "replacement" {
+			replacements = true
+			break
+		}
+	}
+	owners := map[string]string{}
+	implicitReads := map[string]bool{}
 	for _, sysName := range order {
 		comp := components[sysName]
+		if replacements {
+			for _, names := range [][]string{comp.stateVars.keys, comp.observed.keys} {
+				for _, name := range names {
+					if _, exists := owners[name]; !exists {
+						owners[name] = sysName
+					}
+				}
+			}
+		}
 		for i, eq := range comp.equations {
 			if name, ok := eq.LHS.(string); ok {
 				definitions[name] = eqRef{system: sysName, index: i}
 			} else {
 				for name := range derivativeTargets(eq.LHS) {
 					tendencies[name] = eqRef{system: sysName, index: i}
+				}
+				if replacements && isImplicitLHS(eq.LHS) {
+					indexExprReferences(eq.LHS, implicitReads)
+					indexExprReferences(eq.RHS, implicitReads)
 				}
 			}
 		}
@@ -2585,16 +2612,9 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		if transform == "replacement" {
 			// The component that declares `to` as an unknown (a state or an
 			// observed); a parameter or an undeclared name has none.
-			var owner *componentSystem
-			var ownerKey string
-			for _, sysName := range order {
-				comp := components[sysName]
-				if comp.stateVars.has(ceq.To) || comp.observed.has(ceq.To) {
-					owner, ownerKey = comp, sysName
-					break
-				}
-			}
-			if hasTendency || owner == nil {
+			ownerKey, declared := owners[ceq.To]
+			owner := components[ownerKey]
+			if hasTendency || !declared {
 				return &CoupleReplacementNotAlgebraicError{
 					Target: ceq.To,
 					Message: fmt.Sprintf(
@@ -2606,7 +2626,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			// An implicit equation (`0 ~ f(to)`) may be what determines `to`, and
 			// which unknown it determines cannot be read from its syntax, so
 			// adding `to ~ expression` could define `to` twice (§10.3, Q-148).
-			if implicitEquationMentions(components, order, ceq.To) {
+			if implicitReads[ceq.To] {
 				return &CoupleReplacementNotAlgebraicError{
 					Target: ceq.To,
 					Message: fmt.Sprintf(
@@ -2669,21 +2689,15 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	return nil
 }
 
-// implicitEquationMentions reports whether name occurs, on either side, in an
-// implicit equation of the flattened pool (esm-spec §10.3): one whose left side
-// is not a bare variable name, a `D` derivative, `ic`, `index` or `faq`.
-func implicitEquationMentions(components map[string]*componentSystem, order []string, name string) bool {
-	for _, sysName := range order {
-		for _, eq := range components[sysName].equations {
-			if !isImplicitLHS(eq.LHS) {
-				continue
-			}
-			if exprReferencesVar(eq.LHS, name) || exprReferencesVar(eq.RHS, name) {
-				return true
-			}
+// indexExprReferences records the same variable-reference positions as exprReferencesVar.
+func indexExprReferences(expr Expression, names map[string]bool) {
+	if name, ok := expr.(string); ok {
+		names[name] = true
+	} else if node, ok := asExprNode(expr); ok {
+		for _, child := range exprRefChildren(node) {
+			indexExprReferences(child.Child, names)
 		}
 	}
-	return false
 }
 
 // isImplicitLHS reports whether an equation left side makes the equation

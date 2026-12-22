@@ -3200,19 +3200,37 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 		}
 		sub := &structuralScan{file: s.file, indep: s.indep, coupled: s.coupled, coords: s.coords}
 		for _, edge := range edges {
-			vm, ok := edge.(VariableMapCoupling)
-			if !ok {
-				continue
+			switch edge := edge.(type) {
+			case VariableMapCoupling:
+				sub.validateCouplingEndpoint(edge.From, allSystems, "", "from", i)
+				sub.validateCouplingEndpoint(edge.To, allSystems, "", "to", i)
+			case OperatorComposeCoupling:
+				if len(edge.Translate) != 0 {
+					sub.scopedNames = s.scopedNameIndex()
+					sub.validateTranslateEndpoints(edge, "", i)
+				}
 			}
-			sub.validateCouplingEndpoint(vm.From, allSystems, "", "from", i)
-			sub.validateCouplingEndpoint(vm.To, allSystems, "", "to", i)
 		}
+		if len(sub.errors) == 0 {
+			continue
+		}
+		rolesByComponent := make(map[string][]string)
+		for role, component := range imp.Bind {
+			rolesByComponent[component] = append(rolesByComponent[component], role)
+		}
+		roleLabels := make(map[string]string)
 		for _, se := range sub.errors {
 			if se.Code != ErrorUnresolvedScopedRef {
 				continue
 			}
 			ref, _ := se.Details["scoped_ref"].(string)
-			component, role := boundComponentFor(imp.Bind, ref)
+			component := boundComponentFor(rolesByComponent, ref)
+			role, labeled := roleLabels[component]
+			if roles, bound := rolesByComponent[component]; bound && !labeled {
+				sort.Strings(roles)
+				role = strings.Join(roles, ", ")
+				roleLabels[component] = role
+			}
 			se.Path = fmt.Sprintf("/coupling/%d", i)
 			se.Message = fmt.Sprintf("coupling_import '%s' binds role '%s' to '%s', which does not provide '%s' referenced by the library: %s",
 				imp.Ref, role, component, ref, se.Message)
@@ -3230,32 +3248,23 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 	}
 }
 
-// boundComponentFor names the component a `bind` points a role at for `ref`, and
-// the role(s) that point there, joined by ", " when one component carries more
-// than one. A bind value may be a dotted subsystem path (`Parent.Child`,
+// boundComponentFor names the component a `bind` points a role at for `ref`.
+// A bind value may be a dotted subsystem path (`Parent.Child`,
 // esm-spec §10.10.1), so the LONGEST bound component that prefixes the reference
 // wins; a reference no bind covers falls back to its own head segment.
-func boundComponentFor(bind map[string]string, ref string) (string, string) {
-	component := ""
-	for _, bound := range bind {
-		if ref != bound && !strings.HasPrefix(ref, bound+".") {
-			continue
+func boundComponentFor(rolesByComponent map[string][]string, ref string) string {
+	component := ref
+	for component != "" {
+		if _, ok := rolesByComponent[component]; ok {
+			break
 		}
-		if len(bound) > len(component) {
-			component = bound
+		dot := strings.LastIndexByte(component, '.')
+		if dot < 0 {
+			break
 		}
+		component = component[:dot]
 	}
-	if component == "" {
-		component, _, _ = strings.Cut(ref, ".")
-	}
-	roles := make([]string, 0, len(bind))
-	for role, bound := range bind {
-		if bound == component {
-			roles = append(roles, role)
-		}
-	}
-	sort.Strings(roles)
-	return component, strings.Join(roles, ", ")
+	return component
 }
 
 // validateCouplingEventAffectsUnknown reports `event_affects_parameter` for a
@@ -3357,16 +3366,13 @@ func (s *structuralScan) validateCouplingEndpoint(ref string, allSystems map[str
 // `operator_compose` `translate` endpoint that names no declared variable
 // (esm-spec §10.2 "Every endpoint names a variable"). Endpoints are qualified
 // and the `_var` placeholder value exempted as in flatten
-// (unresolvedTranslateEndpoints); resolution is the scoped-reference walk the
-// other coupling endpoints use.
+// (unresolvedTranslateEndpoints).
 func (s *structuralScan) validateTranslateEndpoints(c OperatorComposeCoupling, basePath string, couplingIndex int) {
 	if s.file == nil || len(c.Translate) == 0 {
 		return
 	}
-	resolves := func(name string) bool {
-		_, ok := resolveScopedReference(name, s.file, "")
-		return ok
-	}
+	declared := s.scopedNameIndex().declared
+	resolves := func(name string) bool { return declared[name] }
 	for _, ref := range unresolvedTranslateEndpoints(c, s.file.declarationOrder(basePath+"/translate"), resolves) {
 		root, _, _ := strings.Cut(ref, ".")
 		s.addErr(StructuralError{

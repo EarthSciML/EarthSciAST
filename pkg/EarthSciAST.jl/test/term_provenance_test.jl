@@ -413,6 +413,10 @@ end
         @test canonical_expr_json(pool[4].eq.lhs) == canonical_expr_json(VarExpr("B.y"))
         @test canonical_expr_json(pool[5].eq.lhs) == canonical_expr_json(VarExpr("B.z"))
         @test canonical_expr_json(pool[5].eq.rhs) == canonical_expr_json(NumExpr(4))
+        # An explicit connector may append an implicit equation after the lookup is built.
+        @test_throws CoupleReplacementNotAlgebraicError apply(
+            Any[replacement("B.z", NumExpr(5)), Equation(NumExpr(0), x), replacement("A.x", NumExpr(6))]
+        )
         # A parameter, an undeclared name and a state with a tendency are refused.
         for target in ("B.p", "A.nope", "A.u")
             @test_throws CoupleReplacementNotAlgebraicError apply([replacement(target, VarExpr("B.p"))])

@@ -15,6 +15,7 @@ import warnings
 from collections import OrderedDict
 from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import Any
 
 from . import compiler as _compiler
@@ -65,7 +66,6 @@ from .expr_walk import (
     iter_children,
     iter_free_names,
     map_children,
-    mentions_free,
     walk,
 )
 
@@ -1920,12 +1920,14 @@ def unresolved_translate_endpoints(
     placeholders = {PLACEHOLDER_VAR, f"{b_sys}.{PLACEHOLDER_VAR}"}
     mount_prefixes = tuple(f"{m}." for m in mounts)
     out: list[str] = []
+    reported: set[str] = set()
     for a_q, b_q, _factor in _translate_pairs(systems, translate):
         for name, is_value in ((a_q, False), (b_q, True)):
             if name is None or (is_value and name in placeholders):
                 continue
-            if name in declared or name.startswith(mount_prefixes) or name in out:
+            if name in declared or name.startswith(mount_prefixes) or name in reported:
                 continue
+            reported.add(name)
             out.append(name)
     return out
 
@@ -2593,7 +2595,13 @@ def _apply_couple(
     # comes later; `replacement` reads the second.
     tendencies: dict[str, tuple[str, int]] = {}
     definitions: dict[str, tuple[str, int]] = {}
+    replacements = any(ceq.transform == "replacement" for ceq in entry.connector.equations)
+    owners: dict[str, _ComponentSystem] = {}
+    implicit_reads: set[str] = set()
     for sys_name, comp in components.items():
+        if replacements:
+            for name in chain(comp.state_vars, comp.observed):
+                owners.setdefault(name, comp)
         for i, eq in enumerate(comp.equations):
             targets = _derivative_targets(eq.lhs)
             if targets:
@@ -2601,6 +2609,8 @@ def _apply_couple(
                     tendencies[target] = (sys_name, i)
             elif isinstance(eq.lhs, str):
                 definitions[eq.lhs] = (sys_name, i)
+            elif replacements and _is_implicit_equation(eq):
+                implicit_reads.update(iter_free_names(eq.lhs), iter_free_names(eq.rhs))
 
     for j, ceq in enumerate(entry.connector.equations):
         if ceq.expression is not None:
@@ -2619,26 +2629,14 @@ def _apply_couple(
         if transform == "replacement":
             # The component that declares `to` as an unknown (a state or an
             # observed); a parameter or an undeclared name has none.
-            owner = next(
-                (
-                    comp
-                    for comp in components.values()
-                    if target in comp.state_vars or target in comp.observed
-                ),
-                None,
-            )
+            owner = owners.get(target)
             if target in tendencies or owner is None:
                 raise CoupleReplacementNotAlgebraicError(
                     f"couple connector 'replacement' transform targets {target!r}, "
                     f"which is not an unknown without a tendency, so it has no algebraic "
                     f"value to replace (esm-spec §10.3)."
                 )
-            if any(
-                _is_implicit_equation(eq)
-                and (mentions_free(eq.lhs, target) or mentions_free(eq.rhs, target))
-                for comp in components.values()
-                for eq in comp.equations
-            ):
+            if target in implicit_reads:
                 raise CoupleReplacementNotAlgebraicError(
                     f"couple connector 'replacement' transform targets {target!r}, "
                     f"which occurs in an implicit equation that may be the one "

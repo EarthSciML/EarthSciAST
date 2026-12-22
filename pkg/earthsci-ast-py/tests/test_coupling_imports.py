@@ -4,6 +4,7 @@ Python counterpart of ``pkg/earthsci-ast-ts/src/coupling-imports.test.ts``:
 detection, expansion, import-vs-inline flatten equivalence, multiple
 instantiation, the §4.2 substitution surface, and each §10.11 diagnostic code.
 """
+from __future__ import annotations
 
 import json
 import os
@@ -27,9 +28,11 @@ from earthsci_ast.coupling_imports import (
     expand_coupling_imports,
 )
 from earthsci_ast.esm_types import CouplingImport, VariableMapCoupling
-from earthsci_ast.flatten import VariableMapUnresolvedEndpointError
+from earthsci_ast.flatten import (
+    OperatorComposeUnresolvedTranslateError,
+    VariableMapUnresolvedEndpointError,
+)
 from earthsci_ast.lower_expression_templates import ExpressionTemplateError
-
 
 # A coupling-library file: roles + role-scoped edges, no models/data sources.
 LIB = {
@@ -91,7 +94,7 @@ def _err_code(fn):
     try:
         fn()
         return "NO_ERROR"
-    except ExpressionTemplateError as e:
+    except (ExpressionTemplateError, OperatorComposeUnresolvedTranslateError) as e:
         return e.code
     except Exception:  # noqa: BLE001
         return "NON_CODE_ERROR"
@@ -791,3 +794,86 @@ def test_coupling_library_corpus_validates_standalone():
         assert "not a declared role" in str(exc)
     else:
         raise AssertionError("lib_unknown_role_edge.esm must be rejected standalone")
+
+
+def test_validate_reports_dangling_imported_translate_at_the_import():
+    esm = load_path(os.path.join(_CORPUS, "import_misbind_translate.esm"))
+    result = validate(esm)
+    (error,) = [
+        e
+        for e in result.structural_errors
+        if e.code == "unresolved_scoped_ref" and (e.details or {}).get("location") == "translate"
+    ]
+    assert not result.is_valid
+    assert error.path == "/coupling/0"
+    assert error.details["reference"] == "Dep.ozone"
+    assert error.details["role"] == "Sink"
+
+
+def test_validate_sorts_only_the_roles_used_in_import_diagnostics(monkeypatch, tmp_path):
+    from earthsci_ast import validation
+
+    forcing_roles = ["Forcing3", "Forcing1", "Forcing2"]
+    bind = {
+        "Source": "Chem",
+        "Sink": "Dep",
+        "Alias": "Dep",
+        **dict.fromkeys(forcing_roles, "Shared"),
+    }
+    library = {
+        "esm": "2.6.0",
+        "metadata": {"name": "Forcing"},
+        "coupling_roles": {role: {} for role in bind},
+        "coupling": [
+            {
+                "type": "operator_compose",
+                "systems": ["Source", "Sink"],
+                "translate": {"Source.O3": "Sink.ozone", "Source.NO2": "Sink.no2"},
+            },
+            *[
+                {"type": "operator_compose", "systems": [role, "Alias"]}
+                for role in forcing_roles
+            ],
+        ],
+    }
+    _write(tmp_path, "forcing.esm", library)
+    assembly = json.loads((Path(_CORPUS) / "import_misbind_translate.esm").read_text())
+    assembly["models"]["Shared"] = _param_model()
+    assembly["coupling"][0].update(ref="./forcing.esm", bind=bind)
+    esm = load_document(assembly, base_path=str(tmp_path))
+
+    sorted_groups = []
+
+    def record_sort(roles):
+        sorted_groups.append(set(roles))
+        return sorted(roles)
+
+    monkeypatch.setattr(validation, "sorted", record_sort, raising=False)
+    findings = [e for e in validate(esm).structural_errors if (e.details or {}).get("role")]
+    assert [(e.details["reference"], e.details["role"]) for e in findings] == [
+        ("Dep.ozone", "Alias, Sink"),
+        ("Dep.no2", "Alias, Sink"),
+    ]
+    assert sorted_groups == [{"Alias", "Sink"}]
+
+
+def test_missing_translate_endpoints_deduplicate_without_pairwise_comparisons():
+    from earthsci_ast.flatten import unresolved_translate_endpoints
+
+    comparisons = 0
+
+    class Endpoint(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    missing = [Endpoint(f"B.cell{i}") for i in range(128)]
+    values = [*missing, Endpoint("B.cell0")]
+    translate = {f"cell{i}": endpoint for i, endpoint in enumerate(values)}
+    declared = {f"A.{cell}" for cell in translate}
+
+    assert unresolved_translate_endpoints(["A", "B"], translate, declared) == missing
+    assert comparisons <= 2 * len(values)

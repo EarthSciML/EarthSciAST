@@ -540,12 +540,13 @@ def coupleOps (decls : Std.HashMap String Variable) :
     let owner := (decls[target]?.map (·.owner)).getD ""
     (owner, rootOf owner, .str target)
   place equation equations := equations ++ [equation]
-  implicitMention equation target :=
+  implicitReads equation :=
     let lhs := equation.head.2.2
     let implicit := match lhs with
       | .str _ => false
       | lhs => !(["D", "ic", "index", "faq"].contains ((opName lhs).getD ""))
-    implicit && (references target lhs || equation.terms.any fun (expr, _) => references target expr)
+    if implicit then referenceNames lhs ++ equation.terms.flatMap (referenceNames ∘ Prod.fst)
+    else []
   definition_not_tendency head x defines := by
     obtain ⟨owner, slot, lhs⟩ := head
     cases lhs <;> simp_all [scalarTarget_str]
