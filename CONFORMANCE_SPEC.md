@@ -7711,7 +7711,12 @@ does not recognize. It runs in that binding's ordinary test suite.
 
 **Out of scope.** Observed outputs read from a workspace (#543), `Float32`
 state and precision semantics (#542), XLA programs (#544), internal parallelism
-of one evaluation, and windowed forcing.
+of one evaluation, and windowed forcing. Julia's opt-in threaded workspace
+(API_SPEC.md §5.8, item 8) is a binding extension that no fixture pins. Its own
+test runs in a multithreaded child process. It checks that sections chunk and
+that full-domain and tile results are bitwise the serial workspace's, with
+tile halo rows left untouched. It checks full-domain results under concurrent
+threaded workspaces and that every pool worker is free afterwards.
 
 ### 5.52 A Doubly-Defined Unknown Is Refused, Never Tie-Broken (normative)
 
