@@ -1068,6 +1068,8 @@ text.
 | `undefined_system` | Coupling entry references a nonexistent model, reaction system, or operator |
 | `undefined_operator` | `operator_apply` references a nonexistent operator |
 | `couple_multiplicative_no_tendency` | A `couple` connector equation applies the `multiplicative` transform to a `to` target that has no `D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or an undefined name. There is no tendency to multiply (§4.7.2, esm-spec §10.3) |
+| `couple_additive_no_tendency` | A `couple` connector equation applies the `additive` transform to a `to` target that has no `D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or an undefined name. There is no tendency to add to, and the term does not create one (§4.7.2, esm-spec §10.3) |
+| `couple_replacement_not_algebraic` | A `couple` connector equation applies the `replacement` transform to a `to` target that has a `D(to)` equation, is a parameter, names nothing, or occurs in an implicit equation (left-hand side not a bare name, `D(…)`, `ic(…)`, an `index(…)` element or a `faq` definition). `replacement` replaces an algebraic value (§4.7.2, esm-spec §10.3) |
 | `variable_map_transform_missing_from` | A `variable_map` Expression `transform` does not reference the entry's `from` variable, in the reference-preserving tree (an `apply_operator`'s `bindings` values count). Raised at flatten (esm-spec §10.4) |
 | `operator_compose_no_merge` | An `operator_compose` entry whose `require_match` is ABSENT merged ZERO of the equations `systems[1]` authored, so the entry is indistinguishable from one that is not there: the operator integrates a private decoupled system from its own defaults and the other system receives no contribution. Names the unmatched dependent variables. An operator that contributes only states of its own declares `require_match: false` and is then permitted (§4.7.1 step 5) |
 | `operator_compose_partial_merge` | **WARNING.** An `operator_compose` entry merged SOME but not all of the equations `systems[1]` authored. Names the unmatched dependent variables. A warning and not an error because — unlike a zero merge — it is indistinguishable from an operator that legitimately contributes states of its own ALONGSIDE the ones it does merge (§4.7.1 step 5) |
@@ -1309,13 +1311,13 @@ order; the application sequence and the reporting sequence are separate.
 
    **The redundancy invariant.** esm-spec §10.2 states that `translate` "is only needed when two
    non-placeholder systems have differently-named variables", because `_var` expansion (step 3) is
-   automatic. A `translate` entry whose value is `"B._var"` is therefore **redundant by
-   construction**, and adding it MUST NOT change the result of the composition. In particular it
-   must not be consulted with B's *post-expansion* dependent variable: after step 3 substitutes
-   `_var`, B's equation carries A's own variable name, so a map keyed by A's names will hit
-   spuriously and redirect the match to a target that does not exist — turning a working
-   composition into an over-determination error. Translation lookup MUST use B's dependent
-   variable **as authored**, before placeholder expansion.
+   automatic. A `translate` entry whose value is `"_var"` or `"B._var"` (`B` being `systems[1]`)
+   is therefore **redundant by construction**, and adding it MUST NOT change the result of the
+   composition. Those two are the only placeholder spellings: any other value ending in `._var`
+   (`A._var`, `Other._var`) is an ordinary scoped reference, which names no variable because
+   `_var` is reserved (esm-spec §6.4). Step 3 expands placeholders **before** it matches, so a
+   cloned equation already carries A's own variable name and is a **direct** match, which takes
+   precedence over a translation; a `translate` entry therefore cannot redirect it.
 
    **Endpoints are matched in namespaced form.** A `translate` endpoint may be authored either
    bare (`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); esm-spec §10.10.2 lists both key and
@@ -1331,14 +1333,22 @@ order; the application sequence and the reporting sequence are separate.
    misses; the bare-name fallback then searches A for B's short name and misses too, and the entry
    silently no-ops. Direction and name-form must BOTH be right for the branch to run at all.
 
-   `_var` is exempt in either position: it is a global sentinel (esm-spec §6.4), never namespaced,
-   and a value of `"B._var"` is the redundant spelling the invariant above requires to stay
-   harmless.
+   A bare `_var`, a global sentinel (esm-spec §6.4), is never namespaced in either position; as a
+   key it names no variable and is refused below. Once qualified, every endpoint other than a value of `"_var"` or `"B._var"` names a
+   declared variable, or the entry is refused with `unresolved_scoped_ref` (esm-spec §10.2). A value of `"B._var"` already carries a dot and is left alone like any other; it is
+   the redundant spelling the invariant above requires to stay harmless.
 
-3. **Match equations.** For each equation in system A, find a matching equation in system B by comparing dependent variables:
-   - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
-   - **Translation match:** The translate map maps A's variable to B's variable.
+3. **Expand placeholders, then match equations.** Placeholder expansion (the first bullet below)
+   runs first, over all of B's equations; then each of B's equations, clones included, is matched
+   against A's equations by comparing dependent variables, trying the match kinds in the order
+   listed: direct, then translation, then the bare-name fallback.
    - **Placeholder expansion:** If system B's equation uses the `_var` placeholder (e.g., `D(_var, t) = ...`), it matches _every_ state variable in system A. The placeholder equation is cloned once per matched variable, with `_var` substituted for the actual variable name. An initial-condition definition `ic(_var) ~ e` in B is a placeholder equation too, and MUST be cloned the same way: one `ic(x) ~ e` per state `x` of A, `_var` in `e` substituted as well. These clones are classified out into `field_ics` at step 4, so `field_ics` holds one entry per state of A, keyed by that state, and never an entry for `_var`. A clone is an initial condition like any authored one, so a state that already has its own `ic(x)`, or that a second `ic(_var)` definition also reaches, has two; flatten MUST refuse that with `ConflictingDerivativeError` rather than keep both or let one win (step 4, `field_ics`; pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic_conflict.esm`). A clone of a lifted state reaches `field_ics` as written; the pointwise lift does not rewrite it. Pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic.esm`.
+   - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
+   - **Translation match:** The translate map maps A's variable to B's variable. When the
+     `translate` map names B's dependent variable, the translation decides: if the A-side endpoint
+     names no equation of A (a parameter, say, or a variable with no equation), B's equation is
+     **unmatched**, and the bare-name fallback below is **not** tried. Pinned by the flatten case
+     `operator_compose_translate_target_without_equation`.
    - **Bare-name fallback:** B's dependent variable `B.x` matches A's equation for any `A.x` with
      the same LOCAL name. This is a name-based translation, so a hit renames like one (step 4's
      "the merged-away name does not survive").
@@ -1523,28 +1533,34 @@ The `connector.equations` array contains the complete coupling specification, ex
 2. For each connector equation:
    - Resolve the `from` and `to` scoped references to their respective systems and variables.
    - Apply the coupling based on the `transform` type:
-     - `additive`: Add the `expression` as a source/sink term to the target variable's ODE RHS.
-       If `to` has no tendency yet, `expression` BECOMES it (`D(to) ~ expression`) — an additive
-       term against an absent tendency is well defined, because zero is the additive identity.
+     - `additive`: Add the `expression` as a source/sink term to the target variable's existing ODE
+       RHS, the right-hand side of the LAST `D(to, t)` equation.
      - `multiplicative`: Multiply the target variable's existing ODE RHS by the `expression`. That
        RHS is the right-hand side of the LAST `D(to, t)` equation; a bare `to ~ …` equation for the
        same variable is never scaled, even when it comes later in document order.
-     - `replacement`: Replace the target variable's value with the `expression` (used for algebraic constraints).
+     - `replacement`: Replace the target variable's algebraic value with the `expression` (used for
+       algebraic constraints): the LAST bare `to ~ …` equation becomes `to ~ expression`, and an
+       unknown with no defining equation takes `to ~ expression`.
 3. Variables referenced across systems become shared — the coupled system includes both systems' variables.
 
-**A `multiplicative` transform REQUIRES an existing tendency.** Both this section and esm-spec §10.3
-define the operation against the target's existing ODE RHS. The check for that tendency and the
-choice of the equation to scale MUST use the same lookup (the last `D(to, t)` equation). When `to`
-names something with no `D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or simply
-an undefined name — there is nothing to multiply and the operation has no meaning. A library MUST
-raise `couple_multiplicative_no_tendency` naming the target; it MUST NOT silently drop the connector
-equation. Dropping it is a wrong answer delivered quietly: the document declares a coupling, the
-flattened system carries no trace of it, and nothing downstream can tell the difference between
-"this coupling was applied" and "this coupling was ignored".
+**`additive` and `multiplicative` REQUIRE an existing tendency.** Both this section and esm-spec
+§10.3 define the two operations against the target's existing ODE RHS. The check for that tendency
+and the choice of the equation to change MUST use the same lookup (the last `D(to, t)` equation).
+When `to` names something with no `D(to)` equation in the flattened system — a parameter, an
+observed, an algebraic unknown, or simply an undefined name — there is nothing to add to or to
+multiply. A library MUST raise `couple_additive_no_tendency` (for `additive`) or
+`couple_multiplicative_no_tendency` (for `multiplicative`) naming the target; it MUST NOT silently
+drop the connector equation, and an `additive` term MUST NOT create a tendency. Dropping it is a
+wrong answer delivered quietly: the document declares a coupling, the flattened system carries no
+trace of it, and nothing downstream can tell the difference between "this coupling was applied"
+and "this coupling was ignored". Creating a tendency turns an unknown the document left algebraic
+or undefined into a state, which is a change of meaning no author asked for.
 
-Note the asymmetry with `additive` above, and that it is deliberate: zero is the additive identity,
-so `additive` against an absent tendency has an obvious reading and takes it; there is no
-corresponding identity that makes `multiplicative` meaningful against nothing.
+**A `replacement` transform REQUIRES an algebraic target.** It replaces a value, not a tendency:
+when `to` has a `D(to, t)` equation, is a parameter, names nothing, or occurs anywhere in an implicit
+equation (one whose left-hand side is not a bare name, `D(…)`, `ic(…)`, an `index(…)` element or a
+`faq` definition, such as `0 ~ f(to)`), a library MUST raise `couple_replacement_not_algebraic`
+naming the target (esm-spec §10.3).
 
 #### 4.7.3 `variable_map` Resolution
 
@@ -2075,9 +2091,9 @@ How each step of this algorithm fills the list:
 | 3. `operator_compose`, placeholder expansion | Each `_var` clone carries B's contributions with `_var` substituted inside each `expr`, origins unchanged (B's component). |
 | 3. `operator_compose`, match | The merged list is A's contributions followed by B's, in order, origins unchanged; on a translation match B's dependent variable is rewritten inside each of B's `expr`. With `factor ≠ 1`: when B has exactly ONE contribution it is appended as `factor * expr`; when B has MORE than one they COLLAPSE into one contribution `factor * (b1 + b2 + …)` (left fold inside) whose origins are the union of B's in first-appearance order. Distributing the factor would change the arithmetic. An unmatched equation keeps its list; an equation §4.7.1 step 4 reattributes moves with its list. |
 | 3. Merged-away rename (§4.7.1 step 4, CONFORMANCE_SPEC §5.35) | Applies inside each `expr`. |
-| 3. `couple` additive | Appends `{expression, [{"coupling": k}]}` to the list of the equation that defines `to` — the equation whose left-hand side's dependent variable is `to` (its `D(to)` tendency, or a bare-LHS definition; the last such equation in document order). When `to` is an UNKNOWN that no equation defines, the term BECOMES its tendency (§4.7.2): a new equation `D(to, t) ~ expression` whose only contribution is `{expression, [{"coupling": k}]}`, appended to the equation list of the top-level component that `to`'s first path segment names. A `to` naming a parameter, or nothing, with no defining equation is skipped. |
+| 3. `couple` additive | Appends `{expression, [{"coupling": k}]}` to the list of the LAST `D(to, t)` equation (the tendency, as the multiplicative row reads it; a bare `to ~ …` equation, even a later one, keeps its list). A `to` with no `D(to, t)` equation is refused with `couple_additive_no_tendency` (§4.7.2); no equation is created. |
 | 3. `couple` multiplicative | Applies to the LAST `D(to, t)` equation, not the last defining equation the additive row uses: a bare `to ~ …` equation, even a later one, keeps its list. Collapse: ONE contribution, `expr = (left fold of the list) * expression`, origins = the union of the list's origins in first-appearance order, then `{"coupling": k}`. |
-| 3. `couple` replacement | The list is REPLACED by `[{expression, [{"coupling": k}]}]`. |
+| 3. `couple` replacement | The list of the LAST bare `to ~ …` equation is REPLACED by `[{expression, [{"coupling": k}]}]`. When `to` is an unknown with no defining equation, a new equation `to ~ expression` with that one contribution is appended to the equation list of the component that declares `to`, and `to` becomes an observed. A `to` with a `D(to, t)` equation, a parameter, an undeclared name, or a `to` occurring in an implicit equation is refused with `couple_replacement_not_algebraic` (§4.7.2). |
 | 3. `couple` explicit `{lhs, rhs}` connector equation (a binding that accepts the form) | A new equation with one contribution, origin `{"coupling": k}`. |
 | 3. `variable_map`, every named transform (§4.7.3: all are replacements, `additive` and `multiplicative` included) | The substitution applies inside each `expr` (and to the left-hand side); origins unchanged; nothing is appended. |
 | 3. `variable_map`, Expression transform | The new observed's defining equation `to ~ transform` has one contribution, origin `{"coupling": k}`. |

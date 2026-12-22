@@ -280,7 +280,10 @@ include("testutils.jl")
         diff = json_diff(original, emitted)
         if rel == "tests/valid/coupling_connector_renamed_clock.esm"
             # esm-spec §4.2 requires the canonical derivative axis on emit.
-            @test diff == ["/models/A/equations[0]/lhs/wrt  \"clock\" -> \"t\""]
+            @test sort(diff) == [
+                "/models/A/equations[0]/lhs/wrt  \"clock\" -> \"t\"",
+                "/models/B/equations[0]/lhs/wrt  \"clock\" -> \"t\"",
+            ]
         elseif haskey(TRANSFORMED_AT_LOAD, rel)
             push!(exercised, rel)
             # A listed fixture that now round-trips exactly means the list is

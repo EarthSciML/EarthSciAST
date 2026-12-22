@@ -1,0 +1,16 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "EmptyRoles",
+    "description": "INVALID coupling library: `coupling_roles` is empty (esm-spec 10.9: required, non-empty). Expected: coupling_library_illegal_payload, before the edge's role check."
+  },
+  "coupling_roles": {},
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Fuel.sigma",
+      "to": "Spread.sigma",
+      "transform": "param_to_var"
+    }
+  ]
+}

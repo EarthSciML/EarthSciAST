@@ -1,16 +1,17 @@
 # Reference integrity: model, expression, coupling and system references.
 
 """
-    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing) -> Vector{StructuralError}
+    validate_reference_integrity(file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing) -> Vector{StructuralError}
 
 Validate that all variable references can be resolved through the hierarchy.
 `views` are the top-level models' validation views (`_units_view`: each
 template reference kept, carrying the names its body reads), `tables` their
-template tables and `names` the document-wide name sets (`_document_names`),
-all from a validation pass's context when the caller has one.
+template tables, `names` the document-wide name sets (`_document_names`) and
+`index` the declaration index, all from the validation pass's context when
+the caller has one.
 """
 function validate_reference_integrity(
-        file::EsmFile; views = nothing, tables = nothing, names = nothing
+        file::EsmFile; views = nothing, tables = nothing, names = nothing, index = nothing
     )::Vector{StructuralError}
     errors = StructuralError[]
     names === nothing && (names = _document_names(file))
@@ -70,7 +71,13 @@ function validate_reference_integrity(
     # Validate coupling references
     if file.coupling_roles === nothing
         for (i, coupling_entry) in enumerate(file.coupling)
-            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i)))
+            if index === nothing && (
+                    coupling_entry isa CouplingCouple ||
+                        (coupling_entry isa CouplingOperatorCompose && coupling_entry.translate !== nothing)
+                )
+                index = _scoped_index(file)
+            end
+            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i); index))
         end
     else
         append!(errors, _check_coupling_library_roles(file))
@@ -78,7 +85,7 @@ function validate_reference_integrity(
 
     # esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
     # scoped-reference check MUST see the expanded edges.
-    append!(errors, _validate_imported_coupling_edges(file))
+    append!(errors, _validate_imported_coupling_edges(file; index))
 
     return errors
 end
@@ -108,19 +115,32 @@ _document_names(file::EsmFile) = (
     coordinates = _coordinate_names(file), injected = _callback_injected_names(file),
 )
 
+function _binding_roles_by_component(bind::AbstractDict)
+    roles_by_component = Dict{String, Union{Vector{String}, String}}()
+    for (role, component) in bind
+        push!(get!(Vector{String}, roles_by_component, component), role)
+    end
+    return roles_by_component
+end
+
 # The component a `bind` points a role at for `ref`, and the role(s) that point
 # there. A bind value may be a dotted subsystem path (`Parent.Child`, §10.10.1),
 # so the LONGEST bound component that prefixes the reference wins; a reference
 # no bind covers falls back to its own head segment.
-function _bound_component_for(bind::AbstractDict, ref::AbstractString)
-    best = ""
-    for v in values(bind)
-        (ref == v || startswith(ref, v * ".")) || continue
-        length(v) > length(best) && (best = v)
+function _bound_component_for(roles_by_component::AbstractDict, ref::AbstractString)
+    component = ref
+    while !isempty(component)
+        haskey(roles_by_component, component) && break
+        dot = findlast(==('.'), component)
+        dot === nothing && break
+        component = SubString(component, firstindex(component), prevind(component, dot))
     end
-    isempty(best) && (best = String(first(split(ref, '.'))))
-    roles = sort!([String(k) for (k, v) in pairs(bind) if v == best])
-    return best, join(roles, ", ")
+    roles = get(roles_by_component, component, "")
+    if roles isa Vector{String}
+        roles = join(sort!(roles), ", ")
+        roles_by_component[component] = roles
+    end
+    return component, roles
 end
 
 """
@@ -136,7 +156,7 @@ library, the role and the bound component. An import that cannot be expanded at
 all (a missing library, an unbound role, ...) is left to flatten, which owns those
 §10.11 diagnostics.
 """
-function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralError}
+function _validate_imported_coupling_edges(file::EsmFile; index = nothing)::Vector{StructuralError}
     errors = StructuralError[]
     # Expanding reads the library from disk; without the base the loader recorded
     # for the document, the ref would resolve against the working directory, so a
@@ -157,7 +177,27 @@ function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralErro
             e isa InterruptException && rethrow()
             continue
         end
+        roles_by_component = nothing
         for edge in edges
+            if edge isa CouplingOperatorCompose
+                edge.translate === nothing && continue
+                index === nothing && (index = _scoped_index(file))
+                for (ref, cause) in _unresolved_translate_endpoints(file, edge; members = index.members)
+                    roles_by_component === nothing && (roles_by_component = _binding_roles_by_component(entry.bind))
+                    component, roles = _bound_component_for(roles_by_component, ref)
+                    _report!(
+                        errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, _pointer("", "coupling", i),
+                        "coupling_import '$(entry.ref)' binds role '$roles' to '$component', " *
+                            "which does not provide translate endpoint '$ref': $cause",
+                        Dict{String, Any}(
+                            "reference" => ref, "coupling_type" => "operator_compose",
+                            "location" => "translate", "coupling_import" => entry.ref,
+                            "role" => roles, "bound_component" => component,
+                        )
+                    )
+                end
+                continue
+            end
             edge isa CouplingVariableMap || continue
             for (side, ref) in (("from", edge.from), ("to", edge.to))
                 occursin('.', ref) || continue
@@ -168,7 +208,8 @@ function _validate_imported_coupling_edges(file::EsmFile)::Vector{StructuralErro
                     isa(e, QualifiedReferenceError) ? e.message : rethrow()
                 end
                 cause === nothing && continue
-                component, roles = _bound_component_for(entry.bind, ref)
+                roles_by_component === nothing && (roles_by_component = _binding_roles_by_component(entry.bind))
+                component, roles = _bound_component_for(roles_by_component, ref)
                 _report!(
                     errors, ERROR_CODES.UNRESOLVED_SCOPED_REF,
                     _pointer("", "coupling", i),
@@ -734,10 +775,10 @@ end
 function _check_resolvable!(
         errors::Vector{StructuralError}, file::EsmFile,
         ref::String, path::String, desc::String,
-        error_type::String
+        error_type::String; members = nothing
     )
     try
-        resolve_qualified_reference(file, ref)
+        _resolve_qualified_reference(file, ref, members)
     catch e
         if isa(e, QualifiedReferenceError)
             _report!(
@@ -789,12 +830,13 @@ function _check_cross_system_expression!(
     return errors
 end
 
-# Every `couple` connector equation's `expression`. The connector is raw JSON
+# Every `couple` connector equation's `expression`, defaulting to `from`.
+# The connector is raw JSON
 # (`Dict{String,Any}` straight off the parser), so this reads it defensively
 # rather than through the typed AST.
 function _check_connector_expressions(
         file::EsmFile, entry::CouplingCouple,
-        path::String
+        path::String, members
     )::Vector{StructuralError}
     errors = StructuralError[]
     eqs = get(entry.connector, "equations", nothing)
@@ -803,7 +845,15 @@ function _check_connector_expressions(
     for (i, eq) in enumerate(eqs)
         eq isa AbstractDict || continue
         raw = get(eq, "expression", nothing)
-        raw === nothing && continue
+        if raw === nothing
+            from = get(eq, "from", nothing)
+            from isa AbstractString || continue
+            _check_resolvable!(
+                errors, file, String(from), _pointer(path, "connector", "equations", i, "from"),
+                "Cannot resolve connector source", ERROR_CODES.UNRESOLVED_SCOPED_REF; members
+            )
+            continue
+        end
         expr = try
             raw isa ASTExpr ? raw : expression_from_json(raw)
         catch e
@@ -872,7 +922,9 @@ end
 Validate coupling references based on the specific coupling type.
 Checks that systems, operators, and variable references can be resolved.
 """
-function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEntry, path::String)::Vector{StructuralError}
+function validate_coupling_references(
+        file::EsmFile, coupling_entry::CouplingEntry, path::String; index = nothing
+    )::Vector{StructuralError}
     errors = StructuralError[]
 
     # In a coupling-library file (esm-spec §10.9) an edge's system-naming
@@ -898,6 +950,18 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
                 )
             end
         end
+        # esm-spec §10.2: every qualified `translate` endpoint names a variable.
+        members = index === nothing ? nothing : index.members
+        for (ref, cause) in _unresolved_translate_endpoints(file, coupling_entry; members)
+            _report!(
+                errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, path,
+                "operator_compose translate endpoint '$ref' names no variable: $cause",
+                Dict{String, Any}(
+                    "reference" => ref, "coupling_type" => "operator_compose",
+                    "location" => "translate",
+                )
+            )
+        end
 
     elseif isa(coupling_entry, CouplingCouple)
         # Validate that all referenced systems exist
@@ -918,7 +982,8 @@ function validate_coupling_references(file::EsmFile, coupling_entry::CouplingEnt
         # only ever "rejected" by a bogus SchemaError from the JSON3-typed
         # connector (see `validate`). Fixing that error unmasked this hole, which
         # is exactly why an invalid fixture must be rejected for the RIGHT reason.
-        append!(errors, _check_connector_expressions(file, coupling_entry, path))
+        members = index === nothing ? nothing : index.members
+        append!(errors, _check_connector_expressions(file, coupling_entry, path, members))
 
     elseif isa(coupling_entry, CouplingVariableMap)
         # Validate 'from' reference

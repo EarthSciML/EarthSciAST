@@ -1,0 +1,89 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "CoupleAdditiveNoTendency",
+    "description": "A `couple` additive connector onto Atm.ratio, an observed (`ratio ~ CO2 / 1000`) with no D(Atm.ratio) equation. additive adds to an existing tendency only (esm-spec 10.3, esm-libraries-spec 4.7.2), so flatten MUST refuse with couple_additive_no_tendency naming Atm.ratio rather than add the term to the observed's definition. Refused at FLATTEN, so it lives in tests/coupling/."
+  },
+  "models": {
+    "Atm": {
+      "variables": {
+        "CO2": {
+          "type": "unknown",
+          "units": "ppm",
+          "default": 400.0
+        },
+        "ratio": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "kloss": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.001
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "CO2"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "kloss"
+                ]
+              },
+              "CO2"
+            ]
+          }
+        },
+        {
+          "lhs": "ratio",
+          "rhs": {
+            "op": "/",
+            "args": [
+              "CO2",
+              1000.0
+            ]
+          }
+        }
+      ]
+    },
+    "Ocean": {
+      "variables": {
+        "R": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.4
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "couple",
+      "systems": [
+        "Ocean",
+        "Atm"
+      ],
+      "connector": {
+        "equations": [
+          {
+            "from": "Ocean.R",
+            "to": "Atm.ratio",
+            "transform": "additive",
+            "expression": "Ocean.R"
+          }
+        ]
+      }
+    }
+  ]
+}

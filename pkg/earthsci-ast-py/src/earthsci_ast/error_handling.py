@@ -686,6 +686,8 @@ UNLOWERED_OPERATOR = "unlowered_operator"
 #: `couple` / `operator_compose` flatten-time refusals (esm-spec §10.3,
 #: esm-libraries-spec §4.7.1-§4.7.2), raised from :mod:`earthsci_ast.flatten`.
 COUPLE_MULTIPLICATIVE_NO_TENDENCY = "couple_multiplicative_no_tendency"
+COUPLE_ADDITIVE_NO_TENDENCY = "couple_additive_no_tendency"
+COUPLE_REPLACEMENT_NOT_ALGEBRAIC = "couple_replacement_not_algebraic"
 OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge"
 OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched"
 OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name"

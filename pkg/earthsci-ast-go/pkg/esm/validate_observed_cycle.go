@@ -324,7 +324,7 @@ func (ix *scopedNameIndex) addModel(prefix string, m *Model) {
 	for v := range m.Variables {
 		ix.declared[prefix+"."+v] = true
 	}
-	ix.addSubsystems(prefix, m.Subsystems)
+	ix.addSubsystems(prefix, m.Subsystems, false)
 }
 
 func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) {
@@ -334,23 +334,26 @@ func (ix *scopedNameIndex) addReactionSystem(prefix string, rs *ReactionSystem) 
 	for v := range rs.Parameters {
 		ix.declared[prefix+"."+v] = true
 	}
-	ix.addSubsystems(prefix, rs.Subsystems)
+	ix.addSubsystems(prefix, rs.Subsystems, true)
 }
 
 // addSubsystems indexes inline subsystems. One still held as a `{"ref": …}` is
 // unresolved (validateSubsystemRefs reports it) and declares nothing here.
-func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any) {
+func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]any, reactionChildren bool) {
 	for name, raw := range subsystems {
 		if _, _, isRef := extractRefWithBindings(raw); isRef {
 			continue
 		}
-		if raw, ok := raw.(map[string]any); ok {
-			if _, isRS := raw["reactions"]; isRS {
-				if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
-					ix.addReactionSystem(prefix+"."+name, &rs)
-				}
-				continue
+		// Children of a reaction system may be typed Go values as well as JSON maps.
+		isReaction := reactionChildren
+		if obj, ok := raw.(map[string]any); ok && !isReaction {
+			_, isReaction = obj["reactions"]
+		}
+		if isReaction {
+			if rs, ok := decodeSubsystemAs[ReactionSystem](raw); ok {
+				ix.addReactionSystem(prefix+"."+name, &rs)
 			}
+			continue
 		}
 		if m, ok := decodeSubsystemAs[Model](raw); ok {
 			ix.addModel(prefix+"."+name, &m)

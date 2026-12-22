@@ -1,38 +1,6 @@
 {
  "properties": [
   {
-   "id": "P-couple-multiplicative-refused-iff-no-tendency",
-   "clauses": [
-    "spec.10.3.multiplicative-no-tendency",
-    "spec.10.3.multiplicative-needs-tendency-table"
-   ],
-   "statement": "For any equation list, target and connector expression, applying a multiplicative connector equation fails with couple_multiplicative_no_tendency exactly when no equation of the list is a tendency D(target), and succeeds exactly when one is; it is never dropped.",
-   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .error .noTendency ↔ ∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs') ↔ ∃ e ∈ eqs, ops.tendencyOf e.head = some target)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Couple.multiplicative_refused_iff"
-  },
-  {
-   "id": "P-couple-multiplicative-scales-last-tendency",
-   "clauses": [
-    "spec.10.3.multiplicative-needs-tendency-table",
-    "spec.10.3.multiplicative-no-tendency"
-   ],
-   "statement": "When a multiplicative connector applies, the equation it scales is the one the refusal check found: a D(target) equation after which no D(target) equation follows. That equation keeps its left-hand side and its right-hand side's value becomes the old value times the expression's value (for any commutative-semiring valuation under which the collapsed contribution is worth the sum of the old contributions times the expression); every other equation is unchanged, the list keeps its length, and the value of D(target) is multiplied by the expression's value.",
-   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), (∀ ts m, val (ops.scale ts m) = (ts.map val).sum * val m) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs' → ∃ i e, Esm.Coupling.Couple.lastTendency ops.tendencyOf eqs target = some i ∧ eqs[i]? = some e ∧ ops.tendencyOf e.head = some target ∧ (∀ j e', i < j → eqs[j]? = some e' → ops.tendencyOf e'.head ≠ some target) ∧ eqs'.length = eqs.length ∧ (∀ j, j ≠ i → eqs'[j]? = eqs[j]?) ∧ eqs'[i]?.map (·.head) = some e.head ∧ eqs'[i]?.map (Esm.Coupling.Couple.rhsValue val) = some (Esm.Coupling.Couple.rhsValue val e * val term) ∧ Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).map (· * val term)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Couple.multiplicative_scales_last"
-  },
-  {
-   "id": "P-couple-additive-adds-to-tendency",
-   "clauses": [
-    "spec.10.3.multiplicative-needs-tendency-table"
-   ],
-   "statement": "When an additive connector applies, either the value of D(target) becomes its old value, or zero when the target had no tendency, plus the expression's value, and every other variable's tendency keeps its value (for any valuation, any placement of a new equation that inserts it once and keeps the others in order, and any head builder whose new head is D(target)); or the target had no tendency, the adapter classified it as skipped (a parameter, pending Q-140), and the equation list is unchanged.",
-   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), Esm.Coupling.Couple.Inserts ops.place → (∀ x, ops.tendencyOf (ops.newHead x) = some x) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .additive term = .ok eqs' → (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = some ((Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).getD 0 + val term) ∧ ∀ x, x ≠ target → Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs x) ∨ ((∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.absent target = .skip ∧ eqs' = eqs)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Couple.additive_adds"
-  },
-  {
    "id": "P-translate-placeholder-value-redundant",
    "clauses": [
     "spec.10.2.translate-var-redundant"
@@ -41,26 +9,6 @@
    "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (entry.value = \"_var\" ∨ entry.value = b ++ \"._var\") → Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ after) bDeps",
    "status": "proven",
    "theorem": "Esm.Coupling.Compose.plan_placeholder_redundant"
-  },
-  {
-   "id": "P-translate-bare-endpoint-means-scoped",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not the placeholder) as A.k, or its bare value v as B.v, leaves every operator_compose matching decision unchanged.",
-   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent"
-  },
-  {
-   "id": "P-translate-consulted-by-b-name",
-   "clauses": [
-    "spec.10.2.translate-bare-scoped-equivalent"
-   ],
-   "statement": "A translate key is resolved against systems[0] and its value against systems[1]: when a dependent variable of B has no direct match and is the qualified value of the first non-placeholder entry naming it, and that entry's key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
-   "lean_statement": "∀ {F : Type} (a b : String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → Esm.Coupling.Compose.qualify b e.value ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.qualify b entry.value = dep → dep ∉ aDeps → Esm.Coupling.Compose.qualify a entry.key ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b id (before ++ entry :: after)) dep = some ⟨Esm.Coupling.Compose.qualify a entry.key, some entry.factor, false⟩",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Compose.findMatch_translate"
   },
   {
    "id": "P-coupling-library-accepted-iff-pure",
@@ -120,16 +68,6 @@
    "theorem": "Esm.Coupling.Import.checkBind_codes"
   },
   {
-   "id": "P-coupling-bind-path-walk",
-   "clauses": [
-    "spec.10.10.1.bind-path-walk"
-   ],
-   "statement": "For every system tree whose subsystem maps have distinct keys, walking a bind value's segments (first a top-level component key, then each next segment a key of the previous system's subsystems) succeeds exactly when the segments are the path of a system in the tree.",
-   "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → ∀ (path : List String), Esm.Coupling.Import.walk system path = true ↔ path ∈ Esm.Coupling.Import.systemPaths system",
-   "status": "proven",
-   "theorem": "Esm.Coupling.Import.walk_iff_mem_systemPaths"
-  },
-  {
    "id": "P-coupling-role-substitution",
    "clauses": [],
    "statement": "For every bind map: a reference role.rest, with role free of '.' and rest empty or starting with '.', where role is bound to actual, substitutes to actual.rest; a reference whose top-level segment is bound to nothing is unchanged (esm-spec §10.10.2).",
@@ -137,6 +75,272 @@
    "status": "proven",
    "theorem": "Esm.Coupling.Import.substitute_spec",
    "defined_by": "formal/Esm/Coupling/Import.lean"
+  },
+  {
+   "id": "P-couple-scaling-needs-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-no-tendency",
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.additive-needs-tendency-table"
+   ],
+   "statement": "For any equation list, target and connector expression, an additive or multiplicative connector equation fails with its own no-tendency code (couple_additive_no_tendency or couple_multiplicative_no_tendency) exactly when no equation of the list is a tendency D(target), and succeeds exactly when one is; it is never dropped and never creates a tendency.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T) (transform : Esm.Coupling.Couple.Transform), transform ≠ .replacement → (Esm.Coupling.Couple.apply ops eqs target transform term = .error transform.noTendency ↔ ∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target transform term = .ok eqs') ↔ ∃ e ∈ eqs, ops.tendencyOf e.head = some target)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.needs_tendency"
+  },
+  {
+   "id": "P-couple-multiplicative-scales-last",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.multiplicative-no-tendency"
+   ],
+   "statement": "When a multiplicative connector applies, it rewrites only the last tendency D(target) of the list, keeping its head, and that equation's value and the value of D(target) become the old value times the expression's value (for any valuation under which the collapsed term is the product).",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), (∀ ts m, val (ops.scale ts m) = (ts.map val).sum * val m) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs' → ∃ i e, Esm.Coupling.Couple.lastHead ops.tendencyOf eqs target = some i ∧ eqs[i]? = some e ∧ ops.tendencyOf e.head = some target ∧ (∀ j e', i < j → eqs[j]? = some e' → ops.tendencyOf e'.head ≠ some target) ∧ eqs'.length = eqs.length ∧ (∀ j, j ≠ i → eqs'[j]? = eqs[j]?) ∧ eqs'[i]?.map (·.head) = some e.head ∧ eqs'[i]?.map (Esm.Coupling.Couple.rhsValue val) = some (Esm.Coupling.Couple.rhsValue val e * val term) ∧ Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).map (· * val term)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.multiplicative_scales_last"
+  },
+  {
+   "id": "P-couple-additive-adds-to-existing-tendency",
+   "clauses": [
+    "spec.10.3.additive-needs-tendency-table"
+   ],
+   "statement": "When an additive connector applies, the target had a tendency, the value of D(target) becomes its old value plus the expression's value, and every other variable's tendency keeps its value (for any valuation).",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V) (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .additive term = .ok eqs' → ∃ old, Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target = some old ∧ Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = some (old + val term) ∧ ∀ x, x ≠ target → Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs x",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.additive_adds"
+  },
+  {
+   "id": "P-couple-replacement-sets-value",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "When a replacement connector applies, the target's algebraic definition (its last bare target ~ ... equation, created when there was none) has exactly the expression's value, every other variable's definition keeps its value, and every tendency keeps its value (for any valuation).",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V) (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs' → Esm.Coupling.Couple.tendencyValue ops.definitionOf val eqs' target = some (val term) ∧ (∀ x, x ≠ target → Esm.Coupling.Couple.tendencyValue ops.definitionOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.definitionOf val eqs x) ∧ ∀ x, Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs x",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.replacement_sets_value"
+  },
+  {
+   "id": "P-compose-merge-reads-translate-through-plan",
+   "clauses": [
+    "spec.10.2.translate-var-redundant",
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations of A and B, renames and merge operation, two translate maps with the same match plan merge to the same equations of A, the same kept equations of B, the same renames and the same counts.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (entries entries' : List (Esm.Coupling.Compose.Entry F)), Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries (bEqs.filterMap dep) = Esm.Coupling.Compose.plan a b rename (aEqs.filterMap dep) entries' (bEqs.filterMap dep) → Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries' aEqs bEqs",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.compose_of_plan"
+  },
+  {
+   "id": "P-compose-placeholder-value-same-merge",
+   "clauses": [
+    "spec.10.2.translate-var-redundant"
+   ],
+   "statement": "For any equations, renames and merge operation, inserting a translate entry whose value is _var or B._var anywhere in the map yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (entry.value = \"_var\" ∨ entry.value = b ++ \"._var\") → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ after) aEqs bEqs",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.compose_placeholder_redundant"
+  },
+  {
+   "id": "P-coupling-bind-value-names-component",
+   "clauses": [
+    "spec.10.10.1.bind-path-walk"
+   ],
+   "statement": "In every valid document (distinct keys in every map, models and reaction_systems disjoint, no '.' in any key), a non-empty bind value split on '.' walks from the top-level components through nested subsystems exactly when it is a top-level component's key or such a key followed by '.'-joined subsystem keys; the document root is not a component.",
+   "lean_statement": "∀ (document : Esm.Scoping.Document), document.Valid → ∀ (value : String), value ≠ \"\" → (Esm.Coupling.Import.walk document.system (Esm.Scoping.segments value) = true ↔ value ∈ (Esm.Coupling.Import.systemPathsIn (document.models ++ document.reactionSystems)).map Esm.Scoping.dotted)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Import.walk_component_iff"
+  },
+  {
+   "id": "P-compose-table-decisions-equal-plan",
+   "clauses": [
+    "spec.10.2.translate-var-redundant",
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems, renames, equations of A, translate entries and dependent variables of B, the match decisions computed through hash tables (a direct match by name, the inverted translate map with its first entry for a name winning, and the first equation of A whose name ends in a dot and the suffix) equal the plan's decisions.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (entries : List (Esm.Coupling.Compose.Entry F)) (bDeps : List String), Esm.Coupling.Compose.decisionsTables a b rename aDeps entries bDeps = Esm.Coupling.Compose.plan a b rename aDeps entries bDeps",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.decisionsTables_eq_plan"
+  },
+  {
+   "id": "P-compose-table-merge-is-compose",
+   "clauses": [
+    "spec.10.2.translate-var-redundant",
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations, renames, translate entries and merge operation, the merge the flatten adapter runs through hash tables (composeTables) is compose: so it reads translate only through the plan.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (entries : List (Esm.Coupling.Compose.Entry F)) (aEqs bEqs : List E), Esm.Coupling.Compose.composeTables dep absorb a b rename entries aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename entries aEqs bEqs",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.composeTables_eq_compose"
+  },
+  {
+   "id": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not _var) as A.k, or its bare value v (no '.', not _var) as B.v, leaves every operator_compose matching decision unchanged.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → entry.key ≠ \"_var\" → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → entry.value ≠ \"_var\" → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent"
+  },
+  {
+   "id": "P-compose-bare-endpoint-same-merge-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any equations, renames and merge operation, writing a translate entry's bare key k (no '.', not _var) as A.k, or its bare value v (no '.', not _var) as B.v, yields the same merge result: the same equations of A, kept equations of B, renames and counts. The declarations the adapter derives from that result (through retarget) are not covered.",
+   "lean_statement": "∀ {F : Type} {m : Type → Type} [inst : Monad m] {E : Type} (dep : E → Option String) (absorb : E → E → String → Esm.Coupling.Compose.Target F → m E) (a b : String) (rename : String → String) (aEqs bEqs : List E) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), (Esm.Coupling.Compose.hasDot entry.key = false → entry.key ≠ \"_var\" → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → entry.value ≠ \"_var\" → Esm.Coupling.Compose.compose dep absorb a b rename (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) aEqs bEqs = Esm.Coupling.Compose.compose dep absorb a b rename (before ++ entry :: after) aEqs bEqs)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.compose_bare_scoped_equivalent"
+  },
+  {
+   "id": "P-translate-consulted-by-b-name-renamed-exact-placeholder",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any rename of endpoints (the spellings earlier merges kept): when a dependent variable of B has no direct match and is the renamed, qualified value of the first entry naming it whose value is neither _var nor B._var, and that entry's renamed key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder b e.value = false → rename (Esm.Coupling.Compose.qualify b e.value) ≠ dep) → Esm.Coupling.Compose.isPlaceholder b entry.value = false → rename (Esm.Coupling.Compose.qualify b entry.value) = dep → dep ∉ aDeps → rename (Esm.Coupling.Compose.qualify a entry.key) ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after)) dep = some ⟨rename (Esm.Coupling.Compose.qualify a entry.key), some entry.factor, false⟩",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.findMatch_translate_renamed"
+  },
+  {
+   "id": "P-translate-only-exact-placeholder-dropped",
+   "clauses": [
+    "spec.10.2.translate-var-redundant"
+   ],
+   "statement": "For any systems, renames and translate map, an entry whose value is neither _var nor B._var (for instance A._var) is not dropped as the placeholder: it enters the map that matching consults as an ordinary endpoint, qualified and renamed like any other.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F), entry.value ≠ \"_var\" → entry.value ≠ b ++ \"._var\" → Esm.Coupling.Compose.inverse a b rename (before ++ entry :: after) = Esm.Coupling.Compose.inverse a b rename before ++ (rename (Esm.Coupling.Compose.qualify b entry.value), rename (Esm.Coupling.Compose.qualify a entry.key), entry.factor) :: Esm.Coupling.Compose.inverse a b rename after",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Compose.inverse_ordinary"
+  },
+  {
+   "id": "P-couple-replacement-refused-iff-implicit",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "For any connector instance, a replacement connector fails with couple_replacement_not_algebraic exactly when the target has a tendency D(target) in the list, is not a declared unknown (a parameter or a name nothing declares), or occurs in an equation of the list that the instance's implicit-equation test accepts, and succeeds exactly otherwise. That the adapter's test is the Q-148 one (a left side that is not a bare name, D(…), ic(…), an index(…) element or a faq definition, with the target on either side) is P-couple-implicit-mention-adapter.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .replacement term = .error .replacementNotAlgebraic ↔ (∃ e ∈ eqs, ops.tendencyOf e.head = some target) ∨ ops.isUnknown target = false ∨ ∃ e ∈ eqs, ops.implicitMention e target = true) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .replacement term = .ok eqs') ↔ (∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.isUnknown target = true ∧ ∀ e ∈ eqs, ops.implicitMention e target = false)",
+   "status": "proven",
+   "theorem": "Esm.Coupling.Couple.replacement_refused_iff_implicit"
+  },
+  {
+   "id": "P-couple-implicit-mention-adapter",
+   "clauses": [
+    "spec.10.3.replacement-not-algebraic"
+   ],
+   "statement": "The adapter's implicit-equation test accepts an equation for a name x exactly when its left side is not a bare name, the left side's op is not D, ic, index or faq, and x is referenced on the left side or in a contribution of the right side.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (equation : Esm.Coupling.Couple.Equation Adapter.Flatten.Head Adapter.Flatten.Contribution) (x : String), (Adapter.Flatten.coupleOps decls).implicitMention equation x = true ↔ ((∀ name, equation.head.2.2 ≠ .str name) ∧ (Adapter.Flatten.opName equation.head.2.2).getD \"\" ∉ [\"D\", \"ic\", \"index\", \"faq\"]) ∧ (Adapter.Flatten.ScalarOccurs x equation.head.2.2 ∨ ∃ t ∈ equation.terms, Adapter.Flatten.ScalarOccurs x t.1)",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_implicitMention"
+  },
+  {
+   "id": "P-couple-adapter-pool-is-apply",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "For any declarations, equation pool, target, transform and term, one indexed connector step the adapter runs (Pool.apply with coupleOps) yields, on the pool's equation list, exactly what the specification apply (coupleOps decls) yields, refusals included.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (pool : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)) (target : String) (transform : Esm.Coupling.Couple.Transform) (term : Adapter.Flatten.Contribution), (pool.apply target transform term).map (·.equations.toList) = Esm.Coupling.Couple.apply (Adapter.Flatten.coupleOps decls) pool.equations.toList target transform term",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_pool_apply"
+  },
+  {
+   "id": "P-couple-adapter-pool-fold-is-apply",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.replacement-needs-algebraic-table"
+   ],
+   "statement": "For any declarations, pool and sequence of connector steps, folding the adapter's indexed steps over the pool yields, on its equation list, exactly what folding the specification apply (coupleOps decls) over that list yields, the first refusal included.",
+   "lean_statement": "∀ (decls : Std.HashMap String Adapter.Flatten.Variable) (steps : List (String × Esm.Coupling.Couple.Transform × Adapter.Flatten.Contribution)) (pool : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)), (steps.foldlM (fun (p : Esm.Coupling.Couple.Pool (Adapter.Flatten.coupleOps decls)) s => p.apply s.1 s.2.1 s.2.2) pool).map (·.equations.toList) = steps.foldlM (fun eqs s => Esm.Coupling.Couple.apply (Adapter.Flatten.coupleOps decls) eqs s.1 s.2.1 s.2.2) pool.equations.toList",
+   "status": "proven",
+   "theorem": "Adapter.Flatten.coupleOps_pool_fold"
+  }
+ ],
+ "superseded_properties": [
+  {
+   "id": "P-couple-multiplicative-refused-iff-no-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-no-tendency",
+    "spec.10.3.multiplicative-needs-tendency-table"
+   ],
+   "statement": "For any equation list, target and connector expression, applying a multiplicative connector equation fails with couple_multiplicative_no_tendency exactly when no equation of the list is a tendency D(target), and succeeds exactly when one is; it is never dropped.",
+   "lean_statement": "∀ {H T : Type} (ops : Esm.Coupling.Couple.Ops H T) (eqs : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), (Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .error .noTendency ↔ ∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ((∃ eqs', Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs') ↔ ∃ e ∈ eqs, ops.tendencyOf e.head = some target)",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Couple.multiplicative_refused_iff",
+   "superseded_by": [
+    "P-couple-scaling-needs-tendency"
+   ],
+   "reason": "Q-140 ruled (2026-12-21) that an additive connector is refused exactly as a multiplicative one is; Q-141 ruled that a replacement replaces the algebraic value. The connector model gained a third transform, a third failure and a definition selector, so the statement changed."
+  },
+  {
+   "id": "P-couple-multiplicative-scales-last-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table",
+    "spec.10.3.multiplicative-no-tendency"
+   ],
+   "statement": "When a multiplicative connector applies, the equation it scales is the one the refusal check found: a D(target) equation after which no D(target) equation follows. That equation keeps its left-hand side and its right-hand side's value becomes the old value times the expression's value (for any commutative-semiring valuation under which the collapsed contribution is worth the sum of the old contributions times the expression); every other equation is unchanged, the list keeps its length, and the value of D(target) is multiplied by the expression's value.",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), (∀ ts m, val (ops.scale ts m) = (ts.map val).sum * val m) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .multiplicative term = .ok eqs' → ∃ i e, Esm.Coupling.Couple.lastTendency ops.tendencyOf eqs target = some i ∧ eqs[i]? = some e ∧ ops.tendencyOf e.head = some target ∧ (∀ j e', i < j → eqs[j]? = some e' → ops.tendencyOf e'.head ≠ some target) ∧ eqs'.length = eqs.length ∧ (∀ j, j ≠ i → eqs'[j]? = eqs[j]?) ∧ eqs'[i]?.map (·.head) = some e.head ∧ eqs'[i]?.map (Esm.Coupling.Couple.rhsValue val) = some (Esm.Coupling.Couple.rhsValue val e * val term) ∧ Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).map (· * val term)",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Couple.multiplicative_scales_last",
+   "superseded_by": [
+    "P-couple-multiplicative-scales-last"
+   ],
+   "reason": "Q-140 ruled (2026-12-21) that an additive connector is refused exactly as a multiplicative one is; Q-141 ruled that a replacement replaces the algebraic value. The connector model gained a third transform, a third failure and a definition selector, so the statement changed. The placement and head laws are now fields of Ops rather than hypotheses."
+  },
+  {
+   "id": "P-couple-additive-adds-to-tendency",
+   "clauses": [
+    "spec.10.3.multiplicative-needs-tendency-table"
+   ],
+   "statement": "When an additive connector applies, either the value of D(target) becomes its old value, or zero when the target had no tendency, plus the expression's value, and every other variable's tendency keeps its value (for any valuation, any placement of a new equation that inserts it once and keeps the others in order, and any head builder whose new head is D(target)); or the target had no tendency, the adapter classified it as skipped (a parameter, pending Q-140), and the equation list is unchanged.",
+   "lean_statement": "∀ {H T V : Type} [inst : CommSemiring V] (ops : Esm.Coupling.Couple.Ops H T) (val : T → V), Esm.Coupling.Couple.Inserts ops.place → (∀ x, ops.tendencyOf (ops.newHead x) = some x) → ∀ (eqs eqs' : List (Esm.Coupling.Couple.Equation H T)) (target : String) (term : T), Esm.Coupling.Couple.apply ops eqs target .additive term = .ok eqs' → (Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' target = some ((Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs target).getD 0 + val term) ∧ ∀ x, x ≠ target → Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs' x = Esm.Coupling.Couple.tendencyValue ops.tendencyOf val eqs x) ∨ ((∀ e ∈ eqs, ops.tendencyOf e.head ≠ some target) ∧ ops.absent target = .skip ∧ eqs' = eqs)",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Couple.additive_adds",
+   "superseded_by": [
+    "P-couple-additive-adds-to-existing-tendency"
+   ],
+   "reason": "Q-140 ruled (2026-12-21) that an additive connector is refused exactly as a multiplicative one is; Q-141 ruled that a replacement replaces the algebraic value. The connector model gained a third transform, a third failure and a definition selector, so the statement changed. The skip and create branches are gone: an additive connector acts only on an existing tendency."
+  },
+  {
+   "id": "P-translate-consulted-by-b-name",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "A translate key is resolved against systems[0] and its value against systems[1]: when a dependent variable of B has no direct match and is the qualified value of the first non-placeholder entry naming it, and that entry's key, qualified against A, names an equation of A, the dependent variable merges into that equation with the entry's factor.",
+   "lean_statement": "∀ {F : Type} (a b : String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (dep : String), (∀ e ∈ before, Esm.Coupling.Compose.isPlaceholder e.value = false → Esm.Coupling.Compose.qualify b e.value ≠ dep) → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.qualify b entry.value = dep → dep ∉ aDeps → Esm.Coupling.Compose.qualify a entry.key ∈ aDeps → Esm.Coupling.Compose.findMatch aDeps (Esm.Coupling.Compose.inverse a b id (before ++ entry :: after)) dep = some ⟨Esm.Coupling.Compose.qualify a entry.key, some entry.factor, false⟩",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Compose.findMatch_translate",
+   "superseded_by": [
+    "P-translate-consulted-by-b-name-renamed-exact-placeholder"
+   ],
+   "reason": "The hollow-proof review of PR #1122 found it stated only for the identity rename, while the adapter passes the renames earlier merges made. The new statement holds for any rename. The Q-144 ruling then made `isPlaceholder` take `B` (exactly `_var` or `B._var`), so the replacement statement also carries that placeholder test."
+  },
+  {
+   "id": "P-coupling-bind-path-walk",
+   "clauses": [
+    "spec.10.10.1.bind-path-walk"
+   ],
+   "statement": "For every system tree whose subsystem maps have distinct keys, walking a bind value's segments (first a top-level component key, then each next segment a key of the previous system's subsystems) succeeds exactly when the segments are the path of a system in the tree.",
+   "lean_statement": "∀ (system : Esm.Scoping.System), Esm.Scoping.WellKeyed system → ∀ (path : List String), Esm.Coupling.Import.walk system path = true ↔ path ∈ Esm.Coupling.Import.systemPaths system",
+   "previous_status": "proven",
+   "previous_theorem": "Esm.Coupling.Import.walk_iff_mem_systemPaths",
+   "superseded_by": [
+    "P-coupling-bind-value-names-component"
+   ],
+   "reason": "The hollow-proof review of PR #1122 found it nearly circular: it counted the root's empty path as a component, was not tied to the Esm.Scoping document model, and assumed distinct keys without saying where they come from. The new statement is about non-empty bind values in a valid Esm.Scoping.Document."
+  },
+  {
+   "id": "P-translate-bare-endpoint-means-scoped",
+   "clauses": [
+    "spec.10.2.translate-bare-scoped-equivalent"
+   ],
+   "statement": "For any systems A and B, renames, equations of A, dependent variables of B and translate map, respelling one entry's bare key k (no '.', not the placeholder) as A.k, or its bare value v as B.v, leaves every operator_compose matching decision unchanged.",
+   "lean_statement": "∀ {F : Type} (a b : String) (rename : String → String) (aDeps : List String) (before after : List (Esm.Coupling.Compose.Entry F)) (entry : Esm.Coupling.Compose.Entry F) (bDeps : List String), (Esm.Coupling.Compose.hasDot entry.key = false → Esm.Coupling.Compose.isPlaceholder entry.key = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with key := a ++ \".\" ++ entry.key } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps) ∧ (Esm.Coupling.Compose.hasDot entry.value = false → Esm.Coupling.Compose.isPlaceholder entry.value = false → Esm.Coupling.Compose.plan a b rename aDeps (before ++ { entry with value := b ++ \".\" ++ entry.value } :: after) bDeps = Esm.Coupling.Compose.plan a b rename aDeps (before ++ entry :: after) bDeps)",
+   "previous_theorem": "Esm.Coupling.Compose.plan_bare_scoped_equivalent",
+   "superseded_by": "P-translate-bare-endpoint-means-scoped-exact-placeholder",
+   "reason": "Q-144 ruling: `isPlaceholder` now takes `B` and is exactly `_var` or `B._var`, so the old statement's `isPlaceholder` hypotheses no longer typecheck.",
+   "previous_status": "proven"
   }
  ]
 }

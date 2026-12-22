@@ -1,0 +1,77 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "TranslateTargetWithoutEquation",
+    "description": "esm-libraries-spec 4.7.1 step 3: B.x translates to A.k, which has no equation in A, so B.x stays unmatched; the bare-name fallback (which would find A.x) is not tried."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "default": 1
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "x"
+            ]
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "default": 2
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ],
+      "translate": {
+        "A.k": "B.x"
+      },
+      "require_match": false
+    }
+  ]
+}

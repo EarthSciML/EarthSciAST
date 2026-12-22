@@ -535,13 +535,8 @@
       "connector": {
         "equations": [
           {
-            "from": "unknown",
-            "to": "unknown",
-            "transform": "additive"
-          },
-          {
-            "from": "unknown",
-            "to": "unknown",
+            "from": "EmissionSources.Biogenic.Forest.isoprene_flux",
+            "to": "AtmosphericChemistry.Aerosols.PM25",
             "transform": "additive"
           }
         ]

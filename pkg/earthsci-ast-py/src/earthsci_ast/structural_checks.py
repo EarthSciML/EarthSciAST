@@ -2873,16 +2873,22 @@ def _member_names(component: Any) -> list[str]:
     return [name for name, _ in _members(component)]
 
 
-def declared_scoped_members(document: Any, *, parameters_only: bool = False) -> dict[str, Any]:
+def declared_scoped_members(
+    document: Any, *, parameters_only: bool = False, mounts: set[str] | None = None
+) -> dict[str, Any]:
     """Every member of every top-level model and reaction system and of their
     subsystems at every depth, by full scoped name, mapped to its declaration:
     what a dotted reference can resolve to (esm-spec §4.6). A ``{"ref"}`` mount
-    edge not yet resolved contributes nothing. ``parameters_only`` restricts
-    the result to model and reaction system parameters."""
+    edge not yet resolved contributes nothing; when ``mounts`` is given, its
+    scoped path is added to it, so a caller can defer a name beneath it.
+    ``parameters_only`` restricts the result to model and reaction system
+    parameters."""
     out: dict[str, Any] = {}
 
     def walk(prefix: str, component: Any) -> None:
         if isinstance(component, Mapping) and "ref" in component:
+            if mounts is not None:
+                mounts.add(prefix)
             return
         for name, decl in _members(component, parameters_only=parameters_only):
             out.setdefault(f"{prefix}.{name}", decl)

@@ -77,7 +77,11 @@ def checkBind (roles : List String) (bind : List (String × String)) (isComponen
     Except Code Unit :=
   if bind.all (·.1 ∈ roles) then checkRoles bind isComponent roles else .error .unknownRole
 
-/-! ## The checks accept exactly the documents §10.9 and §10.10.1 allow -/
+/-! ## What the checks accept
+
+These are statements about `Library` and `Edge`, what the checks read of a
+document. That an edge's `segments` lists exactly its §10.10.2 role-occurrence
+sites is the reader's job (`Adapter/CouplingImports.lean`), not proven here. -/
 
 /-- An edge with no fault: not an import, not a callback, no `operator_imports`,
 a role-bearing type, and every occurrence site names a declared role. -/
@@ -93,9 +97,10 @@ theorem edgeFault_none_iff (roles : List String) (edge : Edge) :
     by_cases r : edge.type ∈ roleBearing <;> by_cases a : edge.segments.all (· ∈ roles) <;>
     simp_all [List.all_eq_true]
 
-/-- **A library passes §10.9 exactly when it is pure.** `checkLibrary` accepts
-a library iff it declares none of the forbidden keys, has at least one role
-and one edge, every edge is clean, and every role occurs in some edge. -/
+/-- **What `checkLibrary` accepts.** It accepts a library iff the library
+declares none of the forbidden keys, has at least one role and one edge, every
+edge is clean, and every role occurs in some edge. Refusing an empty role or
+edge list is this model's reading (Q-142). -/
 theorem checkLibrary_ok_iff (library : Library) :
     checkLibrary library = .ok () ↔
       (∀ key ∈ forbiddenKeys, key ∉ library.keys) ∧ library.roles ≠ [] ∧ library.edges ≠ [] ∧
@@ -386,13 +391,71 @@ theorem walkIn_iff : ∀ (subsystems : List (String × System)),
 
 end
 
-/-- **A `bind` value resolves to a component exactly when its segments are
-the path of a system.** In a tree whose subsystem maps have distinct keys, the
-walk succeeds on a non-empty segment list iff some top-level component and its
-nested subsystems spell it. -/
+/-- The walk succeeds on a segment list iff it is the path of a system of the
+tree, when every subsystem map has distinct keys. The root's own path, the
+empty list, is one of them; `walk_component_iff` is the statement about
+`bind` values. -/
 theorem walk_iff_mem_systemPaths : ∀ (system : System), Esm.Scoping.WellKeyed system →
     ∀ (path : List String), walk system path = true ↔ path ∈ systemPaths system :=
   walk_iff
+
+theorem systemPathsIn_ne_nil : ∀ (subsystems : List (String × System)),
+    ∀ path ∈ systemPathsIn subsystems, path ≠ []
+  | [], _, belongs => by simp [systemPathsIn] at belongs
+  | (k, child) :: more, path, belongs => by
+    simp only [systemPathsIn, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨_, _, rfl⟩ | inMore
+    · exact List.cons_ne_nil _ _
+    · exact systemPathsIn_ne_nil more path inMore
+
+mutual
+
+theorem systemPaths_avoid : ∀ (system : System), Esm.Scoping.Avoids '.' system →
+    ∀ path ∈ systemPaths system, ∀ segment ∈ path, '.' ∉ segment.toList
+  | .mk _ subsystems, ⟨_, childrenAvoid⟩, path, belongs => by
+    simp only [systemPaths, List.mem_cons] at belongs
+    rcases belongs with rfl | inChildren
+    · simp
+    · exact systemPathsIn_avoid subsystems childrenAvoid path inChildren
+
+theorem systemPathsIn_avoid : ∀ (subsystems : List (String × System)),
+    Esm.Scoping.AvoidsIn '.' subsystems →
+    ∀ path ∈ systemPathsIn subsystems, ∀ segment ∈ path, '.' ∉ segment.toList
+  | [], _, path, belongs => by simp [systemPathsIn] at belongs
+  | (k, child) :: more, ⟨keyAvoids, childAvoids, moreAvoid⟩, path, belongs => by
+    simp only [systemPathsIn, List.mem_append, List.mem_map] at belongs
+    rcases belongs with ⟨tail, inChild, rfl⟩ | inMore
+    · intro segment inPath
+      rcases List.mem_cons.1 inPath with rfl | inTail
+      · exact keyAvoids
+      · exact systemPaths_avoid child childAvoids tail inChild segment inTail
+    · exact systemPathsIn_avoid more moreAvoid path inMore
+
+end
+
+open Esm.Scoping (Document segments dotted) in
+/-- **A `bind` value names a component exactly when it is the dotted path of
+one.** In a valid document (`Esm.Scoping.Document.Valid`: distinct keys in
+every map, the two top-level maps disjoint, no `.` in any key), splitting a
+non-empty `bind` value on `.` and walking the segments from the top-level
+`models` and `reaction_systems` through nested `subsystems` succeeds iff the
+value is a top-level component's key or such a key followed by `.`-joined
+subsystem keys. The document root, the empty path, is not a component. -/
+theorem walk_component_iff (document : Document) (valid : document.Valid) (value : String)
+    (nonempty : value ≠ "") :
+    walk document.system (segments value) = true ↔
+      value ∈ (systemPathsIn (document.models ++ document.reactionSystems)).map dotted := by
+  obtain ⟨keyed, avoids⟩ := valid.validKeys
+  have notRoot : segments value ≠ [] := fun empty =>
+    nonempty (by rw [← Esm.Scoping.dotted_segments value, empty]; simp [dotted])
+  rw [walk_iff _ keyed]
+  simp only [Document.system, systemPaths, List.mem_cons, notRoot, false_or]
+  constructor
+  · exact fun belongs => List.mem_map.2 ⟨_, belongs, Esm.Scoping.dotted_segments value⟩
+  · intro belongs
+    obtain ⟨path, mem, rfl⟩ := List.mem_map.1 belongs
+    rwa [Esm.Scoping.segments_dotted path (systemPathsIn_avoid _ avoids.2 path mem)
+      (systemPathsIn_ne_nil _ path mem)]
 
 /-! ## Role substitution (§10.10.2) -/
 
@@ -434,9 +497,10 @@ theorem split_scoped (role rest : String) (bare : '.' ∉ role.toList)
 /-- **Role substitution rewrites the top-level segment only, simultaneously.**
 For any `bind` map: a reference whose top-level segment (up to its first `.`)
 is a bound role `R` is the actual bound to `R` followed by the reference's
-remaining segments unchanged; a reference whose top-level segment is bound to
-nothing is unchanged; and a substituted reference is never substituted again
-(the rewrite is one pass over the authored reference). -/
+remaining segments unchanged, and a reference whose top-level segment is bound
+to nothing is unchanged. That the adapter applies it once to each authored
+reference, so no substituted reference is substituted again, is a fact about
+the adapter's single pass, not part of this statement. -/
 theorem substitute_spec (bind : List (String × String)) :
     (∀ (role actual rest : String), '.' ∉ role.toList →
         (rest.toList.head? = none ∨ rest.toList.head? = some '.') →

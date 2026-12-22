@@ -1870,6 +1870,70 @@ with `float32_unsupported`, including Julia's ModelingToolkit compiler.
 
 ---
 
+## 2.7.0
+
+Flatten refusals from the coupling track (PR #1129). Each topic below used to
+flatten without a word and now fails; none of them changes what a document
+that flattens means.
+
+### Q-140: an `additive` connector needs a tendency
+
+esm-spec §10.3 and esm-libraries-spec §4.7.2 now say which equation a `couple`
+connector acts on. `additive` and `multiplicative` act on the last
+`D(to) ~ …` equation.
+
+- **What breaks.** An `additive` connector whose `to` has no tendency is
+  refused with `couple_additive_no_tendency`: a parameter, an observed, an
+  algebraic unknown, an unknown with no equation, or a name nothing declares.
+  Before, one onto a parameter or an undeclared name was skipped silently, and
+  one onto an observed added its expression to the observed's definition.
+  (`multiplicative` already refused these, with
+  `couple_multiplicative_no_tendency`.)
+- **What to write instead.** Point the connector at a state (a variable with a
+  `D(to)` equation). To feed a parameter, use a `variable_map` entry.
+- **Pinned by** `tests/coupling/couple_additive_no_tendency.esm`,
+  `couple_additive_unknown_no_tendency.esm` and the shared flatten case
+  `term_provenance_couple_additive_tendency`.
+
+### Q-141 and Q-148: a `replacement` needs an algebraic value to replace
+
+A `replacement` connector acts on the last bare `to ~ …` equation, or adds a
+new `to ~ e` for an unknown with none (which makes it an observed).
+
+- **What breaks (Q-141).** A `replacement` is refused with
+  `couple_replacement_not_algebraic` when `to` has a tendency, is a
+  parameter, or names nothing. Before, it replaced whichever equation for
+  `to` came last, a tendency included, and was skipped when `to` had none.
+- **What breaks (Q-148).** It is also refused when `to` occurs, on either
+  side, in an **implicit** equation: one whose left-hand side is not a bare
+  name, `D(…)`, `ic(…)`, an `index(…)` element or a `faq` definition, such as
+  `0 ~ f(to)`. Such an equation may be the one that determines `to`, and
+  adding `to ~ e` next to it would define `to` twice. Before, the connector
+  added `to ~ e` and kept the implicit equation.
+- **What to write instead.** To set an algebraic value, give `to` a bare
+  definition `to ~ g` (the connector then replaces it), or remove the implicit
+  equation the connector is meant to supersede. To change a state, use
+  `additive` or `multiplicative`.
+- **Pinned by** `tests/coupling/couple_replacement_not_algebraic.esm`,
+  `couple_replacement_implicit.esm` and the shared flatten case
+  `term_provenance_couple_replacement`.
+
+### Q-154: a `translate` endpoint must name a variable
+
+- **What breaks.** Every `operator_compose` `translate` key and value, once
+  qualified (a bare key against `systems[0]`, a bare value against
+  `systems[1]`, a dotted one as written), must name a variable some component
+  declares. The only exemption is a value of `"_var"` or `"B._var"`. Any other
+  endpoint, a misspelling or `A._var` say, is refused with
+  `unresolved_scoped_ref`, by `validate()` and by flatten. Before, such an
+  entry was silently ignored, so the composition lacked the mapping its author
+  wrote.
+- **What to write instead.** Fix the misspelled name, or delete the entry if
+  it never did anything. In this repository's own corpus, three such entries
+  in two valid documents were removed. A `translate` value object must use
+  the schema's `var` key; Rust no longer reads `to` or `target` there.
+- **Pinned by** `tests/coupling/compose_translate_endpoint_unresolved.esm`.
+
 ## Where the contract lives
 
 - `API_SPEC.md` §6 — the full `stable` surface; §8 — the reconciliation ledger;
