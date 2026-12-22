@@ -372,13 +372,23 @@ function _ws_fresh(x::_ForcingEpoch, c)
     push!(c.epochs, e)
     return c.memo[x] = e
 end
-# Serial: a workspace never dispatches to Polyester's pool. A negative verdict
-# is serial; this one is decided for every call, not measured.
+# A workspace's own copy of a section, with no verdict and no cached jobs.
+# Under a budget of one thread (`rhs_workspace(x)`, every lane program) it is
+# serial for every call, never measured: a negative verdict is serial, and this
+# one keeps the workspace off Polyester's pool. Under a larger budget
+# (`rhs_workspace(x, threads)`) the section takes its verdict here, once, with
+# the chunk count capped at the budget instead of at `Threads.nthreads()`; the
+# work floor and the disjointness verdict are the build's, as for the Problem's
+# own sections. Chunking changes no bit (tree_walk/threading.jl).
 const _SECT_SERIAL_WORKSPACE = -3
-_ws_fresh(x::_SecTCache, c) = c.memo[x] = _SecTCache(
-    _SECT_SERIAL_WORKSPACE, x.ncells, x.disjoint, x.work, 1, nothing, nothing, x.rmw,
-    x.min_work
-)
+function _ws_fresh(x::_SecTCache, c)
+    tc = _SecTCache(
+        c.threads == 1 ? _SECT_SERIAL_WORKSPACE : 0, x.ncells, x.disjoint, x.work, 1,
+        nothing, nothing, x.rmw, x.min_work
+    )
+    c.threads == 1 || _sec_prep_threads!(tc, c.threads)
+    return c.memo[x] = tc
+end
 function _ws_fresh(x::_ACMask, c)
     y = typeof(x)(_inst(x.f, c), _CSE_INVALID, 0)
     push!(c.caches, y)
@@ -621,6 +631,7 @@ end
 _slot_buffers(slots::Vector{ForcingSlot}, pa) = Array{Float64}[pa[s.name] for s in slots]
 
 struct _InstCtx
+    threads::Int     # the workspace's thread budget, at most `Threads.nthreads()`
     fac::_WsFactory
     memo::IdDict{Any, Any}
     fbufs::Vector{Vector{Float64}}
@@ -724,13 +735,18 @@ mutable struct RhsWorkspace{F}
     const lepoch::Union{Nothing, _ForcingEpoch}
 end
 
-# A workspace of the program sharing `shared`.
-function _instantiate(shared::_RhsShared)
+# A workspace of the program sharing `shared`, whose sections may run on up to
+# `threads` threads (the budget is capped at `Threads.nthreads()`; 1 is serial).
+function _instantiate(shared::_RhsShared, threads::Integer = 1)
+    threads >= 1 || throw(
+        ArgumentError("rhs_workspace: `threads` must be at least 1, got $threads")
+    )
+    nthr = Int(min(threads, Threads.nthreads()))
     fac = shared.factory
     fbufs = Vector{Float64}[r ? zeros(n) : Float64[] for (n, r) in zip(fac.slot_len, fac.slot_read)]
     lbufs = Vector{Float64}[zeros(n) for n in fac.lane_len]
     gbufs = Vector{Int}[copy(g) for g in fac.geo]
-    c = _InstCtx(fac, IdDict{Any, Any}(), fbufs, lbufs, gbufs, _ForcingEpoch[], Any[])
+    c = _InstCtx(nthr, fac, IdDict{Any, Any}(), fbufs, lbufs, gbufs, _ForcingEpoch[], Any[])
     f = _inst(fac.template, c)
     le = fac.lepoch === nothing ? nothing : get(c.memo, fac.lepoch, nothing)
     return RhsWorkspace(
@@ -1467,14 +1483,33 @@ _state_blocks(blocks::Vector{TileBlock}) =
 
 """
     rhs_workspace(x) -> RhsWorkspace
+    rhs_workspace(x, threads::Integer) -> RhsWorkspace
 
 The mutable state of [`rhs!`](@ref) on `x` (a program, a tile or a lane
 program): a private instance of its compiled right-hand side — its own caches,
 scratch and forcing buffers; the generated code and every read-only table are
 the program's. One per concurrent caller; a workspace may move between threads
 but serves one call at a time.
+
+`rhs_workspace(x)` evaluates serially on the calling thread. On a whole-domain
+program or a tile, `rhs_workspace(x, threads)` opts in to internal threading
+(API_SPEC §5.8, "No internal threads", the exception): each call may run a
+section's cells as static chunks on up to `threads` threads of Polyester's
+worker pool, the calling thread included. The budget is capped at
+`Threads.nthreads()`, so it is serial under `julia -t 1`; `threads = 1` is the
+serial workspace and `threads < 1` an `ArgumentError`. Only sections whose
+writes are disjoint and whose work clears the build's work floor
+(`ESS_THREADS_MIN_WORK`) are chunked, and a chunked call is bitwise the serial
+one. Any number of threaded workspaces may evaluate at once. EarthSciAST
+serializes its worker reservations and releases. Concurrent uses of the same
+pool outside EarthSciAST, such as Polyester `@batch`, are subject to a
+PolyesterWeave race that can leave workers unavailable. A call that finds no
+free worker runs its chunks itself. Lane programs have no threaded workspace:
+their caller evaluates them in parallel across shards.
 """
 rhs_workspace(x::Union{RhsProgram, TileProgram}) = _instantiate(x.shared)
+rhs_workspace(x::Union{RhsProgram, TileProgram}, threads::Integer) =
+    _instantiate(x.shared, threads)
 
 """
     rhs!(du, x, ws, u, aux, p, t, fs::ForcingSet) -> du
@@ -1485,8 +1520,10 @@ Problem's NamedTuple, `fs` a [`ForcingSet`](@ref) of `x`, `ws` a
 [`rhs_workspace`](@ref) of `x`. The result is a function of `(x, u, aux, p, t,
 fs)`'s contents alone: bitwise the same on every workspace and thread, whatever
 the workspace evaluated before. Writes only the owned rows of `du`; every other
-element is left untouched. Reentrant across distinct workspaces, never
-threaded internally, allocation-free in steady state. A buffer or a vector `p`
+element is left untouched. Reentrant across distinct workspaces and
+allocation-free in steady state. Never threaded internally on a workspace from
+`rhs_workspace(x)`; one from `rhs_workspace(x, threads)` may chunk its sections
+over up to `threads` threads, with the same bits. A buffer or a vector `p`
 of the wrong length is a `DimensionMismatch`; a workspace or set of another
 program an `ArgumentError`. A call that throws leaves the workspace usable: the
 next call recomputes everything the failed one may have half written.

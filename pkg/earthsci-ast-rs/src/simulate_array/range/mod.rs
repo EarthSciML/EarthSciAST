@@ -1526,8 +1526,32 @@ impl RhsProgram {
             .as_ref()
     }
 
-    /// Buffers for [`Self::eval_into`].
+    /// Buffers for [`Self::eval_into`]. Its calls run serially on the
+    /// calling thread (API_SPEC §5.8, "No internal threads").
     pub fn new_workspace(&self) -> RhsWorkspace {
+        self.workspace(1)
+    }
+
+    /// Buffers for [`Self::eval_into`] whose calls may run on up to
+    /// `threads` threads, the calling thread included (API_SPEC §5.8, "No
+    /// internal threads", the exception). A call splits the large
+    /// instructions of the program's tape, and runs independent ones side by
+    /// side, on the process-wide pool of the tape executor; the budget is
+    /// capped by `RAYON_NUM_THREADS` or else the machine's available
+    /// parallelism, independently of the caller's Rayon pool. Every split
+    /// divides independent elements, each computed
+    /// by the same kernels in the same order as on the serial path, so a
+    /// call's result is the serial workspace's bitwise. One threaded call
+    /// runs on the pool at a time: a call that finds it busy (another
+    /// workspace's call) runs serially, with the same result.
+    /// `threads = 1` is [`Self::new_workspace`]. A program evaluated in
+    /// column tiles, or by XLA, evaluates serially on any workspace.
+    pub fn new_workspace_threaded(&self, threads: std::num::NonZeroUsize) -> RhsWorkspace {
+        self.workspace(threads.get())
+    }
+
+    /// A workspace whose tape calls may run on `threads` threads.
+    fn workspace(&self, threads: usize) -> RhsWorkspace {
         let inner = &*self.inner;
         #[cfg(feature = "xla")]
         let xla_exec = inner.xla.as_ref().map(|_| WsExec::Xla(Box::default()));
@@ -1544,7 +1568,7 @@ impl RhsProgram {
             })),
             (None, Some(t), None) => {
                 let mut ctx = TapeCtx::new(Arc::clone(t));
-                ctx.set_serial();
+                ctx.set_max_threads(threads);
                 WsExec::Tape(Box::new(ctx))
             }
             (None, None, _) => {

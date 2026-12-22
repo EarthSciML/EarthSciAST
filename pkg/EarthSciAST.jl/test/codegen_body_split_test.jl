@@ -79,6 +79,12 @@ end
 _bs_du(f!, u, p, t) = (d = similar(u); fill!(d, 0.0); f!(d, u, p, t); d)
 _bs_probe(n, k) = Float64[1.4 + 0.9 * sin(1.3i + 0.7k) * cos(0.31i * k) + 0.05i for i in 1:n]
 _bs_same(a, b) = size(a) == size(b) && all(a .=== b)
+# Compare the entire Jacobian while compiling a small dual-number kernel.
+function _bs_jacobian(f!, u, p)
+    rhs = uu -> _bs_du(f!, uu, p, 0.4)
+    return ForwardDiff.jacobian(rhs, u, ForwardDiff.JacobianConfig(rhs, u, ForwardDiff.Chunk{2}()))
+end
+
 # Bytes one steady-state call of `f!` allocates (after a warm-up call).
 function _bs_alloc(f!, u, p)
     du = zero(u)
@@ -117,8 +123,8 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     for group in probes, (u, t, want) in group
         @test _bs_same(_bs_du(fs, u, ps, t), want)
     end
-    Js = ForwardDiff.jacobian(uu -> _bs_du(fs, uu, ps, 0.4), u0)
-    Jr = ForwardDiff.jacobian(uu -> _bs_du(fr, uu, pr, 0.4), u0)
+    Js = _bs_jacobian(fs, u0, ps)
+    Jr = _bs_jacobian(fr, u0, pr)
     @test _bs_same(Js, Jr)
 
     # The BY-VALUE transport, forced. On Julia < 1.12 this is the same build the
@@ -133,7 +139,7 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
     for group in probes, (u, t, want) in group
         @test _bs_same(_bs_du(fv, u, pv, t), want)
     end
-    @test _bs_same(ForwardDiff.jacobian(uu -> _bs_du(fv, uu, pv, 0.4), u0), Jr)
+    @test _bs_same(_bs_jacobian(fv, u0, pv), Jr)
     # …and allocation-free: each sub-function is called through its own
     # method, so no argument is boxed at the call (an RGF calling an RGF is
     # recursion to inference, and was called boxed, on every call).
@@ -152,7 +158,7 @@ _decl(t) = sum(v for (k, v) in t if startswith(String(k), "codegen_decline"); in
         for group in probes, (u, t, want) in group
             @test _bs_same(_bs_du(fd, u, pd, t), want)
         end
-        @test _bs_same(ForwardDiff.jacobian(uu -> _bs_du(fd, uu, pd, 0.4), u0), Jr)
+        @test _bs_same(_bs_jacobian(fd, u0, pd), Jr)
     end
 
     # A by-value build that does NOT split is unchanged by the transport: no

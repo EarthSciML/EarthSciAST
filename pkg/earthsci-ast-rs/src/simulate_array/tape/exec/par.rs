@@ -13,14 +13,32 @@
 //! fold, a scan, a `Reduce`) is ever divided. Work below a floor stays on the
 //! calling thread, so a small call pays nothing for the threading.
 //!
-//! The thread budget is the size of the rayon pool the caller runs in, or,
-//! for a caller outside any rayon pool, `RAYON_NUM_THREADS` when set and
-//! otherwise the machine's available parallelism (read once per process). A
-//! caller already running inside a one-thread pool, or setting
-//! `RAYON_NUM_THREADS=1`, gets the serial executor. The budget is never read
-//! through `rayon::current_num_threads` from outside a pool: that would start
-//! rayon's global pool, one idle thread per core alongside [`super::pool`]'s
-//! workers, which do the actual work.
+//! The solve executor uses the size of the current Rayon pool, or the
+//! process default outside a pool. The default is `RAYON_NUM_THREADS` when
+//! set and otherwise the machine's available parallelism, read once per
+//! process. Reading `rayon::current_num_threads` outside a pool would start
+//! Rayon's global pool alongside [`super::pool`]'s workers, which do the
+//! actual work. A program's workspace runs serially unless its caller opts
+//! in to threads (API_SPEC §5.8, "No internal threads"). An opted-in
+//! workspace uses its requested budget capped by the process default,
+//! independently of the caller's Rayon pool.
+//!
+//! A call of a compiled function runs its body on the thread that runs the
+//! call. When that thread is the calling one, outside any fork (a call the
+//! instruction loop or a plan's one-thread phase runs), the body splits its
+//! large instructions as a call's own would, at a width set by the body's
+//! work over all its frames ([`body_ways`]); a call that is one task of a
+//! fork runs its body whole, since the other threads are busy with the
+//! fork's other tasks.
+//!
+//! Every width is graded: an instruction too small to give each of the
+//! call's workers its floor of elements (or of work) splits across as many
+//! workers as do get it, not across none. Where the old all-or-nothing rule
+//! split, it split across every worker, and the graded rule gives the same
+//! width, so instructions over one box are cut at the same places as before
+//! (see [`call_ways`]); only the instructions that rule ran whole now split
+//! narrower. Instructions over one box of a given size still share one
+//! width, since the width depends only on the box and the call's width.
 
 use super::fused::{
     Group, PAD_BYTES, RunCursor, Window, fill_whole, n_scans, n_shifted, run_fused_window,
@@ -36,6 +54,10 @@ const MIN_WORK_PER_WORKER: usize = 1 << 14;
 
 /// Elements each worker must get for one instruction to split.
 const MIN_ELEMS_PER_WORKER: usize = 1024;
+
+/// Output elements per region each assembly share must get to amortize
+/// resolving and visiting that region.
+const ASSEMBLY_ELEMS_PER_PART: usize = 16;
 
 /// Accumulator cells each worker of a split reduction must own at least.
 const REDUCE_CELLS_PER_WORKER: usize = 64;
@@ -59,16 +81,34 @@ const ALIGN: usize = 8;
 /// call, not per instruction, so instructions over the same box cut it at the
 /// same places and each worker keeps re-reading the part of it that it wrote
 /// (already in its own cache) instead of pulling lines from another core.
-pub(super) fn call_ways(call_work: usize) -> usize {
+///
+/// `threads` is the call's thread budget ([`thread_budget`], capped by its
+/// execution context).
+pub(super) fn call_ways(call_work: usize, threads: usize) -> usize {
     #[cfg(test)]
     if let Some(w) = FORCE.with(std::cell::Cell::get) {
         return w;
     }
-    let threads = rayon_threads();
     if threads <= 1 {
         return 1;
     }
     threads.min(call_work / MIN_WORK_PER_WORKER).max(1)
+}
+
+/// The split width of one execution of a function body whose continuous
+/// section is `work` element-operations a frame, over `frames` frames, on a
+/// thread allowed `ways` workers (1: the body runs whole). As
+/// [`call_ways`]: enough work for every worker, else fewer workers.
+pub(super) fn body_ways(work: usize, frames: usize, ways: usize) -> usize {
+    if ways <= 1 {
+        return 1;
+    }
+    #[cfg(test)]
+    if FORCE.with(std::cell::Cell::get).is_some() {
+        return ways;
+    }
+    ways.min(work.saturating_mul(frames) / MIN_WORK_PER_WORKER)
+        .max(1)
 }
 
 /// The threads a call may split across: the caller's thread budget (see the
@@ -93,7 +133,7 @@ fn rayon_threads() -> usize {
 
 /// `RAYON_NUM_THREADS` when it is a positive integer (the size rayon itself
 /// would give its global pool), else the available parallelism.
-fn default_threads() -> usize {
+pub(super) fn default_threads() -> usize {
     static DEFAULT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *DEFAULT.get_or_init(|| {
         std::env::var("RAYON_NUM_THREADS")
@@ -117,51 +157,52 @@ pub(super) fn forced() -> bool {
 }
 
 /// The workers an instruction over `n` independent elements splits across
-/// under call width `ways`: all of them, or none when `n` is too small to
-/// give each its share.
+/// under call width `ways`: as many as get [`MIN_ELEMS_PER_WORKER`]
+/// elements each, at most `ways` (1: it runs whole).
 pub(super) fn ways_for(n: usize, ways: usize) -> usize {
     #[cfg(test)]
     if FORCE.with(std::cell::Cell::get).is_some() {
         return ways.min(n).max(1);
     }
-    if ways > 1 && n >= ways * MIN_ELEMS_PER_WORKER {
-        ways
-    } else {
-        1
-    }
+    at_most(ways, n / MIN_ELEMS_PER_WORKER)
+}
+
+/// `fit` workers, but at most `ways` and at least 1: the graded width of
+/// an instruction whose floors `fit` workers meet (see the module docs).
+fn at_most(ways: usize, fit: usize) -> usize {
+    ways.min(fit).max(1)
 }
 
 /// The workers a scan along the leading axis of `elems` elements in `lanes`
-/// lanes splits across under call width `ways`: all of them when each worker
-/// gets whole cache lines of lanes and enough elements, else none.
+/// lanes splits across under call width `ways`: as many as each get whole
+/// cache lines of lanes and enough elements, at most `ways`.
 pub(super) fn lane_split_ways(lanes: usize, elems: usize, ways: usize) -> usize {
-    if ways > 1 && lanes >= ways * reduce_cells_floor() && ways_for(elems, ways) > 1 {
-        ways
-    } else {
-        1
+    if ways <= 1 {
+        return 1;
     }
+    let w = at_most(ways, lanes / reduce_cells_floor());
+    if w > 1 { ways_for(elems, w) } else { 1 }
 }
 
 /// Lanes each worker of a split lane program must get.
 const MIN_LANES_PER_WORKER: usize = 32;
 
 /// The workers a lane program of `lanes` lanes, each `cost` operations,
-/// splits across under call width `ways`: all of them when every worker gets
-/// enough lanes and enough work, else none. A lane is a whole scalar
-/// program, so a few hundred lanes are already a large split.
+/// splits across under call width `ways`: as many as each get enough lanes
+/// and enough work, at most `ways`. A lane is a whole scalar program, so a
+/// few hundred lanes are already a large split.
 pub(super) fn lane_ways(lanes: usize, cost: usize, ways: usize) -> usize {
     #[cfg(test)]
     if FORCE.with(std::cell::Cell::get).is_some() {
         return ways.min(lanes).max(1);
     }
-    if ways > 1
-        && lanes >= ways * MIN_LANES_PER_WORKER
-        && lanes.saturating_mul(cost) >= ways * MIN_WORK_PER_WORKER
-    {
-        ways
-    } else {
-        1
+    if ways <= 1 {
+        return 1;
     }
+    at_most(
+        ways,
+        (lanes / MIN_LANES_PER_WORKER).min(lanes.saturating_mul(cost) / MIN_WORK_PER_WORKER),
+    )
 }
 
 /// The operations of one lane of `ls`: its micro-ops, input gathers and
@@ -172,7 +213,7 @@ pub(super) fn lane_cost(ls: &LaneSpec) -> usize {
 
 /// The estimated element-operations of one call's continuous section, the
 /// part every steady call runs (see [`call_ways`]).
-pub(super) fn program_work(prog: &TapeProgram) -> usize {
+pub(in crate::simulate_array::tape) fn program_work(prog: &TapeProgram) -> usize {
     let start = (prog.n_const + prog.n_segment) as usize;
     let mut work: usize = prog
         .state_vars
@@ -189,9 +230,12 @@ pub(super) fn program_work(prog: &TapeProgram) -> usize {
 /// move control or a few scalars).
 pub(super) fn instr_work(prog: &TapeProgram, ins: &Instr) -> usize {
     match ins {
-        // The whole function program's work, once per call.
+        // The whole function program's work, once per call (computed once
+        // per function program).
         Instr::Call { call, .. } => {
-            program_work(&prog.funcs[prog.tables.calls[*call as usize].func as usize])
+            prog.funcs[prog.tables.calls[*call as usize].func as usize]
+                .prepared()
+                .work
         }
         Instr::Fused { spec } => {
             let fs = &prog.fused[*spec as usize];
@@ -237,7 +281,7 @@ pub(super) fn instr_work(prog: &TapeProgram, ins: &Instr) -> usize {
 
 /// Operations per element of a fused group: its micro-ops, strided loads and
 /// stores.
-fn fused_cost(fs: &FusedSpec) -> usize {
+pub(super) fn fused_cost(fs: &FusedSpec) -> usize {
     let loads = fs
         .inputs
         .iter()
@@ -252,12 +296,17 @@ fn fused_cost(fs: &FusedSpec) -> usize {
 pub(super) fn split_width(prog: &TapeProgram, ins: &Instr, ways: usize) -> usize {
     match ins {
         Instr::Fused { spec } => split_ways(&prog.fused[*spec as usize], ways),
-        Instr::Assemble { out, .. } => {
+        Instr::Assemble { table, out } => {
             let d = &prog.tables.slots[*out as usize];
+            let parts = prog.tables.assemblies[*table as usize].parts.len();
+            // Each share resolves and walks every part. Budget the repeated
+            // region setup as well as the elements that a share writes.
+            let part_floor = parts.saturating_mul(ASSEMBLY_ELEMS_PER_PART).max(1);
             if d.shape.is_empty() {
                 1
             } else {
-                ways_for(d.elems(), ways)
+                let elems = d.elems();
+                ways_for(elems, ways).min((elems / part_floor).max(1))
             }
         }
         // A scan along the leading axis splits by its lanes.
@@ -317,8 +366,12 @@ pub(in crate::simulate_array::tape) fn split_ways(fs: &FusedSpec, ways: usize) -
     // A pre-reduction splits only when every worker gets at least one whole
     // range of columns: below that the fork costs more than it saves.
     if let Some(p) = &fs.pre {
-        return if p.n_inner >= ways * super::fused::pre_cols(p.rows) || forced() {
-            by_work(n + p.rows * p.n_inner)
+        if forced() {
+            return by_work(n + p.rows * p.n_inner);
+        }
+        let w = at_most(ways, p.n_inner / super::fused::pre_cols(p.rows));
+        return if w > 1 {
+            fused_ways(n + p.rows * p.n_inner, || fused_cost(fs), w)
         } else {
             1
         };
@@ -327,8 +380,9 @@ pub(in crate::simulate_array::tape) fn split_ways(fs: &FusedSpec, ways: usize) -
     // each inner position (a column) is a lane of its own: the split takes
     // whole columns, as a reduction's does, and every lane keeps its order.
     if let Some(cols) = leading_scan_cols(fs) {
-        return if cols >= ways * reduce_cells_floor() {
-            by_work(n)
+        let w = at_most(ways, cols / reduce_cells_floor());
+        return if w > 1 {
+            fused_ways(n, || fused_cost(fs), w)
         } else {
             1
         };
@@ -346,10 +400,23 @@ pub(in crate::simulate_array::tape) fn split_ways(fs: &FusedSpec, ways: usize) -
         // Every worker folds whole cells, so the split needs only enough
         // cells per worker to own whole cache lines, while the work is all
         // of the group's elements.
-        (Some(r), None) if r.n_inner >= ways * reduce_cells_floor() => by_work(n),
-        (Some(_), None) => 1,
-        (None, Some(row)) if n / row < ways => 1,
-        (None, _) => by_work(n),
+        (Some(r), None) => {
+            let w = at_most(ways, r.n_inner / reduce_cells_floor());
+            if w > 1 {
+                fused_ways(n, || fused_cost(fs), w)
+            } else {
+                1
+            }
+        }
+        (None, Some(row)) => {
+            let w = at_most(ways, n / row);
+            if w > 1 {
+                fused_ways(n, || fused_cost(fs), w)
+            } else {
+                1
+            }
+        }
+        (None, None) => by_work(n),
     }
 }
 
@@ -358,26 +425,28 @@ pub(in crate::simulate_array::tape) fn split_ways(fs: &FusedSpec, ways: usize) -
 const MIN_FUSED_ELEMS_PER_WORKER: usize = 64;
 
 /// The workers a fused group of `n` elements, `cost` operations each, splits
-/// across under call width `ways`: all of them when [`ways_for`] splits its
-/// elements, or when every worker still gets [`MIN_FUSED_ELEMS_PER_WORKER`]
-/// elements and [`MIN_WORK_PER_WORKER`] operations; else none. So a cheap
-/// group over many elements splits as before (every large pass of a call cut
-/// the same way, see [`call_ways`]), and an expensive group over fewer
-/// elements, a mechanism over a thousand cells, splits too.
-fn fused_ways(n: usize, cost: impl Fn() -> usize, ways: usize) -> usize {
+/// across under call width `ways`: the more of what [`ways_for`] gives its
+/// elements and of how many workers each still get
+/// [`MIN_FUSED_ELEMS_PER_WORKER`] elements and [`MIN_WORK_PER_WORKER`]
+/// operations, at most `ways`. So a cheap group over many elements splits as
+/// before (every large pass of a call cut the same way, see [`call_ways`]),
+/// and an expensive group over fewer elements, a mechanism over a thousand
+/// cells, splits too.
+pub(super) fn fused_ways(n: usize, cost: impl Fn() -> usize, ways: usize) -> usize {
     #[cfg(test)]
     if FORCE.with(std::cell::Cell::get).is_some() {
         return ways.min(n).max(1);
     }
-    if ways_for(n, ways) > 1
-        || ways > 1
-            && n >= ways * MIN_FUSED_ELEMS_PER_WORKER
-            && n.saturating_mul(cost()) >= ways * MIN_WORK_PER_WORKER
-    {
-        ways
-    } else {
-        1
+    if ways <= 1 {
+        return 1;
     }
+    let by_elems = ways_for(n, ways);
+    if by_elems == ways {
+        return ways;
+    }
+    let by_work =
+        (n / MIN_FUSED_ELEMS_PER_WORKER).min(n.saturating_mul(cost()) / MIN_WORK_PER_WORKER);
+    at_most(ways, by_elems.max(by_work))
 }
 
 /// The inner positions of a group whose every absorbed scan runs along the
@@ -588,15 +657,28 @@ struct AsmShared<'a> {
 // positions of its own share.
 unsafe impl Sync for AsmShared<'_> {}
 
+#[cfg(test)]
+std::thread_local! {
+    static ASSEMBLY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_assembly_rows() -> usize {
+    ASSEMBLY_ROWS.with(|n| n.take())
+}
+
 /// The output positions `[lo, hi)` of a split assembly.
 unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
     let dst = sh.dst.0;
     if !sh.covered {
         unsafe { std::slice::from_raw_parts_mut(dst.add(lo), hi - lo).fill(0.0) };
     }
+    #[cfg(test)]
+    let mut rows = 0;
     for part in sh.parts {
+        let db = part.dbase as usize;
         let rsh = &sh.regions[part.region as usize].shape;
-        if rsh.contains(&0) {
+        if db >= hi || rsh.contains(&0) {
             continue;
         }
         let sstr: &[i64] = match &part.src {
@@ -607,7 +689,6 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
         // output stride apart), the others as an odometer over rows. Unit
         // axes are fixed in `dbase`.
         let axes: DimU = (0..rsh.len()).filter(|&d| rsh[d] > 1).collect();
-        let db = part.dbase as usize;
         let (row_ax, lead) = match axes.split_last() {
             Some((&r, lead)) => (Some(r), lead),
             None => (None, &[][..]),
@@ -620,38 +701,34 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
             ),
             None => (1, 1, 0),
         };
-        // Positions with first-walked index `i` lie in `[db + i s, db +
-        // (i + 1) s)` (`s` the output stride of that axis, every axis before
-        // it fixed), so only the indices in `[i0, i1)` reach the share.
-        let (i0, i1) = match lead.first() {
-            None => (0, 1),
-            Some(&a0) => {
-                let s0 = sh.out_rm[a0] as usize;
-                let i1 = if hi > db { (hi - db).div_ceil(s0) } else { 0 };
-                (lo.saturating_sub(db) / s0, i1.min(rsh[a0]))
-            }
-        };
-        if i0 >= i1 {
-            continue;
-        }
-        let mut idx: DimU = SmallVec::from_elem(0, lead.len());
-        if let Some(i) = idx.first_mut() {
-            *i = i0;
+        // Seek to the last row starting at or before `lo`, or the first row
+        // if the region starts later. Choose each axis in stride order since
+        // all the inner axes together span less than that axis's stride.
+        let mut offset = lo.saturating_sub(db);
+        let mut idx = DimU::new();
+        for &a in lead {
+            let stride = sh.out_rm[a] as usize;
+            let i = (offset / stride).min(rsh[a] - 1);
+            idx.push(i);
+            offset -= i * stride;
         }
         loop {
+            #[cfg(test)]
+            {
+                rows += 1;
+            }
             let mut f = db;
             let mut soff = 0isize;
             for (k, &a) in lead.iter().enumerate() {
                 f += idx[k] * sh.out_rm[a] as usize;
                 soff += sstr.get(a).copied().unwrap_or(0) as isize * idx[k] as isize;
             }
+            if f >= hi {
+                break;
+            }
             // The row's elements `k` with `f + k ds` in `[lo, hi)`.
             let k0 = if f >= lo { 0 } else { (lo - f).div_ceil(ds) };
-            let k1 = if hi > f {
-                (hi - f).div_ceil(ds).min(len)
-            } else {
-                0
-            };
+            let k1 = (hi - f).div_ceil(ds).min(len);
             if k0 < k1 {
                 let out = unsafe { dst.add(f + k0 * ds) };
                 let n = k1 - k0;
@@ -673,8 +750,7 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
                     }
                 }
             }
-            // Next row: the inner walked axes fastest, the first bounded by
-            // `i1`.
+            // Next row in row-major order.
             let mut k = lead.len();
             let more = loop {
                 if k == 0 {
@@ -682,12 +758,8 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
                 }
                 k -= 1;
                 idx[k] += 1;
-                let end = if k == 0 { i1 } else { rsh[lead[k]] };
-                if idx[k] < end {
+                if idx[k] < rsh[lead[k]] {
                     break true;
-                }
-                if k == 0 {
-                    break false;
                 }
                 idx[k] = 0;
             };
@@ -696,6 +768,8 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
             }
         }
     }
+    #[cfg(test)]
+    ASSEMBLY_ROWS.with(|n| n.set(n.get() + rows));
 }
 
 /// A raw pointer a split hands its workers.
@@ -1030,4 +1104,27 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn force_split(ways: Option<usize>) {
     FORCE.with(|c| c.set(ways));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: function bodies this thread ran split, and fused groups
+    /// over a body's frames it split.
+    static BODY_SPLITS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Count one function body run split (`frames` false) or one fused group
+/// over the frames split (`frames` true) on this thread.
+#[cfg(test)]
+pub(super) fn note_body_split(frames: bool) {
+    BODY_SPLITS.with(|c| {
+        let (b, f) = c.get();
+        c.set(if frames { (b, f + 1) } else { (b + 1, f) });
+    });
+}
+
+/// The counts of [`note_body_split`] on this thread since the last take.
+#[cfg(test)]
+pub(super) fn take_body_splits() -> (usize, usize) {
+    BODY_SPLITS.with(|c| c.replace((0, 0)))
 }

@@ -109,6 +109,7 @@ const GROUPS = [
         "conformance_range_restricted_rhs_test.jl",
         "cell_program_test.jl",
         "public_rhs_program_test.jl",
+        "rhs_workspace_threads_test.jl",
         "program_build_test.jl",
         "conformance_public_rhs_program_test.jl",
         "strip_and_expose_conformance_test.jl",
