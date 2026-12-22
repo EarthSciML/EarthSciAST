@@ -1318,9 +1318,11 @@ impl Rewriter<'_> {
     /// `index(op(x…), s…)` as `op(index(x, s…)…)` when `op` is a scalar
     /// operator (the registry's [`crate::op_registry::is_scalar_operator`])
     /// whose array operands all run over the same index sets, as many as
-    /// there are subscripts; a scalar operand stays as it is. `None` when
-    /// the operation is not elementwise, or an operand's shape is not known
-    /// here or does not match.
+    /// there are subscripts, and each subscript stays on its axis (the
+    /// lane's own cell, a loop symbol whose range lies on the axis, or a
+    /// literal on it); a scalar operand stays as it is. `None` when the
+    /// operation is not elementwise, an operand's shape is not known here
+    /// or does not match, or a subscript may leave its axis.
     fn distribute_index(&self, m: &ExpressionNode, subs: &[Expr], sc: &LScope) -> Option<Expr> {
         if !crate::op_registry::is_scalar_operator(&m.op) {
             return None;
@@ -1329,6 +1331,32 @@ impl Rewriter<'_> {
             .operand_axes(&Expr::Operator(Arc::new(m.clone())), sc)
             .ok()??;
         if shape.len() != subs.len() {
+            return None;
+        }
+        // Outside its axes the operation's value is the zero ghost (esm-spec
+        // §4.3.3), which its operands read there need not give: only a
+        // subscript that stays on its axis is taken apart.
+        let on_axis = |s: &Expr, set: &Option<String>| -> bool {
+            let Some(set) = set else {
+                return false;
+            };
+            let Some(&size) = self.sizes.get(set) else {
+                return false;
+            };
+            if self.own_set(s, sc).as_deref() == Some(set.as_str()) {
+                return true;
+            }
+            if let Some(c) = literal_index(s) {
+                return (1..=size).contains(&c);
+            }
+            match s {
+                Expr::Variable(x) => sc
+                    .inner_extent(x)
+                    .is_some_and(|(_, (lo, hi))| lo >= 1 && hi <= size),
+                _ => false,
+            }
+        };
+        if !subs.iter().zip(&shape).all(|(s, set)| on_axis(s, set)) {
             return None;
         }
         let mut args = Vec::with_capacity(m.args.len());

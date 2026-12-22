@@ -1771,3 +1771,26 @@ fn an_elementwise_operation_read_at_the_cell() {
         );
     }
 }
+
+/// A read one salt back, `index(elec + 0.5 e e + 1, k, b, s − 1)`: at
+/// `s = 1` it is outside the operation's axes, where its value is the zero
+/// ghost (esm-spec §4.3.3), while the operation of its operands read there
+/// would be `0 + 0.5 · 0 · 0 + 1 = 1`. The cell program does not take such
+/// a read apart: it is refused, naming the rule, while the whole-domain
+/// program builds.
+#[test]
+fn an_elementwise_operation_read_off_its_axes_is_not_taken_apart() {
+    let shifted = json!({"op": "index", "args": [
+        {"op": "+", "args": ["elec", {"op": "*", "args": [0.5, "e", "e"]}, 1.0]},
+        "k", "b", {"op": "-", "args": ["s", 1]}]});
+    let prog = program(&doc(shifted));
+    let err = prog
+        .cell_program(&sets(), 1)
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(
+        err.contains("subscripts an array expression a lane cannot restrict"),
+        "{err}"
+    );
+}
