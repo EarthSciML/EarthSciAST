@@ -493,7 +493,7 @@ function _collect_reaction_system!(
         r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names; subsystem_names, captures = tpl_captures)
         return tpl_rename === nothing ? r : _rename_expr_apply_refs(r, tpl_rename)
     end
-    raw_eqs = lower_reactions_to_equations(rsys.reactions, rsys.species; scope = prefix)
+    raw_eqs = lower_reactions_to_equations(rsys.reactions, rsys.species; scope = prefix, subsystem_names)
     for eq in raw_eqs
         lhs = namespace_expr(eq.lhs, prefix, local_names; subsystem_names)
         rhs = _ns_site(eq.rhs)

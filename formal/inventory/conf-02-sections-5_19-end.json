@@ -905,7 +905,7 @@
     {
       "id": "conf.7.1.2.harness-checks-names",
       "section": "7.1.2",
-      "quote": "It MUST also check that the message of a structural finding whose pin has `names` contains each of them.",
+      "quote": "It MUST also check that the message of a structural finding whose pin has `names` contains each as a complete name.",
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "Harness rule: the one comparison of message text, for qualified names only."

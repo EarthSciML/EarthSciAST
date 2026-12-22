@@ -299,7 +299,7 @@ export function validateInlineTests(
                     errors.push({
                       path,
                       code: ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
-                      message: `${FIELD_LABEL[field]} '${target}': ${fault} (esm-spec §6.6.2)`,
+                      message: `${FIELD_LABEL[field]} '${key}' for variable '${target}': ${fault} (esm-spec §6.6.2)`,
                       details: { variable: key, shape, extents: known },
                     })
                   }

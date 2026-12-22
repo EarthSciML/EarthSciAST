@@ -2020,7 +2020,7 @@ function withOwnDeclarations(
  * the shared corpus pins.
  */
 function componentPointer(kind: string, scopedName: string): string {
-  return `/${kind}/${scopedName.split('.').join('/subsystems/')}`
+  return `/${kind}/${scopedName.split('.').map(pointerToken).join('/subsystems/')}`
 }
 
 /**

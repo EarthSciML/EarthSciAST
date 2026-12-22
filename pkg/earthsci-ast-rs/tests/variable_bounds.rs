@@ -376,6 +376,10 @@ fn dotted_references_resolve_by_their_first_segment() {
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].code.to_string(), "undefined_variable");
     assert_eq!(errs[0].path, "/models/M/variables/x/ub");
+    assert_eq!(
+        errs[0].message,
+        "Variable \"M.Sub.missing\" referenced as the ub of 'M.x' but not declared"
+    );
 }
 
 #[test]

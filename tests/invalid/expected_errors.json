@@ -4931,7 +4931,7 @@
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/k",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'TestModel.k': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "message": "Override 'k' for variable 'TestModel.k': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "k",
           "shape": [
@@ -4948,7 +4948,7 @@
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/r",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'TestModel.r': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "message": "Override 'r' for variable 'TestModel.r': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "r",
           "shape": [
@@ -4967,7 +4967,7 @@
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/w",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'TestModel.w': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "message": "Override 'w' for variable 'TestModel.w': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "w",
           "shape": [
@@ -4993,7 +4993,7 @@
       {
         "path": "/models/TestModel/tests/0/initial_conditions/q",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'TestModel.q': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'q' for variable 'TestModel.q': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "q",
           "shape": [
@@ -5012,7 +5012,7 @@
       {
         "path": "/models/TestModel/tests/0/initial_conditions/u",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'TestModel.u': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'u' for variable 'TestModel.u': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "u",
           "shape": [
@@ -5029,7 +5029,7 @@
       {
         "path": "/models/TestModel/tests/0/initial_conditions/v",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'TestModel.v': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'v' for variable 'TestModel.v': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "v",
           "shape": [

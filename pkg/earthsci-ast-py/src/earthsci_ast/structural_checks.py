@@ -2454,7 +2454,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, i
                                         names[target],
                                         extents,
                                         path,
-                                        label,
+                                        f"{label} '{key}' for variable",
                                         key,
                                         target,
                                         "esm-spec §6.6.2",

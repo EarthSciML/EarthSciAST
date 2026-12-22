@@ -328,7 +328,7 @@ fn check_tests(
                                 variable,
                                 &shape,
                                 path,
-                                &format!("{label} '{target}'"),
+                                &format!("{label} '{key}' for variable '{target}'"),
                                 "§6.6.2",
                             )
                         {

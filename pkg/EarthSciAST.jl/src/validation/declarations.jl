@@ -382,7 +382,7 @@ end
 # `inline_array_shape_mismatch` at `path` for the inline array data `value` on
 # the variable `variable` declared over `shape`, when every axis has a
 # load-time extent and the data does not match it (`_inline_shape_fault`).
-# `subject` opens the message (`Variable 'M.k'`, `Override 'M.k'`); `section` is
+# `subject` opens the message (`Variable 'M.k'`, `Override 'k' for variable 'M.k'`); `section` is
 # the spec section it cites.
 function _report_inline_shape_mismatch!(
         errors, file::EsmFile, path, subject, variable, shape, value, section

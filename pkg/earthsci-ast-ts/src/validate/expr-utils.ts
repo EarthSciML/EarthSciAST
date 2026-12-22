@@ -9,7 +9,6 @@
 
 import { isExprNode, forEachChild } from '../expression.js'
 import type { Expr } from '../expression.js'
-import { qualify } from '../json-pointer.js'
 import type {
   EsmFile,
   ExpressionNode,
@@ -423,9 +422,9 @@ export function qualifiedReference(
   scope: string,
   enclosing: Model | ReactionSystem,
 ): string {
-  const [head, path] = splitScopedRef(reference)
-  const isLocal = path === '' || Object.hasOwn(enclosing.subsystems ?? {}, head)
-  return isLocal ? qualify(scope, reference) : reference
+  const [head] = splitScopedRef(reference)
+  const isLocal = head === reference || Object.hasOwn(enclosing.subsystems ?? {}, head)
+  return isLocal && scope !== '' && reference !== '' ? `${scope}.${reference}` : reference
 }
 
 /**

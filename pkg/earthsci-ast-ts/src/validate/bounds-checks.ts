@@ -22,6 +22,7 @@
  */
 
 import { ERROR_CODES } from '../errors.js'
+import { pointerToken } from '../json-pointer.js'
 import { numericValue } from '../numeric-literal.js'
 import type { EsmFile, Model, ReactionSystem, SubsystemRef } from '../types.js'
 import type { StructuralError } from './types.js'
@@ -218,12 +219,12 @@ export function validateVariableBounds(
 
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
       if (isInlineModel(sub))
-        checkModel(`${scope}.${subName}`, `${path}/subsystems/${subName}`, sub)
+        checkModel(`${scope}.${subName}`, `${path}/subsystems/${pointerToken(subName)}`, sub)
     }
   }
 
   for (const [name, model] of Object.entries(esmFile.models ?? {})) {
-    if (isInlineModel(model)) checkModel(name, `/models/${name}`, model)
+    if (isInlineModel(model)) checkModel(name, `/models/${pointerToken(name)}`, model)
   }
   return errors
 }

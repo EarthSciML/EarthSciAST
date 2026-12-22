@@ -114,7 +114,7 @@ function _check_inline_tests!(
                             )
                         elseif key == bare_key
                             _report_inline_shape_mismatch!(
-                                errors, file, path, "$subject '$target'", key, shape,
+                                errors, file, path, "$subject '$key' for variable '$target'", key, shape,
                                 overrides[key], "§6.6.2"
                             )
                         end

@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -347,13 +348,21 @@ def _check_pinned_names(
     failures: list[Failure] = []
     for want in pin.get("structural_errors") or []:
         names = want.get("names") or []
+        if not names:
+            continue
+        # A dot can extend a name on either side. A trailing sentence period
+        # followed by whitespace or the end of the message is punctuation.
+        patterns = [
+            re.compile(rf"(?<![\w./~-]){re.escape(name)}(?![\w/~-]|\.[\w./~-])")
+            for name in names
+        ]
         key = (want.get("code"), want.get("path"))
         messages = [
             str(e.get("message") or "")
             for e in record.get("structural_errors") or []
             if (e.get("code"), e.get("path")) == key
         ]
-        if messages and not any(all(n in m for n in names) for m in messages):
+        if messages and not any(all(p.search(m) for p in patterns) for m in messages):
             failures.append(
                 Failure(
                     "pins",

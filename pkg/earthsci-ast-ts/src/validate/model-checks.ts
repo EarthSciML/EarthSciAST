@@ -313,7 +313,7 @@ export function validateReservedModelNames(
     errors.push(
       ...validateReservedModelNames(
         subsystem,
-        `${modelPath}/subsystems/${name}`,
+        `${modelPath}/subsystems/${pointerToken(name)}`,
         `Model '${name}'`,
         esmFile,
       ),
@@ -537,7 +537,9 @@ export function validateArrayDefaults(
   for (const name of Object.keys(subsystems).sort()) {
     const subsystem = subsystems[name]
     if (!subsystem || !isInlineModel(subsystem)) continue
-    errors.push(...validateArrayDefaults(subsystem, `${modelPath}/subsystems/${name}`, extents))
+    errors.push(
+      ...validateArrayDefaults(subsystem, `${modelPath}/subsystems/${pointerToken(name)}`, extents),
+    )
   }
   return errors
 }
@@ -1578,10 +1580,7 @@ export function validateRaggedValuesGathered(
     { kind?: string; offsets?: string; values?: string }
   >
   if (!Object.values(registry).some((entry) => entry.kind === 'ragged')) return errors
-  const owner = modelPath
-    .split('/')
-    .filter((_, i) => i >= 2 && i % 2 === 0)
-    .join('.')
+  const owner = componentOf(modelPath)
   const variables = model.variables ?? {}
   const localName = (name: string) => {
     const local = name.startsWith(`${owner}.`) ? name.slice(owner.length + 1) : name
@@ -1886,7 +1885,14 @@ export function validateLhsRules(
   for (const name of Object.keys(subsystems).sort()) {
     const sub = subsystems[name]
     if (!sub || !isInlineModel(sub)) continue
-    errors.push(...validateLhsRules(sub as Model, `${modelPath}/subsystems/${name}`, name, esmFile))
+    errors.push(
+      ...validateLhsRules(
+        sub as Model,
+        `${modelPath}/subsystems/${pointerToken(name)}`,
+        name,
+        esmFile,
+      ),
+    )
   }
   return errors
 }

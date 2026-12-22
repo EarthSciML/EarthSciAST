@@ -8470,7 +8470,7 @@ a claim about *why* the file is invalid, not merely *that* it is:
 
 A conforming harness MUST compare emitted `(code, path)` pairs (structural) and
 `(keyword, path)` pairs (schema) against these pins. It MUST also check that the message of a
-structural finding whose pin has `names` contains each of them. Asserting
+structural finding whose pin has `names` contains each as a complete name. Asserting
 only "some error was produced" is what let 42 pins drift undetected (audit 2026-07-14, F4).
 
 #### 7.1.3 Checker semantics that MUST NOT re-diverge
@@ -8511,11 +8511,12 @@ A binding MUST NOT "fix" a rejection by editing the fixture.
 `message` names a variable, parameter or species that an expression, equation, event, test or
 declaration of a component refers to, it MUST write the component path, a `.`, and the name:
 `SuperFast.O4`, or `Atmosphere.Chemistry.O4` inside the subsystem `Chemistry` of `Atmosphere`.
-The component is the one the error's `path` lies in, whether or not it declares the name. A
-name that is already a full path is not prefixed again: one that starts with that component's
-own path, or a scoped reference read from the top of the document because its first segment is no
-local subsystem (esm-spec §4.6), such as `Chem.Pool.cap` written in model `M`. The second holds
-whether or not the reference resolves.
+The component is the one the error's `path` lies in, whether or not it declares the name.
+For an authored dotted reference, apply esm-spec §4.6 first. If its first segment names a
+local subsystem, prefix the component path even when the reference already starts with that
+path. Any other authored dotted reference is read from the top of the document and is quoted
+as written whether or not it resolves. A full path already computed by the implementation
+is also written as is.
 
 Three things are quoted as the document writes them:
 

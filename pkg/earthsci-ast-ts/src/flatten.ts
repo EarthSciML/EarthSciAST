@@ -98,7 +98,7 @@ import {
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
-import { componentOf } from './json-pointer.js'
+import { componentOf, pointerToken } from './json-pointer.js'
 import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
@@ -1396,11 +1396,12 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
       findings.push(e)
     }
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
-      if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
+      if (!('ref' in sub))
+        visit(sub, subName, `${path}/subsystems/${pointerToken(subName)}`, isCoupled)
     }
   }
   for (const [name, model] of Object.entries(file.models ?? {})) {
-    if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
+    if (!('ref' in model)) visit(model, name, `/models/${pointerToken(name)}`, coupled.has(name))
   }
   for (const e of [
     ...validateDataSourceExpressions(file),

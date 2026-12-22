@@ -276,7 +276,7 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 								Details: map[string]any{"key": key, "field": field.name},
 							})
 						case !isElement:
-							s.checkInlineArrayShape(value, axes, key, fmt.Sprintf("%s '%s'", field.label, target), path, "§6.6.2")
+							s.checkInlineArrayShape(value, axes, key, fmt.Sprintf("%s '%s' for variable '%s'", field.label, key, target), path, "§6.6.2")
 						}
 					}
 				}

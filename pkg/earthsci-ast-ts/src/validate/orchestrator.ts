@@ -27,6 +27,7 @@ import {
   stripNumericLiterals,
 } from '../numeric-literal.js'
 import { ERROR_CODES } from '../errors.js'
+import { pointerToken } from '../json-pointer.js'
 import {
   type UnitWarning,
   dimensionlessLiteralWarnings,
@@ -199,7 +200,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   if (esmFile.models) {
     for (const [modelName, model] of Object.entries(esmFile.models)) {
       if (!isInlineModel(model)) continue
-      const modelPath = `/models/${modelName}`
+      const modelPath = `/models/${pointerToken(modelName)}`
       const isCoupled = coupledSystems.has(modelName)
 
       // Equation balance exempts a coupled model: its unknowns may be driven by
@@ -297,7 +298,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       if (model.subsystems) {
         for (const [subsystemName, subsystem] of Object.entries(model.subsystems)) {
           if (!isInlineModel(subsystem)) continue
-          const subsystemPath = `${modelPath}/subsystems/${subsystemName}`
+          const subsystemPath = `${modelPath}/subsystems/${pointerToken(subsystemName)}`
           errors.push(...validateInitializationOverdetermination(subsystem, subsystemPath, esmFile))
           errors.push(
             ...validateReferenceIntegrity(
@@ -336,7 +337,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
     const scopedTopLevel = topLevelScopedUnits(esmFile)
     for (const [systemName, reactionSystem] of Object.entries(esmFile.reaction_systems)) {
       if ('ref' in reactionSystem) continue
-      const systemPath = `/reaction_systems/${systemName}`
+      const systemPath = `/reaction_systems/${pointerToken(systemName)}`
 
       // `esmFile` lets a rate expression's SCOPED references (a cross-system
       // Arrhenius rate reading another model's temperature) resolve against the
@@ -387,7 +388,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       if (reactionSystem.subsystems) {
         for (const [subsystemName, subsystem] of Object.entries(reactionSystem.subsystems)) {
           if ('ref' in subsystem) continue
-          const subsystemPath = `${systemPath}/subsystems/${subsystemName}`
+          const subsystemPath = `${systemPath}/subsystems/${pointerToken(subsystemName)}`
           errors.push(...validateReactionConsistency(subsystem, subsystemPath, esmFile))
           errors.push(
             ...validateReactionRateUnits(subsystem, subsystemPath, esmFile, scopedTopLevel),
