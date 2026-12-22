@@ -756,10 +756,10 @@ func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
 					Expr: ExprNode{Op: "index", Args: []any{"Rates.key", "i"}},
 					Ranges: map[string]any{
 						"i": map[string]any{"from": "Cells"},
-						"j": map[string]any{"from": "Cells"},
+						"j": map[string]any{"from": "Rates.cells"},
 					},
 					Join: []any{map[string]any{
-						"on":   []any{[]any{"Rates.key", "j"}},
+						"on":   []any{[]any{"Rates.key", "Rates.cells"}},
 						"syms": []any{"i", "j"},
 					}},
 				},
@@ -775,7 +775,10 @@ func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
 			"k":   {Type: VarTypeParameter, Default: 9.0},
 			"key": {Type: VarTypeParameter, Shape: &keyShape},
 		}},
-	}, IndexSets: map[string]IndexSet{"Cells": {Kind: "interval", Size: &n}}}
+	}, IndexSets: map[string]IndexSet{
+		"Cells":       {Kind: "interval", Size: &n},
+		"Rates.cells": {Kind: "interval", Size: &n},
+	}}
 	flat, err := Flatten(file)
 	if err != nil {
 		t.Fatal(err)
@@ -805,7 +808,7 @@ func TestFlatten_ReactionSubsystemReferencesItsOwnChild(t *testing.T) {
 		t.Fatalf("update expression = %s, want a faq body using %s", showJSON(rules[0].Expression), localKey)
 	}
 	on := faq.Join[0].(map[string]any)["on"]
-	if got, want := showJSON(on), showJSON([]any{[]any{localKey, "j"}}); got != want {
+	if got, want := showJSON(on), showJSON([]any{[]any{localKey, "Rates.cells"}}); got != want {
 		t.Errorf("join columns = %s, want %s", got, want)
 	}
 }
@@ -816,10 +819,15 @@ func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
 		"esm": "1.0.0",
 		"metadata": {"name": "Rates"},
 		"models": {"Rates": {
-			"variables": {"k": {"type": "parameter", "default": 2}},
+			"variables": {
+				"k": {"type": "parameter", "default": 2},
+				"T": {"type": "parameter", "shape": ["rec"],
+					"update": {"kind": "data", "source": "Met", "from": {"file_variable": "t2m"}}}
+			},
 			"equations": []
 		}}
 	}`))
+	n := 2
 	file := &ESMFile{ReactionSystems: map[string]ReactionSystem{
 		"Chem": {
 			Species: map[string]Species{"X": {}},
@@ -829,7 +837,12 @@ func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
 			}},
 			Subsystems: map[string]any{"Rates": map[string]any{"ref": "rates.esm"}},
 		},
-	}}
+	}, IndexSets: map[string]IndexSet{"rec": {Kind: "interval", Size: &n, Records: boolPtr(true)}},
+		DataSources: map[string]DataSource{"Met": {
+			Kind:     "grid",
+			Temporal: &DataSourceTemporal{Start: strPtr("2024-05-01T00:00:00Z")},
+		}},
+	}
 	if err := ResolveSubsystemRefs(file, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -840,6 +853,10 @@ func TestFlatten_ReactionSystemWithMountedModel(t *testing.T) {
 	const rate = "Chem.Rates.k"
 	if !slices.ContainsFunc(flat.Parameters, func(v FlattenedVariable) bool { return v.Name == rate }) {
 		t.Errorf("flattened system is missing mounted parameter %s", rate)
+	}
+	if len(flat.LoaderFields) != 1 || flat.LoaderFields[0].Name != "Chem.Rates.T" ||
+		flat.LoaderFields[0].RecordsPerSample != 2 {
+		t.Errorf("loader fields = %+v, want Chem.Rates.T with two records per sample", flat.LoaderFields)
 	}
 	if len(flat.Equations) != 1 || !sameExpression(flat.Equations[0].LHS, timeDerivative("Chem.X")) ||
 		!sameExpression(flat.Equations[0].RHS, rate) {

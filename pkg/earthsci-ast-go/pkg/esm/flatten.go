@@ -871,19 +871,25 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
 	})
 	if len(out.Join) > 0 && (len(locals) > 0 || len(subsystemKeys) > 0) {
-		// THIS node's own loop symbols, not childBound (which also holds
-		// enclosing nodes'). A join column resolves against this node's
-		// `ranges`, so its own binders are the exact shadowing set.
+		// Join keys use this node's own loop symbols and range sources.
+		// childBound also includes enclosing nodes' loop symbols.
 		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
 		for _, s := range out.OutputIdx {
 			if name, ok := s.(string); ok {
 				binders[name] = true
 			}
 		}
-		for name := range out.Ranges {
+		var rangeSets map[string]bool
+		for name, spec := range out.Ranges {
 			binders[name] = true
+			if set := rangeFromName(spec); set != "" {
+				if rangeSets == nil {
+					rangeSets = make(map[string]bool, len(out.Ranges))
+				}
+				rangeSets[set] = true
+			}
 		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, subsystemKeys, locals)
+		out.Join = namespaceJoinNames(out.Join, binders, rangeSets, prefix, subsystemKeys, locals)
 	}
 	return out
 }
@@ -932,25 +938,21 @@ func namespaceVariableUpdate(update any, prefix string, leaveAlone, subsystemKey
 // clause carries: an `on` key column, and an `overlap` clause's `src_env` /
 // `tgt_env` envelope factors (CONFORMANCE_SPEC §5.5.6).
 //
-// Those are references, not opaque metadata — the engines that materialise a
-// join resolve each name against the VARIABLE REGISTRY, which after flattening
-// is the namespaced one. They are only encoded as strings rather than as child
-// expressions. Bare names qualify only if declared in `locals`, leaving
-// document-scoped index sets alone. Dotted names qualify only if their head
-// is in `subsystemKeys`.
+// The variable references are encoded as strings rather than as child
+// expressions. Bare variable names qualify only if declared in `locals`.
+// Dotted variable names qualify only if their head is in `subsystemKeys`.
 //
 // `binders` — the loop symbols the node binds (`output_idx` entries, `ranges`
-// keys) — WINS over `locals`. An index symbol is local to the enclosing
-// `faq` and shadows any coincident variable name (esm-spec §4.3.1), and an
-// `on` key column is resolved against this node's own ranges, so prefixing a
-// shadowed symbol makes it resolve to nothing.
-func namespaceJoinNames(join []any, binders map[string]bool, prefix string, subsystemKeys, locals map[string]bool) []any {
-	ns := func(v any) any {
+// keys) — shadow variable names (esm-spec §4.3.1). An `on` key can also
+// name an index set drawn by one of this node's ranges. Those `rangeSets`
+// take precedence over data columns (CONFORMANCE_SPEC §5.5.8).
+func namespaceJoinNames(join []any, binders, rangeSets map[string]bool, prefix string, subsystemKeys, locals map[string]bool) []any {
+	ns := func(v any, indexSets map[string]bool) any {
 		s, ok := v.(string)
 		if !ok {
 			return v
 		}
-		if binders[s] {
+		if binders[s] || indexSets[s] {
 			return s
 		}
 		if head, _, found := strings.Cut(s, "."); found {
@@ -964,14 +966,14 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, subs
 		}
 		return s
 	}
-	nsList := func(v any) any {
+	nsList := func(v any, indexSets map[string]bool) any {
 		items, ok := v.([]any)
 		if !ok {
 			return v
 		}
 		out := make([]any, len(items))
 		for i, it := range items {
-			out[i] = ns(it)
+			out[i] = ns(it, indexSets)
 		}
 		return out
 	}
@@ -990,7 +992,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, subs
 		if pairs, ok := clause["on"].([]any); ok {
 			renamed := make([]any, len(pairs))
 			for j, pair := range pairs {
-				renamed[j] = nsList(pair)
+				renamed[j] = nsList(pair, rangeSets)
 			}
 			next["on"] = renamed
 		}
@@ -1001,7 +1003,7 @@ func namespaceJoinNames(join []any, binders map[string]bool, prefix string, subs
 			}
 			for _, side := range []string{"src_env", "tgt_env"} {
 				if _, present := overlap[side]; present {
-					nextOverlap[side] = nsList(overlap[side])
+					nextOverlap[side] = nsList(overlap[side], nil)
 				}
 			}
 			next["overlap"] = nextOverlap
