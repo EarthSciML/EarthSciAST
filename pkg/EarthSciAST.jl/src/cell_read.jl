@@ -60,6 +60,14 @@ _producer_rank(v::OpExpr) = v.op == "makearray" ?
 _region_value_axes(rank::Int, n::Int, singleton) =
     rank == n ? collect(1:n) : Int[d for d in 1:n if !singleton(d)]
 
+# Why a region value of rank `rank` does not fit an `n`-axis region whose
+# `_region_value_axes` are `axes` (esm-spec §4.3.2). One message for the
+# evaluators and the lift over horizontal axes (§4.7), which apply one rule.
+_region_value_misfit(rank::Int, n::Int, axes) =
+    "makearray region value produces a rank-$(rank) array but the region has " *
+    "$(length(axes)) non-singleton axis/axes of $(n) total (esm-spec §4.3.2: a value " *
+    "covers the region's axes in order at its rank, or its non-singleton axes in order)"
+
 """
     _AxisAlign(axes, var_shapes)
 

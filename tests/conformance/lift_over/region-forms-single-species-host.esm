@@ -1,0 +1,50 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_region_forms_single_species_host",
+    "description": "Lifts two columns with one species and distinct input values."
+  },
+  "index_sets": {
+    "x": { "kind": "interval", "size": 2 },
+    "lev": { "kind": "interval", "size": 3 },
+    "sp": { "kind": "interval", "size": 1 }
+  },
+  "models": {
+    "Col": { "ref": "region-forms-single-species-column.esm", "lift_over": ["x"] },
+    "Host": {
+      "tolerance": { "rel": 0, "abs": 0 },
+      "variables": {
+        "A": { "type": "parameter", "units": "1", "shape": ["x", "lev", "sp"], "default": [[[1], [2], [3]], [[4], [5], [6]]] },
+        "o_f": { "type": "unknown", "units": "1", "shape": ["x", "lev", "sp"] },
+        "o_g": { "type": "unknown", "units": "1", "shape": ["x", "lev", "sp"] }
+      },
+      "equations": [
+        { "lhs": "o_f", "rhs": "Col.f" },
+        { "lhs": "o_g", "rhs": "Col.g" }
+      ],
+      "tests": [
+        {
+          "id": "single_species_boundary_and_interior",
+          "time_span": { "start": 0, "end": 0 },
+          "assertions": [
+            { "variable": "Host.o_f", "time": 0, "expected": 3, "coords": { "x": 1, "lev": 1, "sp": 1 } },
+            { "variable": "Host.o_f", "time": 0, "expected": 1, "coords": { "x": 1, "lev": 2, "sp": 1 } },
+            { "variable": "Host.o_f", "time": 0, "expected": 2, "coords": { "x": 1, "lev": 3, "sp": 1 } },
+            { "variable": "Host.o_f", "time": 0, "expected": 12, "coords": { "x": 2, "lev": 1, "sp": 1 } },
+            { "variable": "Host.o_f", "time": 0, "expected": 4, "coords": { "x": 2, "lev": 2, "sp": 1 } },
+            { "variable": "Host.o_f", "time": 0, "expected": 5, "coords": { "x": 2, "lev": 3, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 6, "coords": { "x": 1, "lev": 1, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 2, "coords": { "x": 1, "lev": 2, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 4, "coords": { "x": 1, "lev": 3, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 24, "coords": { "x": 2, "lev": 1, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 8, "coords": { "x": 2, "lev": 2, "sp": 1 } },
+            { "variable": "Host.o_g", "time": 0, "expected": 10, "coords": { "x": 2, "lev": 3, "sp": 1 } }
+          ]
+        }
+      ]
+    }
+  },
+  "coupling": [
+    { "type": "variable_map", "from": "Host.A", "to": "Col.a", "transform": "param_to_var" }
+  ]
+}

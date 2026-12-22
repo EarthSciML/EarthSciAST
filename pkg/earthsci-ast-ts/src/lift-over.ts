@@ -217,7 +217,78 @@ function collectNames(value: unknown, names: Set<string>): void {
   }
 }
 
-function freshLoops(used: Set<string>, count: number): string[] {
+/**
+ * The axes of a `makearray` region an array-valued region value with `rank`
+ * output dimensions covers (esm-spec §4.3.2: "an array-valued expression
+ * must match the region's shape (excluding singleton dimensions)"): every
+ * axis in order at the region's rank, else the region's non-singleton axes in
+ * order, one per dimension. The rule the Julia and Python evaluators place a
+ * value by; this binding has no evaluator of its own.
+ */
+function regionValueAxes(rank: number, singleton: boolean[]): number[] {
+  if (rank === singleton.length) return singleton.map((_, d) => d)
+  const free = singleton.flatMap((s, d) => (s ? [] : [d]))
+  if (rank > singleton.length) {
+    throw new Error(
+      `an array region value of rank ${rank} fills a region of rank ${singleton.length} ` +
+        "(§4.3.2: it must match the region's shape, singleton axes excluded)",
+    )
+  }
+  if (rank !== free.length) {
+    throw new Error(
+      `an array region value of rank ${rank} fills a region of rank ${singleton.length} ` +
+        `with ${free.length} non-singleton axes (§4.3.2: a value of lower rank covers ` +
+        "exactly the region's non-singleton axes)",
+    )
+  }
+  return free
+}
+
+/**
+ * A `faq` region value of a `makearray` region (one bound pair per axis of
+ * the variable), with one named output loop per axis ([`regionValueAxes`]).
+ * An axis a named output loop covers keeps it; any other axis (a literal
+ * output index, or a singleton axis the value leaves out) gets a fresh loop
+ * over the region's one position there, so the value is read at the cell on
+ * every axis (§4.7, item 2) and its box is the region's.
+ */
+function coverRegion(faq: JsonObject, region: unknown[], fresh: string[], fail: Fail): JsonObject {
+  let slots = array(faq.output_idx)
+  const bounds = region.map((dim) => array(dim).map(integer))
+  const singleton = bounds.map(([lo, hi]) => lo !== undefined && lo === hi)
+  if (
+    slots.length !== region.length ||
+    slots.some((slot, d) => typeof slot !== 'string' && !singleton[d])
+  ) {
+    // Keep squeezed placement when the authored slots do not fit.
+    slots = strings(slots)
+  }
+  let covered: number[] = []
+  try {
+    covered = regionValueAxes(slots.length, singleton)
+  } catch (error) {
+    fail((error as Error).message)
+  }
+  const ranges: JsonObject = { ...record(faq.ranges) }
+  const output: string[] = []
+  for (const [d, dim] of region.entries()) {
+    const slot = slots[covered.indexOf(d)]
+    if (typeof slot === 'string') {
+      output.push(slot)
+      continue
+    }
+    if (!singleton[d]) {
+      fail(
+        `a literal output index fills axis ${d + 1} of a region of more than one element there (§4.3.2)`,
+      )
+    }
+    ranges[fresh[d]] = dim
+    output.push(fresh[d])
+  }
+  return { ...faq, output_idx: output, ranges }
+}
+
+function freshLoops(used: ReadonlySet<string>, count: number): string[] {
   let prefix = '_p'
   for (;;) {
     const symbols = Array.from({ length: count }, (_, i) => `${prefix}${i}`)
@@ -476,12 +547,15 @@ class Cell {
   private nestedFaq(faq: JsonObject, bound: ReadonlySet<string>): unknown {
     const outputs = strings(faq.output_idx)
     if (outputs.length === 0) return this.rewriteFaq(faq, bound)
+    // A literal output index is a dimension too: positions count it.
+    const slots = array(faq.output_idx)
     const substitutions = new Map<string, unknown>()
-    for (const [i, symbol] of outputs.entries()) {
+    for (const [i, symbol] of slots.entries()) {
+      if (typeof symbol !== 'string') continue
       const axis = rangeAxis(faq, symbol)
       const loop =
         axis === undefined
-          ? outputs.length === this.own.length
+          ? slots.length === this.own.length
             ? this.own[i]
             : undefined
           : this.at.get(axis)
@@ -554,10 +628,20 @@ class Cell {
       if (empty) continue
       const value = values[i]
       const outputs = isObject(value) && value.op === 'faq' ? strings(value.output_idx) : []
-      const cell =
-        isObject(value) && outputs.length > 0
-          ? this.gatherRegionFaq(value, outputs, coordinates, starts, bound)
-          : this.rewrite(value, bound)
+      let cell: unknown
+      if (isObject(value) && outputs.length > 0) {
+        const used = new Set<string>([...bound, ...this.own])
+        collectNames(value, used)
+        const fresh = freshLoops(used, dims.length)
+        const covering = coverRegion(value, dims, fresh, (message) => this.fail(message))
+        cell = this.gatherRegionFaq(
+          covering,
+          strings(covering.output_idx),
+          coordinates,
+          starts,
+          bound,
+        )
+      } else cell = this.rewrite(value, bound)
       if (conditions.length === 0) result = cell
       else {
         const inside = conditions.reduce((left, right) => node('and', left, right))
@@ -574,9 +658,6 @@ class Cell {
     starts: number[],
     bound: ReadonlySet<string>,
   ): unknown {
-    if (outputs.length !== this.own.length) {
-      this.fail('nested makearray region faq output rank differs from the result rank')
-    }
     const substitutions = new Map<string, unknown>()
     for (const [d, symbol] of outputs.entries()) {
       substitutions.set(symbol, this.inlineCoordinate(faq, symbol, coordinates[d], starts[d]))
@@ -592,7 +673,8 @@ function liftMakearray(
   liftRanges: JsonObject,
   liftSizes: unknown[],
   cell: (loops: string[], axes: string[], outputFaq?: JsonObject) => Cell,
-  used: Set<string>,
+  used: ReadonlySet<string>,
+  aliases: string[],
   fail: Fail,
 ): JsonObject {
   if (liftSizes.some((size) => size === undefined)) {
@@ -600,6 +682,7 @@ function liftMakearray(
   }
   const extraBounds = liftSizes.map((size) => [1, size])
   const regions = array(makearray.regions).map(array)
+  const fresh = freshLoops(used, ownShape.length)
   const values = array(makearray.values).map((value, i) => {
     const region = regions[i]
     if (
@@ -610,19 +693,14 @@ function liftMakearray(
     )
       return 0
     if (numericValue(value) !== undefined) return value
-    if (isObject(value) && value.op === 'faq') {
-      const outputs = strings(value.output_idx)
-      if (outputs.length > 0) {
-        if (outputs.length !== ownShape.length) {
-          fail('a makearray region faq must have one output loop per result axis')
-        }
-        const regionFaq = freshenFaqOutputs(value, freshLoops(used, ownShape.length))
-        const own = strings(regionFaq.output_idx)
-        return {
-          ...cell(own, ownShape, regionFaq).rewriteFaq(regionFaq),
-          output_idx: [...lift, ...own],
-          ranges: { ...liftRanges, ...record(regionFaq.ranges) },
-        }
+    if (isObject(value) && value.op === 'faq' && strings(value.output_idx).length > 0) {
+      const covering = coverRegion(value, region, fresh, fail)
+      const regionFaq = freshenFaqOutputs(covering, aliases)
+      const own = strings(regionFaq.output_idx)
+      return {
+        ...cell(own, ownShape, regionFaq).rewriteFaq(regionFaq),
+        output_idx: [...lift, ...own],
+        ranges: { ...liftRanges, ...record(regionFaq.ranges) },
       }
     }
     if (
@@ -633,10 +711,9 @@ function liftMakearray(
     ) {
       fail('a scalar makearray region value requires a single cell on each component axis')
     }
-    const singleton = freshLoops(used, region.length)
     const ranges = { ...liftRanges }
-    for (const [d, symbol] of singleton.entries()) setOwn(ranges, symbol, region[d])
-    return query([...lift, ...singleton], ranges, cell([], []).rewrite(value))
+    for (const [d, symbol] of fresh.entries()) setOwn(ranges, symbol, region[d])
+    return query([...lift, ...fresh], ranges, cell([], []).rewrite(value))
   })
   return {
     ...makearray,
@@ -673,7 +750,8 @@ function liftEquation(
   const fresh = freshLoops(used, axes.length + ownShape.length)
   const lift = fresh.slice(0, axes.length)
   let own = fresh.slice(axes.length)
-  for (const symbol of lift) used.add(symbol)
+  // Reserve the equation loops before choosing any singleton region loops.
+  for (const symbol of fresh) used.add(symbol)
   const liftRanges = rangesFor(lift, axes)
   const cell = (loops: string[], loopAxes: string[], outputFaq?: JsonObject): Cell =>
     new Cell(table, path, lift, loops, loopAxes, fail, outputFaq)
@@ -693,7 +771,7 @@ function liftEquation(
       ranges: lhsRanges,
     }
   } else if (isObject(rhs) && rhs.op === 'makearray') {
-    equation.rhs = liftMakearray(rhs, ownShape, lift, liftRanges, liftSizes, cell, used, fail)
+    equation.rhs = liftMakearray(rhs, ownShape, lift, liftRanges, liftSizes, cell, used, own, fail)
   } else {
     if (new Set(ownShape).size !== ownShape.length) fail('the result shape repeats an index set')
     equation.rhs = query([...lift, ...own], lhsRanges, cell(own, ownShape).rewrite(rhs))
