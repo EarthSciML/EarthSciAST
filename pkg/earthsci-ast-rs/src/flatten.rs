@@ -53,6 +53,7 @@ use crate::types::{
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use thiserror::Error;
 
@@ -434,13 +435,32 @@ pub enum FlattenError {
     #[error("{0}")]
     Migration(crate::diagnostic::DiagnosticError),
 
-    /// A model and a reaction system share a top-level key.
-    #[error("[duplicate_component_key] {path}: {message}")]
-    DuplicateComponentKey { path: String, message: String },
+    /// A structural defect `validate` reports too, which no flattened system
+    /// may carry: a key or independent variable no scoped path can carry
+    /// (`dotted_declaration_key`, `empty_declaration_key`,
+    /// `dotted_independent_variable`, esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6), a
+    /// model and a reaction system sharing a key (`duplicate_component_key`,
+    /// §4.9.1.4), a reference relative to a component that does not resolve
+    /// below it (`unresolved_scoped_ref`, §4.6), or a composed system whose
+    /// equations and unknowns do not balance (`equation_count_mismatch`,
+    /// §4.9.4). Carries the finding, whose code it reports, boxed to keep
+    /// the error small.
+    #[error("{}", structural_display(.0))]
+    Structural(Box<crate::validate::StructuralError>),
 
     /// The file contains no models or reaction systems to flatten.
     #[error("No models or reaction systems to flatten")]
     Empty,
+}
+
+/// `[code] path: message`, or `[code] message` for a finding about the whole
+/// flattened system, which has no pointer.
+fn structural_display(e: &crate::validate::StructuralError) -> String {
+    if e.path.is_empty() {
+        format!("[{}] {}", e.code, e.message)
+    } else {
+        format!("[{}] {}: {}", e.code, e.path, e.message)
+    }
 }
 
 impl FlattenError {
@@ -464,7 +484,7 @@ impl FlattenError {
             FlattenError::OperatorComposeAmbiguousBareName { .. } => {
                 "operator_compose_ambiguous_bare_name"
             }
-            FlattenError::DuplicateComponentKey { .. } => codes::DUPLICATE_COMPONENT_KEY,
+            FlattenError::Structural(e) => e.code.as_str(),
             FlattenError::ConflictingDerivative { .. } => codes::CONFLICTING_DERIVATIVE,
             FlattenError::VariableMapExpressionMissingFrom { .. } => {
                 codes::VARIABLE_MAP_TRANSFORM_MISSING_FROM
@@ -1050,17 +1070,190 @@ pub fn flatten_with_options(
     }
 }
 
+/// Refuse a document whose names would flatten ambiguous or dangling: a key
+/// or independent variable no scoped path can carry
+/// ([`crate::structural::declaration_name_errors`], esm-spec §4.9.1.3,
+/// §4.9.1.5, §4.9.1.6), a model and a reaction system sharing a key
+/// (§4.9.1.4), or a reference relative to its component that is not declared
+/// below it (§4.6, which namespacing would prefix into an undeclared name). A
+/// loaded document is refused at load for the first two already, so those
+/// cover one built in code.
 pub(crate) fn check_component_keys(file: &EsmFile) -> Result<(), FlattenError> {
-    if let Some(finding) = crate::structural::duplicate_component_key_errors(file)
-        .into_iter()
-        .next()
-    {
-        return Err(FlattenError::DuplicateComponentKey {
-            path: finding.path,
-            message: finding.message,
+    let mut findings = crate::structural::declaration_name_errors(file);
+    findings.extend(crate::structural::duplicate_component_key_errors(file));
+    findings.extend(crate::structural::unresolved_local_reference(file));
+    match findings.into_iter().next() {
+        Some(finding) => Err(FlattenError::Structural(Box::new(finding))),
+        None => Ok(()),
+    }
+}
+
+thread_local! {
+    /// Whether a Problem build is under way ([`BalanceScope`]): its flattens
+    /// leave the balance count to the build.
+    static BALANCE_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    /// The balance refusal of the whole document a deferred build flattened
+    /// ([`note_deferred_balance`]), reported if the build succeeds.
+    static DEFERRED_FINDING: std::cell::RefCell<Option<FlattenError>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While alive, the flatten's balance count (esm-spec §4.9.4) is deferred: a
+/// Problem build reports a more specific refusal (`ic_reads_state`, a doubly
+/// defined unknown) rather than the count, so it counts the whole document it
+/// flattened ([`note_deferred_balance`]) and reports the count only once the
+/// build has otherwise succeeded ([`BalanceScope::finish`]).
+pub(crate) struct BalanceScope {
+    previous: bool,
+    previous_finding: Option<FlattenError>,
+}
+
+impl BalanceScope {
+    pub(crate) fn enter() -> Self {
+        BalanceScope {
+            previous: BALANCE_DEFERRED.with(|d| d.replace(true)),
+            previous_finding: DEFERRED_FINDING.with(|f| f.borrow_mut().take()),
+        }
+    }
+
+    /// The balance refusal the build noted, if any.
+    pub(crate) fn finish(self) -> Result<(), FlattenError> {
+        match DEFERRED_FINDING.with(|f| f.borrow_mut().take()) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for BalanceScope {
+    fn drop(&mut self) {
+        BALANCE_DEFERRED.with(|d| d.set(self.previous));
+        DEFERRED_FINDING.with(|f| *f.borrow_mut() = self.previous_finding.take());
+    }
+}
+
+/// Inside a [`BalanceScope`], count `flat`, the whole of `file` flattened by
+/// the build, and note the first refusal for the scope's end. Outside one the
+/// flatten has counted already.
+pub(crate) fn note_deferred_balance(file: &EsmFile, flat: &FlattenedSystem) {
+    if !BALANCE_DEFERRED.with(Cell::get) {
+        return; // the flatten counted already
+    }
+    if let Err(e) = check_flattened_balance(file, flat) {
+        DEFERRED_FINDING.with(|f| {
+            f.borrow_mut().get_or_insert(e);
         });
     }
-    Ok(())
+}
+
+/// Refuse a flattened system whose non-`ic` equations do not balance its
+/// unknowns (esm-spec §4.9.4 "Where the balance is checked", the flatten
+/// layer): checked once, after every coupling entry has been applied, so it
+/// catches what composition unbalances and checks the coupled and operator
+/// models `validate` skips.
+///
+/// A reaction-system species that no equation targets by a `D(X)` or bare `X`
+/// left-hand side is not counted: it is the inert or catalyst species of
+/// esm-libraries-spec §4.6.1, which the flattened system leaves unconstrained
+/// on purpose. The count is defined only over scalar unknowns; with any
+/// arrayed unknown (a declared or lifted shape, or one written element by
+/// element) it is skipped (how a region-written arrayed unknown counts is
+/// open, Q-142).
+pub(crate) fn check_flattened_balance(
+    file: &EsmFile,
+    flat: &FlattenedSystem,
+) -> Result<(), FlattenError> {
+    let unknowns: IndexMap<&String, &ModelVariable> = flat
+        .state_variables
+        .iter()
+        .chain(&flat.observed_variables)
+        .collect();
+    let equations: Vec<&Equation> = flat
+        .equations
+        .iter()
+        .filter(|eq| !crate::initialization::is_initialization_equation(eq))
+        .collect();
+    // The count is defined over scalar unknowns only: skip it when an
+    // unknown declares a shape (a lifted one included, which carries its
+    // lifted shape) or is written element by element (a left-hand side
+    // holding an `index` or a `faq`).
+    fn writes_elements(expr: &Expr) -> bool {
+        let Expr::Operator(node) = expr else {
+            return false;
+        };
+        node.op == "index"
+            || crate::faq::is_faq_op(&node.op)
+            || node.any_child(&mut writes_elements)
+    }
+    if unknowns
+        .values()
+        .any(|v| v.shape.as_ref().is_some_and(|s| !s.is_empty()))
+        || equations.iter().any(|eq| writes_elements(&eq.lhs))
+    {
+        return Ok(());
+    }
+    // What a `D(X)` or bare `X` left-hand side targets.
+    let defined: HashSet<&str> = equations
+        .iter()
+        .filter_map(|eq| match &eq.lhs {
+            Expr::Variable(name) => Some(name.as_str()),
+            Expr::Operator(op) if op.op == "D" => match op.args.first() {
+                Some(Expr::Variable(name)) => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let mut species: HashSet<String> = HashSet::new();
+    for (name, rs) in file.reaction_systems.iter().flatten() {
+        for node in crate::types::component_tree(rs, name, "", crate::types::TreeOrder::Declared) {
+            species.extend(
+                node.component
+                    .species
+                    .keys()
+                    .map(|sp| format!("{}.{sp}", node.path)),
+            );
+        }
+    }
+    let counted: Vec<&String> = unknowns
+        .keys()
+        .copied()
+        .filter(|u| defined.contains(u.as_str()) || !species.contains(*u))
+        .collect();
+    if counted.len() == equations.len() {
+        return Ok(());
+    }
+    // An expression left-hand side targets every unknown it mentions.
+    let targets: HashSet<String> = equations
+        .iter()
+        .flat_map(|eq| crate::structural::equation_targets(std::slice::from_ref(*eq)))
+        .collect();
+    let mut untargeted: Vec<&str> = counted
+        .iter()
+        .filter(|u| !targets.contains(u.as_str()))
+        .map(|u| u.as_str())
+        .collect();
+    untargeted.sort_unstable();
+    let mut unknown_names: Vec<&str> = counted.iter().map(|u| u.as_str()).collect();
+    unknown_names.sort_unstable();
+    Err(FlattenError::Structural(Box::new(
+        crate::validate::StructuralError {
+            path: String::new(),
+            code: crate::validate::StructuralErrorCode::EquationCountMismatch,
+            message: format!(
+                "the flattened system has {} equation(s) and {} unknown(s); \
+             unknowns no equation targets: [{}] (esm-spec §4.9.4)",
+                equations.len(),
+                counted.len(),
+                untargeted.join(", ")
+            ),
+            details: serde_json::json!({
+                "unknowns": unknown_names,
+                "equations": equations.len(),
+                "missing_equations_for": untargeted,
+            }),
+        },
+    )))
 }
 
 /// The core flattening algorithm, operating over an already-`coupling_import`-
@@ -1276,7 +1469,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         .map(|fe| (fe.eq, fe.contributions))
         .unzip();
 
-    Ok(FlattenedSystem {
+    let flat = FlattenedSystem {
         independent_variables,
         state_variables,
         parameters,
@@ -1308,7 +1501,15 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
             bound_inputs,
             reserved_liftings: reserved_liftings(file),
         },
-    })
+    };
+    // Phase 6: the composed system balances (esm-spec §4.9.4, the flatten
+    // layer of the Q-134 ruling), unless a Problem build is under way, which
+    // counts once its own, more specific refusals have had their say
+    // ([`BalanceScope`]).
+    if !BALANCE_DEFERRED.with(Cell::get) {
+        check_flattened_balance(file, &flat)?;
+    }
+    Ok(flat)
 }
 
 /// Every `variable_map` whose `lifting` is one esm-spec §10.5 reserves
@@ -2375,14 +2576,19 @@ fn collect_component_systems(
 ) -> Result<(Vec<String>, Vec<SystemBlock>), FlattenError> {
     let mut source_systems = Vec::new();
     let mut per_system: Vec<SystemBlock> = Vec::new();
+    let independent = crate::structural::independent_variable(file);
 
     // Models first (spec §4.7.5 step 2), in the order the DOCUMENT declares
     // them (esm-libraries-spec §4.7.5 step 4, "Ordering"): key order is
     // observable in the flattened parameter vector, so it is never sorted.
     if let Some(models) = &file.models {
         for (name, model) in models {
-            let block =
-                build_model_block(name, model, flat_reg.component(&format!("models.{name}")))?;
+            let block = build_model_block(
+                name,
+                model,
+                flat_reg.component(&format!("models.{name}")),
+                &independent,
+            )?;
             source_systems.push(name.clone());
             per_system.push(block);
         }
@@ -2395,6 +2601,7 @@ fn collect_component_systems(
                 name,
                 rs,
                 flat_reg.component(&format!("reaction_systems.{name}")),
+                &independent,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -3524,6 +3731,7 @@ fn build_model_block(
     system_name: &str,
     model: &Model,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
+    independent: &str,
 ) -> Result<SystemBlock, FlattenError> {
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
@@ -3560,7 +3768,7 @@ fn build_model_block(
     // Which unknowns are ODE states and which are observed is DERIVED from
     // this model's equations (esm-spec §6.3.1), once, before namespacing.
     let class = crate::classification::Classification::of(model);
-    let mut ns = Namespacer::new(system_name, &sub_keys, &locals).with_refs(refs);
+    let mut ns = Namespacer::new(system_name, &sub_keys, &locals, independent).with_refs(refs);
 
     // DOCUMENT ORDER (esm-libraries-spec §4.7.5 step 4, "Ordering"): the
     // component's variables in the order the component declares them. A
@@ -3638,14 +3846,14 @@ fn build_model_block(
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_continuous_event(e, system_name, &sub_keys, &locals, refs))
+        .map(|e| namespace_continuous_event(e, system_name, &sub_keys, &locals, refs, independent))
         .collect();
     let discrete_events = model
         .discrete_events
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_discrete_event(e, system_name, &sub_keys, &locals, refs))
+        .map(|e| namespace_discrete_event(e, system_name, &sub_keys, &locals, refs, independent))
         .collect();
 
     // The component's guesses, namespaced in the same scope as the equations.
@@ -3686,7 +3894,12 @@ fn build_model_block(
     // A `{ "ref": … }` entry is not a subsystem to lower: reference resolution
     // runs before flattening, so one still unresolved contributes nothing.
     for (sub_name, sub_model) in model.inline_subsystems() {
-        let sub_block = build_model_block(&format!("{system_name}.{sub_name}"), sub_model, refs)?;
+        let sub_block = build_model_block(
+            &format!("{system_name}.{sub_name}"),
+            sub_model,
+            refs,
+            independent,
+        )?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);
         block.observed_vars.extend(sub_block.observed_vars);
@@ -3703,6 +3916,7 @@ fn build_reaction_block(
     system_name: &str,
     rs: &ReactionSystem,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
+    independent: &str,
 ) -> Result<SystemBlock, FlattenError> {
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
@@ -3775,7 +3989,7 @@ fn build_reaction_block(
     let lowered = crate::reactions::lower_reactions_to_equations(&rs.reactions, &rs.species)?;
     // A rate or constraint binds referenced operators' added parameters in
     // the reaction system's scope (esm-spec §9.6.4 rule 7).
-    let mut ns = Namespacer::new(system_name, &sub_keys, &locals).with_refs(refs);
+    let mut ns = Namespacer::new(system_name, &sub_keys, &locals, independent).with_refs(refs);
     let equations: Vec<Equation> = lowered
         .iter()
         .chain(rs.constraint_equations.iter().flatten())
@@ -3826,14 +4040,14 @@ fn build_reaction_block(
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_continuous_event(e, system_name, &sub_keys, &locals, refs))
+        .map(|e| namespace_continuous_event(e, system_name, &sub_keys, &locals, refs, independent))
         .collect();
     let discrete_events = rs
         .discrete_events
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_discrete_event(e, system_name, &sub_keys, &locals, refs))
+        .map(|e| namespace_discrete_event(e, system_name, &sub_keys, &locals, refs, independent))
         .collect();
 
     let mut block = SystemBlock {
@@ -3847,8 +4061,12 @@ fn build_reaction_block(
         discrete_events,
     };
     for (sub_name, sub_system) in rs.inline_subsystems() {
-        let sub_block =
-            build_reaction_block(&format!("{system_name}.{sub_name}"), sub_system, refs)?;
+        let sub_block = build_reaction_block(
+            &format!("{system_name}.{sub_name}"),
+            sub_system,
+            refs,
+            independent,
+        )?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);
         block.equations.extend(sub_block.equations);
@@ -3893,7 +4111,7 @@ fn namespace_expr(
     subsys: &HashSet<String>,
     locals: &HashSet<String>,
 ) -> Expr {
-    Namespacer::new(system_name, subsys, locals).expr(expr)
+    Namespacer::new(system_name, subsys, locals, "t").expr(expr)
 }
 
 /// One component's namespacing, remembered per shared subtree. A loaded document shares structurally identical subtrees
@@ -3912,8 +4130,8 @@ struct Namespacer<'a> {
     /// namespacing then scopes; a name its body binds as a loop symbol is
     /// not scoped in its bindings; and its name follows the registry rename.
     refs: Option<&'a crate::flatten_refs::ComponentRefs>,
-    /// Each distinct set of enclosing loop symbols, by id; id 0 is the empty
-    /// set.
+    /// Each distinct set of enclosing loop symbols, by id; id 0 holds only
+    /// the independent variable.
     scopes: Vec<HashSet<String>>,
     scope_ids: HashMap<Vec<String>, usize>,
     /// (node address, scope id) → (the node, its namespaced form). The node
@@ -3922,14 +4140,22 @@ struct Namespacer<'a> {
 }
 
 impl<'a> Namespacer<'a> {
-    fn new(system_name: &'a str, subsys: &'a HashSet<String>, locals: &'a HashSet<String>) -> Self {
+    /// The namespacer of component `system_name`. The document's
+    /// independent variable is global, so it is in scope everywhere, as a
+    /// loop symbol is where its binder reaches.
+    fn new(
+        system_name: &'a str,
+        subsys: &'a HashSet<String>,
+        locals: &'a HashSet<String>,
+        independent: &str,
+    ) -> Self {
         Namespacer {
             system_name,
             subsys,
             locals,
             refs: None,
-            scopes: vec![HashSet::new()],
-            scope_ids: HashMap::from([(Vec::new(), 0)]),
+            scopes: vec![HashSet::from([independent.to_string()])],
+            scope_ids: HashMap::from([(vec![independent.to_string()], 0)]),
             memo: HashMap::new(),
         }
     }
@@ -4094,8 +4320,9 @@ impl<'a> Namespacer<'a> {
     }
 }
 
-/// A leaf's namespaced form: `t` and the §6.4 `_var` placeholder are global,
-/// a bound loop symbol is left alone, a dotted reference is already
+/// A leaf's namespaced form: the §6.4 `_var` placeholder is global, a name
+/// in `bound` (a loop symbol, or the document's independent variable) is
+/// left alone, a dotted reference is already
 /// qualified unless its head is a local subsystem, and any other name takes
 /// the component's prefix.
 fn namespace_leaf(
@@ -4106,7 +4333,7 @@ fn namespace_leaf(
 ) -> Expr {
     match expr {
         Expr::Variable(name) => {
-            if name == "t" || name == VAR_PLACEHOLDER || bound.contains(name) {
+            if name == VAR_PLACEHOLDER || bound.contains(name) {
                 Expr::Variable(name.clone())
             } else if name.contains('.') {
                 let head = name.split('.').next().unwrap_or("");
@@ -4178,8 +4405,9 @@ fn namespace_continuous_event(
     subsys: &HashSet<String>,
     locals: &HashSet<String>,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
+    independent: &str,
 ) -> ContinuousEvent {
-    let mut ns = Namespacer::new(system_name, subsys, locals).with_refs(refs);
+    let mut ns = Namespacer::new(system_name, subsys, locals, independent).with_refs(refs);
     event.conditions = event.conditions.into_iter().map(|c| ns.expr(&c)).collect();
     event.affects = event
         .affects
@@ -4210,9 +4438,10 @@ fn namespace_discrete_event(
     subsys: &HashSet<String>,
     locals: &HashSet<String>,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
+    independent: &str,
 ) -> DiscreteEvent {
     use crate::types::DiscreteEventTrigger;
-    let mut ns = Namespacer::new(system_name, subsys, locals).with_refs(refs);
+    let mut ns = Namespacer::new(system_name, subsys, locals, independent).with_refs(refs);
     event.trigger = match event.trigger {
         DiscreteEventTrigger::Condition { expression } => DiscreteEventTrigger::Condition {
             expression: ns.expr(&expression),
@@ -4251,6 +4480,7 @@ pub(crate) enum ComponentEvent {
 pub(crate) fn namespaced_model_events(
     path: &str,
     model: &Model,
+    independent: &str,
     out: &mut Vec<(String, ComponentEvent)>,
 ) {
     let sub_keys: HashSet<String> = model
@@ -4273,6 +4503,7 @@ pub(crate) fn namespaced_model_events(
                 &sub_keys,
                 &locals,
                 None,
+                independent,
             )),
         ));
     }
@@ -4285,11 +4516,12 @@ pub(crate) fn namespaced_model_events(
                 &sub_keys,
                 &locals,
                 None,
+                independent,
             )),
         ));
     }
     for (key, sub) in model.inline_subsystems() {
-        namespaced_model_events(&format!("{path}.{key}"), sub, out);
+        namespaced_model_events(&format!("{path}.{key}"), sub, independent, out);
     }
 }
 
@@ -4300,6 +4532,7 @@ pub(crate) fn namespaced_model_events(
 pub(crate) fn namespaced_reaction_events(
     path: &str,
     rs: &ReactionSystem,
+    independent: &str,
     out: &mut Vec<(String, ComponentEvent)>,
 ) {
     let sub_keys: HashSet<String> = rs
@@ -4323,6 +4556,7 @@ pub(crate) fn namespaced_reaction_events(
                 &sub_keys,
                 &locals,
                 None,
+                independent,
             )),
         ));
     }
@@ -4335,11 +4569,12 @@ pub(crate) fn namespaced_reaction_events(
                 &sub_keys,
                 &locals,
                 None,
+                independent,
             )),
         ));
     }
     for (key, sub) in rs.inline_subsystems() {
-        namespaced_reaction_events(&format!("{path}.{key}"), sub, out);
+        namespaced_reaction_events(&format!("{path}.{key}"), sub, independent, out);
     }
 }
 

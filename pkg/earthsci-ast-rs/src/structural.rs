@@ -166,10 +166,10 @@ struct ModelCtx<'a> {
     /// check (which walks every equation first) so the aggregate check walks
     /// only those. `None` until the reference check has run.
     faq_equations: std::cell::RefCell<Option<Vec<bool>>>,
-    /// Scoped references this model's equations may use that are NOT top-level
-    /// systems: the `<sub>.<var>` fields of each DataSource mounted as a
-    /// subsystem (flatten lowers these to observeds `<model>.<sub>.<var>`).
-    local_scoped: HashSet<String>,
+    /// The references this model's equations read relative to the model:
+    /// `<sub>.<var>` for each variable of its subsystems at any depth, and the
+    /// subsystem keys such a reference starts from (esm-spec §4.6).
+    local_scoped: LocalScope,
     is_coupled: bool,
     /// The model's operator registry (esm-spec §9.6.4 rule 5): its references
     /// are read through it, never expanded.
@@ -199,7 +199,7 @@ impl<'a> ModelCtx<'a> {
             .other
             .extend(implicitly_declared_symbols(esm_file));
 
-        let local_scoped = subsystem_scoped_refs(model);
+        let local_scoped = LocalScope::of(model_name, model);
 
         // A COUPLED model — operator-composed or a coupling target — does not own
         // every name it mentions: `operator_compose`/`couple` merge the participating
@@ -326,59 +326,76 @@ impl<'a> ModelCtx<'a> {
         );
     }
 
-    /// Check the equation/unknown balance (esm-spec §4.9.4).
+    /// Check the equation/unknown balance (esm-spec §4.9.4), the validate
+    /// layer of the Q-134 ruling: the unknowns this model and its inline
+    /// subsystems declare at every depth, against the non-`ic` equations they
+    /// hold. A subsystem is counted with its model, never on its own, because
+    /// the parent may write the equation for a subsystem's unknown
+    /// (`D(Sub.x) ~ …`). A model a coupling entry names, and an operator model
+    /// (one whose equations mention `_var`), balance only after composition,
+    /// so the flatten checks them ([`crate::flatten`]) and this skips them.
     ///
     /// The check is UNKNOWNS vs EQUATIONS — not "state variables vs
-    /// time-derivative equations". An equation is credited whichever form its LHS
-    /// takes: a derivative (`D(x)/dt ~ …`), a bare variable (`x ~ …`, an
-    /// algebraic/observed equation), or an EXPRESSION (`H*H*SO4 ~ Ksp`, an
-    /// implicit algebraic constraint). Crediting only a bare-variable derivative
-    /// LHS undercounts every algebraic equation, which is why a
-    /// `system_kind: "nonlinear"` equilibrium model — no time derivative anywhere
-    /// — was reported as "0 ODE equations, 2 state variables" and rejected.
-    ///
-    /// `initialization_equations` (§6.2) are a separate block with a separate
-    /// balance and are deliberately NOT counted here.
+    /// time-derivative equations": an equation is credited whichever form its
+    /// LHS takes (see [`count_defining_equations`]).
     fn check_equation_balance(&self, errors: &mut Vec<StructuralError>) {
-        if self.is_coupled {
+        if self.is_coupled || is_operator_model(self.model) {
             return;
         }
-        // The model's UNKNOWNS, sorted. Sorted rather than declaration-ordered
-        // because `Model::variables` is a `HashMap`, which discards the JSON key
-        // order at parse: a stable answer is the only one this binding can give.
-        let unknown_vars: Vec<String> = self.class().unknowns();
-        let defining_equations = count_defining_equations(&self.model.equations);
-        if defining_equations != unknown_vars.len() {
-            let (extra_equations_for, missing_equations_for) =
-                analyze_equation_mismatch(&self.model.equations, &unknown_vars);
-
-            // The settled cross-binding detail key is `unknowns`
-            // (tests/invalid/expected_errors.json): esm 1.0.0 balances UNKNOWNS
-            // against equations, and `state_variables` named a type that no longer
-            // exists.
-            let mut details = serde_json::json!({
-                "unknowns": unknown_vars,
-                "equations": defining_equations,
-            });
-
-            if !missing_equations_for.is_empty() {
-                details["missing_equations_for"] = serde_json::json!(missing_equations_for);
-            }
-            if !extra_equations_for.is_empty() {
-                details["extra_equations_for"] = serde_json::json!(extra_equations_for);
-            }
-
-            errors.push(StructuralError {
-                path: self.model_path.clone(),
-                code: StructuralErrorCode::EquationCountMismatch,
-                message: format!(
-                    "Number of equations ({}) does not match number of unknowns ({})",
-                    defining_equations,
-                    unknown_vars.len()
-                ),
-                details,
-            });
+        let mut unknowns: Vec<String> = Vec::new();
+        let mut equations = 0;
+        let mut targets: HashSet<String> = HashSet::new();
+        // A target the model spells from the top level (`A.Sub.x` inside
+        // `A`) is the relative `Sub.x`, unless `A` is also one of its own
+        // subsystem keys, which makes the spelling relative (esm-spec §4.6).
+        let own = (!self.local_scoped.heads.contains(self.model_name))
+            .then(|| format!("{}.", self.model_name));
+        for node in component_tree(self.model, "", "", TreeOrder::Declared) {
+            let prefix = |name: &str| {
+                if node.path.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{}.{name}", node.path)
+                }
+            };
+            unknowns.extend(
+                node.component
+                    .variables
+                    .iter()
+                    .filter(|(_, v)| v.var_type == crate::VariableType::Unknown)
+                    .map(|(name, _)| prefix(name)),
+            );
+            equations += count_defining_equations(&node.component.equations);
+            targets.extend(equation_targets(&node.component.equations).map(|name| {
+                match own.as_deref().filter(|_| node.depth == 0) {
+                    Some(own) => name.strip_prefix(own).map_or(name.clone(), str::to_string),
+                    None => prefix(&name),
+                }
+            }));
         }
+        unknowns.sort();
+        if equations == unknowns.len() {
+            return;
+        }
+        let mut missing_equations_for: Vec<&String> =
+            unknowns.iter().filter(|u| !targets.contains(*u)).collect();
+        missing_equations_for.sort();
+        let mut details = serde_json::json!({
+            "unknowns": unknowns,
+            "equations": equations,
+        });
+        if !missing_equations_for.is_empty() {
+            details["missing_equations_for"] = serde_json::json!(missing_equations_for);
+        }
+        errors.push(StructuralError {
+            path: self.model_path.clone(),
+            code: StructuralErrorCode::EquationCountMismatch,
+            message: format!(
+                "Number of equations ({equations}) does not match number of unknowns ({})",
+                unknowns.len()
+            ),
+            details,
+        });
     }
 
     /// Build a unit environment once per model — expression-level dimensional
@@ -494,12 +511,14 @@ impl<'a> ModelCtx<'a> {
                 else {
                     continue;
                 };
-                let local_scoped = reference_names.get_or_insert_with(|| {
-                    let mut names =
-                        crate::reference_aliases::declared_parameter_suffixes(self.esm_file);
-                    names.extend(self.local_scoped.iter().cloned());
-                    names
-                });
+                let local_scoped =
+                    reference_names.get_or_insert_with(|| {
+                        let mut scope = self.local_scoped.clone();
+                        scope.members.extend(
+                            crate::reference_aliases::declared_parameter_suffixes(self.esm_file),
+                        );
+                        scope
+                    });
                 let mut binders = HashSet::new();
                 collect_bound_symbols(reference, &mut binders);
                 let is_declared = |name: &str| self.defined_vars.declares(name);
@@ -1942,50 +1961,86 @@ fn check_reserved_subsystem_names(
     }
 }
 
-/// One `dotted_declaration_key` finding per key of one declaration map that
-/// contains `.` (esm-spec §4.9.1.3), in sorted key order. A scoped reference
-/// is split on `.` and walked segment by segment, so such a key is unreachable
-/// and can collide with the nested path spelled the same way. Shared by the
-/// typed walk ([`dotted_declaration_key_errors`]) and the walk of the document
-/// as read ([`dotted_declaration_key_errors_json`]).
-fn check_dotted_declaration_keys<'a>(
+/// One finding per key of one declaration map that no scoped path can carry,
+/// in sorted key order: `dotted_declaration_key` for a key containing `.`
+/// (esm-spec §4.9.1.3), which the walk splits and so can never reach, and
+/// which can collide with the nested path spelled the same way;
+/// `empty_declaration_key` for the empty key (§4.9.1.6), which is no usable
+/// segment. Shared by the typed walk ([`declaration_name_errors`]) and the
+/// walk of the document as read ([`declaration_name_errors_json`]).
+fn check_declaration_keys<'a>(
     keys: impl IntoIterator<Item = &'a str>,
     container_path: &str,
     kind: &str,
     errors: &mut Vec<StructuralError>,
 ) {
-    let mut found: Vec<&str> = keys.into_iter().filter(|k| k.contains('.')).collect();
+    let mut found: Vec<&str> = keys
+        .into_iter()
+        .filter(|k| k.is_empty() || k.contains('.'))
+        .collect();
     found.sort_unstable();
-    errors.extend(found.into_iter().map(|name| StructuralError {
-        path: format!("{container_path}/{name}"),
-        code: StructuralErrorCode::DottedDeclarationKey,
-        message: format!(
-            "{kind} key '{name}' contains '.', which a scoped reference cannot reach \
-             (esm-spec §4.9.1.3)"
-        ),
-        details: serde_json::json!({ "name": name }),
+    errors.extend(found.into_iter().map(|name| {
+        let (code, message) = if name.is_empty() {
+            (
+                StructuralErrorCode::EmptyDeclarationKey,
+                format!("{kind} key is empty, which is not a usable scoped path segment"),
+            )
+        } else {
+            (
+                StructuralErrorCode::DottedDeclarationKey,
+                format!(
+                    "{kind} key '{name}' contains '.', which a scoped reference cannot reach \
+                     (esm-spec §4.9.1.3)"
+                ),
+            )
+        };
+        StructuralError {
+            path: format!("{container_path}/{name}"),
+            code,
+            message,
+            details: serde_json::json!({ "name": name }),
+        }
     }));
 }
 
-/// The declaration maps of one component a dotted key is refused in (esm-spec
+/// The `dotted_independent_variable` finding for an independent variable
+/// spelled with a `.` (esm-spec §4.9.1.5), which could equal the flat name of
+/// a declared variable. Shared by both walks, like [`check_declaration_keys`].
+fn check_independent_variable(name: Option<&str>, errors: &mut Vec<StructuralError>) {
+    let Some(name) = name.filter(|n| n.contains('.')) else {
+        return;
+    };
+    errors.push(StructuralError {
+        path: "/domain/independent_variable".to_string(),
+        code: StructuralErrorCode::DottedIndependentVariable,
+        message: format!(
+            "Independent variable '{name}' contains '.', which a flat variable name can spell"
+        ),
+        details: serde_json::json!({ "name": name }),
+    });
+}
+
+/// The declaration maps of one component whose keys are walked (esm-spec
 /// §4.9.1.3), with the noun each finding names its key by. `subsystems` is
 /// checked separately, as it is also descended into.
-const DOTTED_KEY_MAPS: [(&str, &str); 3] = [
+const WALKED_KEY_MAPS: [(&str, &str); 3] = [
     ("variables", "Variable"),
     ("species", "Species"),
     ("parameters", "Parameter"),
 ];
 
-/// Every `dotted_declaration_key` finding of `esm_file` (esm-spec §4.9.1.3):
-/// the keys of the top-level `models`, `reaction_systems` and
-/// `coupling_roles`, and of each component's `subsystems`, `variables`,
-/// `species` and `parameters`, inline subsystems at any depth included. The
-/// same findings `validate` reports; the build refuses on them too
-/// (`crate::problem`). A loaded document never reaches here with one — the
-/// schema refuses the key and the load reports these findings from the JSON
-/// ([`dotted_declaration_key_errors_json`]) — so this walk covers a document
-/// built in code.
-pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
+/// Every name of `esm_file` no scoped path can carry: each
+/// `dotted_declaration_key` (esm-spec §4.9.1.3) and `empty_declaration_key`
+/// (§4.9.1.6) among the keys of the top-level `models`, `reaction_systems`
+/// and `coupling_roles`, and of each component's `subsystems`, `variables`,
+/// `species` and `parameters`, inline subsystems at any depth included, after
+/// a `dotted_independent_variable` (§4.9.1.5). The same findings `validate`
+/// reports; the build refuses on them too (`crate::problem`). A loaded
+/// document never reaches here with one — the schema refuses each, and the
+/// load reports these findings from the JSON
+/// ([`declaration_name_errors_json`]) — so this walk covers a document built
+/// in code.
+pub(crate) fn declaration_name_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
     fn component<C: HasSubsystems + DeclarationMaps>(
         root: &C,
         pointer: &str,
@@ -1994,16 +2049,11 @@ pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<Structura
         for visit in component_tree(root, "", pointer, TreeOrder::Sorted) {
             for (field, kind, keys) in visit.component.declaration_maps() {
                 let at = format!("{}/{field}", visit.pointer);
-                check_dotted_declaration_keys(keys, &at, kind, errors);
+                check_declaration_keys(keys, &at, kind, errors);
             }
             if let Some(subs) = visit.component.subsystems() {
                 let at = format!("{}/subsystems", visit.pointer);
-                check_dotted_declaration_keys(
-                    subs.keys().map(String::as_str),
-                    &at,
-                    "Subsystem",
-                    errors,
-                );
+                check_declaration_keys(subs.keys().map(String::as_str), &at, "Subsystem", errors);
             }
         }
     }
@@ -2015,7 +2065,7 @@ pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<Structura
         errors: &mut Vec<StructuralError>,
     ) {
         let Some(map) = map else { return };
-        check_dotted_declaration_keys(
+        check_declaration_keys(
             map.keys().map(String::as_str),
             &format!("/{top}"),
             kind,
@@ -2028,6 +2078,13 @@ pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<Structura
         }
     }
     let mut errors = Vec::new();
+    check_independent_variable(
+        esm_file
+            .domain
+            .as_ref()
+            .and_then(|d| d.independent_variable.as_deref()),
+        &mut errors,
+    );
     top_level(esm_file.models.as_ref(), "models", "Model", &mut errors);
     top_level(
         esm_file.reaction_systems.as_ref(),
@@ -2036,7 +2093,7 @@ pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<Structura
         &mut errors,
     );
     if let Some(roles) = &esm_file.coupling_roles {
-        check_dotted_declaration_keys(
+        check_declaration_keys(
             roles.keys().map(String::as_str),
             "/coupling_roles",
             "Coupling role",
@@ -2047,8 +2104,8 @@ pub(crate) fn dotted_declaration_key_errors(esm_file: &EsmFile) -> Vec<Structura
 }
 
 /// A component's declaration maps other than `subsystems`, as `(field, noun,
-/// keys)`, for [`dotted_declaration_key_errors`]; the typed counterpart of
-/// [`DOTTED_KEY_MAPS`].
+/// keys)`, for [`declaration_name_errors`]; the typed counterpart of
+/// [`WALKED_KEY_MAPS`].
 trait DeclarationMaps {
     fn declaration_maps(&self) -> Vec<(&'static str, &'static str, Vec<&str>)>;
 }
@@ -2080,12 +2137,12 @@ impl DeclarationMaps for crate::ReactionSystem {
     }
 }
 
-/// [`dotted_declaration_key_errors`] over the document as read, for a load
-/// the schema refuses: the schema's `$defs/ComponentKey` pattern refuses the
-/// same keys, so a dotted key never reaches the typed walk, and the load
-/// carries these findings on its refusal instead. Runs after mount
-/// resolution, so a mounted subsystem's keys are inline here.
-pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec<StructuralError> {
+/// [`declaration_name_errors`] over the document as read, for a load the
+/// schema refuses: the schema refuses the same names (`$defs/ComponentKey`,
+/// the pattern on `independent_variable`), so none reaches the typed walk,
+/// and the load carries these findings on its refusal instead. Runs after
+/// mount resolution, so a mounted subsystem's keys are inline here.
+pub(crate) fn declaration_name_errors_json(doc: &serde_json::Value) -> Vec<StructuralError> {
     type Map = serde_json::Map<String, serde_json::Value>;
     fn map<'a>(v: &'a serde_json::Value, field: &str) -> Option<&'a Map> {
         v.get(field).and_then(serde_json::Value::as_object)
@@ -2097,13 +2154,13 @@ pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec
         kind: &str,
         errors: &mut Vec<StructuralError>,
     ) -> Vec<(&'a String, &'a serde_json::Value)> {
-        check_dotted_declaration_keys(map.keys().map(String::as_str), pointer, kind, errors);
+        check_declaration_keys(map.keys().map(String::as_str), pointer, kind, errors);
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|(k, _)| *k);
         sorted
     }
     fn component(c: &serde_json::Value, pointer: &str, errors: &mut Vec<StructuralError>) {
-        for (field, kind) in DOTTED_KEY_MAPS {
+        for (field, kind) in WALKED_KEY_MAPS {
             if let Some(m) = map(c, field) {
                 entries(m, &format!("{pointer}/{field}"), kind, errors);
             }
@@ -2116,6 +2173,11 @@ pub(crate) fn dotted_declaration_key_errors_json(doc: &serde_json::Value) -> Vec
         }
     }
     let mut errors = Vec::new();
+    check_independent_variable(
+        doc.pointer("/domain/independent_variable")
+            .and_then(serde_json::Value::as_str),
+        &mut errors,
+    );
     for (top, kind) in [
         ("models", "Model"),
         ("reaction_systems", "Reaction system"),
@@ -4877,57 +4939,45 @@ fn check_initialization_over_determination(
     });
 }
 
-/// Attribute equations to unknowns, for the DETAIL payload of an
-/// `equation_count_mismatch` (esm-spec §4.9.4).
+/// Every name the non-`ic` equations of one component target, for the
+/// `missing_equations_for` detail of an `equation_count_mismatch` (esm-spec
+/// §4.9.4), as the equations spell it:
 ///
-/// An equation is credited to an unknown whichever form its LHS takes:
-///
-/// * a derivative LHS — `D(x)/dt ~ …` credits `x`;
-/// * a bare-variable LHS — `x ~ …`, an algebraic/observed equation, credits `x`;
+/// * a derivative LHS — `D(x)/dt ~ …` targets `x`;
+/// * a bare-variable LHS — `x ~ …`, an algebraic/observed equation, targets `x`;
 /// * an EXPRESSION LHS — `H*H*SO4 ~ Ksp`, an implicit algebraic constraint —
-///   credits every state variable it mentions, since the constraint is what
-///   pins them jointly. (Crediting nothing here is what made the ISORROPIA
-///   equilibrium shape report both of its unknowns as "missing an equation".)
-fn analyze_equation_mismatch(
-    equations: &[crate::Equation],
-    state_vars: &[String],
-) -> (Vec<String>, Vec<String>) {
-    let state_vars_set: HashSet<_> = state_vars.iter().cloned().collect();
-    let mut lhs_vars = HashSet::new();
-
-    for equation in equations {
-        if crate::initialization::is_initialization_equation(equation) {
-            continue; // an initial condition defines nothing (see count above)
-        }
-        match &equation.lhs {
-            // Derivative LHS: `D(x)/dt ~ …`.
-            crate::Expr::Operator(op) if op.op == "D" => {
-                if let Some(crate::Expr::Variable(var_name)) = op.args.first() {
-                    lhs_vars.insert(var_name.clone());
+///   targets every name it mentions, since the constraint is what pins them
+///   jointly. (Crediting nothing here is what made the ISORROPIA equilibrium
+///   shape report both of its unknowns as "missing an equation".) A mentioned
+///   name that is not an unknown credits nothing.
+pub(crate) fn equation_targets(equations: &[crate::Equation]) -> impl Iterator<Item = String> + '_ {
+    equations
+        .iter()
+        .filter(|eq| !crate::initialization::is_initialization_equation(eq))
+        .flat_map(|equation| -> Vec<String> {
+            match &equation.lhs {
+                crate::Expr::Operator(op) if op.op == "D" => match op.args.first() {
+                    Some(crate::Expr::Variable(name)) => vec![name.clone()],
+                    _ => Vec::new(),
+                },
+                crate::Expr::Variable(name) => vec![name.clone()],
+                crate::Expr::Operator(_) => {
+                    let mut free = HashSet::new();
+                    crate::binders::collect_symbols(&equation.lhs, &mut free);
+                    free.into_iter().collect()
                 }
+                crate::Expr::Number(_) | crate::Expr::Integer(_) => Vec::new(),
             }
-            // Bare-variable LHS: `x ~ …`.
-            crate::Expr::Variable(var_name) => {
-                lhs_vars.insert(var_name.clone());
-            }
-            // Expression LHS: an implicit constraint over whichever unknowns it
-            // names.
-            crate::Expr::Operator(_) => {
-                let mut free = HashSet::new();
-                collect_bare_symbols(&equation.lhs, &mut free);
-                lhs_vars.extend(free.intersection(&state_vars_set).cloned());
-            }
-            crate::Expr::Number(_) | crate::Expr::Integer(_) => {}
-        }
-    }
+        })
+}
 
-    // Sorted, so a report names them in the same order on every run.
-    let mut extra_equations_for: Vec<_> = lhs_vars.difference(&state_vars_set).cloned().collect();
-    let mut missing_equations_for: Vec<_> = state_vars_set.difference(&lhs_vars).cloned().collect();
-    extra_equations_for.sort_unstable();
-    missing_equations_for.sort_unstable();
-
-    (extra_equations_for, missing_equations_for)
+/// Whether `model` is an operator model (esm-spec §6.4): one whose equations
+/// mention the `_var` placeholder, which balances only once composed.
+pub(crate) fn is_operator_model(model: &crate::Model) -> bool {
+    model.equations.iter().any(|eq| {
+        crate::expression::contains(&eq.lhs, crate::flatten::VAR_PLACEHOLDER)
+            || crate::expression::contains(&eq.rhs, crate::flatten::VAR_PLACEHOLDER)
+    })
 }
 
 pub(crate) fn validate_reaction_system(
@@ -5108,7 +5158,7 @@ pub(crate) fn validate_reaction_system(
                     expr,
                     &ref_scope,
                     system_refs,
-                    &HashSet::new(),
+                    &LocalScope::default(),
                     &format!("{ce_path}/{side}"),
                     ce_idx,
                     errors,
@@ -5138,7 +5188,7 @@ pub(crate) fn validate_reaction_system(
                     expression,
                     &rs_scope,
                     system_refs,
-                    &HashSet::new(),
+                    &LocalScope::default(),
                     &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/expression"),
                     0,
                     errors,
@@ -5156,7 +5206,9 @@ pub(crate) fn validate_reaction_system(
                 &ref_scope,
                 system_refs,
                 reference_names.get_or_insert_with(|| {
-                    crate::reference_aliases::declared_parameter_suffixes(esm_file)
+                    LocalScope::with_members(crate::reference_aliases::declared_parameter_suffixes(
+                        esm_file,
+                    ))
                 }),
                 &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
                 0,
@@ -5613,31 +5665,116 @@ fn validate_rate_expression(
     }
 }
 
-/// The full scoped references `<sub>.<var>` exposed by each DataSource mounted as
-/// a subsystem of `model` (RFC pure-io-data-loaders §4.3). `flatten` lowers each
-/// to a const-array-backed observed `<model>.<sub>.<var>`, so the owning model's
-/// own equations may reference it (`raw.k`, `index(raw.wind, …)`) even though
-/// `raw` is not a top-level system. A nested MODEL subsystem is not a DataSource
-/// and contributes nothing. Empty for a model with no subsystems.
-///
-/// Nested subsystems expose their members at every depth, under the relative
-/// dotted path from the owning model (`A.B.C.var`, esm-spec §4.9.2): stopping at
-/// the first level is the two-segment shortcut §4.9.2 rules out, and rejected
-/// an `ic` of a state five subsystems down.
-fn subsystem_scoped_refs(model: &crate::Model) -> HashSet<String> {
-    // ANY mounted subsystem exposes `<sub>.<var>` to the owning model, a model
-    // mounted by `ref` (§4.7 subsystem inclusion, e.g. `Solar` from
-    // lib/solar.esm, read as `Solar.solar_zenith_angle`) as much as one written
-    // inline: the loader has spliced every mount in by now.
-    subsystem_tree(model, "", "", TreeOrder::Declared)
-        .iter()
-        .flat_map(|node| {
-            node.component
-                .variables
-                .keys()
-                .map(|var| format!("{}.{var}", node.path))
+/// What a component's own expressions read relative to the component
+/// (esm-spec §4.6 "References inside a component"): a dotted reference whose
+/// first segment is a key of the component's own `subsystems` map walks from
+/// that subsystem, and only from it.
+#[derive(Clone, Default)]
+pub(crate) struct LocalScope {
+    /// The component's dotted name, for the message of a reference that does
+    /// not resolve below it.
+    owner: String,
+    /// `<sub>.<var>` for every variable of every subsystem at any depth, under
+    /// the relative dotted path from the component (`A.B.C.var`, esm-spec
+    /// §4.9.2): stopping at the first level is the two-segment shortcut §4.9.2
+    /// rules out. A mounted subsystem counts as much as an inline one: the
+    /// loader has spliced every mount in by now.
+    members: HashSet<String>,
+    /// The keys of the component's own `subsystems` map, an unresolved `ref`
+    /// among them: a reference starting with one never reads the top level.
+    heads: HashSet<String>,
+}
+
+impl LocalScope {
+    /// The local scope of model `owner`.
+    fn of(owner: &str, model: &crate::Model) -> Self {
+        LocalScope {
+            owner: owner.to_string(),
+            members: subsystem_tree(model, "", "", TreeOrder::Declared)
+                .iter()
+                .flat_map(|node| {
+                    node.component
+                        .variables
+                        .keys()
+                        .map(|var| format!("{}.{var}", node.path))
+                })
+                .collect(),
+            heads: model
+                .subsystems
+                .iter()
+                .flatten()
+                .map(|(k, _)| k.clone())
+                .collect(),
+        }
+    }
+
+    /// A scope with no subsystems that also reads `members` as declared (a
+    /// reaction system's test references).
+    pub(crate) fn with_members(members: HashSet<String>) -> Self {
+        LocalScope {
+            members,
+            ..LocalScope::default()
+        }
+    }
+
+    /// The `unresolved_scoped_ref` finding for `name`, when its first segment
+    /// is one of this component's subsystems and the rest of the path is not
+    /// declared below it; `None` when `name` is not relative to the component
+    /// or resolves there.
+    fn unresolved(&self, name: &str, path: &str, equation_index: usize) -> Option<StructuralError> {
+        let (head, _) = name.split_once('.')?;
+        if !self.heads.contains(head) || self.members.contains(name) {
+            return None;
+        }
+        let (_, component) = name.rsplit_once('.')?;
+        Some(StructuralError {
+            path: path.to_string(),
+            code: StructuralErrorCode::UnresolvedScopedRef,
+            message: format!(
+                "Scoped reference '{name}' cannot be resolved: '{head}' is a subsystem of '{}', \
+                 which declares no '{}'",
+                self.owner,
+                &name[head.len() + 1..]
+            ),
+            details: serde_json::json!({
+                "reference": name,
+                "equation_index": equation_index,
+                "missing_component": component,
+            }),
         })
-        .collect()
+    }
+}
+
+/// The first equation-side reference, in any model or inline subsystem at any
+/// depth, that is relative to its component (its first segment is one of the
+/// component's subsystem keys) and not declared below it (esm-spec §4.6
+/// "References inside a component"). Flattening would prefix it into a name no
+/// declaration carries, so the flatten refuses it
+/// ([`crate::flatten::check_component_keys`]); `validate` reports a top-level
+/// model's own through its reference walk.
+pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<StructuralError> {
+    for (name, model) in esm_file.models.iter().flatten() {
+        let pointer = format!("/models/{name}");
+        for node in component_tree(model, name, &pointer, TreeOrder::Declared) {
+            let scope = LocalScope::of(&node.path, node.component);
+            if scope.heads.is_empty() {
+                continue;
+            }
+            for (i, eq) in node.component.equations.iter().enumerate() {
+                for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
+                    let mut names = HashSet::new();
+                    crate::binders::collect_symbols(expr, &mut names);
+                    let mut names: Vec<String> = names.into_iter().collect();
+                    names.sort();
+                    let at = format!("{}/equations/{i}/{side}", node.pointer);
+                    if let Some(e) = names.iter().find_map(|n| scope.unresolved(n, &at, i)) {
+                        return Some(e);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// `<System>.<member>` → declared unit string for every member of the
@@ -5724,7 +5861,7 @@ pub(crate) fn validate_expression_references_with_systems<S: std::hash::BuildHas
     expr: &crate::Expr,
     defined_vars: &HashSet<String, S>,
     system_refs: &HashMap<String, SystemInfo>,
-    local_scoped: &HashSet<String>,
+    local_scoped: &LocalScope,
     base_path: &str,
     equation_index: usize,
     errors: &mut Vec<StructuralError>,
@@ -5779,7 +5916,7 @@ fn references_in_scope(
     expr: &crate::Expr,
     defined_vars: &NameScope<'_>,
     system_refs: &HashMap<String, SystemInfo>,
-    local_scoped: &HashSet<String>,
+    local_scoped: &LocalScope,
     base_path: &str,
     equation_index: usize,
     errors: &mut Vec<StructuralError>,
@@ -5796,11 +5933,15 @@ fn references_in_scope(
                 return; // These are always valid
             }
 
-            // A model-local scoped reference — a DataSource mounted as a
-            // subsystem exposes `<sub>.<var>` to the owning model's equations
-            // (RFC pure-io-data-loaders §4.3). It is not a top-level system, so
-            // it would otherwise be flagged UnresolvedScopedRef.
-            if local_scoped.contains(var_name) {
+            // A reference relative to the component (esm-spec §4.6): one
+            // naming a variable of its subsystems resolves; one whose first
+            // segment is a subsystem key but whose rest is not declared below
+            // it does not, and never falls back to the top level.
+            if local_scoped.members.contains(var_name) {
+                return;
+            }
+            if let Some(e) = local_scoped.unresolved(var_name, base_path, equation_index) {
+                errors.push(e);
                 return;
             }
 

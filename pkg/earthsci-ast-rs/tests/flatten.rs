@@ -722,7 +722,8 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
             update: None,
         },
     );
-    // Source model "S" has observed T_out.
+    // Source model "S" has the state T_out, held constant (the flattened
+    // system must balance, esm-spec §4.9.4).
     let mut vars_s = IndexMap::new();
     vars_s.insert(
         "T_out".to_string(),
@@ -773,7 +774,11 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
             name: None,
             reference: None,
             variables: vars_s,
-            equations: vec![],
+            equations: vec![Equation {
+                comment: None,
+                lhs: ddt("T_out"),
+                rhs: Expr::Number(0.0),
+            }],
             discrete_events: None,
             continuous_events: None,
             description: None,
@@ -845,6 +850,14 @@ fn flatten_couple_includes_connector_equations() {
             update: None,
         },
     );
+    // `bridge` is the unknown the connector equation defines (the flattened
+    // system must balance, esm-spec §4.9.4).
+    let bridge = ModelVariable {
+        var_type: VariableType::Unknown,
+        default: None,
+        ..vars_a["x"].clone()
+    };
+    vars_a.insert("bridge".to_string(), bridge);
     let mut models = IndexMap::new();
     models.insert(
         "A".to_string(),
@@ -869,10 +882,10 @@ fn flatten_couple_includes_connector_equations() {
             system_kind: None,
         },
     );
-    // Connector with one equation: lhs Variable "bridge", rhs Variable "A.x"
+    // Connector with one equation: lhs Variable "A.bridge", rhs Variable "A.x"
     let connector = serde_json::json!({
         "equations": [
-            { "lhs": "bridge", "rhs": "A.x" }
+            { "lhs": "A.bridge", "rhs": "A.x" }
         ]
     });
     let coupling = vec![CouplingEntry::Couple {
@@ -895,7 +908,7 @@ fn flatten_couple_includes_connector_equations() {
     let found = flat
         .equations
         .iter()
-        .any(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "bridge"));
+        .any(|eq| matches!(&eq.lhs, Expr::Variable(v) if v == "A.bridge"));
     assert!(
         found,
         "connector equation not found in flattened equations: {:?}",
@@ -1587,11 +1600,14 @@ fn couple_connector_creates_tendency_with_renamed_clock() {
     );
 }
 
-/// esm-libraries-spec §4.7.2: a multiplicative factor scales the target's ODE
-/// right-hand side — the last `D(to, t)` equation — even when a bare `to ~ …`
-/// equation comes after it in document order.
+/// esm-libraries-spec §4.7.2 meets esm-spec §4.9.4: a multiplicative factor
+/// scales the target's ODE right-hand side — the last `D(to, t)` equation —
+/// but a target that also carries a bare `to ~ …` equation is defined twice,
+/// so the composed system no longer balances and the flatten refuses it
+/// (the Q-134 ruling, which retired the shared
+/// `couple_multiplicative_tendency_first` corpus case).
 #[test]
-fn couple_multiplicative_scales_the_tendency_not_a_later_bare_equation() {
+fn couple_multiplicative_onto_a_doubly_defined_target_is_refused() {
     let doc = r#"{
       "esm": "2.0.0",
       "metadata": {"name": "T"},
@@ -1620,23 +1636,11 @@ fn couple_multiplicative_scales_the_tendency_not_a_later_bare_equation() {
       ]
     }"#;
     let file = earthsci_ast::load_string(doc).expect("document loads");
-    let flat = flatten(&file).expect("flattens");
-    let rhs_of = |want_tendency: bool| {
-        flat.equations
-            .iter()
-            .find(|eq| matches!(&eq.lhs, Expr::Operator(_)) == want_tendency)
-            .map(|eq| crate::common::canon(&eq.rhs))
-            .expect("both equations survive")
-    };
-    assert_eq!(
-        rhs_of(true),
-        json!({"op": "*", "args": ["Chem.f", "Surface.m"]}),
-        "only the tendency is scaled"
-    );
-    assert_eq!(
-        rhs_of(false),
-        json!("Chem.g"),
-        "the bare equation is untouched"
+    let err = flatten(&file).expect_err("two equations for one unknown");
+    assert_eq!(err.code(), Some("equation_count_mismatch"), "{err}");
+    assert!(
+        err.to_string().contains("2 equation(s) and 1 unknown(s)"),
+        "{err}"
     );
 }
 
@@ -1804,4 +1808,29 @@ fn operator_compose_merge_rekeys_the_guesses() {
     assert!(!flat.guesses.contains_key("Photo.O3"));
     let g = serde_json::to_value(&flat.guesses["Chem.ozone"]).unwrap();
     assert_eq!(g.as_f64(), Some(7.0), "the guess: {g}");
+}
+
+/// esm-spec §4.9.1: the document's independent variable is global, so
+/// namespacing leaves the renamed one bare and prefixes a variable that
+/// happens to be spelled `t`.
+#[test]
+fn flatten_leaves_a_renamed_independent_variable_global() {
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "renamed_time"},
+        "domain": {"independent_variable": "s"},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "default": 0.0},
+                "t": {"type": "parameter", "units": "1", "default": 2.0}
+            },
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "s"},
+                           "rhs": {"op": "+", "args": ["s", "t"]}}]
+        }}
+    });
+    let file = earthsci_ast::load_string(&doc.to_string()).expect("document loads");
+    let flat = flatten(&file).expect("flattens");
+    let mut names = rhs_vars(&flat.equations[0]);
+    names.sort();
+    assert_eq!(names, vec!["M.t".to_string(), "s".to_string()]);
 }

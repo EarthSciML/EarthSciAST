@@ -629,16 +629,17 @@ fn pass_schema(doc: &mut Doc<'_>) -> Result<(), PassError> {
     } else {
         validate_schema_as_read(&doc.value)
     };
-    // esm-spec §4.9.1.3: the schema's `$defs/ComponentKey` pattern refuses a
-    // dotted declaration key, which the typed `validate` therefore never sees;
-    // the refusal carries its `dotted_declaration_key` findings instead, so the
-    // load (and a build from the file) names the rule.
+    // esm-spec §4.9.1.3, §4.9.1.5, §4.9.1.6: the schema refuses a dotted or
+    // empty declaration key (`$defs/ComponentKey`) and a dotted independent
+    // variable (the pattern on `independent_variable`), which the typed
+    // `validate` therefore never sees; the refusal carries the structural
+    // findings instead, so the load (and a build from the file) names the rule.
     result.map_err(|e| {
-        let findings = crate::structural::dotted_declaration_key_errors_json(&doc.value);
+        let findings = crate::structural::declaration_name_errors_json(&doc.value);
         if findings.is_empty() {
             return PassError::from(e);
         }
-        let code = crate::diagnostic::codes::DOTTED_DECLARATION_KEY;
+        let code = findings[0].code.as_str();
         PassError::from(EsmError::StructuralDiagnostic {
             code,
             message: format!("[{code}] {}: {}", findings[0].path, findings[0].message),

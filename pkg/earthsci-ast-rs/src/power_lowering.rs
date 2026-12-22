@@ -383,10 +383,17 @@ pub(crate) fn lowered_copy(flat: &FlattenedSystem) -> Option<FlattenedSystem> {
 }
 
 /// Flatten for a Problem build and apply its document pass before compiling.
+/// `whole` says `file` is the whole document the build compiles, not one model
+/// taken alone: only that system is held to the equation balance
+/// ([`crate::flatten::note_deferred_balance`]).
 pub(crate) fn flatten_for_build(
     file: &crate::EsmFile,
+    whole: bool,
 ) -> Result<FlattenedSystem, crate::flatten::FlattenError> {
     let mut flat = crate::flatten::flatten(file)?;
+    if whole {
+        crate::flatten::note_deferred_balance(file, &flat);
+    }
     if SCOPE.with(Cell::get) == Some(true) {
         let n = lower_flattened(&mut flat);
         LAST_FIRED.with(|c| c.set(c.get().max(n)));

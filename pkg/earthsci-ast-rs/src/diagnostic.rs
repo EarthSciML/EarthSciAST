@@ -677,6 +677,14 @@ diagnostic_code_registry! {
     /// and walked segment by segment, so no reference can reach the key, and
     /// it can collide with a nested path spelled the same way.
     DOTTED_DECLARATION_KEY = "dotted_declaration_key" => DottedDeclarationKey;
+    /// An empty key in one of the maps `dotted_declaration_key` covers
+    /// (esm-spec §4.9.1.6): the empty string is not a usable scoped path
+    /// segment.
+    EMPTY_DECLARATION_KEY = "empty_declaration_key" => EmptyDeclarationKey;
+    /// A `domain.independent_variable` containing `.` (esm-spec §4.9.1.5): it
+    /// could equal the flat name of a declared variable, which flattening
+    /// could then not tell apart from time.
+    DOTTED_INDEPENDENT_VARIABLE = "dotted_independent_variable" => DottedIndependentVariable;
     /// A key naming both a top-level model and a top-level reaction system
     /// (esm-spec §4.9.1.4). The first segment of a scoped reference is looked
     /// up in either map, so the two share one namespace and the reference
@@ -970,9 +978,11 @@ mod error_code_tests {
             "dimensional_mismatch",
             "domain_unit_mismatch",
             "dotted_declaration_key",
+            "dotted_independent_variable",
             "duplicate_component_key",
             "duplicate_node_id",
             "element_type_uncarried",
+            "empty_declaration_key",
             "enum_duplicate_value",
             "enum_invalid_args",
             "enum_lowering_residual",
