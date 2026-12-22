@@ -15,7 +15,9 @@ impl<'m> TapeBuilder<'m> {
         self.rule.branch_bufs.clear();
         self.rule.branch_secs.clear();
         self.hoist_journal.clear();
-        self.sub_box_memo.clear();
+        // A new map, not `clear`: clearing costs the capacity the largest
+        // rule so far left, at every later rule.
+        self.sub_box_memo = Default::default();
         self.fault.first = None;
         self.fault.seq = 0;
         self.fault.prefix.clear();

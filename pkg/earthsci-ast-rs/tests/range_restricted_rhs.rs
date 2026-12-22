@@ -1957,8 +1957,7 @@ fn makearray_region_value_without_singleton_axes_admits_nothing_else() {
             ..Default::default()
         },
     )
-    .err()
-    .expect("native whole-domain compilation refuses the region");
+    .expect_err("native whole-domain compilation refuses the region");
     assert!(
         err.to_string()
             .contains("makearray: region value box does not match the region"),
