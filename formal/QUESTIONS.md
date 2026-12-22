@@ -766,6 +766,14 @@ with a pending question among its own clauses.
 - Problem: `$defs/ComponentKey` allowed the empty string and nothing in §4.9.1 forbade it, yet an empty segment cannot be written in a scoped reference that starts or ends with it.
 - Ruling: Editorial (2026-12-21, for the PR #1121 review): such a key MUST NOT be empty. DONE in PR #1121: esm-spec §4.9.1.6 and the code `empty_declaration_key`, `minLength: 1` on `$defs/ComponentKey`, all five bindings and the Lean adapter, `tests/invalid/empty_declaration_key.esm`.
 
+## Q-146 esm-spec.md §4.9.4: coupled fixtures the flatten-time balance now refuses, and which coupling entries exempt a model at validate
+- Clauses: `spec.4.9.4.flatten-refuses-imbalance`
+- Phase: 5
+- Found by: the five bindings' corpus sweeps after the Q-134 ruling
+- Problem: validate skips a model that a coupling entry names, so several documents that validated cleanly are refused at flatten once the whole system is counted. `tests/valid/scoped_refs_coupling.esm` and `tests/coupling/complete_coupling_types.esm` were fixed in this PR (five dangling unknowns became parameters; `EmissionSources` declares the `NO` it integrates), and the corpus case `couple_multiplicative_tendency_first` was removed because it pinned a doubly-defined unknown (CONFORMANCE §5.52). Four documents outside `tests/valid` are still refused and were not edited: `tests/coupling/couple_examples.esm` (2 equations for 3 unknowns; `FluidFlow.pressure` has none), `tests/scoping/deep_nesting_scoped_references.esm` (4 for 8), `tests/scoping/nested_subsystems.esm` (7 for 6; `Turbulence` writes `D(u)` for an undeclared `u`) and `tests/scoping/scoped_reference_resolution.esm` (8 for 7). The template fixtures `expression_templates/fixpoint_nested_deriv` and `godunov_beats_inner_deriv` were already unbalanced at validate. Separately, only `systems`, `from` and `to` exempt a model at validate; nothing says whether a `coupling_import` `bind`, a `callback`, an `operator_apply` or an event target does too.
+- Readings: fix each document's model (declare the missing equations or turn the dangling unknowns into parameters), or mark them as documents a flatten refuses; for the exemption, (a) only the three fields, (b) every coupling entry that names a component.
+- Recommendation: fix the four documents in a fixture-only follow-up (they are scoping and coupling examples whose point is not the dangling unknowns), and (a) for the exemption until a document needs more.
+
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`
 - Phase: 7
