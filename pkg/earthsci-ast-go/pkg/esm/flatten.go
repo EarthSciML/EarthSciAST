@@ -1549,12 +1549,24 @@ func dataSourceFields(fullPrefix string, names []string, rulesOf func(string) []
 // alone; and an ARRAYED definition (`y[i] ~ f(i)`) lands in BOTH — §6.3.1 makes
 // it observed, and it materializes into a buffer its consumers index rather than
 // being inlined, so the solver must allocate it.
-func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
+func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool, dotted dottedTargets) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	inlined := inlinedUnknownSet(model)
 	observed := map[string]bool{}
 	for _, name := range ObservedUnknowns(model) {
 		observed[name] = true
+	}
+	states := odeStateSet(model)
+	for name := range model.Variables {
+		switch full := fullPrefix + "." + name; {
+		case dotted.differentiated[full]:
+			delete(observed, name)
+		case dotted.defined[full] && !states[name]:
+			observed[name] = true
+			if dotted.bare[full] {
+				inlined[name] = true
+			}
+		}
 	}
 
 	varOrder := orderedKeys(model.Variables, file.declarationOrder(docPath+"/variables"))
@@ -1641,7 +1653,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, checkedSubKeys); err != nil {
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, dotted, checkedSubKeys); err != nil {
 		return nil, err
 	}
 	if len(checkedSubKeys) > 0 {
@@ -1655,7 +1667,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 
 // collectSubsystems collects either kind of child under either kind of parent.
 // A model parent supplies checkedSubKeys to record children for equation reference checks.
-func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, checkedSubKeys map[string]bool) error {
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, dotted dottedTargets, checkedSubKeys map[string]bool) error {
 	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := subsystems[subName]
 		isReaction := false
@@ -1686,7 +1698,7 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 			if !ok {
 				continue
 			}
-			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates)
+			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates, dotted)
 		}
 		if err != nil {
 			return err
@@ -1816,7 +1828,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	component.namespaceEquations(derived, fullPrefix, coordinates, subKeys, locals)
 	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, coordinates, subKeys, locals)
 
-	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, nil); err != nil {
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, dottedTargets{}, nil); err != nil {
 		return nil, err
 	}
 
@@ -3716,12 +3728,13 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 	var order []string
 	sources := file.DataSources
 	coordinates := documentCoordinateNames(file)
+	dotted := dottedTargetsOf(file.Models)
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
 		model := file.Models[name]
 		if model.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("models", name, model.unresolvedMountRef)
 		}
-		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates)
+		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates, dotted)
 		if err != nil {
 			return nil, nil, err
 		}

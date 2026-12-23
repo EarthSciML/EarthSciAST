@@ -278,6 +278,50 @@ function _inlineable_observed_unknowns(model::Model)::Set{String}
 end
 
 """
+    _DottedTargets(models)
+
+The unknowns `models` and their subsystems target by a dotted name, each by its
+full scoped name (esm-spec §4.6): `M.c` for `M.c ~ …` inside `M`, and `P.S.c` for
+`S.c ~ …` inside its parent `P`. The per-model classification reads a model's own
+names, so it does not see these. `bare` holds those a bare left-hand side names
+([`_inlineable_observed_unknowns`](@ref)), `defined` those a left-hand side of
+either form defines, and `differentiated` those under a time derivative.
+"""
+struct _DottedTargets
+    bare::Set{String}
+    defined::Set{String}
+    differentiated::Set{String}
+end
+_DottedTargets() = _DottedTargets(Set{String}(), Set{String}(), Set{String}())
+
+function _DottedTargets(models::AbstractDict{String, Model})
+    out = _DottedTargets()
+    for (name, model) in models
+        _visit_dotted!(out, name, model)
+    end
+    return out
+end
+
+function _visit_dotted!(out::_DottedTargets, path::AbstractString, model::Model)
+    for eq in model.equations
+        role, name = _lhs_role(eq.lhs)
+        '.' in name || continue
+        # A subsystem's name is read here, any other from the top level.
+        haskey(model.subsystems, first(split(name, '.'; limit = 2))) && (name = "$(path).$(name)")
+        if role === :derivative
+            push!(out.differentiated, name)
+        elseif role === :definition
+            push!(out.defined, name)
+            eq.lhs isa VarExpr && push!(out.bare, name)
+        end
+    end
+    for (name, sub) in model.subsystems
+        sub isa Model && _visit_dotted!(out, "$(path).$(name)", sub)
+    end
+    return
+end
+
+"""
     algebraic_unknowns(model::Model) -> Vector{String}
 
 The unknowns constrained only implicitly (`H*H*SO4 ~ Ksp`) — those an equation

@@ -23,9 +23,11 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    DottedTargets,
     _derivative_targets,
     _op,
     cells_set,
+    dotted_targets,
     explicit_initial_condition,
     in_left_hand_frame,
     index_set_extent,
@@ -1938,8 +1940,10 @@ def _collect_model(
     data_sources: dict[str, DataSource] | None = None,
     index_sets: dict[str, Any] | None = None,
     coordinates: frozenset[str] = frozenset(),
+    dotted: DottedTargets = DottedTargets(),
 ) -> _ComponentSystem:
-    """Collect a Model (recursively, including subsystems) into a _ComponentSystem."""
+    """Collect a Model (recursively, including subsystems) into a _ComponentSystem.
+    ``dotted`` holds the unknowns the document's equations target by a dotted name."""
     full_prefix = prefix or name
     component = _ComponentSystem(name=full_prefix)
 
@@ -1949,7 +1953,17 @@ def _collect_model(
     # for INLINING specifically, so their difference is exactly the arrayed
     # observeds that materialize into a buffer instead of being substituted away.
     observed = set(observed_unknowns(model))
-    materialized = observed - set(inlined_unknowns(model))
+    inlined = set(inlined_unknowns(model))
+    states = set(ode_states(model))
+    for var_name in model.variables:
+        full_name = f"{full_prefix}.{var_name}"
+        if full_name in dotted.differentiated:
+            observed.discard(var_name)
+        elif full_name in dotted.defined and var_name not in states:
+            observed.add(var_name)
+            if full_name in dotted.bare:
+                inlined.add(var_name)
+    materialized = observed - inlined
     _refuse_indexed_extent_mismatch(model, index_sets)
 
     # The namespacing scope, hoisted ABOVE the variable loop because a
@@ -2085,7 +2099,7 @@ def _collect_model(
     for sub_name, sub_model in model.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
         sub_component = _collect_model(
-            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates
+            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates, dotted
         )
         component.merge(sub_component)
 
@@ -3467,6 +3481,7 @@ def _collect_components(
     # SOURCE's `temporal` block.
     doc_data_sources = getattr(esm_file, "data_sources", None) or {}
     coordinates = _document_coordinates(esm_file)
+    dotted = dotted_targets(esm_file.models)
     for name, model in esm_file.models.items():
         components[name] = _collect_model(
             name,
@@ -3474,6 +3489,7 @@ def _collect_components(
             data_sources=doc_data_sources,
             index_sets=esm_file.index_sets,
             coordinates=coordinates,
+            dotted=dotted,
         )
         source_systems.append(name)
     for name, rs in esm_file.reaction_systems.items():

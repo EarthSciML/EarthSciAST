@@ -62,7 +62,6 @@ import type {
   Model,
   ModelVariable,
   ReactionSystem,
-  SubsystemRef,
 } from './types.js'
 import type { Distribution, ParameterUpdateSpec } from './types.js'
 import { numericValue } from './numeric-literal.js'
@@ -98,10 +97,15 @@ import {
   brownianParameters as classifyBrownian,
   derivativeTarget,
   discreteParameters as classifyDiscrete,
+  dottedTargets,
+  isSubsystemRef,
+  modelSubsystems,
   observedDefinitions,
   observedUnknowns,
+  odeStates,
   systemKind as classifySystemKind,
   updateRules,
+  type DottedTargets,
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
@@ -1093,26 +1097,6 @@ function describeCoupling(entry: CouplingEntry): string {
 // Component / subsystem helpers
 // ---------------------------------------------------------------------------
 
-function isSubsystemRef(entry: unknown): entry is SubsystemRef {
-  return entry !== null && typeof entry === 'object' && 'ref' in (entry as object)
-}
-
-/**
- * The child MODELS mounted on `model`. A `{ref}` stub carries no variables or
- * equations, and from 1.0.0 a data source is not a component — neither can be
- * flattened, so both are skipped.
- */
-function modelSubsystems(model: Model): Record<string, Model> {
-  const out: Record<string, Model> = {}
-  for (const [name, sub] of Object.entries(model.subsystems ?? {})) {
-    if (isSubsystemRef(sub)) continue
-    if (sub === null || typeof sub !== 'object') continue
-    if (!('variables' in sub)) continue
-    out[name] = sub as Model
-  }
-  return out
-}
-
 function reactionSubsystems(rs: ReactionSystem): Record<string, ReactionSystem> {
   const out: Record<string, ReactionSystem> = {}
   for (const [name, sub] of Object.entries(rs.subsystems ?? {})) {
@@ -1581,6 +1565,7 @@ function collectModel(
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
   coordinates: ReadonlySet<string>,
+  dotted: DottedTargets,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1597,6 +1582,15 @@ function collectModel(
   // inlined, so the solver must allocate it.
   const observed = new Set(observedUnknowns(model))
   const inlined = new Set(observedDefinitions(model, { bareOnly: true }).keys())
+  const states = new Set(odeStates(model))
+  for (const name of Object.keys(model.variables ?? {})) {
+    const full = `${fullPrefix}.${name}`
+    if (dotted.differentiated.has(full)) observed.delete(name)
+    else if (dotted.defined.has(full) && !states.has(name)) {
+      observed.add(name)
+      if (dotted.bare.has(full)) inlined.add(name)
+    }
+  }
 
   const subs = modelSubsystems(model)
   const subKeys = new Set(Object.keys(model.subsystems ?? {}))
@@ -1641,7 +1635,7 @@ function collectModel(
   for (const [subName, subModel] of Object.entries(subs)) {
     mergeComponent(
       component,
-      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates),
+      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates, dotted),
     )
   }
   return component
@@ -2790,9 +2784,13 @@ function collectComponents(file: EsmFile): {
   const dataSources = (file.data_sources ?? {}) as Record<string, DataSource>
 
   const coordinates = documentCoordinates(file)
-  for (const [name, model] of Object.entries(file.models ?? {})) {
-    if (isSubsystemRef(model)) continue
-    components[name] = collectModel(model as Model, name, dataSources, coordinates)
+  const models = Object.entries(file.models ?? {}).filter(([, m]) => !isSubsystemRef(m)) as [
+    string,
+    Model,
+  ][]
+  const dotted = dottedTargets(models)
+  for (const [name, model] of models) {
+    components[name] = collectModel(model, name, dataSources, coordinates, dotted)
     sourceSystems.push(name)
   }
   for (const [name, rs] of Object.entries(file.reaction_systems ?? {})) {

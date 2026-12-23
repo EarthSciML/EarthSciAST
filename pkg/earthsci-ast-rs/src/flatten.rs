@@ -2765,9 +2765,10 @@ fn collect_component_systems(
 ) -> Result<(Vec<String>, Vec<SystemBlock>), FlattenError> {
     let mut source_systems = Vec::new();
     let mut per_system: Vec<SystemBlock> = Vec::new();
-    let implicit = ImplicitNames {
+    let names = DocumentNames {
         independent: crate::structural::independent_variable(file),
         coordinates: crate::structural::document_coordinate_names(file),
+        dotted: crate::classification::DottedTargets::of(file.models.as_ref()),
     };
 
     // Models first (spec §4.7.5 step 2), in the order the DOCUMENT declares
@@ -2779,7 +2780,7 @@ fn collect_component_systems(
                 name,
                 model,
                 flat_reg.component(&format!("models.{name}")),
-                &implicit,
+                &names,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -2793,7 +2794,7 @@ fn collect_component_systems(
                 name,
                 rs,
                 flat_reg.component(&format!("reaction_systems.{name}")),
-                &implicit,
+                &names,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -3920,20 +3921,22 @@ struct SystemBlock {
 }
 
 /// The names every component reads without declaring them (esm-spec §4.9.1).
-struct ImplicitNames {
+struct DocumentNames {
     /// `domain.independent_variable`, or `t`.
     independent: String,
     /// The document's coordinate names, clauses (i) and (ii).
     coordinates: HashSet<String>,
+    /// The unknowns an equation targets by a dotted name.
+    dotted: crate::classification::DottedTargets,
 }
 
 fn build_model_block(
     system_name: &str,
     model: &Model,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    implicit: &ImplicitNames,
+    names: &DocumentNames,
 ) -> Result<SystemBlock, FlattenError> {
-    let independent = implicit.independent.as_str();
+    let independent = names.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut observed_vars = IndexMap::new();
@@ -4005,8 +4008,12 @@ fn build_model_block(
             //     exactly as filing an algebraic unknown outside
             //     `state_variables` did before 45fa534a0.
             VariableType::Unknown => {
-                if class.is_observed(var_name) {
-                    if !class.is_inlined(var_name) {
+                let dotted =
+                    !class.is_ode_state(var_name) && names.dotted.defined.contains(&namespaced);
+                if (class.is_observed(var_name) || dotted)
+                    && !names.dotted.differentiated.contains(&namespaced)
+                {
+                    if !class.is_inlined(var_name) && !names.dotted.bare.contains(&namespaced) {
                         state_vars.insert(namespaced.clone(), cloned.clone());
                     }
                     observed_vars.insert(namespaced, cloned);
@@ -4026,7 +4033,7 @@ fn build_model_block(
     }
 
     let equations: Vec<FlatEq> = ns
-        .equations(&model.equations, &implicit.coordinates)
+        .equations(&model.equations, &names.coordinates)
         .into_iter()
         .map(|eq| {
             FlatEq::authored(
@@ -4091,12 +4098,8 @@ fn build_model_block(
     // A `{ "ref": … }` entry is not a subsystem to lower: reference resolution
     // runs before flattening, so one still unresolved contributes nothing.
     for (sub_name, sub_model) in model.inline_subsystems() {
-        let sub_block = build_model_block(
-            &format!("{system_name}.{sub_name}"),
-            sub_model,
-            refs,
-            implicit,
-        )?;
+        let sub_block =
+            build_model_block(&format!("{system_name}.{sub_name}"), sub_model, refs, names)?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);
         block.observed_vars.extend(sub_block.observed_vars);
@@ -4113,9 +4116,9 @@ fn build_reaction_block(
     system_name: &str,
     rs: &ReactionSystem,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    implicit: &ImplicitNames,
+    names: &DocumentNames,
 ) -> Result<SystemBlock, FlattenError> {
-    let independent = implicit.independent.as_str();
+    let independent = names.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
 
@@ -4192,7 +4195,7 @@ fn build_reaction_block(
         lowered
             .iter()
             .chain(rs.constraint_equations.iter().flatten()),
-        &implicit.coordinates,
+        &names.coordinates,
     );
 
     let mut observed_vars = IndexMap::new();
@@ -4260,7 +4263,7 @@ fn build_reaction_block(
             &format!("{system_name}.{sub_name}"),
             sub_system,
             refs,
-            implicit,
+            names,
         )?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);

@@ -1329,6 +1329,7 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
     st = FlattenState(file, template_registry)
     ct = file.component_templates
     if file.models !== nothing
+        dotted = _DottedTargets(file.models)
         for (name, model) in file.models
             push!(st.components, name)
             _collect_model!(
@@ -1337,7 +1338,8 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
                 tpl_rename = get(template_rename, name, nothing),
                 tpl_captures = template_captures(
                     ct === nothing ? nothing : get(ct, "models.$(name)", nothing)
-                )
+                ),
+                dotted = dotted
             )
         end
     end

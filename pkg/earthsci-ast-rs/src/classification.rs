@@ -833,6 +833,61 @@ pub(crate) fn observed_definitions_of_parts(
     owned_definitions(UnknownPartition::of(variables, equations).observed_definitions)
 }
 
+/// The unknowns the models of a document target by a dotted name, each by its
+/// full scoped name (esm-spec §4.6): `M.c` for `M.c ~ …` inside `M`, and `P.S.c`
+/// for `S.c ~ …` inside its parent `P`. [`Classification`] reads a model's own
+/// names, so it does not see these.
+#[derive(Default)]
+pub(crate) struct DottedTargets {
+    /// Named by a bare left-hand side, so inlined.
+    pub(crate) bare: BTreeSet<String>,
+    /// Defined by a left-hand side of either form.
+    pub(crate) defined: BTreeSet<String>,
+    /// Under a time derivative.
+    pub(crate) differentiated: BTreeSet<String>,
+}
+
+impl DottedTargets {
+    /// Those of `models` and their subsystems.
+    pub(crate) fn of(models: Option<&IndexMap<String, Model>>) -> Self {
+        let mut out = Self::default();
+        for (name, model) in models.into_iter().flatten() {
+            out.visit(name, model);
+        }
+        out
+    }
+
+    fn visit(&mut self, path: &str, model: &Model) {
+        let subsystem = |head: &str| {
+            (model.subsystems.as_ref()).is_some_and(|subsystems| subsystems.contains_key(head))
+        };
+        // A subsystem's name is read here, any other from the top level.
+        let full = |name: &str| {
+            let (head, _) = name.split_once('.')?;
+            Some(if subsystem(head) {
+                format!("{path}.{name}")
+            } else {
+                name.to_string()
+            })
+        };
+        for eq in &model.equations {
+            match lhs_form_ref(&eq.lhs) {
+                LhsFormRef::Derivative(name) => self.differentiated.extend(full(name)),
+                LhsFormRef::Bare(name) => {
+                    if matches!(eq.lhs, Expr::Variable(_)) {
+                        self.bare.extend(full(name));
+                    }
+                    self.defined.extend(full(name));
+                }
+                LhsFormRef::Expression => {}
+            }
+        }
+        for (name, sub) in model.inline_subsystems() {
+            self.visit(&format!("{path}.{name}"), sub);
+        }
+    }
+}
+
 /// Whether any equation's left-hand side is a bare (or indexed) variable, the
 /// only form that defines an observed unknown.
 fn defines_by_name(equations: &[Equation]) -> bool {

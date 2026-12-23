@@ -351,12 +351,15 @@ knows which component an expression came from — the "same renaming map …
 applies identically to … references" §10.7 mandates — and is threaded unchanged
 into subsystems, whose templates merged into their owner's registry at load.
 `nothing` (the common case: no collision) skips the rewrite entirely.
+
+`dotted` holds the unknowns the document's equations target by a dotted name.
 """
 function _collect_model!(
         st, model::Model, prefix::String;
         tpl_added::Union{Nothing, AbstractDict{String, Vector{String}}} = nothing,
         tpl_rename::Union{Nothing, AbstractDict{String, String}} = nothing,
-        tpl_captures::_TplCaptures = _NO_CAPTURES
+        tpl_captures::_TplCaptures = _NO_CAPTURES,
+        dotted::_DottedTargets = _DottedTargets()
     )
     local_names = Set{String}(keys(model.variables))
     subsystem_names = Set{String}(keys(model.subsystems))
@@ -397,6 +400,16 @@ function _collect_model!(
     # its `update` block travels with it into the run file.
     _observed_here = Set(observed_unknowns(model))
     _inlineable_here = _inlineable_observed_unknowns(model)
+    _states_here = Set(ode_states(model))
+    for name in keys(model.variables)
+        full = "$(prefix).$(name)"
+        if full in dotted.differentiated
+            delete!(_observed_here, name)
+        elseif full in dotted.defined && !(name in _states_here)
+            push!(_observed_here, name)
+            full in dotted.bare && push!(_inlineable_here, name)
+        end
+    end
     for (name, var) in model.variables
         namespaced = "$(prefix).$(name)"
         # A variable's update rules and bounds are namespaced exactly as an
@@ -467,7 +480,8 @@ function _collect_model!(
         sub_model isa Model || continue
         _collect_model!(
             st, sub_model, "$(prefix).$(sub_name)";
-            tpl_added = tpl_added, tpl_rename = tpl_rename, tpl_captures = tpl_captures
+            tpl_added = tpl_added, tpl_rename = tpl_rename, tpl_captures = tpl_captures,
+            dotted = dotted
         )
     end
     return

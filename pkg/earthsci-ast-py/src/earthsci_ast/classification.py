@@ -65,6 +65,7 @@ The cross-language oracle is ``tests/conformance/classification/``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
@@ -299,6 +300,51 @@ def lhs_targets(lhs: Any) -> set[str]:
         return found
     name = _base_name(lhs)
     return {name} if name else set()
+
+
+@dataclass(frozen=True)
+class DottedTargets:
+    """The unknowns the models of a document target by a dotted name, each by its
+    full scoped name (esm-spec §4.6): ``M.c`` for ``M.c ~ …`` inside ``M``, and
+    ``P.S.c`` for ``S.c ~ …`` inside its parent ``P``. The per-model
+    classification reads a model's own names, so it does not see these."""
+
+    #: Named by a bare left-hand side, so inlined (:func:`inlined_unknowns`).
+    bare: frozenset[str] = frozenset()
+    #: Defined by a left-hand side of either form (:func:`observed_unknowns`).
+    defined: frozenset[str] = frozenset()
+    #: Under a time derivative (:func:`ode_states`).
+    differentiated: frozenset[str] = frozenset()
+
+
+def dotted_targets(models: Mapping[str, Any]) -> DottedTargets:
+    """The :class:`DottedTargets` of ``models`` and their subsystems."""
+    bare: set[str] = set()
+    defined: set[str] = set()
+    differentiated: set[str] = set()
+
+    def visit(path: str, model: Any) -> None:
+        subsystems = _field(model, "subsystems") or {}
+
+        def full(name: str) -> str:
+            # A subsystem's name is read here, any other from the top level.
+            return f"{path}.{name}" if name.partition(".")[0] in subsystems else name
+
+        for eq in _field(model, "equations") or ():
+            lhs = _lhs(eq)
+            targets = {name for name in lhs_targets(lhs) if "." in name}
+            if _derivative_targets(lhs):
+                differentiated.update(map(full, targets))
+            else:
+                defined.update(map(full, targets))
+                if isinstance(lhs, str):
+                    bare.update(map(full, targets))
+        for name, sub in subsystems.items():
+            visit(f"{path}.{name}", sub)
+
+    for name, model in models.items():
+        visit(name, model)
+    return DottedTargets(frozenset(bare), frozenset(defined), frozenset(differentiated))
 
 
 def is_implicit_lhs(lhs: Any) -> bool:
