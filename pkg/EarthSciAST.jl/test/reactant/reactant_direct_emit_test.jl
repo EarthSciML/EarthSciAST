@@ -1492,13 +1492,14 @@ end
 
     @testset "an axis key names inner counters by depth, enclosing ones by value" begin
         node = ESM_DE._mknode
-        # A key counted over `k`: the sum over `j` of `j * k`, or of `m * k` with
+        # A key counted over `k`: the sum over `j` of `j * k`, `k * k`, or `m * k` with
         # `m` an enclosing loop's counter.
         value(r) = r[]
-        function key(pick; enclosing = 3)
-            k, j, m = Ref(1), Ref(3), Ref(enclosing)
+        function key(pick; inner = 3, enclosing = 3)
+            k, j, m = Ref(1), Ref(inner), Ref(enclosing)
             read(r) = node(kind = ESM_DE._NK_LOOPVAR, payload = r)
-            body = node(kind = ESM_DE._NK_OP, op = :*, children = [read(pick == :inner ? j : m), read(k)])
+            factor = (inner = j, counted = k, enclosing = m)[pick]
+            body = node(kind = ESM_DE._NK_OP, op = :*, children = [read(factor), read(k)])
             loop = node(
                 kind = ESM_DE._NK_CONTRACTION_LOOP, op = :+, payload = ESM_DE._ContractLoop(j, 1, 4, 1),
                 children = [body]
@@ -1507,7 +1508,9 @@ end
             return EXT_DE._de_axis_key(value, loop, (k,)), EXT_DE._de_axis_key(value, batch, 1, (k,))
         end
         # Each call makes its own counters, as each lane does.
-        @test key(:inner) == key(:inner) && key(:enclosing) == key(:enclosing)
+        @test key(:inner) == key(:inner; inner = 4)
+        @test all(key(:inner) .!= key(:counted))
+        @test key(:enclosing) == key(:enclosing)
         @test all(key(:enclosing) .!= key(:enclosing; enclosing = 4))
         # The inner counter's leftover value equals the enclosing one's here.
         @test all(key(:inner) .!= key(:enclosing))
