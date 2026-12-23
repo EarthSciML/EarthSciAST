@@ -536,13 +536,10 @@ fn pass_data_source_extents(doc: &mut Doc<'_>) -> Result<(), PassError> {
 /// resolution consumes them in place.
 fn pass_resolve_mounts(doc: &mut Doc<'_>) -> Result<(), PassError> {
     let mount_edges = crate::ref_loading::mount_edge_skeleton(&doc.value);
-    let written = if doc.options.record_lifts {
+    if doc.options.record_lifts {
         doc.facts.lifted_mounts =
             crate::lift_record::take_edges(&mut doc.value).map_err(PassError::Schema)?;
-        Vec::new()
-    } else {
-        crate::lift_record::edges(&doc.value)
-    };
+    }
     let marks_before = crate::lower_expression_templates::template_origins_placed();
     doc.facts.staged_index_sets = {
         let _mark = crate::lower_expression_templates::MarkTemplateOrigins::on();
@@ -557,7 +554,6 @@ fn pass_resolve_mounts(doc: &mut Doc<'_>) -> Result<(), PassError> {
         message: e.to_string(),
         findings: crate::ref_loading::mount_edge_errors(&mount_edges, &doc.base),
     })?;
-    crate::lift_record::refuse_sibling_reads(&doc.value, &written).map_err(PassError::Schema)?;
     crate::lift_record::check_mounts(&mut doc.value, &doc.facts.lifted_mounts)
         .map_err(PassError::Schema)?;
     doc.facts.mounts_marked =

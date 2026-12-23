@@ -598,6 +598,7 @@ fn walk_top_level(
         precision: &precision,
         host_index_sets: &host_index_sets,
     };
+    let written_lifts = crate::lift_record::edges(value);
     let obj = match value.as_object_mut() {
         Some(o) => o,
         None => return Ok(Map::new()),
@@ -669,6 +670,9 @@ fn walk_top_level(
         }
     }
 
+    if let Some(models) = obj.get("models") {
+        crate::lift_record::refuse_sibling_reads(models, &written_lifts)?;
+    }
     hoist_subsystem_data_sources(obj)?;
 
     // Write the merged registry back so the merged axes are visible post-load
@@ -780,6 +784,13 @@ struct EdgeNouns<'a> {
     edge: &'a str,
 }
 
+/// Definitions referenced by the mounting document's transforms.
+struct ReceivingOperators<'a> {
+    block: &'a str,
+    selector: Option<&'a str>,
+    names: &'a [String],
+}
+
 /// A referenced document resolved in its own scope at a §4.7 mount edge, ready
 /// for its caller to extract the component and splice it in.
 struct MountedLeaf {
@@ -834,13 +845,22 @@ fn resolve_mount_edge(
     nouns: &EdgeNouns<'_>,
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
+    receiver: Option<ReceivingOperators<'_>>,
 ) -> Result<MountedLeaf, DiagnosticError> {
     let (canonical, mut comp) = load_ref_document(ref_str, scope.base_path, visited, ref_noun)?;
     // Read before anything below can consume the leaf's `domain`.
     let precision = declared_element_type(&comp);
     let leaf_dir = canonical.parent().unwrap_or(scope.base_path).to_path_buf();
     let result = resolve_loaded_leaf(
-        &mut comp, &leaf_dir, &canonical, edge, ref_str, nouns, scope, visited,
+        &mut comp,
+        &leaf_dir,
+        &canonical,
+        edge,
+        ref_str,
+        nouns,
+        scope,
+        visited,
+        receiver.as_ref(),
     );
     visited.remove(&canonical);
     let data_sources = result?;
@@ -866,6 +886,7 @@ fn resolve_loaded_leaf(
     nouns: &EdgeNouns<'_>,
     scope: &MountScope<'_>,
     visited: &mut HashSet<PathBuf>,
+    receiver: Option<&ReceivingOperators<'_>>,
 ) -> Result<Option<Value>, DiagnosticError> {
     // A §4.7 mount MUST NOT target a template-library file — the two reference
     // mechanisms are disjoint (esm-spec §9.7.1) — nor a coupling-library file,
@@ -1012,7 +1033,8 @@ fn resolve_loaded_leaf(
     // mounted component's own registry at a top-level mount. Mirrors the Julia
     // reference `_mounted_registries!`.
     crate::lower_expression_templates::lower_mounted_leaf(comp)?;
-    crate::lower_expression_templates::mounted_registries(comp);
+    let received = receiver.map(|receiver| (receiver.block, receiver.selector, receiver.names));
+    crate::lower_expression_templates::mounted_registries(comp, received);
 
     // esm-spec §9.3: the leaf's `enum` ops resolve against ITS OWN `enums`
     // block, here, while that block is still at hand. The mounting document's
@@ -1077,6 +1099,7 @@ fn apply_edge_lift_over(
     leaf: &MountedLeaf,
     scope: &MountScope<'_>,
     mount_noun: &str,
+    received_operators: &[String],
 ) -> Result<(), DiagnosticError> {
     if !edge.contains_key(crate::lift_over::LIFT_OVER_KEY) {
         return Ok(());
@@ -1096,6 +1119,7 @@ fn apply_edge_lift_over(
             env: scope.merge_env,
         },
         mount_noun,
+        received_operators,
     )
 }
 
@@ -1173,6 +1197,10 @@ fn inline_toplevel_refs(
         None => return Ok(()),
     };
 
+    if edge_names.is_empty() {
+        return Ok(());
+    }
+    let received = crate::lower_expression_templates::received_transform_refs(obj);
     for name in edge_names {
         let entry = obj
             .get_mut(form.block)
@@ -1186,6 +1214,12 @@ fn inline_toplevel_refs(
             .and_then(|v| v.as_str())
             .expect("edge filter admits only a string ref");
         let mount_noun = format!("top-level {} ref '{ref_str}'", form.noun);
+        let sel = entry_obj.get(form.selector).and_then(Value::as_str);
+        let receiver = received.get(&name).map(|names| ReceivingOperators {
+            block: form.block,
+            selector: sel,
+            names,
+        });
         let mut leaf = resolve_mount_edge(
             entry_obj,
             ref_str,
@@ -1197,9 +1231,9 @@ fn inline_toplevel_refs(
             },
             scope,
             visited,
+            receiver,
         )?;
 
-        let sel = entry_obj.get(form.selector).and_then(|v| v.as_str());
         check_toplevel_component(form, &leaf.doc, sel, ref_str, &leaf.canonical)?;
         let systems = leaf.doc[form.block]
             .as_object_mut()
@@ -1221,7 +1255,15 @@ fn inline_toplevel_refs(
         if let Some(component_obj) = component.as_object_mut() {
             component_obj.remove("tests");
         }
-        apply_edge_lift_over(&mut component, entry_obj, &leaf, scope, &mount_noun)?;
+        let operators = received.get(&name).map_or(&[][..], Vec::as_slice);
+        apply_edge_lift_over(
+            &mut component,
+            entry_obj,
+            &leaf,
+            scope,
+            &mount_noun,
+            operators,
+        )?;
         finish_mounted_component(
             &mut component,
             &leaf,
@@ -1585,6 +1627,7 @@ fn resolve_value(
             },
             scope,
             visited,
+            None,
         )?;
 
         let block = single_system_block(&leaf.doc, &leaf.canonical)?;
@@ -1593,7 +1636,7 @@ fn resolve_value(
             .and_then(|systems| systems.values_mut().next())
             .expect("checked one system")
             .take();
-        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun)?;
+        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun, &[])?;
         finish_mounted_component(&mut system, &leaf, scope, mount_noun.clone(), &mount_noun)?;
 
         // esm-spec §4.7 "Index-set merge", step 3: bottom-up into the

@@ -14,9 +14,10 @@ const mountLiftField = "lift_over"
 // The early loader has raw declarations, while ResolveSubsystemRefs uses the
 // axes of an already-decoded file. Neither uses the staged mount registry.
 type mountLiftHost struct {
-	raw   map[string]any
-	typed map[string]IndexSet
-	meta  map[string]int64
+	raw    map[string]any
+	typed  map[string]IndexSet
+	meta   map[string]int64
+	lifted map[string]bool
 }
 
 func (h mountLiftHost) declares(axis string) bool {
@@ -230,7 +231,7 @@ type mountLift struct {
 
 // applyMountLiftOver runs on the extracted component after its own load and
 // edge renaming. It leaves ordinary shaped declarations and equations behind.
-func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[string]any, host mountLiftHost, label string) error {
+func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[string]any, host mountLiftHost, label, name string) error {
 	for _, axis := range axes {
 		if _, exists := leafAxes[axis]; exists {
 			return newETErr(CodeLiftOverInvalid, fmt.Sprintf("%s: `lift_over` names index set %q, which the mounted component already runs over (esm-spec §4.7)", label, axis))
@@ -246,8 +247,38 @@ func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[st
 	lift := mountLift{host: host, axes: axes, shapes: mountLiftVariables{}, indexSets: leafAxes, label: label}
 	var equations []mountLiftEquation
 	collectMountLift(component, "", lift.shapes, &equations)
+	for _, eq := range equations {
+		if len(host.lifted) == 0 {
+			break
+		}
+		for _, field := range []string{"lhs", "rhs"} {
+			if read := liftSiblingRead(eq.raw[field], eq.scope, lift.shapes, host.lifted, name, nil); read != "" {
+				return newETErr(CodeLiftOverUnsupported, fmt.Sprintf("%s: lift_over cannot read lifted sibling variable %q per cell", label, read))
+			}
+		}
+	}
 	lift.inferShapes(equations)
 	return lift.system(component, "")
+}
+
+func liftSiblingRead(expr any, scope string, shapes mountLiftVariables, lifted map[string]bool, self string, bound map[string]bool) string {
+	switch value := expr.(type) {
+	case string:
+		owner, _, scoped := strings.Cut(value, ".")
+		if scoped && owner != self && lifted[owner] && !bound[value] {
+			if _, local := shapes.resolve(scope, value); !local {
+				return value
+			}
+		}
+	case map[string]any:
+		inner := liftBound(value, bound)
+		for _, child := range exprChildren(value) {
+			if read := liftSiblingRead(child, scope, shapes, lifted, self, inner); read != "" {
+				return read
+			}
+		}
+	}
+	return ""
 }
 
 func collectMountLift(system map[string]any, scope string, shapes mountLiftVariables, equations *[]mountLiftEquation) {

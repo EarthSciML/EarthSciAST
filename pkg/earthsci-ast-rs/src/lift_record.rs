@@ -93,7 +93,7 @@ pub struct LiftedCell {
     pub document: Box<EsmFile>,
 }
 
-/// The name of the unknown the host pass adds beside a mapped parameter.
+/// Prefix for private variables used to extract the source of a cell input.
 const SOURCE_PREFIX: &str = "_lift_source_";
 
 /// The lifts of the top-level model edges, left where they are. An edge whose
@@ -116,11 +116,11 @@ pub(crate) fn edges(document: &Value) -> Vec<LiftedMount> {
 /// one component, so it would leave the read on the subscripts of one column,
 /// which name no element of the lifted variable.
 pub(crate) fn refuse_sibling_reads(
-    document: &Value,
+    models: &Value,
     lifts: &[LiftedMount],
 ) -> Result<(), DiagnosticError> {
     for lift in lifts {
-        let read = components_read(&document["models"][&lift.component]);
+        let read = components_read(&models[&lift.component]);
         if let Some(other) = lifts
             .iter()
             .find(|o| o.component != lift.component && read.contains(&o.component))
@@ -170,6 +170,21 @@ pub(crate) fn check_mounts(
     lifts: &[LiftedMount],
 ) -> Result<(), DiagnosticError> {
     for lift in lifts {
+        for axis in &lift.over {
+            if document
+                .get("index_sets")
+                .and_then(|sets| sets.get(axis))
+                .is_none()
+            {
+                return Err(err(
+                    codes::UNDEFINED_INDEX_SET,
+                    format!(
+                        "top-level model '{}': lift_over names undeclared index set '{axis}'",
+                        lift.component
+                    ),
+                ));
+            }
+        }
         let Some(component) = document
             .get_mut("models")
             .and_then(|m| m.get_mut(&lift.component))
@@ -204,7 +219,10 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
     let index_sets = index_sets_value(file).map_err(render)?;
     let env = BTreeMap::new();
     let whole = crate::serialize::document_value(&plain).map_err(render)?;
-    refuse_sibling_reads(&whole, &file.lifted_mounts)?;
+    refuse_sibling_reads(&whole["models"], &file.lifted_mounts)?;
+    let received = crate::lower_expression_templates::received_transform_refs(
+        whole.as_object().expect("serialized document"),
+    );
     for lift in &file.lifted_mounts {
         let mut component = whole["models"][&lift.component].clone();
         let axes: Map<String, Value> = [(
@@ -228,13 +246,20 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
                 env: &env,
             },
             &format!("top-level model '{}'", lift.component),
+            received.get(&lift.component).map_or(&[][..], Vec::as_slice),
         )?;
+        let operators = component.get_mut("operators").map(Value::take);
         let model: Model = serde_json::from_value(component).map_err(render)?;
         if let Some(models) = &mut plain.models {
             models.insert(lift.component.clone(), model);
         }
         if let Some(blocks) = &mut plain.component_templates {
-            blocks.shift_remove(&format!("models.{}", lift.component));
+            let key = format!("models.{}", lift.component);
+            if let Some(operators) = operators {
+                blocks.insert(key, operators);
+            } else {
+                blocks.shift_remove(&key);
+            }
         }
     }
     Ok(Some(plain))
@@ -379,10 +404,50 @@ fn scoped_owners(v: &Value, out: &mut BTreeSet<String>) {
 /// The top-level components a system reads by name: its own subsystems come
 /// before a component of the same name.
 fn components_read(system: &Value) -> BTreeSet<String> {
+    use crate::operator_refs::{OperatorRegistry, for_each_site_read};
+
+    fn visit(model: &Model, registry: &OperatorRegistry, out: &mut BTreeSet<String>) {
+        let mut read = |expr: &Expr| {
+            for_each_site_read(expr, registry, &mut |name| {
+                if let Some((component, _)) = name.split_once('.')
+                    && !model
+                        .subsystems
+                        .as_ref()
+                        .is_some_and(|subs| subs.contains_key(component))
+                {
+                    out.insert(component.to_string());
+                }
+            });
+        };
+        for equation in &model.equations {
+            read(&equation.lhs);
+            read(&equation.rhs);
+        }
+        for guess in model.guesses.iter().flat_map(|guesses| guesses.values()) {
+            if let Ok(expr) = serde_json::from_value::<Expr>(guess.clone()) {
+                read(&expr);
+            }
+        }
+        for variable in model.variables.values() {
+            variable.for_each_expression(&mut read);
+        }
+        for (_, sub) in model.subsystems.iter().flatten() {
+            if let Subsystem::Inline(model) = sub {
+                visit(model, registry, out);
+            }
+        }
+    }
+
+    let registry = OperatorRegistry::from_json(
+        system
+            .get("operators")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten(),
+    );
     let mut out = BTreeSet::new();
-    scoped_owners(system, &mut out);
-    if let Some(own) = system.get("subsystems").and_then(Value::as_object) {
-        out.retain(|c| !own.contains_key(c));
+    if let Ok(model) = serde_json::from_value::<Model>(system.clone()) {
+        visit(&model, &registry, &mut out);
     }
     out
 }
@@ -448,7 +513,6 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     // host value to a lifted parameter.
     let mut host_coupling: Vec<CouplingEntry> = Vec::new();
     let mut cell_coupling: Vec<Vec<CouplingEntry>> = vec![Vec::new(); groups.len()];
-    let mut mapped: Vec<String> = Vec::new();
     for (i, entry) in file.coupling.iter().flatten().enumerate() {
         let named = components_of(entry);
         let sides: BTreeSet<Option<usize>> = named.iter().map(|c| group_of(c)).collect();
@@ -456,12 +520,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
             (1, Some(g)) => cell_coupling[g].push(entry.clone()),
             _ if sides.iter().all(Option::is_none) => host_coupling.push(entry.clone()),
             _ => match entry {
-                CouplingEntry::VariableMap { to, .. } => {
-                    if group_of(owner(to)).is_some() {
-                        mapped.push(to.clone());
-                    }
-                    host_coupling.push(entry.clone());
-                }
+                CouplingEntry::VariableMap { .. } => host_coupling.push(entry.clone()),
                 _ => {
                     return Err(unsupported(format!(
                         "coupling entry {i} ({}) joins {named:?}, which are not all lifted over \
@@ -488,9 +547,9 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
         }
     }
 
-    // The host: every lifted component a stand-in with the lifted shapes, and
-    // beside each mapped parameter an unknown that takes its value, so that
-    // the coupling rules write the source there.
+    // Each lifted component stands in for its lifted fields in the host.
+    // Route inbound maps through private parameters so ordinary map substitution
+    // leaves the host's reads of the lifted fields intact.
     let mut host = plain.clone();
     let mut host_models = models.clone();
     for lift in &file.lifted_mounts {
@@ -503,54 +562,169 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
                     .get(&format!("{}.{path}", lift.component))
                     .cloned()
                     .unwrap_or_default();
-                let var = stand_in(&var, shape);
-                (path, var)
+                (path, stand_in(&var, shape))
             })
             .collect();
-        let mut model = stand_in_model(vars);
-        for name in mapped.iter().filter(|n| owner(n) == lift.component) {
-            let path = &name[lift.component.len() + 1..];
-            let source = format!("{SOURCE_PREFIX}{}", path.replace('.', "_"));
-            model.variables.insert(
-                source.clone(),
-                serde_json::from_value(json!({"type": "unknown"})).map_err(render)?,
-            );
-            model
-                .equations
-                .push(serde_json::from_value(json!({"lhs": source, "rhs": path})).map_err(render)?);
+        host_models.insert(lift.component.clone(), stand_in_model(vars));
+    }
+
+    let mut next_name = 0;
+    let mut mapped = HashMap::new();
+    let mut probes = HashMap::new();
+    for entry in &mut host_coupling {
+        let CouplingEntry::VariableMap {
+            from,
+            to,
+            transform,
+            factor,
+            description,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let Some((component, path)) = to.split_once('.') else {
+            continue;
+        };
+        if !over.contains_key(component) {
+            continue;
         }
-        host_models.insert(lift.component.clone(), model);
-        if let Some(blocks) = &mut host.component_templates {
-            blocks.shift_remove(&format!("models.{}", lift.component));
+        let model = &mut host_models[component];
+        let target = if let Some(target) = mapped.get(to) {
+            String::clone(target)
+        } else {
+            let mut scope = &*model;
+            let mut segments = path.split('.');
+            let name = segments.next_back().expect("split returns one segment");
+            for sub in segments {
+                let Some(Subsystem::Inline(inner)) =
+                    scope.subsystems.as_ref().and_then(|subs| subs.get(sub))
+                else {
+                    return Err(unsupported(format!(
+                        "the source of '{to}' could not be read"
+                    )));
+                };
+                scope = inner;
+            }
+            let parameter =
+                scope.variables.get(name).cloned().ok_or_else(|| {
+                    unsupported(format!("the source of '{to}' could not be read"))
+                })?;
+            let mut fresh = || loop {
+                let name = format!("{SOURCE_PREFIX}{next_name}");
+                next_name += 1;
+                if !model.variables.contains_key(&name) {
+                    break name;
+                }
+            };
+            let target = fresh();
+            let expression = matches!(transform, crate::types::VariableMapTransform::Expression(_));
+            let source = if expression { target.clone() } else { fresh() };
+            model.variables.insert(
+                target.clone(),
+                ModelVariable {
+                    // The transform itself decides the source shape.
+                    shape: if expression {
+                        None
+                    } else {
+                        parameter.shape.clone()
+                    },
+                    ..parameter
+                },
+            );
+            if !expression {
+                model.variables.insert(
+                    source.clone(),
+                    ModelVariable {
+                        var_type: crate::types::VariableType::Unknown,
+                        ..Default::default()
+                    },
+                );
+                model.equations.push(crate::types::Equation {
+                    comment: None,
+                    lhs: Expr::Variable(source.clone()),
+                    rhs: Expr::Variable(target.clone()),
+                });
+            }
+            let target = format!("{component}.{target}");
+            mapped.insert(to.clone(), target.clone());
+            probes.insert(format!("{component}.{source}"), to.clone());
+            target
+        };
+        if description.is_none() {
+            let factor = factor.map(|f| format!(" [factor={f}]")).unwrap_or_default();
+            *description = Some(format!("variable_map({from} -> {to}, {transform}){factor}"));
+        }
+        *to = target;
+    }
+
+    // A retained transform still resolves in the receiving component's
+    // registry. Keep its definition closure for the normal registry merger.
+    if let Some(blocks) = &mut host.component_templates {
+        let coupling = json!({ "coupling": host_coupling });
+        let received = crate::lower_expression_templates::received_transform_refs(
+            coupling.as_object().expect("object"),
+        );
+        for lift in &file.lifted_mounts {
+            let key = format!("models.{}", lift.component);
+            if let Some(block) = blocks.get_mut(&key) {
+                let refs = received.get(&lift.component).map_or(&[][..], Vec::as_slice);
+                let needed =
+                    crate::lower_expression_templates::transform_operator_block(block, refs);
+                *block = Value::Object(needed);
+            }
         }
     }
     host.models = Some(host_models);
     host.coupling = Some(host_coupling);
     let mut flat = crate::flatten::flatten_impl(&host)?;
-
-    // Take the sources back out of the host.
-    let axes_of = flat.observed_named_axes();
-    let mut sources: HashMap<String, (Expr, Vec<String>)> = HashMap::new();
-    for name in &mapped {
-        let component = owner(name);
-        let source = format!(
-            "{component}.{SOURCE_PREFIX}{}",
-            name[component.len() + 1..].replace('.', "_")
-        );
-        let at = flat
-            .equations
-            .iter()
-            .position(|e| matches!(&e.lhs, Expr::Variable(v) if *v == source))
-            .ok_or_else(|| unsupported(format!("the source of '{name}' could not be read")))?;
-        let equation = flat.equations.remove(at);
-        flat.equation_contributions.remove(at);
-        if !flat.equation_lifted.is_empty() {
-            flat.equation_lifted.remove(at);
+    let private_targets: HashMap<_, _> =
+        mapped.iter().map(|(name, target)| (target, name)).collect();
+    flat.metadata
+        .bound_inputs
+        .retain(|name, _| !private_targets.contains_key(name));
+    flat.metadata
+        .coupling_rewritten_names
+        .retain(|name| !private_targets.contains_key(name));
+    for (_, target, _) in &mut flat.metadata.reserved_liftings {
+        if let Some(name) = private_targets.get(target) {
+            *target = (*name).clone();
         }
-        flat.observed_variables.shift_remove(&source);
-        flat.state_variables.shift_remove(&source);
-        let axes = axes_of.get(&source).cloned().unwrap_or_default();
-        sources.insert(name.clone(), (equation.rhs, axes));
+    }
+
+    let mut sources = HashMap::new();
+    if !probes.is_empty() {
+        let axes_of = flat.observed_named_axes();
+        let has_flags = !flat.equation_lifted.is_empty();
+        let mut flags = std::mem::take(&mut flat.equation_lifted).into_iter();
+        let probe_names: std::collections::HashSet<_> = probes.keys().cloned().collect();
+        for (equation, contributions) in std::mem::take(&mut flat.equations)
+            .into_iter()
+            .zip(std::mem::take(&mut flat.equation_contributions))
+        {
+            let lifted = flags.next();
+            if let Expr::Variable(name) = &equation.lhs
+                && let Some(target) = probes.remove(name)
+            {
+                let axes = axes_of.get(name).cloned().unwrap_or_default();
+                sources.insert(target, (equation.rhs, axes));
+                continue;
+            }
+            flat.equations.push(equation);
+            flat.equation_contributions.push(contributions);
+            if has_flags {
+                flat.equation_lifted
+                    .push(lifted.expect("one flag per equation"));
+            }
+        }
+        if let Some(target) = probes.values().next() {
+            return Err(unsupported(format!(
+                "the source of '{target}' could not be read"
+            )));
+        }
+        for map in [&mut flat.observed_variables, &mut flat.state_variables] {
+            map.retain(|name, _| !probe_names.contains(name));
+        }
     }
     for map in [
         &mut flat.parameters,
@@ -671,8 +845,20 @@ fn flatten_cell(
 
     // Keep of the components outside only what the members read.
     let mut used = std::collections::HashSet::new();
-    for e in &system.equations {
+    for e in system
+        .equations
+        .iter()
+        .chain(&system.initialization_equations)
+    {
         crate::lift_over::names_in(&serde_json::to_value(e).map_err(render)?, &mut used);
+    }
+    for expr in system
+        .field_ics
+        .iter()
+        .map(|(_, rhs)| rhs)
+        .chain(system.guesses.values())
+    {
+        crate::lift_over::names_in(&serde_json::to_value(expr).map_err(render)?, &mut used);
     }
     for v in system
         .observed_variables

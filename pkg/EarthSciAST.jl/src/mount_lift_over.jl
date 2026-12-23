@@ -23,7 +23,7 @@ function _mount_lift_axis_size(sets, axis, env)
     return _raw_get(fold_mount_contribution(decl, env), "size", nothing)
 end
 
-function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where)
+function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where; lifted_siblings = Set{String}())
     axes = _read_mount_lift_axes(raw_axes, where)
     axes === nothing && return component
     for axis in axes
@@ -55,6 +55,28 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
     expanded = expand_document(doc)["models"][name]
     shapes, expanded_equations = _mount_lift_shapes(expanded)
+    if !isempty(lifted_siblings)
+        function check_read(expr, path, bound)
+            if expr isa AbstractString
+                parts = split(expr, "."; limit = 2)
+                if length(parts) == 2 && first(parts) in lifted_siblings && !(expr in bound) &&
+                        _mount_lift_resolve(shapes, path, expr) === nothing
+                    _mount_lift_fail(where, "cannot read lifted sibling variable '$expr' per cell")
+                end
+            elseif expr isa AbstractVector
+                foreach(child -> check_read(child, path, bound), expr)
+            elseif expr isa AbstractDict
+                inner = _lift_bound(expr, bound)
+                for field in (_MOUNT_LIFT_VALUE_KEYS..., "values")
+                    check_read(get(expr, field, nothing), path, inner)
+                end
+            end
+            return nothing
+        end
+        for (path, eq) in expanded_equations, field in ("lhs", "rhs")
+            check_read(get(eq, field, nothing), path, Set{String}())
+        end
+    end
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
+from .expr_walk import iter_free_names
 from .index_ranges import is_empty_region, region_value_axes
 from .json_walk import _walk_json
 from .lower_expression_templates import _tpl_binders
@@ -951,6 +952,7 @@ def lift_component(
     host_index_sets: dict[str, Any],
     host_env: dict[str, int],
     where: str,
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> None:
     """Rewrite one extracted, fully expanded component in place."""
     for axis in axes:
@@ -992,4 +994,12 @@ def lift_component(
                     default = [deepcopy(default) for _ in range(size)]
                 declaration["default"] = default
         for equation in _equations(system):
+            if lifted_siblings:
+                for field in ("lhs", "rhs"):
+                    for name in iter_free_names(equation.get(field)):
+                        owner, dot, _ = name.partition(".")
+                        if dot and owner in lifted_siblings and variables.resolve(path, name) is None:
+                            raise _unsupported(
+                                where, f"cannot read lifted sibling variable {name!r} per cell"
+                            )
             _lift_equation(equation, variables, path, axes, sizes, where)

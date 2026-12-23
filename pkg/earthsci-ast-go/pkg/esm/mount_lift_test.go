@@ -218,6 +218,12 @@ func TestMountLiftOverRefusesAConstructOnlyACellAccepts(t *testing.T) {
 	require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
 }
 
+func TestLiftOverRefusesLiftedSiblingRead(t *testing.T) {
+	_, err := LoadPath("../../../../tests/conformance/lift_over/siblings-host.esm")
+	require.ErrorContains(t, err, "lifted sibling")
+	require.ErrorContains(t, err, "lift_over_unsupported")
+}
+
 func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {

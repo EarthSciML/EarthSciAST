@@ -517,6 +517,12 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     assert refused.value.code == "lift_over_unsupported"
 
 
+def test_a_lifted_sibling_read_is_refused():
+    with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
+        load_path(FIXTURES / "siblings-host.esm")
+    assert refused.value.code == "lift_over_unsupported"
+
+
 def test_a_construct_only_a_cell_accepts_is_refused():
     with pytest.raises(SubsystemRefError) as refused:
         load_path(FIXTURES / "per-cell-only-host.esm")

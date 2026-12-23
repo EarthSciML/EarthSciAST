@@ -2099,6 +2099,7 @@ def _apply_edge_lift(
     host_index_sets: dict[str, Any],
     host_env: dict[str, int] | None,
     pointer: str,
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> Model | ReactionSystem:
     """Lift the resolved component and give the host's fixpoint its lifted AST."""
     if LIFT_OVER_KEY not in edge:
@@ -2122,7 +2123,9 @@ def _apply_edge_lift(
 
     try:
         axes = read_lift_axes(edge[LIFT_OVER_KEY], pointer)
-        lift_component(raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer)
+        lift_component(
+            raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer, lifted_siblings
+        )
     except MountLiftError as exc:
         raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
 
@@ -3070,6 +3073,12 @@ def resolve_model_refs(
     precision = (
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
+    lifted = frozenset(
+        name
+        for block in (esm_file.models, esm_file.reaction_systems)
+        for name, edge in block.items()
+        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
+    )
     mounted = False
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
@@ -3093,6 +3102,7 @@ def resolve_model_refs(
                 parent_metaparameters=parent_metaparameters,
                 mount_chain=_mount_chain,
                 forwarded=_forwarded,
+                lifted_siblings=lifted - {name},
             )
             mounted = True
         setattr(esm_file, form.block, resolved)
@@ -3199,6 +3209,7 @@ def _resolve_toplevel_mount(
     parent_metaparameters: dict[str, int] | None,
     mount_chain: tuple[str, ...],
     forwarded: dict[str, int] | None,
+    lifted_siblings: frozenset[str],
 ) -> Any:
     """Resolve one top-level ``<form.block>.<name>`` ``{ref}`` mount edge and
     return the component to splice in under ``name`` (see
@@ -3326,7 +3337,7 @@ def _resolve_toplevel_mount(
     # (esm-spec §9.6.4 rule 1).
     _attach_mounted_template_form(templates, parsed, component)
     component = _apply_edge_lift(
-        component, edge, parsed, host_index_sets, parent_metaparameters, pointer
+        component, edge, parsed, host_index_sets, parent_metaparameters, pointer, lifted_siblings
     )
     _merge_subsystem_index_sets(
         registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})

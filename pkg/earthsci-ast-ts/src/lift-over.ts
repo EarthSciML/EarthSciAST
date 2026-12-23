@@ -1043,6 +1043,7 @@ export function applyMountLiftOver(
   hostIndexSets: unknown,
   hostEnv: Readonly<Record<string, number>>,
   location: string,
+  liftedSiblings: ReadonlySet<string> = new Set(),
 ): void {
   const axes = readAxes(edge, location)
   if (axes === undefined || !isObject(component)) return
@@ -1067,6 +1068,34 @@ export function applyMountLiftOver(
   const wrapper = { [section]: { mounted: component } }
   const expanded = expandDocument(wrapper)[section].mounted
   const table = new ComponentShapes(expanded, leaf)
+  if (liftedSiblings.size > 0) {
+    function checkRead(value: unknown, path: string[], bound: ReadonlySet<string>): void {
+      if (typeof value === 'string') {
+        const dot = value.indexOf('.')
+        if (
+          dot > 0 &&
+          liftedSiblings.has(value.slice(0, dot)) &&
+          !bound.has(value) &&
+          table.resolve(path, value) === undefined
+        ) {
+          throw new EsmMachineryError(
+            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+            `${location}: lift_over cannot read lifted sibling variable '${value}' per cell`,
+          )
+        }
+      } else if (Array.isArray(value)) {
+        for (const child of value) checkRead(child, path, bound)
+      } else if (isObject(value) && typeof value.op === 'string') {
+        const node = value as ExpressionNode
+        const inner = new Set([...bound, ...boundLoopSymbols(node)])
+        forEachChild(node, (child) => checkRead(child, path, inner))
+      }
+    }
+    for (const { equation, path } of table.equations) {
+      checkRead(equation.lhs, path, new Set())
+      checkRead(equation.rhs, path, new Set())
+    }
+  }
   liftSystem(expanded, [], table, axes, liftSizes, location)
   for (const equation of table.equations) liftEquation(equation, table, axes, liftSizes, location)
 

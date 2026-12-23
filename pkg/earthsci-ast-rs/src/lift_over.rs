@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use crate::diagnostic::{DiagnosticError, codes, err};
+use crate::operator_refs::{InstanceLiterals, InstanceMemo, OperatorRegistry};
 
 /// The mount-edge field.
 pub(crate) const LIFT_OVER_KEY: &str = "lift_over";
@@ -1564,6 +1565,7 @@ pub(crate) fn apply_mount_lift_over(
     leaf_index_sets: &Map<String, Value>,
     host: &LiftHost<'_>,
     noun: &str,
+    received_operators: &[String],
 ) -> Result<(), DiagnosticError> {
     let Some(axes) = read_axes(edge, noun)? else {
         return Ok(());
@@ -1586,10 +1588,17 @@ pub(crate) fn apply_mount_lift_over(
 
     // Expand every reference (esm-spec §9.6.4 rule 2) so that every read of a
     // component variable is visible to the rewrite.
+    let operators = crate::lower_expression_templates::transform_operator_block(
+        &component["operators"],
+        received_operators,
+    );
     let mut doc = json!({ "models": { "__lift_over": std::mem::take(component) } });
     crate::lower_expression_templates::expand(&mut doc)?;
     crate::lower_expression_templates::strip_template_origins(&mut doc);
     *component = doc["models"]["__lift_over"].take();
+    if !operators.is_empty() {
+        component["operators"] = Value::Object(operators);
+    }
 
     let mut vars = HashMap::new();
     collect_vars(component, &mut Vec::new(), &mut vars);
@@ -1813,10 +1822,7 @@ pub(crate) fn document_shapes(
     index_sets: &Map<String, Value>,
     known: &HashMap<String, Vec<String>>,
 ) -> Result<HashMap<String, Vec<String>>, DiagnosticError> {
-    let mut models = json!({"models": document.get("models").cloned().unwrap_or(json!({}))});
-    crate::lower_expression_templates::expand(&mut models)?;
-    crate::lower_expression_templates::strip_template_origins(&mut models);
-    let root = json!({"subsystems": models["models"].take()});
+    let root = json!({"subsystems": document.get("models").cloned().unwrap_or(json!({}))});
     let mut vars = HashMap::new();
     collect_vars(&root, &mut Vec::new(), &mut vars);
     let mut shapes: HashMap<String, Vec<String>> = vars
@@ -1829,7 +1835,24 @@ pub(crate) fn document_shapes(
         vars,
         index_sets,
     };
-    infer_shapes(&root, &mut table);
+    let registries = root["subsystems"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, model)| {
+            (
+                name.clone(),
+                crate::operator_refs::OperatorRegistry::from_json(
+                    model
+                        .get("operators")
+                        .and_then(Value::as_object)
+                        .into_iter()
+                        .flatten(),
+                ),
+            )
+        })
+        .collect();
+    infer_shape_spans(&root, &mut table, Some(&registries));
     let names: Vec<String> = table.vars.keys().cloned().collect();
     for k in names {
         table.shapes.entry(k).or_default();
@@ -1840,6 +1863,121 @@ pub(crate) fn document_shapes(
 /// Infer the shape of each variable declared without one from its defining
 /// equation (§4.3.4 "An undeclared result takes the union"), to a fixpoint.
 fn infer_shapes(component: &Value, table: &mut Table<'_>) {
+    infer_shape_spans(component, table, None);
+}
+
+// The memo is scoped to one system and fixpoint round, so the shapes of
+// free names are fixed. Two bindings with equal spans and literal fields
+// have the same effect on this analysis even if their expressions differ.
+#[derive(Clone, Default, Hash, PartialEq, Eq)]
+struct Span {
+    axes: Option<Vec<String>>,
+    // An indexed definition uses the producer's own output symbols.
+    faq_output: Option<Vec<String>>,
+}
+
+type BindingSpans = Vec<(String, Span)>;
+type SpanMemo = InstanceMemo<(InstanceLiterals, BindingSpans), Span>;
+
+fn reference_span(
+    expr: &crate::Expr,
+    variable: &impl Fn(&str) -> Option<Vec<String>>,
+    registry: &OperatorRegistry,
+    memo: &SpanMemo,
+    bindings: &BindingSpans,
+    outer: &InstanceLiterals,
+) -> Span {
+    use crate::Expr;
+    let node = match expr {
+        Expr::Variable(name) => {
+            return bindings.iter().find(|(p, _)| p == name).map_or_else(
+                || Span {
+                    axes: variable(name),
+                    faq_output: None,
+                },
+                |(_, span)| span.clone(),
+            );
+        }
+        Expr::Operator(node) => node,
+        _ => {
+            return Span {
+                axes: Some(Vec::new()),
+                faq_output: None,
+            };
+        }
+    };
+    if let Some(reference) = crate::operator_refs::reference_node(node) {
+        let Some(def) = registry.resolve(&reference) else {
+            return Span::default();
+        };
+        let literals = def.instance_literals(&reference, outer, registry);
+        let args = def
+            .params
+            .iter()
+            .filter_map(|p| {
+                let arg = reference.binding(p)?;
+                Some((
+                    p.clone(),
+                    reference_span(arg, variable, registry, memo, bindings, outer),
+                ))
+            })
+            .collect();
+        let key = (literals, args);
+        return (*memo.get_or_compute(&def.name, &key, || {
+            def.instance_body(&key.0)
+                .map_or_else(Span::default, |body| {
+                    reference_span(&body, variable, registry, memo, &key.1, &key.0)
+                })
+        }))
+        .clone();
+    }
+    let mut axes = Vec::new();
+    if node.op == "faq" {
+        let output = node.output_idx.clone().unwrap_or_default();
+        let named = output
+            .iter()
+            .filter(|i| i.parse::<i64>().is_err())
+            .try_for_each(|symbol| {
+                let crate::types::RangeSpec::IndexSetRef { from, .. } =
+                    node.ranges.as_ref()?.get(symbol)?
+                else {
+                    return None;
+                };
+                if !axes.contains(from) {
+                    axes.push(from.clone());
+                }
+                Some(())
+            });
+        return Span {
+            axes: named.map(|()| axes),
+            faq_output: Some(output),
+        };
+    }
+    if crate::op_registry::is_scalar_operator(&node.op) || node.op == "broadcast" {
+        for arg in &node.args {
+            let Some(arg_axes) =
+                reference_span(arg, variable, registry, memo, bindings, outer).axes
+            else {
+                return Span::default();
+            };
+            for axis in arg_axes {
+                if !axes.contains(&axis) {
+                    axes.push(axis);
+                }
+            }
+        }
+    }
+    Span {
+        axes: Some(axes),
+        faq_output: None,
+    }
+}
+
+fn infer_shape_spans(
+    component: &Value,
+    table: &mut Table<'_>,
+    registries: Option<&HashMap<String, OperatorRegistry>>,
+) {
     fn eqs<'v>(sys: &'v Value, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'v Value)>) {
         let Some(o) = sys.as_object() else { return };
         if let Some(es) = o.get("equations").and_then(Value::as_array) {
@@ -1898,33 +2036,77 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
     }
     let mut all = Vec::new();
     eqs(component, &mut Vec::new(), &mut all);
-    let defined: HashSet<String> = all
+    let targets: Vec<_> = all
         .iter()
         .filter_map(|(path, eq)| {
-            let (target, _) = lhs_target(eq.get("lhs")?, eq.get("rhs")?)?;
-            table.resolve(path, &target)
+            let lhs = eq.get("lhs")?;
+            let rhs = eq.get("rhs")?;
+            let target = lhs_target(lhs, rhs).map(|(target, _)| target).or_else(|| {
+                if op_of(lhs) != Some("index") || op_of(rhs) != Some(crate::operator_refs::APPLY_OP)
+                {
+                    return None;
+                }
+                let registry = registries?.get(path.first()?)?;
+                let span = reference_span(
+                    &serde_json::from_value(rhs.clone()).ok()?,
+                    &|_| None,
+                    registry,
+                    &SpanMemo::default(),
+                    &Vec::new(),
+                    &InstanceLiterals::new(),
+                );
+                let args = lhs.get("args")?.as_array()?;
+                let (target, indices) = args.split_first()?;
+                let output = span.faq_output?;
+                (!indices.is_empty()
+                    && indices
+                        .iter()
+                        .map(Value::as_str)
+                        .eq(output.iter().map(|i| Some(i.as_str()))))
+                .then(|| target.as_str().map(str::to_string))
+                .flatten()
+            })?;
+            let key = table.resolve(path, &target)?;
+            Some((path, rhs, key))
         })
         .collect();
+    let defined: HashSet<_> = targets.iter().map(|(_, _, key)| key).collect();
     for name in table.vars.keys().filter(|name| !defined.contains(*name)) {
         table.shapes.entry(name.clone()).or_default();
     }
     loop {
         let mut changed = false;
-        for (path, eq) in &all {
-            let Some((target, _)) = lhs_target(&eq["lhs"], &eq["rhs"]) else {
-                continue;
-            };
-            let Some(key) = table.resolve(path, &target) else {
-                continue;
-            };
-            if table.shapes.contains_key(&key) {
+        let mut memos: HashMap<&[String], SpanMemo> = HashMap::new();
+        for (path, rhs, key) in &targets {
+            if table.shapes.contains_key(key) {
                 continue;
             }
-            let mut acc = Vec::new();
-            if let Some(rhs) = eq.get("rhs")
-                && span(rhs, path, table, &mut acc).is_some()
-            {
-                table.shapes.insert(key, acc);
+            let inferred = if let Some(registry) = registries.and_then(|r| r.get(path.first()?)) {
+                let expr = serde_json::from_value((*rhs).clone()).ok();
+                let memo = memos.entry(path.as_slice()).or_default();
+                let variable = |name: &str| match table.resolve(path, name) {
+                    Some(k) => table.shapes.get(&k).cloned(),
+                    None => Some(Vec::new()),
+                };
+                expr.as_ref().and_then(|e| {
+                    reference_span(
+                        e,
+                        &variable,
+                        registry,
+                        memo,
+                        &Vec::new(),
+                        &InstanceLiterals::new(),
+                    )
+                    .axes
+                })
+            } else {
+                let mut acc = Vec::new();
+                span(rhs, path, table, &mut acc).map(|()| acc)
+            };
+            if let Some(axes) = inferred {
+                // Any scope may read the variable that gained a shape.
+                memos.clear();
+                table.shapes.insert(key.clone(), axes);
                 changed = true;
             }
         }

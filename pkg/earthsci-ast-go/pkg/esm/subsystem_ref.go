@@ -335,6 +335,14 @@ func landTopLevelReactionSystem(file *ESMFile, name string, raw []byte, orders m
 // issue #198 reported.
 func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string) error {
+	host.lifted = map[string]bool{}
+	for _, edges := range file.topLevelRefs {
+		for name, edge := range edges {
+			if _, ok := edge["lift_over"]; ok {
+				host.lifted[name] = true
+			}
+		}
+	}
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		edges := file.topLevelRefs[form.section]
@@ -412,6 +420,15 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[string]bool,
 	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64,
 	pathPrefix string, precision string, orders map[string][]string) error {
+	host.lifted = map[string]bool{}
+	for _, mount := range topLevelMounts {
+		_, edges := topLevelRefEntries(view, mount.form)
+		for name, raw := range edges {
+			if _, ok := raw.(map[string]any)["lift_over"]; ok {
+				host.lifted[name] = true
+			}
+		}
+	}
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		comps, edges := topLevelRefEntries(view, form)
@@ -1181,7 +1198,11 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		if len(liftAxes) != 0 {
 			component, _ := resolved.(map[string]any)
 			leafAxes, _ := view["index_sets"].(map[string]any)
-			if err := applyMountLiftOver(component, liftAxes, leafAxes, host, edgeLabel); err != nil {
+			liftHost := host
+			if form.section == "subsystems" {
+				liftHost.lifted = nil
+			}
+			if err := applyMountLiftOver(component, liftAxes, leafAxes, liftHost, edgeLabel, key); err != nil {
 				return err
 			}
 			if err := mergeSubsystemIndexSets(registry, view, ref, rootEnv); err != nil {

@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use earthsci_ast::{
-    Compiler, EsmFile, Expr, LiftedCell, LoadOptions, Model, ModelVariable, ProblemOptions,
-    Subsystem, esm_problem, flatten, load_document_with_options, load_path, rhs_program, to_json,
-    write_lifts,
+    Compiler, EsmFile, Expr, FlattenedSystem, LiftedCell, LoadOptions, Model, ModelVariable,
+    ProblemOptions, Subsystem, esm_problem, flatten, load_document_with_options, load_path,
+    rhs_program, to_json, write_lifts,
 };
 use ndarray::{ArrayD, Axis};
 use serde_json::{Value, json};
@@ -56,12 +56,15 @@ fn record(name: &str) -> EsmFile {
     try_record(name).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-fn problem(file: &EsmFile, compiler: Compiler) -> Result<earthsci_ast::EsmProblem, String> {
+fn problem<'a>(
+    input: impl Into<earthsci_ast::ProblemInput<'a>>,
+    compiler: Compiler,
+) -> Result<earthsci_ast::EsmProblem, String> {
     let options = ProblemOptions {
         compiler: Some(compiler),
         ..Default::default()
     };
-    esm_problem(file, (0.0, 1.0), options).map_err(|e| e.to_string())
+    esm_problem(input, (0.0, 1.0), options).map_err(|e| e.to_string())
 }
 
 /// The tendency of every state at the initial state, by name.
@@ -129,9 +132,9 @@ fn default_of(file: &EsmFile, name: &str) -> Value {
     serde_json::to_value(var.default.unwrap_or_else(|| panic!("{name}: no default"))).unwrap()
 }
 
-/// The document of one cell, its inputs set to the host's values at `at`.
-fn cell_document(host: &EsmFile, cell: &LiftedCell, at: &[usize]) -> EsmFile {
-    let mut doc = (*cell.document).clone();
+/// The returned cell system, with the inputs bound at this cell.
+fn bound_cell(host: &EsmFile, cell: &LiftedCell, at: &[usize]) -> FlattenedSystem {
+    let mut system = (*cell.system).clone();
     for (name, input) in &cell.inputs {
         let Expr::Variable(source) = &input.source else {
             panic!("{name}: the fixtures map plain variables");
@@ -142,11 +145,9 @@ fn cell_document(host: &EsmFile, cell: &LiftedCell, at: &[usize]) -> EsmFile {
                 value = value[i].clone();
             }
         }
-        let (component, path) = name.split_once('.').unwrap();
-        let model = &mut doc.models.as_mut().unwrap()[component];
-        variable(model, path).default = Some(serde_json::from_value(value).unwrap());
+        system.parameters[name].default = Some(serde_json::from_value(value).unwrap());
     }
-    doc
+    system
 }
 
 fn cells(host: &EsmFile, cell: &LiftedCell) -> Vec<Vec<usize>> {
@@ -176,60 +177,71 @@ fn at_cell(whole: &ArrayD<f64>, at: &[usize]) -> Vec<u64> {
     view.iter().map(|x| x.to_bits()).collect()
 }
 
-/// `D(probe) = v` for each unknown `v` of a component with no tendency, so
-/// that the right-hand side gives its value. `lead` are axes in front of the
-/// shape `own` gives.
-fn probe(file: &mut EsmFile, cell: &LiftedCell, lead: usize) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for name in cell.system.observed_variables.keys() {
-        let (component, path) = name.split_once('.').unwrap();
-        if !cell.components.iter().any(|c| c == component) {
-            continue;
-        }
-        let shape = &cell.variables[name].shape.clone().unwrap_or_default()[lead..];
-        let probe = format!("probe_{}", path.replace('.', "_"));
-        let model = &mut file.models.as_mut().unwrap()[component];
-        let mut decl = json!({"type": "unknown", "units": "1", "default": 0.0});
-        if !shape.is_empty() {
-            decl["shape"] = json!(shape);
-        }
-        model
-            .variables
-            .insert(probe.clone(), serde_json::from_value(decl).unwrap());
-        model.equations.push(
-            serde_json::from_value(
-                json!({"lhs": {"op": "D", "args": [probe], "wrt": "t"}, "rhs": path}),
-            )
-            .unwrap(),
-        );
-        out.push((name.clone(), format!("{component}.{probe}")));
+/// Expose an observed value through the official RHS program.
+fn probe(system: &mut FlattenedSystem, name: &str, probe: &str, shape: &[String]) {
+    let mut decl = json!({"type": "unknown", "units": "1", "default": 0.0});
+    if !shape.is_empty() {
+        decl["shape"] = json!(shape);
     }
-    out
+    system
+        .state_variables
+        .insert(probe.into(), serde_json::from_value(decl).unwrap());
+    system.equations.push(
+        serde_json::from_value(
+            json!({"lhs": {"op": "D", "args": [probe], "wrt": "t"}, "rhs": name}),
+        )
+        .unwrap(),
+    );
+    system
+        .equation_contributions
+        .push(vec![earthsci_ast::Contribution {
+            expr: Expr::Variable(name.into()),
+            origins: Vec::new(),
+        }]);
+    if !system.equation_lifted.is_empty() {
+        system.equation_lifted.push(false);
+    }
 }
 
-/// Every value of the lifted equations is the one a cell evaluated alone
-/// gives, bit for bit: observeds and tendencies, under both compilers.
+/// Compare the returned cell to a separately flattened rewrite.
 fn assert_cells_give_the_lift(name: &str) {
     let written = load_path(fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let reference = flatten(&written).unwrap();
+    let shapes = reference.observed_named_axes();
     let recorded = record(name);
     let flat = flatten(&recorded).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert!(!flat.lifted.is_empty(), "{name} records a lift");
     for cell in &flat.lifted {
-        let mut whole_doc = written.clone();
-        let probes = probe(&mut whole_doc, cell, 0);
+        let belongs = |name: &str| {
+            name.split_once('.')
+                .is_some_and(|(component, _)| cell.components.iter().any(|c| c == component))
+        };
+        let mut whole = reference.clone();
+        let mut probes = Vec::new();
+        for observed in reference.observed_variables.keys().filter(|n| belongs(n)) {
+            let shape = &shapes[observed];
+            let probe_name = format!("{observed}_probe");
+            probe(&mut whole, observed, &probe_name, shape);
+            probes.push((observed, probe_name, &shape[cell.over.len()..]));
+        }
         for compiler in COMPILERS {
-            let whole = problem(&whole_doc, compiler).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let whole = tendencies(&whole).unwrap();
+            let expected = tendencies(&problem(&whole, compiler).unwrap()).unwrap();
             for at in cells(&recorded, cell) {
-                let mut doc = cell_document(&written, cell, &at);
-                assert_eq!(probe(&mut doc, cell, cell.over.len()), probes);
-                let one = problem(&doc, compiler).unwrap_or_else(|e| panic!("{name}: {e}"));
-                let one = tendencies(&one).unwrap();
-                assert!(probes.iter().all(|(_, p)| one.contains_key(p)), "{name}");
-                for (state, got) in &one {
+                let mut one = bound_cell(&written, cell, &at);
+                for (observed, name, shape) in &probes {
+                    probe(&mut one, observed, name, shape);
+                }
+                let got = tendencies(&problem(&one, compiler).unwrap()).unwrap();
+                let expected_names: std::collections::BTreeSet<_> =
+                    expected.keys().filter(|n| belongs(n)).collect();
+                assert_eq!(
+                    got.keys().collect::<std::collections::BTreeSet<_>>(),
+                    expected_names
+                );
+                for state in expected_names {
                     assert_eq!(
-                        at_cell(got, &[]),
-                        at_cell(&whole[state], &at),
+                        at_cell(&got[state], &[]),
+                        at_cell(&expected[state], &at),
                         "{name}, {compiler:?}: {state} at {at:?}"
                     );
                 }
@@ -305,7 +317,7 @@ fn per_cell(
     Ok(cells(file, cell)
         .iter()
         .map(|at| {
-            let one = problem(&cell_document(file, cell, at), compiler)?;
+            let one = problem(&bound_cell(file, cell, at), compiler)?;
             Ok(tendencies(&one)?[state].iter().copied().collect())
         })
         .collect())
@@ -589,4 +601,201 @@ fn a_term_from_outside_is_refused_by_its_entry() {
     ] {
         assert!(refusal.contains(part), "{refusal}");
     }
+}
+
+fn mount_test_column(doc: &mut Value, name: &str, model: Value) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{name}.esm"));
+    std::fs::write(
+        &path,
+        json!({
+            "esm": "2.5.0", "metadata": {"name": name}, "models": {"Col": model}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    doc["models"]["Col"]["ref"] = json!(path);
+    dir
+}
+
+fn small_host() -> Value {
+    json!({
+        "esm": "2.5.0", "metadata": {"name": "recorded_lift"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"Col": {"lift_over": ["x"]}}
+    })
+}
+
+#[test]
+fn a_recorded_axis_must_be_declared_by_the_host() {
+    let mut doc = document("host.esm");
+    doc["models"]["Col"]["lift_over"] = json!(["misspelled"]);
+    let err = recording(&doc).unwrap_err().to_string();
+    assert!(
+        err.contains("undefined_index_set") && err.contains("misspelled"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_initial_condition_keeps_its_external_input() {
+    let mut doc = small_host();
+    let _column = mount_test_column(
+        &mut doc,
+        "initial_input",
+        json!({
+            "variables": {"y": {"type": "unknown", "units": "1"}},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": {"op": "-", "args": ["y"]}},
+                {"lhs": {"op": "ic", "args": ["y"]}, "rhs": "Shared.initial"}
+            ]
+        }),
+    );
+    doc["models"]["Shared"] = json!({
+        "variables": {"initial": {"type": "parameter", "units": "1", "default": 3}},
+        "equations": []
+    });
+    let file = recording(&doc).unwrap();
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert!(cell.inputs.contains_key("Shared.initial"));
+    assert!(cell.system.parameters.contains_key("Shared.initial"));
+    assert_eq!(cell.system.field_ics.len(), 1);
+    let system = bound_cell(&file, cell, &[0]);
+    let prob = problem(&system, Compiler::Interpreter).unwrap();
+    assert_eq!(earthsci_ast::initial_state(&prob).unwrap(), vec![3.0]);
+}
+
+#[test]
+fn a_comment_is_not_a_sibling_read() {
+    let mut doc = document("siblings-host.esm");
+    let _column = mount_test_column(
+        &mut doc,
+        "comment_only",
+        json!({
+            "variables": {"y": {"type": "unknown", "units": "1", "default": 0}},
+            "equations": [{"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 1,
+                          "_comment": "Source.v"}]
+        }),
+    );
+    doc["models"]["Reader"]["ref"] = doc["models"]["Col"]["ref"].clone();
+    doc["models"].as_object_mut().unwrap().remove("Col");
+    load_document_with_options(&doc, &LoadOptions::default()).unwrap();
+    write_lifts(&recording(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn shared_maps_preserve_host_field_reads_and_distinct_targets() {
+    let mut doc = small_host();
+    let param = json!({"type": "parameter", "units": "1", "default": 0});
+    let _column = mount_test_column(
+        &mut doc,
+        "map_targets",
+        json!({
+            "variables": {"a_b": param, "_lift_source_0": param},
+            "equations": [],
+            "subsystems": {"a": {"variables": {"b": param}, "equations": []}}
+        }),
+    );
+    doc["models"]["Host"] = json!({
+        "variables": {"rate": param, "other": param, "total": {"type": "unknown", "units": "1"}},
+        "equations": [{"lhs": "total", "rhs": {"op": "faq", "args": [],
+            "output_idx": [], "ranges": {"i": {"from": "x"}},
+            "expr": {"op": "index", "args": ["Col.a_b", "i"]}}}]
+    });
+    doc["coupling"] = json!([
+        {"type": "variable_map", "from": "Host.rate", "to": "Col.a_b", "transform": "param_to_var"},
+        {"type": "variable_map", "from": "Host.other", "to": "Col.a.b", "transform": "param_to_var"}
+    ]);
+    let flat = flatten(&recording(&doc).unwrap()).unwrap();
+    let cell = &flat.lifted[0];
+    for (target, source) in [("Col.a_b", "Host.rate"), ("Col.a.b", "Host.other")] {
+        assert_eq!(cell.inputs[target].source, Expr::Variable(source.into()));
+        assert!(!cell.inputs[target].per_cell);
+        assert_eq!(cell.variables[target].shape.as_deref().unwrap(), ["x"]);
+    }
+    assert!(cell.variables.contains_key("Col._lift_source_0"));
+    assert_eq!(flat.equations.len(), 1);
+    assert_eq!(flat.equation_contributions.len(), 1);
+    assert!(
+        serde_json::to_string(&flat.equations[0])
+            .unwrap()
+            .contains("Col.a_b")
+    );
+}
+
+#[test]
+fn map_transform_uses_the_lifted_receivers_registry() {
+    let mut doc = small_host();
+    let _column = mount_test_column(
+        &mut doc,
+        "map_registry",
+        json!({
+            "variables": {"a": {"type": "parameter", "units": "1", "default": 0}},
+            "operators": {"scale": {"params": ["v"], "body": {"op": "*", "args": [2, "v"]}}},
+            "equations": []
+        }),
+    );
+    doc["models"]["Host"] = json!({
+        "variables": {
+            "F": {"type": "parameter", "units": "1", "shape": ["x"], "default": [3, 4]},
+            "G": {"type": "unknown", "units": "1", "shape": ["x"]}
+        },
+        "operators": {"scale": {"params": ["v"], "body": {"op": "*", "args": [3, "v"]}}},
+        "equations": [{"lhs": "G", "rhs": {"op": "apply_operator", "name": "scale",
+                       "bindings": {"v": "F"}, "args": []}}]
+    });
+    doc["coupling"] = json!([{"type": "variable_map", "from": "Host.F", "to": "Col.a",
+        "transform": {"op": "apply_operator", "name": "scale", "bindings": {"v": "Host.F"}, "args": []}}]);
+    let file = recording(&doc).unwrap();
+    let written = load_document_with_options(&doc, &LoadOptions::default()).unwrap();
+    assert_eq!(to_json(&file).unwrap(), to_json(&written).unwrap());
+    let mut flat = flatten(&file).unwrap();
+    let cell = flat.lifted.pop().unwrap();
+    assert!(cell.inputs["Col.a"].per_cell);
+    probe(&mut flat, "Host.G", "Host.g_probe", &["x".into()]);
+    probe(&mut flat, "Host.F", "Host.map_probe", &["x".into()]);
+    let rhs = cell.inputs["Col.a"].source.clone();
+    flat.equations.last_mut().unwrap().rhs = rhs.clone();
+    flat.equation_contributions.last_mut().unwrap()[0].expr = rhs;
+    let got = tendencies(&problem(&flat, Compiler::Interpreter).unwrap()).unwrap();
+    assert_eq!(got["Host.map_probe"].as_slice().unwrap(), [6.0, 8.0]);
+    assert_eq!(got["Host.g_probe"].as_slice().unwrap(), [9.0, 12.0]);
+}
+
+#[test]
+fn shape_inference_keeps_a_compact_definition_graph() {
+    let mut file = record("host.esm");
+    let call = |name: String, value: Value| json!({"op": "apply_operator", "name": name, "bindings": {"v": value}, "args": []});
+    let mut operators = serde_json::Map::new();
+    operators.insert("T0".into(), json!({"params": ["v"], "body": "v"}));
+    for i in 1..=26 {
+        let prev = call(format!("T{}", i - 1), json!("v"));
+        operators.insert(
+            format!("T{i}"),
+            json!({"params": ["v"],
+            "body": {"op": "+", "args": [prev, prev]}}),
+        );
+    }
+    file.component_templates.as_mut().unwrap()["models.Col"]
+        .as_object_mut()
+        .unwrap()
+        .extend(operators);
+    let col = &mut file.models.as_mut().unwrap()["Col"];
+    col.variables.insert(
+        "deep".into(),
+        serde_json::from_value(json!({"type": "unknown", "units": "1"})).unwrap(),
+    );
+    col.equations.push(
+        serde_json::from_value(json!({"lhs": "deep", "rhs": call("T26".into(), json!("a"))}))
+            .unwrap(),
+    );
+    let flat = flatten(&file).unwrap();
+    assert_eq!(
+        flat.lifted[0].variables["Col.deep"]
+            .shape
+            .as_deref()
+            .unwrap(),
+        ["x", "y", "lev"]
+    );
 }
