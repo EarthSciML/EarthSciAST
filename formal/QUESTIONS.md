@@ -1095,3 +1095,20 @@ with a pending question among its own clauses.
 - What the bindings do: every binding evaluates the shipped `lib/geometry.esm` template, so they agree with each other and with the model today; no probe distinguishes the readings.
 - Readings: (a) the §9.8.4 formulas are real-valued definitions, and the shipped template is one admissible binary64 realization (a binding that spelled them differently would conform); (b) the template's operation order is normative, as in §9.8.1–§9.8.2, and §9.8.4 should say so (and write the tolerance in the template's order).
 - Ruling: Ruled 2026-12-19: reading (a), real-valued definitions. DONE: §9.8.4 gains a paragraph saying the overlap formulas fix what is computed, not the binary64 order; the `lib/geometry.esm` bodies are one admissible realization, a binding that evaluates them in another order still conforms, and its areas are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (relative plus absolute band with a sliver floor, §5.8.2), while the candidate pair set and the conservation and partition-of-unity invariants stay exact. The padding clause compares two rings under one realization. The `planarRef` module comment in `Esm/Closed/Geometry/TemplateAst.lean` now says its operation order is the shipped template's, one admissible realization.
+
+## Q-155 esm-spec.md §4.3, §6.3.1; CONFORMANCE_SPEC.md §5.5.6: component-prefixed loop symbols and index sets in the flatten corpus
+- Clauses: `spec.4.3.loop-symbol-shadows-declaration`, `conf.5.5.6.no-namespace-loop-symbols`
+- Phase: 5
+- Found by: modelling array flattening (issue #573)
+- Problem: Three goldens of `tests/conformance/flatten/cases.json` prefix names the text leaves bare. (a) `edge_enumeration_area_eff` defines `index(edge_exists, edge) ~ faq{edge}(…)`. §6.3.1 says the right-hand `output_idx` binds the left-hand subscript, and a loop symbol is not namespaced, yet the golden's subscript is `EdgeEnumerationAreaEff.edge` while the right-hand side keeps `edge`. (b) The same case names the index set `faces` in the `faq`'s `args`, and the golden writes `EdgeEnumerationAreaEff.faces`, though an index set is document-scoped. (c) In `advection_reaction_loaded_ic_bc` and `term_provenance_pointwise_lift` an operator `makearray` with no `output_idx` reads `i` free; the golden names the lift's loop `Advection.i`. The first two leave a name the flattened document does not declare.
+- What the bindings do: Python, which generates the corpus, prefixes all three. 47 other documents under `tests/` differ from Lean the same way.
+- Readings: (a) as the text says: bound subscripts, index-set names and the loops of an operator `makearray` stay bare (what Lean does); (b) as the goldens: they are prefixed, and the text needs an exception for each.
+- Recommendation: (a), correcting the corpus and the bindings. Until ruled, the Lean runner compares these three cases with exactly those names respelled (`SPELLINGS` in `scripts/run-lean-flatten-conformance.py`).
+
+## Q-156 esm-libraries-spec.md §4.7.5: is a composed tendency on a reaction species a conflict?
+- Clauses: `spec.10.5.lift-two-grids-refused` (found through its corpus tier; the paragraph has no clause of its own)
+- Phase: 5
+- Found by: modelling array flattening (issue #573)
+- Problem: "Conflict detection" refuses any document in which a species is both the left-hand side of an explicit `D(X, t)` in a model and a participant of a reaction. `tests/valid/advection_reaction_loaded_ic_bc.esm` writes `D(Chemistry.O3) ~ …` in `Advection` and composes `Chemistry` with `Advection` by `operator_compose`, and the flatten corpus pins it as flattening to the sum. `tests/conformance/scaling/fixtures/chemistry_grid/` does the same.
+- Readings: (a) literal: such documents are refused, and the fixtures are wrong; (b) an equation whose component an `operator_compose` composes with the species' reaction system is exempt, because the composition sums the two and nothing is shadowed.
+- Recommendation: (b), with a sentence in §4.7.5. The Lean adapter takes (b) because the fixtures support it (`checkReactionConflicts`); without the entry the refusal stands.
