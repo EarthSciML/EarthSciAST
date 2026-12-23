@@ -1036,7 +1036,7 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
           path,
           code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
           message: `Variable "${ref}" referenced in ${context} does not resolve`,
-          details: { reference: ref },
+          details: { variable: ref },
         })
       }
     }

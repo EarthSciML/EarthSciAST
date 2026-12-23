@@ -1023,7 +1023,8 @@ function _check_resolvable!(
             _report!(
                 errors, error_type,
                 path,
-                "$desc '$ref': $(e.message)"
+                "$desc '$ref': $(e.message)",
+                Dict{String, Any}("reference" => ref)
             )
         else
             rethrow()

@@ -2099,7 +2099,11 @@ def _check_variable_references(
         subsystems = m.get("subsystems") or {}
         # A component's own declarations: what a bare name in it names (§4.6).
         # A subsystem's are not in `global_symbols`, which holds the top level.
-        own_symbols = set(m.get("variables") or {})
+        own_symbols = {
+            *(m.get("variables") or {}),
+            *(m.get("species") or {}),
+            *(m.get("parameters") or {}),
+        }
         # A bare name in a subsystem names one of its own variables or a
         # document-level symbol, never its parent's (§4.6). A subsystem of a
         # model a coupling entry names keeps the top-level reading, since the
@@ -2193,7 +2197,7 @@ def _check_variable_references(
                                     f"Scoped reference '{ref}' cannot be resolved: {problem}",
                                     {
                                         "variable": ref,
-                                        **{k: v for k, v in extra.items() if k == "equation_index"},
+                                        **{k: v for k, v in extra.items() if k != "expected_in"},
                                     },
                                 )
                             )
@@ -2203,10 +2207,26 @@ def _check_variable_references(
                     # real system.
                     system, var, status = _resolve_scoped_ref(ref, tables)
                     if status == "no_system":
-                        errors.append(
-                            f"{location}: reference '{ref}' to undefined system '{system}'"
-                        )
+                        problem = f"'{system}' names no system"
                     elif status == "no_var":
+                        problem = f"system '{system}' declares no '{var}'"
+                    else:
+                        continue
+                    errors.append(
+                        (
+                            "unresolved_scoped_ref",
+                            _pointer(location),
+                            f"Scoped reference '{ref}' cannot be resolved: {problem}",
+                            {
+                                "variable": ref,
+                                **{k: v for k, v in extra.items() if k != "expected_in"},
+                            },
+                        )
+                    )
+                elif phrase == RATE_PHRASE:
+                    # A rate names a species or parameter of its own system, or
+                    # what the document declares implicitly.
+                    if ref not in own_symbols and ref not in tables["document_symbols"]:
                         errors.append(
                             f"{location}: reference '{ref}' — variable '{var}' not found "
                             f"in system '{system}'"
@@ -2988,9 +3008,7 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
             )
 
 
-def _check_coupling_references(
-    data: dict[str, Any], tables: dict[str, Any], errors: list[str]
-) -> None:
+def _check_coupling_references(data: dict[str, Any], tables: dict[str, Any], errors: list) -> None:
     """Check coupling sources at load time. Validation checks variable-map
     targets after subsystem references are loaded."""
     # In a coupling-library file (esm-spec §10.9) the from/to prefixes name
@@ -3010,11 +3028,12 @@ def _check_coupling_references(
         # file) once their head names a real system.
         system, var, status = _resolve_scoped_ref(ref, tables)
         if status == "no_system":
-            errors.append(f"coupling[{i}]/from: reference '{ref}' to undefined system '{system}'")
+            problem = f"reference '{ref}' to undefined system '{system}'"
         elif status == "no_var":
-            errors.append(
-                f"coupling[{i}]/from: reference '{ref}' — variable '{var}' not provided by '{system}'"
-            )
+            problem = f"reference '{ref}' — variable '{var}' not provided by '{system}'"
+        else:
+            continue
+        errors.append((f"/coupling/{i}/from", f"coupling[{i}]/from: {problem}", {"reference": ref}))
 
 
 def _wire_expression(expr: Any) -> Any:

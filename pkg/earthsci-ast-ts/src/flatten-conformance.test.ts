@@ -571,7 +571,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A', equation_index: 0 },
       }),
     )
   })
@@ -604,7 +604,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(() => flatten(doc)).toThrow(
       expect.objectContaining({
         code: 'unresolved_scoped_ref',
-        details: { reference: 'B.k', component: 'A.S', equation_index: 0 },
+        details: { variable: 'B.k', component: 'A.S', equation_index: 0 },
       }),
     )
   })

@@ -3506,7 +3506,7 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 			if se.Code != ErrorUnresolvedScopedRef {
 				continue
 			}
-			ref, _ := se.Details["scoped_ref"].(string)
+			ref, _ := se.Details["reference"].(string)
 			component := boundComponentFor(rolesByComponent, ref)
 			role, labeled := roleLabels[component]
 			if roles, bound := rolesByComponent[component]; bound && !labeled {
@@ -3521,7 +3521,6 @@ func (s *structuralScan) validateImportedCouplingEdges() {
 			for k, v := range se.Details {
 				details[k] = v
 			}
-			details["reference"] = ref
 			details["coupling_import"] = imp.Ref
 			details["role"] = role
 			details["bound_component"] = component
@@ -3636,7 +3635,7 @@ func (s *structuralScan) validateCouplingEndpoint(ref string, allSystems map[str
 		Message: fmt.Sprintf("Unresolved scoped reference '%s' in coupling (%s)", ref, direction),
 		Details: map[string]any{
 			"variable":       ref,
-			"scoped_ref":     ref,
+			"reference":      ref,
 			"system":         root,
 			"coupling_type":  "variable_map",
 			"coupling_index": couplingIndex,
@@ -3664,7 +3663,7 @@ func (s *structuralScan) validateTranslateEndpoints(c OperatorComposeCoupling, b
 			Message: fmt.Sprintf("Unresolved scoped reference '%s' in operator_compose translate", ref),
 			Details: map[string]any{
 				"variable":       ref,
-				"scoped_ref":     ref,
+				"reference":      ref,
 				"system":         root,
 				"coupling_type":  "operator_compose",
 				"coupling_index": couplingIndex,
@@ -3683,7 +3682,6 @@ func (s *structuralScan) addUndefinedSystem(system, ref, path, direction string,
 		Message: fmt.Sprintf("Undefined system '%s' in coupling (%s '%s')", system, direction, ref),
 		Details: map[string]any{
 			"system":         system,
-			"scoped_ref":     ref,
 			"reference":      ref,
 			"coupling_type":  "variable_map",
 			"coupling_index": couplingIndex,

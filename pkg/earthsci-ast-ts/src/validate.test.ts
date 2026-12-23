@@ -1749,7 +1749,7 @@ describe('references one level down (esm-spec §4.6)', () => {
     [
       'scoped_ref_local_head_no_fallback_nested.esm',
       'unresolved_scoped_ref',
-      { reference: 'B.k', equation_index: 0 },
+      { variable: 'B.k', equation_index: 0 },
     ],
   ])('%s is reported at the subsystem equation', (file, code, details) => {
     const result = validate(loadFixture('invalid', file))

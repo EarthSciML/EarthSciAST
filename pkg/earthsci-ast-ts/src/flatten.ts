@@ -1384,7 +1384,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
     })) {
       // The collector already reports local-head equation failures with the
       // component and equation index used by the flatten diagnostic.
-      const reference = (e.details as { reference?: string }).reference
+      const reference = (e.details as { variable?: string }).variable
       if (
         e.code === ERROR_CODES.UNRESOLVED_SCOPED_REF &&
         equationSite.test(e.path) &&
@@ -1419,7 +1419,9 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   const shown =
     finding.code === ERROR_CODES.UNDEFINED_VARIABLE && variable !== undefined && model !== undefined
       ? qualifiedReference(variable, component, model)
-      : variable
+      : variable !== undefined && !variable.includes('.') && component !== ''
+        ? `${component}.${variable}`
+        : variable
   const equation = equationSite.exec(finding.path)
   throw new FlattenError(
     `${finding.path}: '${shown}' does not resolve in the component that carries it ` +
@@ -1468,7 +1470,7 @@ function checkLocalHeadReferences(
             `'${ref.slice(0, dot)}' is a subsystem of '${fullPrefix}', which declares no ` +
             `'${ref.slice(dot + 1)}' (esm-spec §4.6)`,
           ERROR_CODES.UNRESOLVED_SCOPED_REF,
-          { reference: ref, component: fullPrefix, equation_index: index },
+          { variable: ref, component: fullPrefix, equation_index: index },
         )
       }
     }

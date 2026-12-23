@@ -728,7 +728,7 @@ export function validateReferenceIntegrity(
               ? `Scoped reference '${varRef}' cannot be resolved: '${head}' is a subsystem of ` +
                 `'${modelName}', which declares no '${varRef.slice(head.length + 1)}'`
               : `Scoped reference "${varRef}" cannot be resolved`,
-            details: { reference: varRef, ...at },
+            details: { variable: varRef, ...at },
           })
         }
         // `isDeclared` checks the COMPLETE declaration-site union (see
