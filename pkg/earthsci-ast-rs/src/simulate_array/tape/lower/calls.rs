@@ -357,6 +357,10 @@ pub(super) fn finish_program(
         let n = super::super::narrow::narrow_const_broadcasts(prog);
         counts.note(Pass::Narrow, n);
     }
+    if passes.on(Pass::SharedConstants) {
+        let n = super::super::shared_consts::share_constants(prog);
+        counts.note(Pass::SharedConstants, n);
+    }
     let cont = prog.section_range(Cadence::Continuous).len() as u32;
     if passes.on(Pass::Prune) {
         super::super::prune::split_output_only(prog);

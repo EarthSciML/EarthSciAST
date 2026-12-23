@@ -86,8 +86,9 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
 while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
-the order the build already used; making them passes did not reorder anything.
+`reroll`, `narrow`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`call_batching`. This is the order the build already used; making them passes
+did not reorder anything. `shared_constants` (§4.6) was added later.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -168,6 +169,7 @@ when it ran in any of them, with the firings summed.
 | `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
 | `static_select` | tape | new (§4.4) |
 | `sparse_contraction` | tape | new (§4.4) |
+| `shared_constants` | tape | new (§4.6); before it, every execution context copied each constant table into its own storage |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
@@ -549,6 +551,37 @@ the run-to-run noise; `simplify_expressions` on the largest document (62,065
 nodes) takes 0.24 s in Rust. The forward run took 26.6 s against 27.5 s and the
 gradient 97.8 s against 115.5 s; one run of each, so read these as "not
 slower", not as a measured speedup.
+
+### 4.6 Reading constant tables where the program holds them (`shared_constants`)
+
+A constant array (an `Instr::ConstArray`, the table of a `const` node) used
+to be copied into its slot in the slab before anything read it. A function
+program's slab is its execution context's storage, so every context of a
+function held its own copy of every table the function reads: a new batched
+frame copied frame 0's tables, and a priming call (a call in the CONST or
+SEGMENT section, whose context is dropped after it returns) filled the table
+again for each call. With `n` such calls into functions reading `O(n)`-entry
+tables the copying and the storage were both `O(n²)`.
+
+The pass rewrites every read of a constant array's slot into
+`Operand::Const(d)` / `SrcRef::Const(d)`, a read of payload `d` of the
+program's constant pool, and deletes the `ConstArray`. A payload is
+immutable and shared by every context of the program (`Arc`), so nothing is
+copied and no slab storage is colored for it. Each reader resolves the payload
+once per instruction (or once per fused group's run), as it resolves a state
+variable read in place: whole reads, run-time gathers, fused inputs (an
+`InputAt::Const` pointer, the same for every frame and split share), chains,
+scalar blocks, row-wise sweeps, call arguments and fault scans. No
+per-element indirection is added.
+
+The pass takes a `ConstArray` only when its slot is defined once, outside a
+conditional, is an array whose box is the payload's shape at origin 1, is not
+exported, and every instruction that reads it reads it through an operand or
+a source (not as a raw slot of a lane program, a region base, a scatter or a
+`dy` write). Values are unchanged: the reads see the same elements.
+
+The pass is for the tape only. The XLA emitter can still emit a payload
+operand as a literal, but the pass does not run for it.
 
 ## 5. Tests
 

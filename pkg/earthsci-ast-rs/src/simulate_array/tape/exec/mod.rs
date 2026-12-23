@@ -416,8 +416,6 @@ unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
-        #[cfg(test)]
-        FRAME_CREATIONS.with(|count| count.set(count.get() + 1));
         let by_instr = frames_by_instr(prog);
         // How wide an execution of the body splits is its caller's choice,
         // made for each execution ([`interp::exec_calls`]).
@@ -457,16 +455,6 @@ impl FuncFrames {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static FRAME_CREATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn take_frame_creations() -> usize {
-    FRAME_CREATIONS.with(|count| count.replace(0))
-}
-
 // A test opts into slab accounting. Frames carry their counter with them
 // because execution contexts can be created by a worker and dropped by its caller.
 #[cfg(test)]
@@ -474,6 +462,47 @@ pub(super) fn take_frame_creations() -> usize {
 pub(super) struct FrameMeasurement {
     live: std::sync::atomic::AtomicUsize,
     peak: std::sync::atomic::AtomicUsize,
+    /// Constant-table elements copied into slabs: by [`Instr::ConstArray`]
+    /// and by a new batched frame copying frame 0's constants.
+    const_copied: std::sync::atomic::AtomicUsize,
+}
+
+/// Count `elems` constant-table elements copied into a slab, when a test
+/// measures them ([`measure_frames`]).
+#[cfg(test)]
+pub(super) fn note_const_copied(elems: usize) {
+    if let Some(m) = frame_measurement() {
+        m.const_copied
+            .fetch_add(elems, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What [`measure_frames`] measured.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct FrameStats {
+    /// The most execution-context slab elements live at once.
+    pub(super) peak: usize,
+    /// Those still live at the end.
+    pub(super) live: usize,
+    /// Constant-table elements copied into slabs.
+    pub(super) const_copied: usize,
+}
+
+/// Run `f`, measuring execution-context slab space and constant copies
+/// on this thread.
+#[cfg(test)]
+pub(super) fn measure_frames<T>(f: impl FnOnce() -> T) -> (T, FrameStats) {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let counts = Arc::new(FrameMeasurement::default());
+    let result = with_frame_measurement(Some(Arc::clone(&counts)), f);
+    let stats = FrameStats {
+        peak: counts.peak.load(Relaxed),
+        live: counts.live.load(Relaxed),
+        const_copied: counts.const_copied.load(Relaxed),
+    };
+    (result, stats)
 }
 
 #[cfg(test)]
@@ -500,15 +529,6 @@ pub(super) fn with_frame_measurement<T>(
     }
     let _restore = Restore(FRAME_MEASUREMENT.with(|slot| slot.replace(measurement)));
     f()
-}
-
-#[cfg(test)]
-pub(super) fn measure_frame_elems<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
-    use std::sync::atomic::Ordering::Relaxed;
-
-    let counts = Arc::new(FrameMeasurement::default());
-    let result = with_frame_measurement(Some(Arc::clone(&counts)), f);
-    (result, counts.peak.load(Relaxed), counts.live.load(Relaxed))
 }
 
 #[cfg(test)]
@@ -585,7 +605,7 @@ impl TapeExec {
                 #[cfg(not(target_arch = "wasm32"))]
                 for ch in &prog.prepared().seg_chains {
                     if let Some(plan) = ch.compact {
-                        for slot in std::iter::once(plan.mask).chain(plan.w) {
+                        for slot in std::iter::once(plan.mask).chain(plan.w_slot()) {
                             by_slot
                                 .entry(slot)
                                 .or_default()
@@ -1236,7 +1256,7 @@ fn refill_primed(prog: &TapeProgram, exec: &mut TapeExec, refresh: PrimedRefresh
     #[cfg(not(target_arch = "wasm32"))]
     for ch in &prog.prepared().seg_chains {
         if let Some(plan) = ch.compact
-            && (wrote(plan.mask) || plan.w.is_some_and(wrote))
+            && (wrote(plan.mask) || plan.w_slot().is_some_and(wrote))
         {
             // SAFETY: as above.
             unsafe { chain::refill_compact(ch.id, &mut exec.chain_scratch, prog, slab) };

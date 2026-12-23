@@ -101,6 +101,7 @@ mod reroll;
 mod scan_shift;
 #[cfg(test)]
 mod scatter_tests;
+mod shared_consts;
 mod sink;
 mod slab;
 #[cfg(test)]
@@ -1015,6 +1016,7 @@ fn arg_offsets(prog: &TapeProgram, spec: &CallSpec) -> String {
                 }
             }
             SrcRef::State(ix) => format!("x@{}", prog.state_vars[*ix as usize].flat_offset),
+            SrcRef::Const(d) => format!("c{d}"),
         })
         .collect::<Vec<_>>()
         .join(",")

@@ -670,15 +670,9 @@ fn table_sweep_doc(ni: i64, n: i64, len: usize, after_seed: Value) -> Value {
 }
 
 /// Two interleaved passes of priming calls, one function per cell, each
-/// reading its own copy of an `n`-entry table at a run-time index: every
-/// call after the first two evicts the least recently used function before
-/// allocating its slab.
-#[test]
-fn interleaved_priming_calls_bound_live_slab_space() {
-    use super::exec::{measure_frame_elems, take_frame_creations};
-    use super::ir::Instr;
-
-    let n = 48usize;
+/// reading its own `n`-entry table at a run-time index. Returns the
+/// document and its `dy`.
+fn interleaved_priming_doc(n: usize) -> (Value, Vec<f64>) {
     let mut doc = table_sweep_doc(1, 2, n, json!(0));
     let model = &mut doc["models"]["M"];
     model["variables"].as_object_mut().unwrap().remove("r");
@@ -718,32 +712,142 @@ fn interleaved_priming_calls_bound_live_slab_space() {
     dy["rhs"]["expr"] = op("+", sum_b);
     equations.push(dy);
     model["equations"] = json!(equations);
-    let compiled = compile(doc);
-    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
-    assert_eq!(prog.funcs.len(), n);
-    let calls: Vec<usize> = prog.instrs[..prog.n_const as usize]
-        .iter()
-        .enumerate()
-        .filter(|(_, ins)| matches!(ins, Instr::Call { .. }))
-        .map(|(pc, _)| pc)
-        .collect();
-    assert_eq!(calls.len(), 2 * n, "both passes prime");
-    let table_elems = prog.funcs.iter().map(|f| f.slab.total_elems).max().unwrap();
-    assert!(table_elems >= n);
+    // b_k = (k + 1) + k.
+    (doc, vec![(n * n) as f64])
+}
 
+/// A chain of `n` dependent priming calls alternating between two
+/// functions over one `n`-entry table: `up` adds 2, `down` subtracts 1.
+fn alternating_priming_doc(n: usize) -> (Value, Vec<f64>) {
+    let mut doc = table_sweep_doc(1, 2, n, json!(0));
+    let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
+    let lookup = model["operators"]["lookup"]["body"].clone();
+    model["operators"]["up"] =
+        json!({"params": ["x"], "body": op("+", vec![lookup.clone(), json!(2)])});
+    model["operators"]["down"] = json!({"params": ["x"], "body": op("-", vec![lookup, json!(1)])});
+    let mut equations = Vec::new();
+    let mut input = "p".to_owned();
+    for k in 0..n {
+        let output = format!("a{k}");
+        model["variables"][&output] = json!({"type": "unknown"});
+        let operator = if k % 2 == 0 { "up" } else { "down" };
+        equations.push(json!({"lhs": output, "rhs": apply(operator, json!({"x": input}))}));
+        input = output;
+    }
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = json!(input);
+    equations.push(dy);
+    model["equations"] = json!(equations);
+    (doc, vec![3.0 + (n / 2) as f64])
+}
+
+/// A chain of `n` dependent priming calls of a wrapper whose body calls
+/// the function holding the table (`2 n + 8` entries): every wrapper call
+/// starts a context for the child.
+fn nested_wrapper_priming_doc(n: usize) -> (Value, Vec<f64>) {
+    let mut doc = table_sweep_doc(1, 2, 2 * n + 8, json!(0));
+    let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
+    model["operators"]["wrap"] = json!({"params": ["x"], "body":
+        op("+", vec![apply("lookup", json!({"x": "x"})), json!(1)])});
+    let mut equations = Vec::new();
+    let mut input = "p".to_owned();
+    for k in 0..n {
+        let output = format!("a{k}");
+        model["variables"][&output] = json!({"type": "unknown"});
+        equations.push(json!({"lhs": output, "rhs": apply("wrap", json!({"x": input}))}));
+        input = output;
+    }
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = json!(input);
+    equations.push(dy);
+    model["equations"] = json!(equations);
+    (doc, vec![3.0 + n as f64])
+}
+
+/// Build `doc` with the passes `switches` names and evaluate it once,
+/// measuring execution-context slab space and constant copies.
+fn measured_priming_run(doc: Value, switches: &str) -> (Vec<f64>, super::exec::FrameStats, usize) {
+    let mut compiled = compile(doc);
+    compiled.passes = switches.parse().unwrap();
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    let calls = prog.instrs[..prog.n_const as usize]
+        .iter()
+        .filter(|ins| matches!(ins, super::ir::Instr::Call { .. }))
+        .count();
     let mut scratch = scratch_with(&compiled, prog);
     let params = compiled.debug_resolve_params(&Default::default());
-    take_frame_creations();
-    let (dy, peak, live) =
-        measure_frame_elems(|| fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params));
-    // b_k = (k + 1) + k.
-    assert_eq!(dy, [(n * n) as f64]);
-    assert_eq!(live, 0);
-    assert!(
-        peak <= 2 * table_elems,
-        "peak {peak} slab elements for {n} tables of {table_elems}"
-    );
-    assert_eq!(take_frame_creations(), 2 * n);
+    let (dy, stats) =
+        super::exec::measure_frames(|| fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params));
+    assert_eq!(take_const_array_oob(), None);
+    (dy, stats, calls)
+}
+
+/// Priming calls into functions that read a constant table, as the number
+/// of calls `n` (and the table, `O(n)` entries) grows: shared constants copy
+/// no table element and keep the peak execution-context slab space flat,
+/// where copying each table into each context costs `O(n^2)` of both.
+#[test]
+fn shared_constant_tables_make_priming_calls_linear() {
+    type Case = fn(usize) -> (Value, Vec<f64>);
+    let cases: [(&str, Case); 3] = [
+        ("interleaved", interleaved_priming_doc),
+        ("alternating", alternating_priming_doc),
+        ("nested wrapper", nested_wrapper_priming_doc),
+    ];
+    for (label, case) in cases {
+        let mut peaks = Vec::new();
+        for n in [16usize, 32, 64] {
+            let (doc, want) = case(n);
+            let (dy, on, calls) = measured_priming_run(doc.clone(), "");
+            let (dy_off, off, _) = measured_priming_run(doc, "shared_constants=off");
+            eprintln!("{label} n={n}: {calls} priming calls; shared: {on:?}; copied: {off:?}");
+            assert!(calls >= n, "{label}: {calls} priming calls for n = {n}");
+            assert_eq!(dy, want, "{label} n={n}");
+            assert_eq!(dy_off, want, "{label} n={n}, shared constants off");
+            assert_eq!(on.const_copied, 0, "{label} n={n}: {on:?}");
+            assert_eq!(on.live, 0, "{label} n={n}: {on:?}");
+            // Copying: every call's context fills an `n`-entry table.
+            assert!(off.const_copied >= n * n, "{label} n={n}: {off:?}");
+            assert!(on.peak < n, "{label} n={n}: {on:?}");
+            peaks.push(on.peak);
+        }
+        assert!(
+            peaks.windows(2).all(|w| w[0] == w[1]),
+            "{label}: peak slab elements grow with n: {peaks:?}"
+        );
+    }
+}
+
+/// Batched calls reading a constant table at run-time indices, serial and
+/// split over 4 workers: bit for bit the copying build's `dy`, with no
+/// table element copied into any frame.
+#[test]
+fn shared_constant_tables_in_batched_and_split_calls() {
+    let len = 512;
+    let doc = table_sweep_doc(256, 2, len, apply("lookup", json!({"x": prev()})));
+    let run = |switches: &str, ways: Option<usize>| {
+        let mut compiled = compile(doc.clone());
+        compiled.passes = switches.parse().unwrap();
+        let prog =
+            Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
+        #[cfg(not(target_arch = "wasm32"))]
+        force_split(ways);
+        let (dy, stats) = super::exec::measure_frames(|| run_call_sweep(&compiled, &prog, false));
+        #[cfg(not(target_arch = "wasm32"))]
+        force_split(None);
+        (dy, stats)
+    };
+    let (want, off) = run("shared_constants=off", None);
+    assert!(off.const_copied >= len, "{off:?}");
+    for ways in [None, Some(4)] {
+        let (dy, on) = run("", ways);
+        assert_bits_eq(&dy, &want, &format!("shared constants, split {ways:?}"));
+        assert_eq!(on.const_copied, 0, "split {ways:?}: {on:?}");
+    }
 }
 
 #[test]

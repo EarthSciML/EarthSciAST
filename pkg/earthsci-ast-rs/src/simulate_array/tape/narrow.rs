@@ -68,7 +68,12 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
     let guarded = prog.guarded_positions();
     let tables = prog.slot_tables();
     // Shared payloads are scanned once.
-    let mut cmask: Vec<Option<u32>> = vec![None; prog.tables.const_data.len()];
+    let cmask: std::cell::RefCell<Vec<Option<u32>>> =
+        std::cell::RefCell::new(vec![None; prog.tables.const_data.len()]);
+    let payload_mask = |d: u32| -> u32 {
+        *cmask.borrow_mut()[d as usize]
+            .get_or_insert_with(|| const_mask(&prog.tables.const_data[d as usize]))
+    };
     let opm = |o: &Operand, mask: &[u32], out: SlotId| -> u32 {
         match o {
             Operand::Slot(s) => {
@@ -82,6 +87,15 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
                 }
             }
             Operand::State(_) => full(out),
+            Operand::Const(d) => {
+                if prog.tables.const_data[*d as usize].shape
+                    == prog.tables.slots[out as usize].shape
+                {
+                    payload_mask(*d)
+                } else {
+                    full(out)
+                }
+            }
             Operand::Lit(_) | Operand::Param(_) | Operand::Time => 0,
         }
     };
@@ -101,14 +115,12 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
                     Some(opm(cond, &mask, *out) | opm(a, &mask, *out) | opm(b, &mask, *out))
                 }
                 Instr::Ramp { axis, .. } => Some(1u32 << *axis),
-                Instr::ConstArray { data, .. } => Some(
-                    *cmask[*data as usize]
-                        .get_or_insert_with(|| const_mask(&prog.tables.const_data[*data as usize])),
-                ),
+                Instr::ConstArray { data, .. } => Some(payload_mask(*data)),
                 Instr::Gather { src, plan, .. } => {
                     let srcm = match src {
                         SrcRef::Slot(s) => mask[*s as usize],
                         SrcRef::State(_) => u32::MAX,
+                        SrcRef::Const(d) => payload_mask(*d),
                     };
                     Some(gather_mask(&prog.tables.plans[*plan as usize], srcm))
                 }

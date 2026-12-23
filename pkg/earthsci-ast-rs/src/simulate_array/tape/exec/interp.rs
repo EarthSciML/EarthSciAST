@@ -324,6 +324,10 @@ pub(super) fn run_range(
                     (Operand::Slot(s), Some((shape, c))) => unsafe {
                         *slab.at(slab.off(*s) + slab_flat(shape, c, prog.col_major))
                     },
+                    (Operand::Const(d), Some((shape, c))) => {
+                        prog.tables.const_data[*d as usize].values
+                            [slab_flat(shape, c, prog.col_major)]
+                    }
                     _ => resolve_scalar(op, env, slab),
                 });
                 if let Some((key, msg)) = first {
@@ -486,6 +490,8 @@ pub(super) enum ScalarSrc {
 pub(super) enum ScalarBase {
     Slab(usize),
     State(u32),
+    /// A constant payload ([`SrcRef::Const`]).
+    Const(u32),
 }
 
 /// A decoded binary kernel other than `+ - * /` (which [`BlockOp`] holds as
@@ -873,6 +879,7 @@ impl Block {
             match *b {
                 ScalarBase::Slab(o) => slab.at(o),
                 ScalarBase::State(ix) => super::resolve::state_ptr(env, ix),
+                ScalarBase::Const(d) => env.prog.tables.const_data[d as usize].values.as_ptr(),
             }
         };
         let gathers = &env.prog.tables.data_gathers;
@@ -1045,11 +1052,13 @@ impl Builder {
         let base = |s: &SrcRef| match s {
             SrcRef::Slot(k) => ScalarBase::Slab(slot_off[*k as usize]),
             SrcRef::State(ix) => ScalarBase::State(*ix),
+            SrcRef::Const(d) => ScalarBase::Const(*d),
         };
         let src_shape = |s: &SrcRef| -> &[usize] {
             match s {
                 SrcRef::Slot(k) => &prog.tables.slots[*k as usize].shape[..],
                 SrcRef::State(ix) => &prog.state_vars[*ix as usize].shape[..],
+                SrcRef::Const(d) => &prog.tables.const_data[*d as usize].shape[..],
             }
         };
         match ins {
@@ -1525,6 +1534,8 @@ pub(super) unsafe fn run_frames(
         for k in *cap..n {
             exec.slab.copy_within(0..l, k * l);
         }
+        #[cfg(test)]
+        super::note_const_copied((n - *cap) * const_slab_elems(prog));
         *cap = n;
     }
     if !*by_instr || (n == 1 && direct.is_none()) {
@@ -2109,6 +2120,8 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let d = &prog.tables.const_data[*data as usize];
             let off = slab.off(*out);
             debug_assert_eq!(d.values.len(), prog.tables.slots[*out as usize].elems());
+            #[cfg(test)]
+            super::note_const_copied(d.values.len());
             unsafe {
                 std::ptr::copy_nonoverlapping(d.values.as_ptr(), slab.at(off), d.values.len());
             }
@@ -2687,4 +2700,17 @@ unsafe fn run_split_share(op: &SplitOp, w: usize, ways: usize) {
             })
         },
     }
+}
+
+/// The slab elements `prog`'s [`Instr::ConstArray`]s fill: what a new
+/// batched frame copies from frame 0 besides its own values.
+#[cfg(test)]
+fn const_slab_elems(prog: &TapeProgram) -> usize {
+    prog.instrs
+        .iter()
+        .filter_map(|ins| match ins {
+            Instr::ConstArray { out, .. } => Some(prog.tables.slots[*out as usize].elems()),
+            _ => None,
+        })
+        .sum()
 }

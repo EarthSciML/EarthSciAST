@@ -1003,6 +1003,8 @@ enum InputAt {
     State(usize),
     Mirror(usize),
     Argument(u32),
+    /// A constant payload, read where the program holds it.
+    Const(u32),
     Whole(usize),
     Kept(usize),
 }
@@ -1020,6 +1022,7 @@ impl InputAt {
                 env.state_rm.as_ptr().wrapping_add(off)
             }
             Self::Argument(ix) => env.arrays[ix as usize],
+            Self::Const(d) => env.prog.tables.const_data[d as usize].values.as_ptr(),
             Self::Whole(off) => whole.wrapping_add(off),
             Self::Kept(off) => kept.wrapping_add(off),
         }
@@ -1108,6 +1111,13 @@ impl Resolved {
                             off => InputAt::Mirror(off),
                         }
                     }
+                }
+                SrcRef::Const(d) => {
+                    debug_assert_eq!(
+                        &env.prog.tables.const_data[d as usize].shape,
+                        &inp.src_shape
+                    );
+                    InputAt::Const(d)
                 }
             };
             // Whole-read gathers use an aligned scratch box as input.
@@ -3098,6 +3108,7 @@ pub(super) unsafe fn exec_fused_frames<'s>(
             let p: *const f64 = match &inp.src {
                 SrcRef::Slot(s) => slab.slot(*s) as *const f64,
                 SrcRef::State(ix) => super::resolve::state_ptr(env, *ix),
+                SrcRef::Const(d) => env.prog.tables.const_data[*d as usize].values.as_ptr(),
             };
             match inp.gather.as_deref() {
                 Some(g) if g.whole => {

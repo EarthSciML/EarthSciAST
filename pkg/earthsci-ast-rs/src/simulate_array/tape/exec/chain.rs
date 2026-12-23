@@ -249,7 +249,11 @@ pub(super) unsafe fn refill_compact(
     let n_pairs = *rows.last().expect("a planned chain has cells") as usize;
     let read = |s: SlotId| unsafe { std::slice::from_raw_parts(slab.slot(s), n_pairs) };
     let mask = read(plan.mask);
-    let w = plan.w.map(read);
+    let w = plan.w.map(|w| match w {
+        SrcRef::Slot(s) => read(s),
+        SrcRef::Const(d) => &prog.tables.const_data[d as usize].values[..n_pairs],
+        SrcRef::State(_) => unreachable!("a compacted weight is built at build time"),
+    });
     let pos = &prog.tables.gather_tables[plan.table as usize].pos;
     let c = scratch.compact[ch.id].get_or_insert_with(|| Compacted {
         rows: Vec::with_capacity(rows.len()),
@@ -338,6 +342,7 @@ fn tuple_arg(o: &Operand, env: &Env, slab: Slab) -> Option<Arg> {
                 Arg::P(super::resolve::state_ptr(env, *ix))
             }
         }
+        Operand::Const(d) => Arg::P(env.prog.tables.const_data[*d as usize].values.as_ptr()),
     })
 }
 
@@ -403,6 +408,7 @@ pub(super) unsafe fn run_chain(
                 src: match src {
                     SrcRef::Slot(s) => at(*s),
                     SrcRef::State(ix) => super::resolve::state_ptr(env, *ix),
+                    SrcRef::Const(d) => env.prog.tables.const_data[*d as usize].values.as_ptr(),
                 },
                 pos: prog.tables.gather_tables[*table as usize].pos.as_ptr(),
             },

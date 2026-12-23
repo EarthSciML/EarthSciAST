@@ -71,8 +71,8 @@
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
 use super::interp::{
-    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one, run_frames,
-    keeps_frames, scalar_src, take_frames,
+    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one,
+    keeps_frames, run_frames, scalar_src, take_frames,
 };
 use super::kernels::{count_bisects, count_one};
 use super::resolve::{Slab, src_base, state_ptr};
@@ -773,6 +773,7 @@ impl Decoder<'_> {
                     let shape: DimU = match src {
                         SrcRef::Slot(s) => prog.tables.slots[*s as usize].shape.clone(),
                         SrcRef::State(ix) => prog.state_vars[*ix as usize].shape.clone(),
+                        SrcRef::Const(d) => prog.tables.const_data[*d as usize].shape.clone(),
                     };
                     self.reads.push(RowRead {
                         strides: super::resolve::rm_strides(&shape),
@@ -1918,6 +1919,7 @@ impl RowCx<'_> {
         match b {
             ScalarBase::Slab(o) => self.slab.at(o),
             ScalarBase::State(ix) => state_ptr(self.env, ix),
+            ScalarBase::Const(d) => self.env.prog.tables.const_data[d as usize].values.as_ptr(),
         }
     }
 
@@ -2281,6 +2283,7 @@ impl RowCx<'_> {
         let ptr: *const f64 = match rd.src {
             SrcRef::Slot(s) => self.slab.slot(s),
             SrcRef::State(ix) => state_ptr(self.env, ix),
+            SrcRef::Const(d) => self.env.prog.tables.const_data[d as usize].values.as_ptr(),
         };
         let o = self.reg(rd.out);
         let nd = rd.subs.len();
