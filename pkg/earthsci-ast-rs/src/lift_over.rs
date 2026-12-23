@@ -1936,10 +1936,14 @@ struct ShapeValue {
     outputs: Option<Vec<String>>,
 }
 
+/// The definitions a component's references name, and the parameters of each
+/// that stand in a literal position.
+type ShapeRegistry<'a> = (&'a Map<String, Value>, &'a HashMap<String, Vec<String>>);
+
 struct ShapeQuery<'a> {
     path: &'a [String],
     table: &'a Table<'a>,
-    registry: Option<(&'a Map<String, Value>, &'a HashMap<String, Vec<String>>)>,
+    registry: Option<ShapeRegistry<'a>>,
     memo: crate::operator_refs::InstanceMemo<ShapeKey, ShapeValue>,
 }
 

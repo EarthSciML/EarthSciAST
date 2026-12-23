@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1102,
+    "symbols": 1103,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 388,
       "typescript": 244,
       "python": 282,
-      "rust": 466,
+      "rust": 467,
       "go": 487
     },
     "by_tier": {
-      "extension": 780,
+      "extension": 781,
       "stable": 322
     }
   },
@@ -5557,6 +5557,14 @@
         "python": "load_document",
         "rust": "load_document",
         "typescript": "loadDocument"
+      }
+    },
+    {
+      "name": "load_document_recording_lifts",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "load_document_recording_lifts"
       }
     },
     {
