@@ -840,17 +840,6 @@ UNSCORED_WIRE_CASES = {
         "the golden leaves the unanswered derivative for the build to refuse; Lean refuses it",
     ),
 }
-# QUESTIONS.md Q-155: the golden prefixes these loop symbols and index sets with
-# the component; Lean leaves them as written. Everything else is compared.
-SPELLINGS = {
-    "edge_enumeration_area_eff": {
-        "EdgeEnumerationAreaEff.edge": "edge",
-        "EdgeEnumerationAreaEff.e": "e",
-        "EdgeEnumerationAreaEff.faces": "faces",
-    },
-    "advection_reaction_loaded_ic_bc": {"Advection.i": "i", "Advection.j": "j"},
-    "term_provenance_pointwise_lift": {"Adv.i": "i"},
-}
 # The refusal code Lean gives for each error of the flatten corpus's refusals.
 REFUSAL_CODES = {
     "ConflictingDerivativeError": "conflicting_derivative",
@@ -890,11 +879,6 @@ def shared_corpus():
 
 
 def check_shared_case(adapter, expected):
-    names = SPELLINGS.get(expected["id"], {})
-    spelled = json.dumps(expected)
-    for name in names:
-        assert f'"{name}"' in spelled, f"{expected['id']}: {name} is no longer in the golden"
-    expected = respell(expected, names)
     flat = flatten(adapter, expected["fixture"])
     for key in ("system_kind", "independent_variables", "lifted_shapes"):
         assert flat[key] == expected[key], f"{key}: expected {expected[key]}, got {flat[key]}"
