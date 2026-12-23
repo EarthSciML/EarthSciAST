@@ -44,6 +44,7 @@
 //! and the internal values that no longer materialize shrink the slab.
 
 use super::super::BinCode;
+use super::exec::FCHUNK;
 use super::ir::*;
 use crate::precision::Precision;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -2607,6 +2608,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
     // Strided shifted inputs are pre-loaded into dedicated chunk registers
     // appended after the micro register file.
     let mut n_load_regs: GroupIx = 0;
+    let n_inputs = inputs.len();
     // A zero-stride input (constant along each run) is read as a per-run
     // scalar instead.
     for inp in inputs.iter_mut() {
@@ -2616,6 +2618,18 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         {
             inp.load_reg = n_regs + n_load_regs;
             n_load_regs += 1;
+            // A box that repeats within a chunk's length, and is long enough
+            // to be read in several chunks, may be laid out once per call
+            // instead (`ChunkGather::repeat`): one more register.
+            if let Some(g) = inp.gather.as_deref_mut()
+                && let Some(p) = g.period()
+                && p <= FCHUNK
+                && n_elems >= p + FCHUNK
+                && usize::from(n_regs) + usize::from(n_load_regs) + n_inputs < GroupIx::MAX as usize
+            {
+                g.repeat = p;
+                n_load_regs += 1;
+            }
         }
     }
 
@@ -2856,6 +2870,7 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
                         .is_none_or(|&l| l < MIN_CHUNK_GATHER_ROW),
                     base,
                     offsets: None,
+                    repeat: 0,
                     invariant: false,
                 }
                 .with_offsets();
@@ -3401,6 +3416,7 @@ mod chunk_gather_own_columns_tests {
             whole: false,
             base,
             offsets: None,
+            repeat: 0,
             invariant: false,
         }
     }
