@@ -89,6 +89,8 @@ pub(super) use rows::{RowStats, force_rows, take_row_stats};
 #[cfg(test)]
 mod simd_tests;
 
+pub(super) use fused::FCHUNK;
+
 // Re-exported at the `exec` boundary for the test-only reference executor
 // (`super::refexec`), which shares the micro-op scalar semantics so the two
 // executors cannot drift.
@@ -98,7 +100,6 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-pub(super) use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
