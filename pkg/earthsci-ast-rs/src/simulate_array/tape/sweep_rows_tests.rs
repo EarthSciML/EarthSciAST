@@ -843,12 +843,65 @@ fn dependent_priming_calls_share_one_function_context() {
     }
 }
 
+#[test]
+fn alternating_dependent_priming_calls_share_two_function_contexts() {
+    use super::exec::take_frame_creations;
+    use super::ir::Instr;
+
+    let n = 128;
+    let mut doc = table_sweep_doc(1, 2, n, json!(0));
+    let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
+    let lookup = model["operators"]["lookup"]["body"].clone();
+    model["operators"]["up"] =
+        json!({"params": ["x"], "body": op("+", vec![lookup.clone(), json!(2)])});
+    model["operators"]["down"] = json!({"params": ["x"], "body": op("-", vec![lookup, json!(1)])});
+
+    let mut equations = Vec::new();
+    let mut input = "p".to_owned();
+    for k in 0..n {
+        let output = format!("a{k}");
+        model["variables"][&output] = json!({"type": "unknown"});
+        let operator = if k % 2 == 0 { "up" } else { "down" };
+        equations.push(json!({"lhs": output, "rhs": apply(operator, json!({"x": input}))}));
+        input = output;
+    }
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = json!(input);
+    equations.push(dy);
+    model["equations"] = json!(equations);
+
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    assert_eq!(prog.funcs.len(), 2);
+    assert!(prog.funcs.iter().all(|f| f.slab.total_elems >= n));
+    assert_eq!(
+        prog.instrs[..prog.n_const as usize]
+            .iter()
+            .filter(|ins| matches!(ins, Instr::Call { .. }))
+            .count(),
+        n
+    );
+    let mut scratch = scratch_with(&compiled, prog);
+    let mut params = compiled.debug_resolve_params(&Default::default());
+    for seed in [3.0, 7.0] {
+        params[0] = seed;
+        take_frame_creations();
+        assert_eq!(
+            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+            [seed + (n / 2) as f64]
+        );
+        assert_eq!(take_frame_creations(), 2, "one context per operator");
+    }
+}
+
 /// Two interleaved passes of priming calls, one function per cell, each
 /// reading its own copy of an `n`-entry table at a run-time index: every
-/// call evicts the previous function, keeping live slab space proportional
-/// to one table throughout both passes.
+/// call after the first two evicts the least recently used function before
+/// allocating its slab.
 #[test]
-fn interleaved_priming_calls_hold_one_context_at_a_time() {
+fn interleaved_priming_calls_bound_live_slab_space() {
     use super::exec::{measure_frame_elems, take_frame_creations};
     use super::ir::Instr;
 

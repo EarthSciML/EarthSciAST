@@ -1153,7 +1153,7 @@ fn run_reached(
         let n: usize = ranges.iter().map(|r| r.len()).sum();
         c.set((c.get().0 + 1, c.get().1 + n as u64));
     });
-    let mut frames = interp::FrameCache::Last(None);
+    let mut frames = interp::FrameCache::priming();
     for r in ranges {
         interp::run_range_with_frames(env, r.clone(), exec, dy, &mut frames);
     }

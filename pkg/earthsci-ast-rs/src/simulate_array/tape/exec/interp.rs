@@ -21,11 +21,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Continuous contexts use direct indexing. A priming sweep only allocates
 /// entries for the functions it calls. Between sweeps a priming pass keeps
-/// just its last call's context, evicting it before a different one allocates.
+/// its two most recent contexts when their slabs fit the budget.
 pub(super) enum FrameCache {
     Dense(Vec<Option<Box<FuncFrames>>>),
     Sweep(FxHashMap<usize, Box<FuncFrames>>),
-    Last(Option<(usize, Box<FuncFrames>)>),
+    Priming([Option<(usize, Box<FuncFrames>)>; 2]),
+}
+
+// Keep the most recent context even if its slab exceeds the budget, so
+// consecutive calls can reuse an oversized table.
+const PRIMING_SLAB_BYTES: usize = 64 << 20;
+
+fn priming_pair_fits(frames: &FuncFrames, other_elems: usize) -> bool {
+    frames.ctx.exec.slab.capacity().saturating_add(other_elems)
+        <= PRIMING_SLAB_BYTES / size_of::<f64>()
 }
 
 impl Default for FrameCache {
@@ -35,6 +44,10 @@ impl Default for FrameCache {
 }
 
 impl FrameCache {
+    pub(super) fn priming() -> Self {
+        Self::Priming([None, None])
+    }
+
     pub(super) fn sweep() -> Self {
         Self::Sweep(FxHashMap::default())
     }
@@ -44,7 +57,7 @@ impl FrameCache {
         match self {
             Self::Dense(_) => Self::default(),
             Self::Sweep(_) => Self::sweep(),
-            Self::Last(_) => unreachable!("rows use dense or sweep frames"),
+            Self::Priming(_) => unreachable!("rows use dense or sweep frames"),
         }
     }
 
@@ -53,7 +66,7 @@ impl FrameCache {
             Self::Dense(cache) => cache.clear(),
             // A large sweep must not leave a large table for later sweeps to clear.
             Self::Sweep(cache) => *cache = FxHashMap::default(),
-            Self::Last(cache) => *cache = None,
+            Self::Priming(cache) => *cache = [None, None],
         }
     }
 
@@ -63,7 +76,13 @@ impl FrameCache {
             Self::Sweep(cache) => {
                 cache.insert(f, frames);
             }
-            Self::Last(cache) => *cache = Some((f, frames)),
+            Self::Priming([recent, older]) => {
+                // Use actual capacity here because a batch can grow the slab.
+                *older = recent
+                    .take()
+                    .filter(|(_, prev)| priming_pair_fits(prev, frames.ctx.exec.slab.capacity()));
+                *recent = Some((f, frames));
+            }
         }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         self.note_capacity();
@@ -74,7 +93,7 @@ impl FrameCache {
         let capacity = match self {
             Self::Dense(cache) => cache.capacity(),
             Self::Sweep(cache) => cache.capacity(),
-            Self::Last(_) => 1,
+            Self::Priming(cache) => cache.len(),
         };
         FRAME_CACHE_CAPACITY.with(|peak| peak.set(peak.get().max(capacity)));
     }
@@ -114,7 +133,7 @@ pub(super) fn run_range(
     exec: &mut TapeExec,
     dy: &mut [f64],
 ) {
-    run_range_with_frames(env, range, exec, dy, &mut FrameCache::Last(None));
+    run_range_with_frames(env, range, exec, dy, &mut FrameCache::priming());
 }
 
 pub(super) fn run_range_with_frames(
@@ -1430,7 +1449,7 @@ pub(super) unsafe fn exec_calls(
     let prog = env.prog;
     let calls = &prog.instrs[pc..pc + n];
     let mut ff = take_frames(prog, pc, funcs);
-    let new_priming_context = matches!(funcs, FrameCache::Last(_)) && !ff.primed;
+    let new_priming_context = matches!(funcs, FrameCache::Priming(_)) && !ff.primed;
     ff.args.clear();
     for ins in calls {
         let target = slab.slot(out_of(ins));
@@ -1460,7 +1479,7 @@ pub(super) unsafe fn exec_calls(
 /// the contexts of the calls inside it) for the next run. A call in the
 /// CONST or SEGMENT section runs again only when the parameters or the
 /// forcing set change, and once it returns its result is in the caller's
-/// slot. Its context can be reused in the same sweep or by consecutive
+/// slot. Its context can be reused in the same sweep or by nearby
 /// calls during this priming pass.
 /// Kept, every function a priming run calls would hold its whole slab,
 /// times the frames of its batch, for as long as the caller's context
@@ -1505,7 +1524,24 @@ pub(super) fn take_frames(
             cache[f].take()
         }
         FrameCache::Sweep(cache) => cache.remove(&f),
-        FrameCache::Last(cache) => cache.take().filter(|(id, _)| *id == f).map(|(_, ff)| ff),
+        FrameCache::Priming([recent, older]) => {
+            // Leave the most recent idle context in the first slot.
+            let hit = if let Some(hit) = recent.take_if(|(id, _)| *id == f) {
+                *recent = older.take();
+                Some(hit)
+            } else if let Some(hit) = older.take_if(|(id, _)| *id == f) {
+                Some(hit)
+            } else {
+                *older = None;
+                if recent.as_ref().is_some_and(|(_, prev)| {
+                    !priming_pair_fits(prev, prog.funcs[f].slab.total_elems)
+                }) {
+                    *recent = None;
+                }
+                None
+            };
+            hit.map(|(_, frames)| frames)
+        }
     };
     cached.unwrap_or_else(|| Box::new(super::FuncFrames::new(&prog.funcs[f])))
 }
