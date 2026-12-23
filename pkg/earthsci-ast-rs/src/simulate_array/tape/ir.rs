@@ -1503,6 +1503,13 @@ pub(crate) struct ChunkGather {
     /// The source offsets of one period of the innermost axes, for a
     /// gather with no ghost whose rows are short ([`Self::with_offsets`]).
     pub offsets: Option<InnerOffsets>,
+    /// `P > 0`: the box is the same `P` elements over and over (every axis
+    /// before the last `P` positions is a broadcast one, see
+    /// [`Self::period`]), and the read holds two registers, where the
+    /// executor may lay one period out past a chunk's length and read every
+    /// chunk from it instead of gathering each. 0: every chunk is gathered.
+    /// A property of the plan and the box, never of the values read.
+    pub repeat: usize,
     /// A whole read eligible for retention across continuous calls
     /// ([`super::fuse::mark_invariant_reads`]). The executor can reuse the
     /// box until the build-time or segment section runs again.
@@ -1624,6 +1631,43 @@ impl ChunkGather {
                 idx[a] = 0;
                 off -= self.strides[a] * self.shape[a] as i64;
             }
+        }
+    }
+
+    /// The positions after which the box repeats: the product of the axes
+    /// after the leading broadcast ones (stride 0, or extent 1, and no
+    /// ghost), when those hold more than one position. `None` when a leading
+    /// axis selects other source elements.
+    pub(crate) fn period(&self) -> Option<usize> {
+        let lead = (0..self.shape.len())
+            .take_while(|&a| {
+                let n = self.shape[a];
+                matches!(self.segs[a][..], [(0, l, _)] if l == n)
+                    && (n == 1 || self.strides[a] == 0)
+            })
+            .count();
+        let (outer, inner) = self.shape.split_at(lead);
+        let p: usize = inner.iter().product();
+        (p > 0 && outer.iter().product::<usize>() > 1).then_some(p)
+    }
+
+    /// Lay the repeating box out from position 0: `dst[k]` is the element at
+    /// position `k % P`, for every `k < len`. One period is gathered, the
+    /// rest copied from it.
+    ///
+    /// # Safety
+    /// As for [`Self::fill`] over one period, with `dst` holding `len >= P`
+    /// elements and `P` the box's [`Self::period`].
+    pub(crate) unsafe fn fill_repeated(&self, src: *const f64, len: usize, dst: *mut f64) {
+        let p = self.repeat;
+        debug_assert!(self.period() == Some(p) && len >= p);
+        unsafe { self.fill(src, 0, p, dst) };
+        let mut have = p;
+        while have < len {
+            // `have` is a multiple of `p` until the last copy.
+            let c = have.min(len - have);
+            unsafe { std::ptr::copy_nonoverlapping(dst, dst.add(have), c) };
+            have += c;
         }
     }
 

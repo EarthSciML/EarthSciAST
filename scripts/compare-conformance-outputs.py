@@ -353,8 +353,7 @@ def _check_pinned_names(
         # A dot can extend a name on either side. A trailing sentence period
         # followed by whitespace or the end of the message is punctuation.
         patterns = [
-            re.compile(rf"(?<![\w./~-]){re.escape(name)}(?![\w/~-]|\.[\w./~-])")
-            for name in names
+            re.compile(rf"(?<![\w./~-]){re.escape(name)}(?![\w/~-]|\.[\w./~-])") for name in names
         ]
         key = (want.get("code"), want.get("path"))
         messages = [
