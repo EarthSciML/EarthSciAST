@@ -1634,6 +1634,7 @@ mod tests {
                 shape: shape.clone(),
                 whole: false,
                 offsets: None,
+                repeat: 0,
                 invariant: false,
             };
             let n: usize = shape.iter().product();
@@ -1651,6 +1652,64 @@ mod tests {
                     let mut got = vec![f64::NAN; c];
                     unsafe { g.fill(src.as_ptr(), at, c, got.as_mut_ptr()) };
                     assert_eq!(got, want[at..at + c], "{g:?} window {at}+{c}");
+                }
+            }
+        }
+    }
+
+    /// A box whose leading axes are broadcast repeats after the rest of its
+    /// axes, and one period laid out holds every position's element. A box
+    /// that repeats only within each step of a leading axis, one with a
+    /// ghost along a broadcast axis, and one with no broadcast axis in front
+    /// do not repeat.
+    #[test]
+    fn only_a_leading_broadcast_repeats() {
+        let gather = |shape: &[usize], strides: &[i64], first: (usize, usize, usize)| ChunkGather {
+            segs: shape
+                .iter()
+                .enumerate()
+                .map(|(a, &n)| SmallVec::from_slice(&[if a == 0 { first } else { (0, n, 0) }]))
+                .collect(),
+            strides: SmallVec::from_slice(strides),
+            shape: SmallVec::from_slice(shape),
+            whole: false,
+            base: 2,
+            offsets: None,
+            repeat: 0,
+            invariant: false,
+        };
+        let all = (0, 4, 0);
+        for (g, want) in [
+            // A row over the leading axis; over the two leading axes; a
+            // broadcast axis inside the period; a value constant over the box.
+            (gather(&[4, 5], &[0, 1], all), Some(5)),
+            (gather(&[4, 3, 5], &[0, 0, 1], all), Some(5)),
+            (gather(&[4, 3, 5], &[0, 7, 0], all), Some(15)),
+            (gather(&[4, 3], &[0, 0], all), Some(1)),
+            // An axis of one position in front does not matter.
+            (gather(&[1, 4, 5], &[9, 0, 1], (0, 1, 0)), Some(5)),
+            (gather(&[1, 5], &[9, 1], (0, 1, 0)), None),
+            // The row repeats along the middle axis, and the leading axis
+            // selects another one.
+            (gather(&[4, 3, 5], &[6, 0, 1], all), None),
+            (gather(&[4, 5], &[5, 1], all), None),
+            // A broadcast axis with a ghost: its last position is zero.
+            (gather(&[4, 5], &[0, 1], (0, 3, 0)), None),
+        ] {
+            assert_eq!(g.period(), want, "{g:?}");
+            let Some(p) = want else { continue };
+            let src: Vec<f64> = (0..64).map(|k| k as f64 + 0.25).collect();
+            let g = ChunkGather { repeat: p, ..g }.with_offsets();
+            for len in [p, p + 1, 2 * p, 3 * p + 2] {
+                let mut got = vec![f64::NAN; len];
+                unsafe { g.fill_repeated(src.as_ptr(), len, got.as_mut_ptr()) };
+                let n: usize = g.shape.iter().product();
+                for (k, x) in got.iter().enumerate() {
+                    let o = g.src_offset(k % p).expect("no ghost");
+                    assert_eq!(*x, src[o as usize], "{g:?} position {k}");
+                }
+                for k in 0..n {
+                    assert_eq!(g.src_offset(k), g.src_offset(k % p), "{g:?} position {k}");
                 }
             }
         }
