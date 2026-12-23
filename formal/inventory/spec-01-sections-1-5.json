@@ -438,6 +438,33 @@
       "note": "A self-read index argument has coefficient 1 iff the syntactic walk over its canonical form (literals, the frame symbol, other names with range bounds, n-ary +, unary and n-ary -, * with at most one unpinned operand, checked 64-bit integers) reaches the root with coefficient 1."
     },
     {
+      "id": "spec.4.3.1.1.recurrence-walk-partials-fit",
+      "section": "4.3.1.1",
+      "quote": "argument is not affine and a checker MUST NOT admit it, even when the final value is back\ninside the range",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Every partial sum, difference and pinned product inside one node of the coefficient walk, taken in the canonical form's operand order, must fit in signed 64 bits; otherwise the read is recurrence_not_wellfounded (Q-160)."
+    },
+    {
+      "id": "spec.4.3.1.1.recurrence-frame-ranges-declared",
+      "section": "4.3.1.1",
+      "quote": "A recurrence definition MUST declare a range for every\nsymbol of its `output_idx`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "An output index of a recurrence's frame with no declared range is recurrence_not_wellfounded, on any axis (Q-161)."
+    },
+    {
+      "id": "spec.4.3.1.1.recurrence-axis-starts-at-one",
+      "section": "4.3.1.1",
+      "quote": "The range of the recurrence axis MUST be\nan ascending unit-step interval that starts at 1",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "A recurrence axis whose range starts anywhere else is recurrence_not_wellfounded; the frame's other axes may start elsewhere (Q-161)."
+    },
+    {
       "id": "spec.4.3.1.1.recurrence-unproven-lag-admitted",
       "section": "4.3.1.1",
       "quote": "need NOT be provable, and a checker MUST NOT reject a lag merely because it could not bound it",

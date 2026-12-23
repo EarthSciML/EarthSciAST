@@ -3585,6 +3585,12 @@ pub(super) fn lower_recurrence(
         ));
     };
     let (max_lag, lag_proven) = (fold.max_lag, fold.lag_proven);
+    if ranges[axis].0 != 1 {
+        return Err(recur_err(
+            "recurrence_not_wellfounded",
+            causal_self_read::AxisDefect::Start(ranges[axis].0).message(var, &idx_names[axis]),
+        ));
+    }
 
     // ---- the per-cell body -------------------------------------------------
     let body = match rhs {

@@ -4,7 +4,7 @@ A recurrence GROUP is several array observeds, each defined by a ``faq`` over on
 shared cell frame, that read one another — and themselves — only at strictly
 earlier positions along one shared axis. §4.3.1.2 defines its value by a
 reduction: the group is the single §4.3.1.1 recurrence of the members STACKED on
-a trailing member axis ``m ∈ 1..M`` (members in equation order), whose cell body
+a trailing member axis ``m ∈ 1..M`` (members in within-cell order), whose cell body
 at ``m = p`` is member ``p``'s cell body with every ``index(V_q, i…)`` read of a
 member rewritten to ``index(S, i…, q)``; then ``V_p[k…] = S[k…, p]``.
 
@@ -33,7 +33,7 @@ from typing import Any
 
 from .esm_types import Expr, ExprNode
 from .expr_walk import iter_children, map_children
-from .recurrence import MEMBER_SYM, RecurrenceError, cell_restricted_body
+from .recurrence import MEMBER_SYM, RecurrenceError, cell_restricted_body, peers_read_at_cell
 
 #: Prefix of the stacked array's name. Never authored.
 STACK_PREFIX = "__esm_recurrence_group__"
@@ -131,31 +131,25 @@ def _stack_reads(e: Expr, members: list[str], stacked: str) -> Expr:
     return map_children(e, lambda c: _stack_reads(c, members, stacked))
 
 
-def _reads_same_cell(e: Expr, peer: str, idx_names: list[str]) -> bool:
-    stack: list[Any] = [e]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, ExprNode):
-            if (
-                n.op == "index"
-                and n.args
-                and n.args[0] == peer
-                and [str(a) if isinstance(a, str) else None for a in n.args[1:]] == idx_names
-            ):
-                return True
-            stack.extend(iter_children(n))
-    return False
+def _bounds(spec: Any, index_sets: dict[str, Any]) -> tuple[int, int] | None:
+    """One range's bounds as the validator resolves them."""
+    from .structural_checks import _recurrence_symbol_bounds
+
+    return _recurrence_symbol_bounds(spec, index_sets)
 
 
-def _order_within_cell(members: list[str], rhs_of: dict[str, Expr]) -> list[str]:
+def _order_within_cell(
+    members: list[str], rhs_of: dict[str, Expr], index_sets: dict[str, Any]
+) -> list[str]:
     """The members in the order §4.3.1.2 fixes for the member axis: a member
     another reads at the cell being written comes before it (rule 1), ties in
     equation order (``members`` arrives in equation order)."""
-    frames = {m: _frame(rhs_of[m]) for m in members}
-    deps = {
-        m: {p for p in members if p != m and _reads_same_cell(rhs_of[m], p, frames[m][0])}
-        for m in members
-    }
+    deps: dict[str, set[str]] = {}
+    for m in members:
+        frame = _frame(rhs_of[m])
+        assert frame is not None  # every member of a group is a framed `faq`
+        peers = [p for p in members if p != m]
+        deps[m] = peers_read_at_cell(rhs_of[m], peers, *frame, lambda s: _bounds(s, index_sets))
     order: list[str] = []
     while len(order) < len(members):
         nxt = next((m for m in members if m not in order and deps[m] <= set(order)), None)
@@ -175,9 +169,7 @@ def _frame_bounds(spec: Any, index_sets: dict[str, Any]) -> Any:
     bounds when an interval or a dense index set proves them, the authored spec
     otherwise — so ``{from: lev}`` and ``[1, 4]`` over a 4-element ``lev`` are
     one frame here exactly as they are at validation."""
-    from .structural_checks import _recurrence_symbol_bounds
-
-    b = _recurrence_symbol_bounds(spec, index_sets)
+    b = _bounds(spec, index_sets)
     return tuple(b) if b is not None else repr(spec)
 
 
@@ -220,6 +212,7 @@ def stack_recurrence_groups(
     ``index_sets`` resolves the members' frame ranges to bounds before they are
     compared, and ``shapes`` gives each member's declared shape, which must
     agree across the group."""
+    isets = index_sets or {}
     names = [n for n, _ in observed_eqs]
     rhs_of = dict(observed_eqs)
     if len(rhs_of) < 2:
@@ -246,12 +239,11 @@ def stack_recurrence_groups(
             continue
         if not any(_reads_offset(rhs_of[u], v) for u in comp for v in comp):
             continue
-        groups.append(_order_within_cell([n for n in names if n in comp], rhs_of))
+        groups.append(_order_within_cell([n for n in names if n in comp], rhs_of, isets))
     if not groups:
         return observed_eqs
 
     out = list(observed_eqs)
-    isets = index_sets or {}
     for members in groups:
         frames = [_frame(rhs_of[m]) for m in members]
         idx_names, ranges = frames[0]

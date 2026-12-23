@@ -18,21 +18,22 @@ proven property; this file covers the other 81.
   `pde_inline_observed_indexed_lhs` tiers (passing fixtures only) and the
   shaped replays under `tests/differential/shaped/`;
 - `formal/scripts/test_ragged_faq.py`;
+- the `recurrence` tier, with `formal/scripts/test_recurrences.py` for its
+  expected faults, rejections and pinned inspection (added 2026-12-22);
 - the determinism tier (`edge_enumeration`, `directed_arcs`, `group_by_sum`),
   the standard-library template tiers, and the generated scalar and shaped
   differential sweep, where Lean is the reference.
 
 Not scored against Lean: `join_keys`, `pde_inline_array_overrides`,
-`pde_inline_reference_dimension_names`, the recurrence tiers, the geometry
-regridding tier, and `tests/invalid`.
+`pde_inline_reference_dimension_names`, the geometry regridding tier, and `tests/invalid`.
 
 ## Status groups
 
 | Group | Meaning | Clauses |
 |---|---|---|
-| 1 | The model implements it and a scored check exercises it | 29 |
+| 1 | The model implements it and a scored check exercises it | 41 |
 | 2 | The model implements it, but no scored check exercises it | 12 (2 with no proof: see the bin-key rows) |
-| 3 | The model does not implement it, or implements it differently | 36 (3 of them fixed here) |
+| 3 | The model does not implement it, or implements it differently | 24 (3 of them fixed here) |
 | 4 | Misclassified: moved to phase 5 in the inventory | 8 |
 
 New properties are named in the evidence column as "Now proven". They are
@@ -85,11 +86,11 @@ shape whose first extent is 0 (see `conf.5.28.4.shape-mismatch-rejected`).
 | `conf.5.8.5.candidate-set-byte-identical` | The bin-key candidate pair set is sorted and byte-identical across bindings. | 2 | Not proven. `Esm.Determinism.equalityMatches` is proven sorted and permutation-invariant, but no evaluator or adapter calls it: the model's join candidates come from `JoinPartners.ofKeys` (`Esm/Expr/Join.lean`), which sorts with a private order and groups into hash maps, and is not proven equal to `equalityMatches`. The two properties the first version of this audit added for this clause were withdrawn. No scored tier feeds Lean a regridding candidate set. |
 | `conf.5.8.5.bin-key-integer` | Bin keys are integers derived reproducibly, never by float comparison. | 3 | How bins are derived from cell geometry is not modelled; `equalityMatches` takes the keys as given. |
 | `conf.5.8.6.permuted-variant-collapses` | The permuted-input variant yields the identical candidate set. | 2 | Not proven, as above: the withdrawn property was about `equalityMatches`, not what the model runs. Not scored. |
-| `conf.5.19.2.no-reordering-path` | A recurrence is evaluated only by the ordered sequential sweep. | 3 | Recurrences are not modelled. The static adapter refuses every self-read with `observed_cycle` (`Adapter/Static.lean` `resolve`), which is also the diagnosis §5.19.5 forbids for a recurrence candidate. |
-| `conf.5.19.4.unavailable-read-not-a-number` | An out-of-range or unpublished self-read is `E_TREEWALK_RECUR_UNAVAILABLE`, never a number. | 3 | Recurrences are not modelled. The static adapter refuses every self-read with `observed_cycle` (`Adapter/Static.lean` `resolve`), which is also the diagnosis §5.19.5 forbids for a recurrence candidate. |
-| `conf.5.19.4.fault-fails-run` | An unavailable self-read fails the run. | 3 | Recurrences are not modelled. The static adapter refuses every self-read with `observed_cycle` (`Adapter/Static.lean` `resolve`), which is also the diagnosis §5.19.5 forbids for a recurrence candidate. |
-| `conf.5.19.5.reject-ill-founded` | A self-read that is not well-founded is rejected with a `recurrence_*` code. | 3 | Recurrences are not modelled. The static adapter refuses every self-read with `observed_cycle` (`Adapter/Static.lean` `resolve`), which is also the diagnosis §5.19.5 forbids for a recurrence candidate. |
-| `conf.5.19.5.exemption-gated-on-candidacy` | The cycle-check exemption is gated on candidacy, not on well-foundedness. | 3 | Recurrences are not modelled. The static adapter refuses every self-read with `observed_cycle` (`Adapter/Static.lean` `resolve`), which is also the diagnosis §5.19.5 forbids for a recurrence candidate. |
+| `conf.5.19.2.no-reordering-path` | A recurrence is evaluated only by the ordered sequential sweep. | 1 | `Esm/Expr/Recurrence/Sweep.lean` is the only evaluator of a recurrence, and publishes per cell. Scored bit for bit on the `recurrence` manifest. Proven for the readable subset: the result is the unique solution (P-recurrence-unique-solution), and slice-by-slice orders agree (P-recurrence-slices-agree). |
+| `conf.5.19.4.unavailable-read-not-a-number` | An out-of-range or unpublished self-read is `E_TREEWALK_RECUR_UNAVAILABLE`, never a number. | 1 | `readSweep` in `Core.lean`. Fixtures 11 and 12 and `test_unpublished_and_out_of_axis_reads_fault`. Proven (P-recurrence-unavailable-read-faults, P-recurrence-value-ignores-unavailable). |
+| `conf.5.19.4.fault-fails-run` | An unavailable self-read fails the run. | 1 | Fixtures 11 and 12: no assertion gets a value. Proven for a cell that contracts nothing outside its frame (P-recurrence-fault-fails-run). |
+| `conf.5.19.5.reject-ill-founded` | A self-read that is not well-founded is rejected with a `recurrence_*` code. | 1 | `Esm/Expr/Recurrence/Admission.lean` `checkGroup`; all cases of `rejections.json`, by code and path. |
+| `conf.5.19.5.exemption-gated-on-candidacy` | The cycle-check exemption is gated on candidacy, not on well-foundedness. | 1 | `closesCycle` decides `observed_cycle` before any well-foundedness check. `test_cycles_no_candidate_owns`, `test_exemption_is_gated_on_candidacy`. Proven (P-recurrence-cycle-gated-on-candidacy). See Q-162. |
 | `conf.5.28.4.shape-mismatch-rejected` | Inline array data whose extents, rank or nesting disagree with the shape is rejected, never fitted. | 2 | `Esm.Expr.conformDims` (new, `Esm/Expr/ShapeConformance.lean`), applied by `Adapter/Static.lean` to defaults and overrides; now proven (P-inline-array-exact-extents, P-inline-array-mismatch-names-extents, P-ragged-array-fills-no-shape, P-empty-literal-fits-zero-first-axis). Review fix: an empty literal `[]` declared with shape [0, n] was read as extents [0, 0] and refused; `conformDims` now accepts `[]` for any shape whose first extent is 0, since it contains no arrays whose extents could disagree (new check `test_empty_literal_fits_zero_first_axis`). The `pde_inline_array_overrides` tier and the `tests/invalid/inline_array_shape_mismatch_*` fixtures are not scored against Lean. Initial conditions are out of the static model. |
 | `conf.5.28.4.derived-axis-build-refusal` | Over a derived axis, `validate()` accepts and the build refuses a mismatched default. | 2 | `Static.environment` checks parameters again with the materialized derived extents. Nothing scored exercises it, and there is no separate `validate()`. |
 | `conf.5.30.bind-dimension-names` | A reference mentioning a dimension name evaluates as a faq over the field's shape. | 4 | Reclassified to phase 5: the clause scopes the inline-test `reference` field (§6.6). The model does not implement `reference`. |
@@ -104,13 +105,16 @@ shape whose first extent is 0 (see `conf.5.28.4.shape-mismatch-rejected`).
 | `spec.4.2.broadcast-fn-scalar-op-table` | A broadcast `fn` must be a scalar operator at an admitted arity, else `invalid_broadcast_fn`. | 3 (fixed) | Divergence fixed: `broadcastArity` rejected `gamma`, `loggamma`, `erf` and `erfc`, which §4.3.4 lists as scalar operators; they now pass the check and evaluation refuses them as unsupported. Now proven against the §4.3.4 lists (P-broadcast-fn-excludes-non-pointwise-ops, P-broadcast-fn-unary-functions, P-broadcast-fn-binary-operators); `test_shape_operators_and_parameter_overrides` scores `fn: reshape`. |
 | `spec.4.3.1.ragged-values-not-gathered` | Same rule as conf.5.6.4.ragged-values-must-be-gathered. | 1 | As conf.5.6.4.ragged-values-must-be-gathered. |
 | `spec.4.3.1.faq-bare-array-operand` | Same rule as conf.5.6.4.faq-bare-array-operand. | 3 | As conf.5.6.4.faq-bare-array-operand: rejected, but with a type error instead of `faq_bare_array_operand`. |
-| `spec.4.3.1.1.reject-unjustified-self-read` | A self-read the lag rules cannot justify is rejected, never reinterpreted. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.recurrence-coefficient-one` | The frame symbol's coefficient must be provably 1. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.recurrence-coefficient-walk` | Coefficient 1 is decided by exactly the syntactic walk. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.recurrence-unproven-lag-admitted` | A lag that cannot be bounded is admitted; only a provably non-positive lag is rejected. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.recurrence-no-reordered-path` | No vectorized, fused or reordered evaluation of a recurrence. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.recurrence-rejections-table` | Each rejection situation yields its listed code. | 3 | Recurrences are not modelled (see conf.5.19.*). |
-| `spec.4.3.1.1.cycle-exemption-gated-on-candidacy` | An ill-founded self-read in a candidate is a `recurrence_*` code, never `observed_cycle`. | 3 | Recurrences are not modelled (see conf.5.19.*). The static adapter reports `observed_cycle` instead. |
+| `spec.4.3.1.1.reject-unjustified-self-read` | A self-read the lag rules cannot justify is rejected, never reinterpreted. | 1 | `admitRead`; `rejections.json` and `test_admission_table`. Proven that the table's row is true of every in-range lag, and that a proven lag never faults in range (P-recurrence-lag-table-sound, P-recurrence-proven-lag-never-faults). |
+| `spec.4.3.1.1.recurrence-coefficient-one` | The frame symbol's coefficient must be provably 1. | 1 | `Lag.ofAffine`; `rejections.json` (`non_affine_self_index`, `scaled_by_parameter`, `negated_frame_symbol`). Soundness proven (P-recurrence-walk-sound). |
+| `spec.4.3.1.1.recurrence-coefficient-walk` | Coefficient 1 is decided by exactly the syntactic walk. | 1 | `Esm/Expr/Recurrence/Affine.lean` `walk`, over the canonical form of `Canonical/Typed.lean`; `recurrence_index_canonical_forms.esm` and `test_admission_table`, including the 64-bit limits (Q-160). Soundness proven for integer arithmetic (P-recurrence-walk-sound). |
+| `spec.4.3.1.1.recurrence-walk-partials-fit` | A partial sum, difference or pinned product outside signed 64 bits is not affine. | 1 | `Affine.running` and `Affine.pinnedProduct`; the three `partial_*` cases of `rejections.json` and `test_admission_table`. Proven (P-recurrence-walk-partial-sums-fit). |
+| `spec.4.3.1.1.recurrence-frame-ranges-declared` | Every output index of a recurrence declares its range. | 1 | `checkRanges`; `axis_range_omitted` and `off_axis_range_omitted`. Proven (P-recurrence-frame-ranges). |
+| `spec.4.3.1.1.recurrence-axis-starts-at-one` | The recurrence axis starts at 1. | 1 | `checkRanges`; `axis_starts_at_two`, `axis_starts_at_zero` and `group_axis_starts_at_two`. Proven (P-recurrence-frame-ranges). |
+| `spec.4.3.1.1.recurrence-unproven-lag-admitted` | A lag that cannot be bounded is admitted; only a provably non-positive lag is rejected. | 1 | `Lag.unproven`; fixtures 04, 08 and 12 and the pinned `inspection` of each recurrence. |
+| `spec.4.3.1.1.recurrence-no-reordered-path` | No vectorized, fused or reordered evaluation of a recurrence. | 1 | As conf.5.19.2.no-reordering-path. The slice batching the clause allows is proven to give the same cells (P-recurrence-slices-agree, P-recurrence-slice-batches-admissible). |
+| `spec.4.3.1.1.recurrence-rejections-table` | Each rejection situation yields its listed code. | 1 | `rejections.json`, and `test_rows_without_a_shared_case` for the rows it has no case for. |
+| `spec.4.3.1.1.cycle-exemption-gated-on-candidacy` | An ill-founded self-read in a candidate is a `recurrence_*` code, never `observed_cycle`. | 1 | As conf.5.19.5.exemption-gated-on-candidacy. |
 | `spec.4.3.2.makearray-region-inverted` | A region with stop < start − 1 is `makearray_region_inverted`; stop = start − 1 is empty. | 1 | `eval`/`evalCell` check `ArrayData.regionDefect` first; `evalRegions` skips empty regions. The empty case is scored by `with_empty_region` in `test_shape_operators_and_parameter_overrides`, and the inverted refusal by `scripts/run-lean-rewrite-conformance.py` on `tests/invalid/template_imports/makearray_region_inverted.esm`. Now proven (P-makearray-assembly-refuses-inverted, P-makearray-region-defect-faults-before-values, P-makearray-region-defect-faults-per-cell, P-makearray-region-defect-first-region, P-makearray-empty-region-value-unread). The assembled extent is the next clause (Q-118, ruled). Open: the load-time half ("loading MUST fail") is the templates parser's `makearray_region_inverted` check in `Templates.astOf`, which is scored but not proven. |
 | `spec.4.3.2.makearray-extent` | The assembled array runs from position 1 to the largest `stop` among the non-empty regions on each axis; an uncovered position is 0 and an empty region does not count. | 1 | `ArrayData.makearray` assembles over `regionDims` (`axisExtent` per axis). Scored by the `makearray_extent` fixture of `array_expression_forms` (a first region starting at 2, an empty region with bound `[101, 100]`). Now proven (P-makearray-extent, P-makearray-axis-extent-covers-stops, P-makearray-axis-extent-attained, P-makearray-empty-region-unchanged; the worked examples `makearray_starts_at_one`, `makearray_empty_bound_ignored` and `makearray_all_empty` are checked by `rfl`). |
 | `spec.4.3.2.makearray-region-out-of-range` | A non-empty region with start < 1 on some axis is `makearray_region_out_of_range`. | 1 | `Metaparameters.foldRegion` on the folded document, and `Templates` and `eval`/`evalCell` through `ArrayData.regionDefect` (first defective region; inverted before below 1 within a region). Now proven (P-makearray-region-defect-faults-before-values, P-makearray-region-defect-first-region). Scored by `scripts/run-lean-rewrite-conformance.py` on `tests/invalid/template_imports/makearray_region_out_of_range.esm`. |
@@ -138,11 +142,12 @@ shape whose first extent is 0 (see `conf.5.28.4.shape-mismatch-rejected`).
 
 ## What remains
 
-- **Not modelled (group 3).** Recurrences (§4.3.1.1, CONFORMANCE §5.19,
-  12 clauses) and the gated-select pushdown (CONFORMANCE §5.5.7, 15 clauses)
-  are the two large gaps. Neither has an evaluator in the model. Recurrences
-  come first, because the static adapter currently refuses every self-read as
-  `observed_cycle`, which §5.19.5 forbids for a recurrence candidate.
+- **Not modelled (group 3).** The gated-select pushdown (CONFORMANCE §5.5.7,
+  15 clauses) is the one large gap.
+- **Recurrences, open.** A `join` on a recurrence, and a frame range other than
+  `1 … n` off the recurrence axis, are refused as unsupported. A Float32 recurrence is evaluated only when it
+  exchanges no values with other variables. The sweep theorems do not cover
+  array operators or nested array-valued queries in a recurrence body.
 - **Wrong diagnostic codes (group 3).** A bare shaped name in a faq body is
   rejected with a type error rather than `faq_bare_array_operand`. An unbound
   LHS subscript is reported as an unsupported form rather than

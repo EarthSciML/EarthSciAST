@@ -286,6 +286,10 @@ inductive Val (α : Type) where
   /-- Registry metadata stored under `raggedSetKey`. Numeric operands cannot
   read this reserved environment key. -/
   | raggedSet (parentRank : Nat) (offsets values : String)
+  /-- An array whose recurrence sweep is in progress (§4.3.1.1): its extents and
+  the cells published so far, by one-based position. Only a complete `index`
+  reads it, and a cell that is not published has no value to give. -/
+  | sweep (dims : List Nat) (read : List Int → Option (Val α))
 
 @[simp] def Val.rank {α : Type} : Val α → Nat
   | .arr1 _ => 1
@@ -321,6 +325,9 @@ inductive EvalError where
   /-- `E_TREEWALK_CONSTARRAY_OOB` (§4.3.3). -/
   | outOfRange
   | nonIntegral
+  /-- `E_TREEWALK_RECUR_UNAVAILABLE` (§4.3.1.1 point 6): a causal self-read of a
+  position outside the axis, or of a cell not yet published. -/
+  | recurUnavailable
 
 /-- Bindings, newest first. -/
 abbrev Env (α : Type) := List (String × Val α)
@@ -606,7 +613,7 @@ def infMinMax : StrictOp → List (Val α) → Except EvalError (Val α)
 
 /-- Ordinary numeric multiplication may consume the infinite value of an
 empty reduction. An infinity multiplied by either signed zero yields NaN. -/
-private def mulWithInf : Val α → Val α → Except EvalError (Val α)
+def mulWithInf : Val α → Val α → Except EvalError (Val α)
   | .num a, .num b => .ok (.num (mul a b))
   | .inf a, .inf b => .ok (.inf (a != b))
   | .inf neg, .num x | .num x, .inf neg =>
@@ -676,7 +683,7 @@ def nonzeroTerm : Val α → Except EvalError Bool
 current environment. -/
 abbrev FaqRange (α : Type) := String × (Env α → Except EvalError (List Int))
 
-private def outputNames (output : List OutputIndex) : List String :=
+def outputNames (output : List OutputIndex) : List String :=
   output.filterMap (fun axis => match axis with | .symbol name => some name | .singleton => none)
 
 /-- Reserved environment key for an index set's ragged backing factors. -/
@@ -747,7 +754,7 @@ private def readsRaggedValuesIn (values : String) (bound : List String) : List A
 
 end
 
-private def checkRaggedUses (out : List OutputIndex) (uses : List RaggedUse) (names : List String)
+def checkRaggedUses (out : List OutputIndex) (uses : List RaggedUse) (names : List String)
     (body : Ast) (filter : Option Ast) (env : Env α) : Except EvalError Unit := do
   let outputs := outputNames out
   for range in uses do
@@ -758,7 +765,7 @@ private def checkRaggedUses (out : List OutputIndex) (uses : List RaggedUse) (na
     unless readsRaggedValues values names body || (filter.any (readsRaggedValues values names)) do
       throw (.typeError "ragged_values_not_gathered")
 
-private def parentFirstRanges (uses : List RaggedUse) (ranges : List (FaqRange α)) :
+def parentFirstRanges (uses : List RaggedUse) (ranges : List (FaqRange α)) :
     Nat → Except EvalError (List (FaqRange α))
   | 0 => if ranges.isEmpty then pure [] else throw (.typeError "cyclic faq ragged parents")
   | fuel + 1 => do
@@ -774,15 +781,16 @@ private def parentFirstRanges (uses : List RaggedUse) (ranges : List (FaqRange �
 /-- A shape-only binding cannot collide with an authored variable or index. -/
 def shapeKey (name : String) : String := "\x00shape_" ++ name
 
-private def valueDims (value : Val α) : List Nat :=
-  (value.arrayData.map Prod.fst).getD []
+def valueDims : Val α → List Nat
+  | .sweep dims _ => dims
+  | value => (value.arrayData.map Prod.fst).getD []
 
-private def variableDims (env : Env α) (name : String) : Option (List Nat) :=
+def variableDims (env : Env α) (name : String) : Option (List Nat) :=
   match env.lookup name with
   | some value => some (valueDims value)
   | none => (env.lookup (shapeKey name)).map valueDims
 
-private def gatherDims (env : Env α) : Ast → Except String (List Nat)
+def gatherDims (env : Env α) : Ast → Except String (List Nat)
   | .var name =>
     match variableDims env name with
     | some dims => pure dims
@@ -790,13 +798,13 @@ private def gatherDims (env : Env α) : Ast → Except String (List Nat)
   | .const value => pure ((constVal (α := α) value).toOption.map valueDims |>.getD [])
   | _ => pure []
 
-private abbrev ImplicitFaqAxis := String × Except String Nat
+abbrev ImplicitFaqAxis := String × Except String Nat
 
 mutual
 
 /-- Extents implied by bare symbols in direct gathers. A nested query owns
 its own ranges; its gather sites do not constrain the enclosing query. -/
-private def implicitFaqAxes (env : Env α) : Ast → List ImplicitFaqAxis
+def implicitFaqAxes (env : Env α) : Ast → List ImplicitFaqAxis
   | .node "index" (base :: is) =>
     let extents := match gatherDims env base with
       | .ok dims => dims.map Except.ok
@@ -807,13 +815,13 @@ private def implicitFaqAxes (env : Env α) : Ast → List ImplicitFaqAxis
   | .node _ args | .array _ args => implicitFaqArgs env args
   | _ => []
 
-private def implicitFaqArgs (env : Env α) : List Ast → List ImplicitFaqAxis
+def implicitFaqArgs (env : Env α) : List Ast → List ImplicitFaqAxis
   | [] => []
   | arg :: args => implicitFaqAxes env arg ++ implicitFaqArgs env args
 
 end
 
-private def declareFaqRanges (output : List OutputIndex) (ranges : List (FaqRange α))
+def declareFaqRanges (output : List OutputIndex) (ranges : List (FaqRange α))
     (body : Ast) (filter : Option Ast) (env : Env α) (onlyOutput : Bool := false) :
     Except EvalError (List (FaqRange α)) := do
   let outputs := outputNames output
@@ -830,14 +838,14 @@ private def declareFaqRanges (output : List OutputIndex) (ranges : List (FaqRang
     return lengths.min?.map (fun size => (name, fun _ : Env α => .ok (indices 1 (size : Int))))
   return ranges ++ implicitRanges
 
-private def checkedFaqRanges (out : List OutputIndex) (ragged : List RaggedUse)
+def checkedFaqRanges (out : List OutputIndex) (ragged : List RaggedUse)
     (ranges : List (FaqRange α)) (body : Ast) (filter : Option Ast) (env : Env α) :
     Except EvalError (List (FaqRange α)) := do
   let ranges ← declareFaqRanges out ranges body filter env
   checkRaggedUses out ragged (ranges.map Prod.fst) body filter env
   return ranges
 
-private def steppedIndices (lo step hi : Int) : Except EvalError (List Int) :=
+def steppedIndices (lo step hi : Int) : Except EvalError (List Int) :=
   if step == 0 then throw (.typeError "faq range: step is zero")
   else if (0 < step ∧ hi < lo) ∨ (step < 0 ∧ lo < hi) then pure []
   else pure ((List.range ((hi - lo).natAbs / step.natAbs + 1)).map
@@ -880,7 +888,7 @@ theorem faqFold_reverse (step : Val α → Env α → Except EvalError (Val α))
   simp [faqFold, resolved, bind, Except.bind]
 
 /-- The scalar Boolean fold shares the registry's exact OR over admitted terms. -/
-private def foldBoolRanges (term : Env α → Except EvalError Bool) :
+def foldBoolRanges (term : Env α → Except EvalError Bool) :
     List (FaqRange α) → Env α → Except EvalError Bool
   | [], env => term env
   | (name, bounds) :: rest, env => do
@@ -888,7 +896,7 @@ private def foldBoolRanges (term : Env α → Except EvalError Bool) :
     Semiring.foldBoolM values
       (fun i => foldBoolRanges term rest ((name, .num (Lits.ofDec i 0)) :: env))
 
-private def faqIdentity (red : String) : Except EvalError (Val α) :=
+def faqIdentity (red : String) : Except EvalError (Val α) :=
   match red with
   | "+" | "bool_and_or" => pure (.num zero)
   | "*" => pure (.num one)
@@ -918,7 +926,7 @@ def foldFilteredExtremum (isMax : Bool) (values : List Int)
       faqCombine (if isMax then "max" else "min") acc (← term i)
     else pure acc) (.inf isMax)
 
-private def faqOutputRanges (ranges : List (FaqRange α)) (env : Env α) :
+def faqOutputRanges (ranges : List (FaqRange α)) (env : Env α) :
     List OutputIndex → Except EvalError (List (Option String × List Int))
   | [] => pure []
   | .singleton :: rest => return (none, [1]) :: (← faqOutputRanges ranges env rest)
@@ -1188,7 +1196,7 @@ theorem faqFold_unmatched_right (gate : JoinPartners) (reverse : Bool)
 
 /-- Evaluate a rectangular output box in output-axis order. Each cell folds
 its admitted contracted tuples using the same evaluator as the scalar case. -/
-private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (FaqRange α))
+def evalFaq (output : List OutputIndex) (red : String) (ranges : List (FaqRange α))
     (isReverse : List String → List String → Bool)
     (passesFilter : Env α → Except EvalError Bool) (term : Env α → Except EvalError (Val α))
     (env : Env α) (atCell : Option (List Nat) := none) (ragged : List RaggedUse := [])
@@ -1336,6 +1344,16 @@ def zeroGhostRead (base : Ast) (value : Val α) (indices : List (Val α)) : Bool
       | .error _ => false
     | _ => false
 
+/-- A causal self-read: the published cell, or the fault (§4.3.1.1 point 6).
+An array in the middle of its sweep is never a numeric operand. -/
+def readSweep (dims : List Nat) (read : List Int → Option (Val α)) (position : List Int) :
+    Except EvalError (Val α) :=
+  if position.length = dims.length then
+    match read position with
+    | some cell => .ok cell
+    | none => .error .recurUnavailable
+  else .error (.typeError "index: operand rank and index count disagree")
+
 def applyWholeStrict (op : StrictOp) (values : List (Val α)) : Except EvalError (Val α) := do
   let broadcast := do
     let data ← values.mapM shapeData
@@ -1344,6 +1362,9 @@ def applyWholeStrict (op : StrictOp) (values : List (Val α)) : Except EvalError
   | (.shaped dims cells) :: is =>
     if op = .index then indexCell (.shaped dims cells) (← gatherSubscripts is)
     else broadcast
+  | .sweep dims read :: is =>
+    if op = .index then do readSweep dims read (← gatherSubscripts is)
+    else throw (.typeError "expected a scalar")
   | base :: is =>
     if is.length < base.rank && op == .index then indexCell base (← gatherSubscripts is)
     else if values.any (fun v => v.arrayData.isSome) && op != .index then broadcast
