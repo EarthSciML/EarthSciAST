@@ -517,9 +517,10 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     assert refused.value.code == "lift_over_unsupported"
 
 
-def test_a_lifted_sibling_read_is_refused():
+@pytest.mark.parametrize("host", ["siblings-host.esm", "siblings-subsystem-host.esm"])
+def test_a_lifted_sibling_read_is_refused(host):
     with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
-        load_path(FIXTURES / "siblings-host.esm")
+        load_path(FIXTURES / host)
     assert refused.value.code == "lift_over_unsupported"
 
 

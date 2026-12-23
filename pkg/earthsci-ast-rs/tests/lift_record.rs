@@ -725,9 +725,57 @@ fn shared_maps_preserve_host_field_reads_and_distinct_targets() {
 }
 
 #[test]
-fn map_transform_uses_the_lifted_receivers_registry() {
+fn a_subsystem_lift_refuses_a_read_of_a_lifted_top_level_component() {
+    let path = fixture("siblings-subsystem-host.esm");
+    let options = LoadOptions {
+        base_path: path.parent().map(std::path::Path::to_path_buf),
+        record_lifts: true,
+        ..Default::default()
+    };
+    let doc = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for refusal in [
+        load_path(&path).unwrap_err(),
+        load_document_with_options(&doc, &options).unwrap_err(),
+    ] {
+        let message = refusal.to_string();
+        assert!(message.contains("lift_over_unsupported"), "{message}");
+        assert!(message.contains("lifted sibling 'Source'"), "{message}");
+    }
+}
+
+#[test]
+fn named_maps_cannot_form_a_cycle_across_a_recorded_lift() {
     let mut doc = small_host();
     let _column = mount_test_column(
+        &mut doc,
+        "map_cycle",
+        json!({
+            "variables": {"a": {"type": "parameter", "units": "1", "default": 0}},
+            "equations": []
+        }),
+    );
+    doc["models"]["Host"] = json!({
+        "variables": {"k": {"type": "parameter", "units": "1", "shape": ["x"], "default": [1, 2]}},
+        "equations": []
+    });
+    doc["coupling"] = json!([
+        {"type": "variable_map", "from": "Host.k", "to": "Col.a", "transform": "param_to_var"},
+        {"type": "variable_map", "from": "Col.a", "to": "Host.k", "transform": "param_to_var"}
+    ]);
+    let recorded = recording(&doc).unwrap();
+    let rewritten = load_document_with_options(&doc, &LoadOptions::default()).unwrap();
+    for file in [recorded, rewritten] {
+        assert!(matches!(
+            flatten(&file),
+            Err(earthsci_ast::FlattenError::VariableMapCycle { .. })
+        ));
+    }
+}
+
+#[test]
+fn map_transform_uses_the_lifted_receivers_registry() {
+    let mut doc = small_host();
+    let column = mount_test_column(
         &mut doc,
         "map_registry",
         json!({
@@ -747,8 +795,26 @@ fn map_transform_uses_the_lifted_receivers_registry() {
     });
     doc["coupling"] = json!([{"type": "variable_map", "from": "Host.F", "to": "Col.a",
         "transform": {"op": "apply_operator", "name": "scale", "bindings": {"v": "Host.F"}, "args": []}}]);
-    let file = recording(&doc).unwrap();
-    let written = load_document_with_options(&doc, &LoadOptions::default()).unwrap();
+    check_map_transform_registry(&doc);
+
+    let assembly = column.path().join("assembly.esm");
+    std::fs::write(
+        &assembly,
+        json!({
+            "esm": "2.5.0",
+            "metadata": {"name": "assembly"},
+            "models": {"MountedColumn": {"ref": "map_registry.esm"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    doc["models"]["Col"]["ref"] = json!(assembly);
+    check_map_transform_registry(&doc);
+}
+
+fn check_map_transform_registry(doc: &Value) {
+    let file = recording(doc).unwrap();
+    let written = load_document_with_options(doc, &LoadOptions::default()).unwrap();
     assert_eq!(to_json(&file).unwrap(), to_json(&written).unwrap());
     let mut flat = flatten(&file).unwrap();
     let cell = flat.lifted.pop().unwrap();

@@ -219,9 +219,13 @@ func TestMountLiftOverRefusesAConstructOnlyACellAccepts(t *testing.T) {
 }
 
 func TestLiftOverRefusesLiftedSiblingRead(t *testing.T) {
-	_, err := LoadPath("../../../../tests/conformance/lift_over/siblings-host.esm")
-	require.ErrorContains(t, err, "lifted sibling")
-	require.ErrorContains(t, err, "lift_over_unsupported")
+	for _, host := range []string{"siblings-host.esm", "siblings-subsystem-host.esm"} {
+		t.Run(host, func(t *testing.T) {
+			_, err := LoadPath("../../../../tests/conformance/lift_over/" + host)
+			require.ErrorContains(t, err, "lifted sibling")
+			require.ErrorContains(t, err, "lift_over_unsupported")
+		})
+	}
 }
 
 func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {

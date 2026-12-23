@@ -1438,6 +1438,16 @@ fn check_region_cover<'e>(
 /// The core flattening algorithm, operating over an already-`coupling_import`-
 /// expanded [`EsmFile`] (see [`flatten_with_options`]).
 pub(crate) fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
+    flatten_with_original_maps(file, None)
+}
+
+/// A recorded host uses private targets for incoming maps and parameter
+/// stand-ins for lifted unknowns. Check the original parameter graph before
+/// resolving substitutions on that rewritten host.
+pub(crate) fn flatten_with_original_maps(
+    file: &EsmFile,
+    original_maps: Option<(&[CouplingEntry], &HashSet<String>)>,
+) -> Result<FlattenedSystem, FlattenError> {
     check_component_keys(file)?;
     if !file.lifted_mounts.is_empty() {
         return crate::lift_record::flatten_recorded(file);
@@ -1505,7 +1515,20 @@ pub(crate) fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenErr
     // which legitimately consumes one of the two spellings) cannot make a
     // well-formed endpoint look unresolvable.
     check_variable_map_endpoints(file, &per_system)?;
-    let parameter_sources = resolve_named_parameter_sources(file, &per_system)?;
+    let parameter_sources = if let Some(entries) = &file.coupling {
+        let parameters: HashSet<&str> = per_system
+            .iter()
+            .flat_map(|block| block.parameters.keys().map(String::as_str))
+            .collect();
+        if let Some((original, lifted_unknowns)) = original_maps {
+            resolve_named_parameter_sources(original, |name| {
+                parameters.contains(name) && !lifted_unknowns.contains(name)
+            })?;
+        }
+        resolve_named_parameter_sources(entries, |name| parameters.contains(name))?
+    } else {
+        IndexMap::new()
+    };
 
     // NOTE: flatten does NOT reject an undiscretized spatial operator. It used
     // to, and that was this binding's own stricter behaviour rather than the
@@ -2888,16 +2911,9 @@ struct ParameterSource {
 /// Resolve named replacements before rewriting and removing parameters.
 /// The first edge replacing a parameter determines its binding.
 fn resolve_named_parameter_sources(
-    file: &EsmFile,
-    per_system: &[SystemBlock],
+    entries: &[CouplingEntry],
+    is_parameter: impl Fn(&str) -> bool,
 ) -> Result<IndexMap<String, ParameterSource>, FlattenError> {
-    let Some(entries) = &file.coupling else {
-        return Ok(IndexMap::new());
-    };
-    let parameters: HashSet<&str> = per_system
-        .iter()
-        .flat_map(|block| block.parameters.keys().map(String::as_str))
-        .collect();
     let mut direct = IndexMap::new();
     for entry in entries {
         if let CouplingEntry::VariableMap {
@@ -2908,7 +2924,7 @@ fn resolve_named_parameter_sources(
             ..
         } = entry
             && from != to
-            && parameters.contains(to.as_str())
+            && is_parameter(to)
         {
             direct
                 .entry(to.as_str())

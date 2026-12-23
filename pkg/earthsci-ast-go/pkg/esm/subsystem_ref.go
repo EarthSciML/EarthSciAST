@@ -84,6 +84,14 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 	// component each one splices in may itself carry `subsystems`, and the walk
 	// below is what resolves those.
 	host := mountLiftHost{typed: maps.Clone(file.IndexSets), meta: parentMeta}
+	host.lifted = map[string]bool{}
+	for _, edges := range file.topLevelRefs {
+		for name, edge := range edges {
+			if _, ok := edge["lift_over"]; ok {
+				host.lifted[name] = true
+			}
+		}
+	}
 	if err := inlineTopLevelRefs(file, basePath, visited, registry, sources, host, apiMeta, rootEnv, precision); err != nil {
 		return err
 	}
@@ -335,14 +343,6 @@ func landTopLevelReactionSystem(file *ESMFile, name string, raw []byte, orders m
 // issue #198 reported.
 func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string) error {
-	host.lifted = map[string]bool{}
-	for _, edges := range file.topLevelRefs {
-		for name, edge := range edges {
-			if _, ok := edge["lift_over"]; ok {
-				host.lifted[name] = true
-			}
-		}
-	}
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		edges := file.topLevelRefs[form.section]
@@ -393,6 +393,19 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 	return nil
 }
 
+func liftedTopLevelNames(view map[string]any) map[string]bool {
+	lifted := map[string]bool{}
+	for _, mount := range topLevelMounts {
+		_, edges := topLevelRefEntries(view, mount.form)
+		for name, raw := range edges {
+			if _, ok := raw.(map[string]any)["lift_over"]; ok {
+				lifted[name] = true
+			}
+		}
+	}
+	return lifted
+}
+
 // inlineNestedTopLevelRefs inlines every top-level `models.<k>` and
 // `reaction_systems.<k>` MOUNT EDGE that a raw document view carries, in that
 // document's own directory: the root's, from inlineRootRefsRaw, or a MOUNTED
@@ -420,15 +433,6 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[string]bool,
 	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64,
 	pathPrefix string, precision string, orders map[string][]string) error {
-	host.lifted = map[string]bool{}
-	for _, mount := range topLevelMounts {
-		_, edges := topLevelRefEntries(view, mount.form)
-		for name, raw := range edges {
-			if _, ok := raw.(map[string]any)["lift_over"]; ok {
-				host.lifted[name] = true
-			}
-		}
-	}
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		comps, edges := topLevelRefEntries(view, form)
@@ -918,7 +922,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// resolve, esm-spec §9.7.6 "Ordering within load").
 		childMeta := metaEnvFromDecls(view["metaparameters"], bindings)
 		childIndexSets, _ := view["index_sets"].(map[string]any)
-		childHost := mountLiftHost{raw: childIndexSets, meta: childMeta}
+		childHost := mountLiftHost{raw: childIndexSets, meta: childMeta, lifted: liftedTopLevelNames(view)}
 
 		// The fold environment for everything this leaf's OWN nested mounts
 		// contribute (esm-spec §4.7 "Which environment a contribution folds
@@ -1198,11 +1202,11 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		if len(liftAxes) != 0 {
 			component, _ := resolved.(map[string]any)
 			leafAxes, _ := view["index_sets"].(map[string]any)
-			liftHost := host
+			self := key
 			if form.section == "subsystems" {
-				liftHost.lifted = nil
+				self = ""
 			}
-			if err := applyMountLiftOver(component, liftAxes, leafAxes, liftHost, edgeLabel, key); err != nil {
+			if err := applyMountLiftOver(component, liftAxes, leafAxes, host, edgeLabel, self); err != nil {
 				return err
 			}
 			if err := mergeSubsystemIndexSets(registry, view, ref, rootEnv); err != nil {
@@ -1487,7 +1491,7 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 	// same thing, and stays fixed as the walk narrows into nested scopes.
 	parentMeta := metaEnvFromDecls(view["metaparameters"], apiMeta)
 	indexSets, _ := view["index_sets"].(map[string]any)
-	host := mountLiftHost{raw: indexSets, meta: parentMeta}
+	host := mountLiftHost{raw: indexSets, meta: parentMeta, lifted: liftedTopLevelNames(view)}
 	// esm-spec §4.7 "Working precision crosses a mount": the root's effective
 	// precision, which every edge it carries compares its leaf against.
 	version, _ := view["esm"].(string)

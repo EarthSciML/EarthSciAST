@@ -2583,6 +2583,7 @@ def _resolve_subsystems_generic(
     sources: _MountedSources | None = None,
     registry: dict[str, Any] | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
     root_env: dict[str, int] | None,
 ) -> None:
     """Shared skeleton behind :func:`_resolve_model_subsystems` and
@@ -2685,7 +2686,13 @@ def _resolve_subsystems_generic(
                 # component's registry (esm-spec §9.6.4 rule 1).
                 _attach_mounted_template_form(templates, parsed, resolved)
                 resolved_subsystems[sub_name] = _apply_edge_lift(
-                    resolved, sub_value, parsed, host_index_sets, root_env, mount_pointer
+                    resolved,
+                    sub_value,
+                    parsed,
+                    host_index_sets,
+                    root_env,
+                    mount_pointer,
+                    lifted_siblings,
                 )
                 if registry is not None:
                     _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
@@ -2730,6 +2737,7 @@ def _resolve_model_subsystems(
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> None:
     """Recursively resolve subsystem refs within a Model.
 
@@ -2774,6 +2782,7 @@ def _resolve_model_subsystems(
         leaf_index_sets = dict(parsed.index_sets)
         leaf_precision = _declared_element_type(parsed)
         leaf_effective = leaf_precision or precision
+        leaf_lifted = _lifted_top_level_names(parsed)
         resolve_model_refs(
             parsed,
             new_base,
@@ -2806,6 +2815,7 @@ def _resolve_model_subsystems(
                 precision=leaf_effective,
                 sources=_mount_target(parsed),
                 host_index_sets=leaf_index_sets,
+                lifted_siblings=leaf_lifted,
             )
             _carry_mounted_element_type(
                 sub_model, leaf_precision, precision, f"subsystem ref '{ref_str}'"
@@ -2827,6 +2837,7 @@ def _resolve_model_subsystems(
                 precision=precision,
                 sources=sources,
                 host_index_sets=host_index_sets,
+                lifted_siblings=lifted_siblings,
             )
 
     _resolve_subsystems_generic(
@@ -2841,6 +2852,7 @@ def _resolve_model_subsystems(
         sources=sources,
         registry=registry,
         host_index_sets=host_index_sets,
+        lifted_siblings=lifted_siblings,
         root_env=root_env,
     )
 
@@ -2856,6 +2868,7 @@ def _resolve_reaction_system_subsystems(
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
     root_env: dict[str, int] | None = None,
 ) -> None:
     """Recursively resolve subsystem refs within a ReactionSystem.
@@ -2885,6 +2898,7 @@ def _resolve_reaction_system_subsystems(
                 precision=leaf_precision or precision,
                 sources=_mount_target(parsed),
                 host_index_sets=dict(parsed.index_sets),
+                lifted_siblings=_lifted_top_level_names(parsed),
                 root_env=_child_fold_env(root_env, leaf_env),
             )
             _carry_mounted_element_type(
@@ -2905,6 +2919,7 @@ def _resolve_reaction_system_subsystems(
                 precision=precision,
                 sources=sources,
                 host_index_sets=host_index_sets,
+                lifted_siblings=lifted_siblings,
                 root_env=root_env,
             )
 
@@ -2919,6 +2934,7 @@ def _resolve_reaction_system_subsystems(
         forwarded=forwarded,
         sources=sources,
         host_index_sets=host_index_sets,
+        lifted_siblings=lifted_siblings,
         root_env=root_env,
     )
 
@@ -2930,6 +2946,7 @@ def resolve_subsystem_refs(
     parent_metaparameters: dict[str, int] | None = None,
     *,
     _host_index_sets: dict[str, Any] | None = None,
+    _lifted_siblings: frozenset[str] = frozenset(),
 ) -> None:
     """Resolve all subsystem references in an ESM file.
 
@@ -2983,6 +3000,7 @@ def resolve_subsystem_refs(
             precision=precision,
             sources=_mount_target(esm_file),
             host_index_sets=host_index_sets,
+            lifted_siblings=_lifted_siblings,
         )
 
     for rs in esm_file.reaction_systems.values():
@@ -2994,8 +3012,18 @@ def resolve_subsystem_refs(
             precision=precision,
             sources=_mount_target(esm_file),
             host_index_sets=host_index_sets,
+            lifted_siblings=_lifted_siblings,
             root_env=root_env,
         )
+
+
+def _lifted_top_level_names(esm_file: EsmFile) -> frozenset[str]:
+    return frozenset(
+        name
+        for block in (esm_file.models, esm_file.reaction_systems)
+        for name, edge in block.items()
+        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
+    )
 
 
 def resolve_model_refs(
@@ -3073,12 +3101,7 @@ def resolve_model_refs(
     precision = (
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
-    lifted = frozenset(
-        name
-        for block in (esm_file.models, esm_file.reaction_systems)
-        for name, edge in block.items()
-        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
-    )
+    lifted = _lifted_top_level_names(esm_file)
     mounted = False
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
@@ -3280,6 +3303,7 @@ def _resolve_toplevel_mount(
     # dict and the next line raises `AttributeError: 'dict' object has no
     # attribute 'name'` — a raw language-level error where a diagnostic belongs.
     child_env = _child_fold_env(parent_metaparameters, leaf_env)
+    leaf_lifted = _lifted_top_level_names(parsed)
     resolve_model_refs(
         parsed,
         new_base,
@@ -3316,6 +3340,7 @@ def _resolve_toplevel_mount(
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
             host_index_sets=leaf_index_sets,
+            lifted_siblings=leaf_lifted,
             root_env=child_env,
         )
     else:
@@ -3331,6 +3356,7 @@ def _resolve_toplevel_mount(
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
             host_index_sets=leaf_index_sets,
+            lifted_siblings=leaf_lifted,
         )
     _carry_mounted_element_type(component, leaf_precision, precision, where)
     # The leaf's references and definitions, for this document's registry
@@ -3871,6 +3897,7 @@ def _load_data(
         esm_file.index_sets = _raw_index_sets
 
     host_index_sets = dict(esm_file.index_sets)
+    lifted_siblings = _lifted_top_level_names(esm_file)
     # Resolve top-level model references first so every entry in
     # esm_file.models is a concrete Model (rather than a `{ref: ...}` dict)
     # before resolve_subsystem_refs — which assumes `model.subsystems` exists
@@ -3900,6 +3927,7 @@ def _load_data(
         loader_metaparameters=metaparameters,
         parent_metaparameters=root_meta_env,
         _host_index_sets=host_index_sets,
+        _lifted_siblings=lifted_siblings,
     )
     # esm-spec §9.6.4 rule 1: a mounted leaf keeps its references and its
     # definitions join the registry of the top-level component it is mounted

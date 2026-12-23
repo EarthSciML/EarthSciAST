@@ -376,8 +376,8 @@ include("testutils.jl")
         end
     end
 
-    @testset "a lifted sibling read is refused" begin
-        failure = validate_path(joinpath(dirname(host_path), "siblings-host.esm"))
+    @testset "a lifted sibling read is refused in $host" for host in ("siblings-host.esm", "siblings-subsystem-host.esm")
+        failure = validate_path(joinpath(dirname(host_path), host))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
     end
 

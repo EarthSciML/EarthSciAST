@@ -1286,7 +1286,7 @@ function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_M
     models = get(doc, "models", nothing)
     if models isa AbstractDict
         for (mname, model) in collect(models)
-            model isa AbstractDict && _inline_model_subsystems!(doc, model, String(mname), base, ctx)
+            model isa AbstractDict && _inline_model_subsystems!(doc, model, String(mname), base, ctx, lifted)
         end
     end
     return doc
@@ -1336,16 +1336,16 @@ end
 
 function _inline_model_subsystems!(
         doc::AbstractDict{String, Any}, model::AbstractDict, parent_name::String,
-        base::_RefBase, ctx::_MountContext
+        base::_RefBase, ctx::_MountContext, lifted::Set{String}
     )
     subs = get(model, "subsystems", nothing)
     subs isa AbstractDict || return
     for (sub_key, sub) in collect(subs)
         sub isa AbstractDict || continue
         if get(sub, "ref", nothing) isa AbstractString
-            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx)
+            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, lifted)
         else
-            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx)
+            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, lifted)
         end
     end
     return
@@ -1363,7 +1363,7 @@ model, staging its `index_sets` in `ctx` and merging its `data_sources` into
 """
 function _mount_subsystem!(
         host::AbstractDict, edge::_MountEdge, sub_name::String, parent_name::String,
-        base::_RefBase, ctx::_MountContext
+        base::_RefBase, ctx::_MountContext, lifted::Set{String} = Set{String}()
     )
     target = _resolve_ref(base, edge.ref)
     ref = target.ref
@@ -1393,7 +1393,8 @@ function _mount_subsystem!(
                 )
                 cmodel = _apply_mount_lift(
                     first(values(cmodels)), edge.lift_over, get(comp, "index_sets", nothing),
-                    get(host, "index_sets", nothing), ctx.env, "subsystem ref '$(ref)'"
+                    get(host, "index_sets", nothing), ctx.env, "subsystem ref '$(ref)'";
+                    lifted_siblings = lifted
                 )
                 _carry_mounted_element_type!(cmodel, leaf_precision, ctx.precision, "subsystem ref '$(ref)'")
                 _absolutize_nested_refs!(cmodel, target.base)

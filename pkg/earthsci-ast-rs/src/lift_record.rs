@@ -403,7 +403,7 @@ fn scoped_owners(v: &Value, out: &mut BTreeSet<String>) {
 
 /// The top-level components a system reads by name: its own subsystems come
 /// before a component of the same name.
-fn components_read(system: &Value) -> BTreeSet<String> {
+pub(crate) fn components_read(system: &Value) -> BTreeSet<String> {
     use crate::operator_refs::{OperatorRegistry, for_each_site_read};
 
     fn visit(model: &Model, registry: &OperatorRegistry, out: &mut BTreeSet<String>) {
@@ -552,16 +552,18 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     // leaves the host's reads of the lifted fields intact.
     let mut host = plain.clone();
     let mut host_models = models.clone();
+    let mut lifted_unknowns = std::collections::HashSet::new();
     for lift in &file.lifted_mounts {
         let mut vars = Vec::new();
         variables_of(&models[&lift.component], "", &mut vars);
         let vars = vars
             .into_iter()
             .map(|(path, var)| {
-                let shape = seen
-                    .get(&format!("{}.{path}", lift.component))
-                    .cloned()
-                    .unwrap_or_default();
+                let scoped = format!("{}.{path}", lift.component);
+                let shape = seen.get(&scoped).cloned().unwrap_or_default();
+                if var.var_type == crate::types::VariableType::Unknown {
+                    lifted_unknowns.insert(scoped);
+                }
                 (path, stand_in(&var, shape))
             })
             .collect();
@@ -677,7 +679,11 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     }
     host.models = Some(host_models);
     host.coupling = Some(host_coupling);
-    let mut flat = crate::flatten::flatten_impl(&host)?;
+    let original_maps = (!mapped.is_empty()).then_some((
+        file.coupling.as_deref().unwrap_or_default(),
+        &lifted_unknowns,
+    ));
+    let mut flat = crate::flatten::flatten_with_original_maps(&host, original_maps)?;
     let private_targets: HashMap<_, _> =
         mapped.iter().map(|(name, target)| (target, name)).collect();
     flat.metadata

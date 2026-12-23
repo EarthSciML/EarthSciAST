@@ -543,10 +543,11 @@ fn pass_resolve_mounts(doc: &mut Doc<'_>) -> Result<(), PassError> {
     let marks_before = crate::lower_expression_templates::template_origins_placed();
     doc.facts.staged_index_sets = {
         let _mark = crate::lower_expression_templates::MarkTemplateOrigins::on();
-        crate::ref_loading::resolve_subsystem_refs_with_metaparameters(
+        crate::ref_loading::resolve_mounts(
             &mut doc.value,
             &doc.base,
             &doc.options.metaparameters,
+            &doc.facts.lifted_mounts,
         )
     }
     .map_err(|e| EsmError::SchemaDiagnostic {
