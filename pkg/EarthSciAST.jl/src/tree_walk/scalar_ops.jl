@@ -122,6 +122,7 @@ function _subscript_quotient_parts(x, operator)
         negated = !negated
         x = only(args)
     end
+    return
 end
 
 @inline function _subscript_rounded_quotient(op::Symbol, a::Int, b::Int, negated::Bool)

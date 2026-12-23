@@ -240,10 +240,11 @@ _de_ip(f!, u, p, t) = (du = zero(u); f!(du, u, p, t); du)
 _de_unwrap(e) = EarthSciAST._find_direct_emit_error(e)
 _de_seed(n) = [0.6sin(0.7k) - 0.15 for k in 1:n]
 
-# Count `stablehlo.<op>` / `chlo.<op>` occurrences in a printed module.
+# Count `stablehlo.<op>` / `chlo.<op>` occurrences in a printed module. An
+# operation's own attribute (`#stablehlo.gather<…>`) is not another operation.
 function _de_census(modstr::AbstractString)
     c = Dict{String, Int}()
-    for m in eachmatch(r"\b(?:stablehlo|chlo)\.([a-z_0-9]+)", modstr)
+    for m in eachmatch(r"(?<!#)\b(?:stablehlo|chlo)\.([a-z_0-9]+)", modstr)
         k = m.captures[1]
         c[k] = get(c, k, 0) + 1
     end
@@ -1247,9 +1248,11 @@ end
             eq = Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(_de_ix("table", sub, 1)))
             return _de_doc(
                 "BatchedLookup", Dict("x" => _de_state(shape = ["n"]), "table" => table), [eq];
-                index_sets = merge(_de_nset(n), Dict(
-                    axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col")
-                ))
+                index_sets = merge(
+                    _de_nset(n), Dict(
+                        axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col")
+                    )
+                )
             )
         end
         compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
