@@ -15,6 +15,10 @@ import Esm.Expr.ShapeConformance
 import Esm.Expr.Canonical
 import Esm.Expr.Canonical.Typed
 import Esm.Expr.Template
+import Esm.Expr.Binary32
+import Esm.Expr.Recurrence.Affine
+import Esm.Expr.Recurrence.Admission
+import Esm.Expr.Recurrence.Sweep
 import Esm.Expr.ExpansionProofs
 import Esm.Rewrite.Engine
 import Esm.Rewrite.FluxConservation
