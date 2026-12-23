@@ -4408,7 +4408,8 @@ impl<'a> Namespacer<'a> {
     /// index sets a `faq` lists in `args`, the loops of an operator
     /// `makearray` with no `output_idx`, which the pointwise lift binds
     /// later, and either one passed to a reference. A name the component
-    /// declares is a variable, so it is never one of these.
+    /// declares is a variable, and so is a dotted one, so neither is ever
+    /// one of these.
     fn implicit_symbols(&self, node: &ExpressionNode) -> Vec<String> {
         let none = HashMap::new();
         let symbols = self.refs.map_or(&none, |r| &r.symbols);
@@ -4427,7 +4428,7 @@ impl<'a> Namespacer<'a> {
         }
         names
             .into_iter()
-            .filter(|n| !self.locals.contains(*n))
+            .filter(|n| !n.contains('.') && !self.locals.contains(*n))
             .map(String::from)
             .collect()
     }
