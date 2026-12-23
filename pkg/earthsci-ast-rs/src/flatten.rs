@@ -3891,6 +3891,8 @@ struct SystemBlock {
     /// beside it.
     parameters: IndexMap<String, ModelVariable>,
     observed_vars: IndexMap<String, ModelVariable>,
+    /// Every unknown, whichever map holds it, in declaration order.
+    declared_unknowns: indexmap::IndexSet<String>,
     /// The equations this block holds, each with its contribution list. Which
     /// block an equation sits in is its slot owner (§4.7.1 step 4), not its
     /// provenance: a reattributed equation moves here with its list.
@@ -3910,6 +3912,7 @@ fn build_model_block(
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut observed_vars = IndexMap::new();
+    let mut declared_unknowns = indexmap::IndexSet::new();
 
     // The component's own declared names — the gate for namespacing the
     // plain-string references a `join` clause carries (§5.5.6).
@@ -3978,6 +3981,7 @@ fn build_model_block(
             //     exactly as filing an algebraic unknown outside
             //     `state_variables` did before 45fa534a0.
             VariableType::Unknown => {
+                declared_unknowns.insert(namespaced.clone());
                 if class.is_observed(var_name) {
                     if !class.is_inlined(var_name) {
                         state_vars.insert(namespaced.clone(), cloned.clone());
@@ -4046,6 +4050,7 @@ fn build_model_block(
         state_vars,
         parameters,
         observed_vars,
+        declared_unknowns,
         equations,
         guesses,
         continuous_events,
@@ -4075,6 +4080,7 @@ fn build_model_block(
             independent,
         )?;
         block.state_vars.extend(sub_block.state_vars);
+        block.declared_unknowns.extend(sub_block.declared_unknowns);
         block.parameters.extend(sub_block.parameters);
         block.observed_vars.extend(sub_block.observed_vars);
         block.equations.extend(sub_block.equations);
@@ -4094,6 +4100,7 @@ fn build_reaction_block(
 ) -> Result<SystemBlock, FlattenError> {
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
+    let mut declared_unknowns = indexmap::IndexSet::new();
 
     // Document order (see [`build_model_block`]).
     for (species_name, species) in &rs.species {
@@ -4118,6 +4125,7 @@ fn build_reaction_block(
         if species.constant == Some(true) {
             parameters.insert(namespaced, var);
         } else {
+            declared_unknowns.insert(namespaced.clone());
             state_vars.insert(namespaced, var);
         }
     }
@@ -4229,6 +4237,7 @@ fn build_reaction_block(
         state_vars,
         parameters,
         observed_vars,
+        declared_unknowns,
         equations,
         guesses: IndexMap::new(),
         continuous_events,
@@ -4242,6 +4251,7 @@ fn build_reaction_block(
             independent,
         )?;
         block.state_vars.extend(sub_block.state_vars);
+        block.declared_unknowns.extend(sub_block.declared_unknowns);
         block.parameters.extend(sub_block.parameters);
         block.equations.extend(sub_block.equations);
         block.continuous_events.extend(sub_block.continuous_events);
@@ -6002,10 +6012,16 @@ fn apply_couple(
     if let Some(targets) = targets {
         // A new bare definition removes its unknown from the solved-for vector.
         // Retain the other states in declaration order in one pass per block.
+        // The new observed takes its declared place (§4.7.5 step 4).
         for (block, names) in targets.promoted {
-            per_system[block]
+            let block = &mut per_system[block];
+            block
                 .state_vars
                 .retain(|name, _| !names.contains(name.as_str()));
+            let declared = &block.declared_unknowns;
+            block
+                .observed_vars
+                .sort_by_cached_key(|name, _| declared.get_index_of(name));
         }
     }
     if !new_equations.is_empty() {
@@ -6014,6 +6030,7 @@ fn apply_couple(
             state_vars: IndexMap::new(),
             parameters: IndexMap::new(),
             observed_vars: IndexMap::new(),
+            declared_unknowns: indexmap::IndexSet::new(),
             equations: new_equations,
             guesses: IndexMap::new(),
             continuous_events: Vec::new(),

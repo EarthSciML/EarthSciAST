@@ -409,7 +409,7 @@ end
                 replacement("B.z", NumExpr(4)),
             ]
         )
-        @test haskey(states, "A.x") && haskey(observeds, "A.x")
+        @test !haskey(states, "A.x") && haskey(observeds, "A.x")
         @test [fe.owner for fe in pool] == ["A", "A", "B", "B", ""]
         @test canonical_expr_json(pool[2].eq.lhs) == canonical_expr_json(x)
         @test canonical_expr_json(pool[2].eq.rhs) == canonical_expr_json(NumExpr(3))

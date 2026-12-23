@@ -1269,12 +1269,15 @@ func formatFactor(v float64) string {
 // componentSystem is one system's bag of variables and already-namespaced
 // equations, before merging.
 type componentSystem struct {
-	name         string
-	stateVars    *varTable
-	parameters   *varTable
-	observed     *varTable
-	equations    []FlattenedEquation
-	loaderFields []LoaderField
+	name       string
+	stateVars  *varTable
+	parameters *varTable
+	observed   *varTable
+	// declaredUnknowns names every unknown, whichever table holds it, in
+	// declaration order.
+	declaredUnknowns []string
+	equations        []FlattenedEquation
+	loaderFields     []LoaderField
 }
 
 func newComponentSystem(name string) *componentSystem {
@@ -1294,6 +1297,7 @@ func (c *componentSystem) merge(other *componentSystem) {
 	c.stateVars.update(other.stateVars)
 	c.parameters.update(other.parameters)
 	c.observed.update(other.observed)
+	c.declaredUnknowns = append(c.declaredUnknowns, other.declaredUnknowns...)
 	c.equations = append(c.equations, other.equations...)
 	c.loaderFields = append(c.loaderFields, other.loaderFields...)
 }
@@ -1443,6 +1447,9 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 		if len(flatVar.Shape) == 0 {
 			flatVar.Shape = nil
+		}
+		if role != "parameter" {
+			component.declaredUnknowns = append(component.declaredUnknowns, namespaced)
 		}
 		switch role {
 		case "parameter":
@@ -1595,6 +1602,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 			Name: namespaced, Role: "species", SourceSystem: fullPrefix,
 			Units: sp.Units, Default: sp.Default, Description: sp.Description,
 		})
+		component.declaredUnknowns = append(component.declaredUnknowns, namespaced)
 	}
 
 	paramOrder := orderedKeys(rs.Parameters, file.declarationOrder(docPath+"/parameters"))
@@ -2634,6 +2642,8 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	tendencies := map[string]eqRef{}
 	definitions := map[string]eqRef{}
 	replacements := false
+	// Components a replacement gave a new observed.
+	promoted := map[*componentSystem]bool{}
 	for _, ceq := range entry.Connector.Equations {
 		if ceq.Transform == "replacement" {
 			replacements = true
@@ -2715,16 +2725,13 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, ceq.To)
 				continue
 			}
-			// The unknown is now defined by an equation, so it is an observed
-			// (§6.3.1); an arrayed one stays in the solved-for vector too, as an
-			// authored arrayed observed does.
+			// The unknown is now defined by an equation with a bare left side, so
+			// it is an observed alone, arrayed or not, as an authored one is.
 			if v, ok := owner.stateVars.m[ceq.To]; ok {
 				v.Role = "observed"
-				owner.stateVars.set(v)
 				owner.observed.set(v)
-				if len(v.Shape) == 0 {
-					owner.stateVars.remove(ceq.To)
-				}
+				owner.stateVars.remove(ceq.To)
+				promoted[owner] = true
 			}
 			owner.equations = append(owner.equations, FlattenedEquation{
 				LHS:           ceq.To,
@@ -2759,6 +2766,10 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			contributions = append(append([]Contribution(nil), existing.contributionList()...), authored)
 		}
 		comp.equations[tendency.index] = equationFrom(existing, contributions, existing.LHS)
+	}
+	// Document order (§4.7.5 step 4): a new observed takes its declared place.
+	for comp := range promoted {
+		comp.observed.keys = orderedKeys(comp.observed.m, comp.declaredUnknowns)
 	}
 	return nil
 }

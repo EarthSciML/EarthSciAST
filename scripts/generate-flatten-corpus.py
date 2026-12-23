@@ -396,6 +396,12 @@ CASES: list[tuple[str, str, str]] = [
         "nested_event_scopes",
         "conformance/flatten/fixtures/nested_event_scopes.esm",
     ),
+    # --- a `couple` replacement that defines an array unknown -----------------
+    (
+        "couple_replacement_array",
+        "coupling",
+        "conformance/flatten/fixtures/couple_replacement_array.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (

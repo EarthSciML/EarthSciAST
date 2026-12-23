@@ -1165,12 +1165,22 @@ interface ComponentSystem {
   stateVars: FlattenedVariableMap
   parameters: FlattenedVariableMap
   observed: FlattenedVariableMap
+  /** Every unknown, whichever map holds it, in declaration order. */
+  declaredUnknowns: string[]
   equations: FlattenedEquation[]
   loaderFields: LoaderField[]
 }
 
 function newComponent(name: string): ComponentSystem {
-  return { name, stateVars: {}, parameters: {}, observed: {}, equations: [], loaderFields: [] }
+  return {
+    name,
+    stateVars: {},
+    parameters: {},
+    observed: {},
+    declaredUnknowns: [],
+    equations: [],
+    loaderFields: [],
+  }
 }
 
 /**
@@ -1182,6 +1192,7 @@ function mergeComponent(target: ComponentSystem, other: ComponentSystem): void {
   Object.assign(target.stateVars, other.stateVars)
   Object.assign(target.parameters, other.parameters)
   Object.assign(target.observed, other.observed)
+  target.declaredUnknowns.push(...other.declaredUnknowns)
   target.equations.push(...other.equations)
   target.loaderFields.push(...other.loaderFields)
 }
@@ -1545,6 +1556,7 @@ function collectModel(
       role = 'state'
     }
     const flat = flattenedVariableOf(namespaced, role, variable, fullPrefix, updateScope)
+    if (role !== 'parameter') component.declaredUnknowns.push(namespaced)
     if (role === 'parameter') component.parameters[namespaced] = flat
     else if (role === 'observed') {
       if (!inlined.has(varName)) component.stateVars[namespaced] = flat
@@ -1586,7 +1598,10 @@ function collectReactionSystem(
     // PARAMETER whose value is its declared default. It still resolves as a
     // concentration factor wherever a rate law references it.
     if (species.constant === true) component.parameters[namespaced] = flat
-    else component.stateVars[namespaced] = flat
+    else {
+      component.stateVars[namespaced] = flat
+      component.declaredUnknowns.push(namespaced)
+    }
   }
 
   const paramVariables: Record<string, ModelVariable> = {}
@@ -2277,6 +2292,8 @@ function applyCouple(
   )
   const owners = new Map<string, ComponentSystem>()
   const implicitReads = new Set<string>()
+  // Components a replacement gave a new observed.
+  const promoted = new Set<ComponentSystem>()
   for (const [sysName, comp] of Object.entries(components)) {
     if (replacements) {
       for (const name of [...Object.keys(comp.stateVars), ...Object.keys(comp.observed)]) {
@@ -2333,16 +2350,12 @@ function applyCouple(
       }
       const definition = definitions.get(target)
       if (definition === undefined) {
-        // The unknown is now defined by an equation, so it is an observed
-        // (§6.3.1); an arrayed one stays in the solved-for vector too, as an
-        // authored arrayed observed does.
+        // The unknown is now defined by an equation with a bare left side, so it
+        // is an observed alone, arrayed or not, as an authored one is.
         if (Object.hasOwn(owner.stateVars, target)) {
-          const variable = { ...owner.stateVars[target], type: 'observed' as const }
-          owner.observed[target] = variable
-          owner.stateVars[target] = variable
-          if (variable.shape === undefined || variable.shape.length === 0) {
-            delete owner.stateVars[target]
-          }
+          owner.observed[target] = { ...owner.stateVars[target], type: 'observed' }
+          delete owner.stateVars[target]
+          promoted.add(owner)
         }
         owner.equations.push({
           lhs: target,
@@ -2382,6 +2395,15 @@ function applyCouple(
           ]
         : [...contributionsOf(existing), authored]
     comp.equations[i] = equationFrom(existing, contributions)
+  }
+
+  // Document order (§4.7.5 step 4): a new observed takes its declared place.
+  for (const comp of promoted) {
+    comp.observed = Object.fromEntries(
+      comp.declaredUnknowns
+        .filter((name) => Object.hasOwn(comp.observed, name))
+        .map((name) => [name, comp.observed[name]]),
+    )
   }
 }
 

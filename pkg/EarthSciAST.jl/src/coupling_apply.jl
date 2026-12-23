@@ -1188,9 +1188,8 @@ If `to` has a definition — the LAST equation of the pool that defines it, bare
 or indexed (esm-spec §6.3.1) — that equation becomes `to ~ expression`, its
 contribution list `[expression]`, authored by `origin`. Otherwise `to ~ expression` joins the
 equations of the component `to` belongs to, and `to` becomes an observed: it
-moves from `states` to `observeds`, staying in `states` too only when it is
-arrayed, as an authored arrayed observed would (esm-libraries-spec §4.7.5
-step 4).
+moves from `states` to `observeds`. Its definition has a bare left-hand side, so
+that holds for an arrayed `to` too, as for an authored `to ~ expression`.
 """
 function _replace_definition!(
         targets::_ConnectorTargets,
@@ -1210,11 +1209,8 @@ function _replace_definition!(
         owner_pool[idx] = _with_contribs(owner_pool[idx], authored; lhs = VarExpr(to))
         return
     end
-    var = get(states, to, nothing)
-    if var !== nothing
-        observeds[to] = var
-        (var.shape === nothing || isempty(var.shape)) && delete!(states, to)
-    end
+    var = pop!(states, to, nothing)
+    var === nothing || (observeds[to] = var)
     eq = Equation(VarExpr(to), expression; _comment = "couple:replacement")
     push!(targets.staged, _FlatEq(eq, authored, root))
     _index_connector_equation!(targets, targets.staged, length(targets.staged))

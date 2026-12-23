@@ -1137,6 +1137,7 @@ mutable struct FlattenState
     states::OrderedDict{String, ModelVariable}
     params::OrderedDict{String, ModelVariable}
     observeds::OrderedDict{String, ModelVariable}
+    declared_unknowns::Vector{String}   # in either table, in document order
     equations::Vector{_FlatEq}
     init_equations::Vector{Equation}
     field_ics::Vector{Pair{String, ASTExpr}}
@@ -1155,7 +1156,7 @@ end
 FlattenState(file::EsmFile, template_registry) = FlattenState(
     file, String[],
     OrderedDict{String, ModelVariable}(), OrderedDict{String, ModelVariable}(),
-    OrderedDict{String, ModelVariable}(),
+    OrderedDict{String, ModelVariable}(), String[],
     _FlatEq[], Equation[],
     Pair{String, ASTExpr}[], ContinuousEvent[], DiscreteEvent[],
     # esm-spec §2: one document-scoped index-set registry, plain names.
@@ -1460,6 +1461,7 @@ function _apply_coupling!(st::FlattenState)
     # A coupling entry's origin index is its 0-based position in the expanded
     # coupling sequence, whatever its kind.
     independent = _indep_var(file)
+    n_observeds = length(st.observeds)
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingCouple || continue
         _apply_couple!(
@@ -1468,6 +1470,15 @@ function _apply_coupling!(st::FlattenState)
             observeds = st.observeds, components = st.components,
             independent = independent
         )
+    end
+    # Document order (esm-libraries-spec §4.7.5 step 4): an observed a
+    # replacement defined takes its declared place.
+    if length(st.observeds) > n_observeds
+        defined = copy(st.observeds)
+        empty!(st.observeds)
+        for name in st.declared_unknowns
+            haskey(defined, name) && (st.observeds[name] = defined[name])
+        end
     end
 
     # A template-registry body reads no component name (`_tpl_explicit_free`
