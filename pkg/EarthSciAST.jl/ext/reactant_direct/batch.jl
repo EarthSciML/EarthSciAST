@@ -53,11 +53,7 @@ function _de_bstatic_uncached(ctx::_DECtx, b::_E._OopBatchNode)::Bool
         hasproperty(p, b.sym) || return false
         return getfield(p, b.sym) isa Real
     elseif k === _E._NK_CONST_GATHER
-        # Every lane's subscripts are loop-counter / literal integer arithmetic
-        # (`_de_index_int`), which is the property `_NK_CONST_GATHER` carries by
-        # construction — the scalar walk's `_de_static` asks the same of the
-        # per-entry node's children.
-        return all(nd -> all(ch -> _de_static(ctx, ch), nd.children), b.nodes)
+        return all(nd -> _de_static(ctx, nd), b.nodes)
     elseif k === _E._NK_CONTRACTION
         return all(c -> _de_bstatic(ctx, c), b.children)
     elseif k === _E._NK_CONTRACTION_LOOP
@@ -94,6 +90,16 @@ function _de_bhostval(ctx::_DECtx, b::_E._OopBatchNode, l::Int)::Float64
         end
         return _de_host_fold(ctx, b.op, b.literal, terms)
     end
+    # Match the scalar host walk: an inactive operand can contain a table
+    # subscript that is out of bounds in this lane.
+    if b.op === :ifelse && length(b.children) == 3
+        branch = _de_bhostval(ctx, b.children[1], l) != 0 ? 2 : 3
+        return _de_bhostval(ctx, b.children[branch], l)
+    elseif b.op === :and
+        return all(ch -> _de_bhostval(ctx, ch, l) != 0, b.children)
+    elseif b.op === :or
+        return any(ch -> _de_bhostval(ctx, ch, l) != 0, b.children)
+    end
     c = Any[_de_bhostval(ctx, ch, l) for ch in b.children]
     return _de_host_op(ctx, b.op, c)
 end
@@ -112,6 +118,22 @@ function _de_btry_fold(ctx::_DECtx, b::_E._OopBatchNode, L::Int)::Union{Nothing,
 end
 
 # ---- the walk ----------------------------------------------------------------
+
+# A fully host-static conditional folds lazily in each lane at Float64.
+# Otherwise batch emission visits both branches, so guarded table reads and
+# computed table subscripts still need the scalar walk.
+function _de_batch_supported(ctx::_DECtx, b::_E._OopBatchNode, guarded::Bool = false)::Bool
+    b.kind === _E._NK_CONST_GATHER && return !guarded && _de_bstatic(ctx, b)
+    if b.kind === _E._NK_OP && b.op === :ifelse && length(b.children) == 3
+        !guarded && ctx.precision === Float64 && _de_bstatic(ctx, b) && return true
+        cond, yes, no = b.children
+        guarded_branch = guarded || _de_bstatic(ctx, cond)
+        return _de_batch_supported(ctx, cond, guarded) &&
+            _de_batch_supported(ctx, yes, guarded_branch) &&
+            _de_batch_supported(ctx, no, guarded_branch)
+    end
+    return all(child -> _de_batch_supported(ctx, child, guarded), b.children)
+end
 
 # Counted folds that can be represented as a rectangular term-by-lane box.
 # Gather subscripts still resolve with the regular host gather machinery.
@@ -214,6 +236,7 @@ function _de_scalar_counted(
     _de_counted_box_fits(ctx, 1, length(spec.lo:spec.step:spec.hi)) || return nothing
     loop = _E._oop_batch_lower(_E._Node[nd])
     loop === nothing && return nothing
+    _de_batch_supported(ctx, loop) || return nothing
     return _de_batch_counted(ctx, loop, 1, cache)
 end
 #
@@ -263,15 +286,6 @@ function _de_batch(
         v1 = _de_counter(ctx, refs[1])
         all(r -> _de_counter(ctx, r) == v1, refs) && return _de_const(ctx, Float64(v1))
         return _de_arrconst(ctx, Float64[Float64(_de_counter(ctx, r)) for r in refs])
-    elseif k === _E._NK_CONST_GATHER
-        # `_de_btry_fold` above already took every case where the subscripts are
-        # host data, which is every case `_NK_CONST_GATHER` can be in.
-        _de_refuse(
-            ctx,
-            "a lane-batched const gather with non-host subscripts",
-            "a `_NK_CONST_GATHER` subscript is loop-counter and literal " *
-                "arithmetic by construction; this one did not resolve on host."
-        )
     elseif k === _E._NK_STATE_GATHER
         # Per-lane slot resolution on host, then ONE read of the slot map.
         # A ghost lane is a STRUCTURAL ZERO in the read (`_DEMap`'s `nothing`),
@@ -335,18 +349,32 @@ end
 # per-entry scalar walk, then each group as one whole-lane evaluation landing
 # through one write into the target slot map.
 
+function _de_scalar_entry!(
+        ctx::_DECtx, out::_DEMap, slot::Int, nd::_E._Node,
+        cache::Vector{_DEVal}, what::AbstractString
+    )
+    _de_rule!(ctx, "$what for $(_de_slotname(ctx, slot))") do
+        _de_write!(ctx, out, Int[slot], _de_scalar(ctx, nd, cache))
+    end
+    return nothing
+end
+
 function _de_scalar_surface!(
         ctx::_DECtx, out::_DEMap,
         sb::_E._OopScalarBatches, cache::Vector{_DEVal},
         what::AbstractString
     )
     for (slot, nd) in sb.rest
-        _de_rule!(ctx, "$what for $(_de_slotname(ctx, slot))") do
-            _de_write!(ctx, out, Int[slot], _de_scalar(ctx, nd, cache))
-        end
+        _de_scalar_entry!(ctx, out, slot, nd, cache, what)
     end
     for g in sb.groups
         slots = g.slots
+        if !_de_batch_supported(ctx, g.root)
+            for (slot, nd) in zip(slots, g.nodes)
+                _de_scalar_entry!(ctx, out, slot, nd, cache, what)
+            end
+            continue
+        end
         _de_rule!(
             ctx,
             "$what for the lane-batched group writing " *
