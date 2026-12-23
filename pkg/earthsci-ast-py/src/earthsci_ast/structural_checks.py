@@ -864,7 +864,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
 
 def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
     """Check joins reached through operator references in every component scope."""
-    from .lower_expression_templates import _variable_map_transforms
+    from .lower_expression_templates import _variable_map_transforms, awaits_mount
 
     index_sets = data.get("index_sets") or {}
     findings: list[tuple[str, str]] = []
@@ -955,7 +955,7 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
         top = (data.get("models") or {}).get(name)
         if top is None:
             top = (data.get("reaction_systems") or {}).get(name)
-        if top is None or not top.get("operators"):
+        if top is None or not top.get("operators") or awaits_mount(top):
             continue
         if scoped_shapes is None:
             scoped_shapes = shapes(declared_scoped_members(data).items())

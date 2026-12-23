@@ -48,7 +48,7 @@ import contextvars
 import copy
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from .error_handling import (
@@ -1654,6 +1654,31 @@ def _variable_map_transforms(out: dict) -> Iterator[tuple[int, dict, str]]:
         yield idx, entry, to_ref.split(".", 1)[0]
 
 
+def awaits_mount(component: Any) -> bool:
+    """Whether ``component`` is a ``{ref}`` mount or holds one as a subsystem at
+    any depth. Its registry is complete only once that mount resolves, so the
+    coupling transforms it receives resolve then (esm-spec §10.4)."""
+    if not _is_object(component):
+        return False
+    subs = component.get("subsystems")
+    return "ref" in component or (_is_object(subs) and any(map(awaits_mount, subs.values())))
+
+
+def library_bound_components(root: Any) -> set[str]:
+    """The top-level components a ``coupling_import`` entry of ``root`` binds a
+    role to. The library's edges are expanded at flatten and their transforms
+    resolve there (esm-spec §10.4), so each such component keeps every
+    definition it can be asked for."""
+    coupling = root.get("coupling") if _is_object(root) else None
+    return {
+        actual.split(".", 1)[0]
+        for entry in (coupling if _is_array(coupling) else [])
+        if _is_object(entry) and entry.get("type") == "coupling_import"
+        for actual in (entry.get("bind") or {}).values()
+        if isinstance(actual, str)
+    }
+
+
 #: The post-expansion validator skips ``expression_templates`` blocks: those
 #: hold pre-substitution trees where a param may legally occupy a scalar field
 #: (a makearray bound); enforcement is on the expanded form only.
@@ -1877,8 +1902,8 @@ def _lower_expression_templates_kept(file: dict) -> dict:
         if li is None:
             continue
         comp, L, transforms = lowerings[li]
-        if "ref" in comp:
-            continue  # a `{ref}` mount: resolves once the mount does
+        if awaits_mount(comp):
+            continue
         entry["transform"], _ = _rewrite_to_fixpoint(
             entry["transform"], L, f"coupling[{idx}].transform"
         )
@@ -1993,8 +2018,9 @@ def expand_document(loaded: Any) -> Any:
 
 def _expand_coupling_transforms(root: dict, comp_named: dict) -> None:
     """Expand every ``variable_map`` transform reference of ``root``'s coupling
-    against the receiving component's registry, in place. A receiver that is
-    still a ``{ref}`` mount has no registry yet: its transforms stay as written."""
+    against the receiving component's registry, in place. A receiver that
+    :func:`awaits_mount` has no complete registry yet: its transforms stay as
+    written."""
     coupling = root.get("coupling")
     components = {**(root.get("reaction_systems") or {}), **(root.get("models") or {})}
     if _is_array(coupling):
@@ -2011,7 +2037,7 @@ def _expand_coupling_transforms(root: dict, comp_named: dict) -> None:
             named = comp_named.get(("models", comp_name)) or comp_named.get(
                 ("reaction_systems", comp_name)
             )
-            if named is None or "ref" in (components.get(comp_name) or {}):
+            if named is None or awaits_mount(components.get(comp_name)):
                 continue
             entry["transform"] = _expand_all(tr, named, f"coupling[{i}].transform")
 
@@ -2081,12 +2107,18 @@ def received_transform_refs(root: Any) -> dict[str, list[str]]:
     the first component of that name, models before reaction systems, as the
     lowering pairs them). The transforms keep their references (esm-spec
     §10.4); the receiving component owns them, so its emitted block
-    materializes their closure (§9.6.4 rule 5)."""
+    materializes their closure (§9.6.4 rule 5). A component a
+    ``coupling_import`` binds may be asked for any of its definitions at flatten
+    (:func:`library_bound_components`), so all of them count."""
     out: dict[str, list[str]] = {}
     if not _is_object(root):
         return out
     for _idx, entry, comp_name in _variable_map_transforms(root):
         _collect_apply_names(out.setdefault(comp_name, []), entry["transform"])
+    components = {**(root.get("reaction_systems") or {}), **(root.get("models") or {})}
+    for comp_name in library_bound_components(root):
+        block = (components.get(comp_name) or {}).get("operators")
+        out.setdefault(comp_name, []).extend(_matchless(block))
     return out
 
 
@@ -2589,12 +2621,15 @@ def _hoist_mounted_templates(
     return mounted_only, scopes
 
 
-def mounted_registries(doc: Any) -> Any:
+def mounted_registries(doc: Any, received: Iterable[Any] = (), keep_all: bool = False) -> Any:
     """The lowered mounted leaf ``doc`` with each top-level component's
     ``expression_templates`` block kept for the mounting document (esm-spec
-    §9.6.4 rule 1): its match-less entries only (the ``match`` rules have fired
-    in the leaf), and none on a component no reference reads. In place; returns
-    ``doc``. Mirrors the Julia ``_mounted_registries!``."""
+    §9.6.4 rule 1): the match-less entries (the ``match`` rules have fired in the
+    leaf) that a reference reaches, one of the component's own or one in
+    ``received``, the coupling transforms the mounted component receives
+    (§10.4). ``keep_all`` keeps every match-less entry. In place; returns ``doc``.
+    Mirrors the Julia ``_mounted_registries!``."""
+    asked = _collect_apply_names([], list(received))
     if not _is_object(doc):
         return doc
     for compkind in ("models", "reaction_systems"):
@@ -2608,8 +2643,11 @@ def mounted_registries(doc: Any) -> Any:
             if not _is_object(blk):
                 continue
             keep = _matchless(blk)
-            used = any(bool(_find_apply_paths(v)) for k, v in comp.items() if k != "operators")
-            if not keep or not used:
+            if not keep_all:
+                own = [v for k, v in comp.items() if k != "operators"]
+                reached = _ref_closure(_collect_apply_names(list(asked), own), keep)
+                keep = {n: d for n, d in keep.items() if n in reached}
+            if not keep:
                 comp.pop("operators", None)
             else:
                 comp["operators"] = keep

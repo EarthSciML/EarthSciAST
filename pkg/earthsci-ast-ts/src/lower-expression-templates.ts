@@ -2201,7 +2201,8 @@ export function lowerExpressionTemplates<T extends object>(
     lowerings.push({ comp, L, transforms: [] })
     // Only a component that declares templates receives transforms: one
     // without leaves the transform unrewritten (Expand rejects a dangling ref).
-    if (isObject(tplRaw)) byKind[compKind].set(compName, lowerings.length - 1)
+    // One that waits for a mount resolves its transforms with the mount.
+    if (isObject(tplRaw) && !awaitsMount(comp)) byKind[compKind].set(compName, lowerings.length - 1)
   })
 
   // Top-level coupling: a `variable_map` entry may carry an object-valued
@@ -2287,6 +2288,17 @@ function namedRegistry(comp: Record<string, unknown>): Templates {
 }
 
 /**
+ * Whether `component` is a `{ref}` mount or holds one as a subsystem at any
+ * depth. Its registry is complete only once that mount resolves, so the
+ * coupling transforms it receives resolve then (esm-spec §10.4).
+ */
+function awaitsMount(component: unknown): boolean {
+  if (!isObject(component)) return false
+  if (typeof component.ref === 'string') return true
+  return isObject(component.subsystems) && Object.values(component.subsystems).some(awaitsMount)
+}
+
+/**
  * Fully expand every surviving `apply_operator` reference in a
  * document `loaded` by {@link lowerExpressionTemplates} (Option B), producing
  * the Option-A image: every reference replaced by its expansion (pure
@@ -2309,12 +2321,6 @@ export function expandDocument<T extends object>(loaded: T): T {
  */
 export function expandLoadedDocument<T extends object>(loaded: T): T {
   return expandComponents(loaded, true)
-}
-
-/** Whether the component `name` of the `models` / `reaction_systems` block is a `{ref}` mount. */
-function hasOwnRef(comps: unknown, name: string): boolean {
-  const comp = isObject(comps) ? comps[name] : undefined
-  return isObject(comp) && 'ref' in comp
 }
 
 function expandComponents<T extends object>(loaded: T, mark: boolean): T {
@@ -2361,8 +2367,7 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
         compNamed.get(`models\u0000${receiver}`) ??
         compNamed.get(`reaction_systems\u0000${receiver}`)
       if (!named) continue
-      // A `{ref}` mount has no registry yet: the transform resolves with it.
-      if (COMP_KINDS.some((k) => hasOwnRef(root[k], receiver))) continue
+      if (COMP_KINDS.some((k) => isObject(root[k]) && awaitsMount(root[k][receiver]))) continue
       entry.transform = expandAllNode(entry.transform, named, `coupling[${i}].transform`)
     }
   }
@@ -2383,7 +2388,10 @@ export { expandDocument as Expand }
  * only MATCH-LESS entries (match rules are never materialized, §9.6.4 rule 5).
  * Mirrors the Julia reference `_ref_closure`.
  */
-function refClosure(refnames: Iterable<string>, named: Record<string, unknown>): Set<string> {
+export function refClosure(
+  refnames: Iterable<string>,
+  named: Record<string, unknown>,
+): Set<string> {
   const out = new Set<string>()
   const stack = [...refnames]
   while (stack.length > 0) {
@@ -2432,25 +2440,35 @@ export function authoredTemplateNames(rawSource: unknown): Record<string, string
  * first component of that name, models before reaction systems, as the
  * lowering pairs them). The transforms keep their references (esm-spec
  * §10.4); the receiving component owns them, so its emitted block
- * materializes their closure (§9.6.4 rule 5). Mirrors the Julia reference
+ * materializes their closure (§9.6.4 rule 5). A component a `coupling_import`
+ * binds may be asked for any of its definitions at flatten, where the library's
+ * transforms resolve, so all of them count. Mirrors the Julia reference
  * `_received_transform_refs`.
  */
 export function receivedTransformRefs(root: Record<string, unknown>): Map<string, string[]> {
   const out = new Map<string, string[]>()
   const coupling = root.coupling
   if (!Array.isArray(coupling)) return out
+  const namesOf = (path: string): string[] => {
+    const receiver = path.split('.')[0] ?? ''
+    if (!out.has(receiver)) out.set(receiver, [])
+    return out.get(receiver)!
+  }
   for (const entry of coupling) {
-    if (!isObject(entry) || entry.type !== 'variable_map') continue
-    if (!isObject(entry.transform)) continue
-    const to = entry.to
-    if (typeof to !== 'string') continue
-    const receiver = to.split('.')[0] ?? ''
-    let names = out.get(receiver)
-    if (names === undefined) {
-      names = []
-      out.set(receiver, names)
+    if (!isObject(entry)) continue
+    if (entry.type === 'variable_map') {
+      if (!isObject(entry.transform) || typeof entry.to !== 'string') continue
+      collectApplyNames(entry.transform as Json, namesOf(entry.to))
+    } else if (entry.type === 'coupling_import' && isObject(entry.bind)) {
+      for (const actual of Object.values(entry.bind)) {
+        if (typeof actual !== 'string') continue
+        const name = actual.split('.')[0]!
+        const comp = COMP_KINDS.map((k) => root[k])
+          .filter(isObject)
+          .find((comps) => name in comps)?.[name]
+        if (isObject(comp)) namesOf(actual).push(...Object.keys(namedRegistry(comp)))
+      }
     }
-    collectApplyNames(entry.transform as Json, names)
   }
   return out
 }

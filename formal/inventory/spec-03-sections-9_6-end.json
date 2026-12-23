@@ -1004,6 +1004,15 @@
       "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree). Fixed editorially 2026-12-16 (Q-62): the check runs on the reference-preserving tree, apply_operator bindings values count, and the code is variable_map_transform_missing_from."
     },
     {
+      "id": "spec.10.4.mounted-receiver-definitions",
+      "section": "10.4",
+      "quote": "a loader MUST keep them until the coupling transforms the component receives are resolved",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "A coupling transform into a mounted component resolves against the definitions the mounted file declares and imports, used there or not, as into the same component written inline; a definition no reference reaches is dropped, and a missing one is operator_unknown_definition."
+    },
+    {
       "id": "spec.10.4.library-transform-lowered",
       "section": "10.4",
       "quote": "so the definitions it references MUST already be lowered",

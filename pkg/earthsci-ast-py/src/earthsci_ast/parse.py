@@ -1681,6 +1681,76 @@ def _below_edge(edge: dict[str, Any]) -> Iterator[None]:
         _ENCLOSING_RENAMES.reset(token)
 
 
+@dataclass(frozen=True)
+class _Received:
+    """What the component being mounted receives from the coupling of the
+    documents that mount it (esm-spec §10.4). ``transforms`` holds each
+    expression transform as ``(path, entry)``: the raw coupling entry, and its
+    ``to`` below the component. ``library`` says a ``coupling_import`` binds the
+    component, so a transform not known yet may ask for any of its
+    definitions. ``reads`` holds the transforms an enclosing component receives:
+    it resolves them, against a registry this component's definitions join."""
+
+    transforms: tuple[tuple[str, dict[str, Any]], ...] = ()
+    library: bool = False
+    reads: tuple[Any, ...] = ()
+
+    @classmethod
+    def by_component(cls, document: dict[str, Any]) -> dict[str, _Received]:
+        """What each top-level component of ``document`` receives from its
+        ``coupling``."""
+        from .lower_expression_templates import _variable_map_transforms, library_bound_components
+
+        transforms: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        for _idx, entry, name in _variable_map_transforms(document):
+            transforms.setdefault(name, []).append((entry["to"][len(name) :], entry))
+        bound = library_bound_components(document)
+        return {
+            name: cls(tuple(transforms.get(name, ())), name in bound)
+            for name in transforms.keys() | bound
+        }
+
+    def expressions(self) -> tuple[Any, ...]:
+        """Every transform that may read the component's definitions."""
+        return (*self.reads, *(entry["transform"] for _path, entry in self.transforms))
+
+    def below(self) -> _Received:
+        """What a subsystem of the component receives."""
+        return _Received((), self.library, self.expressions())
+
+    def lower(self, document: dict[str, Any], name: str) -> dict[str, Any]:
+        """``document`` lowered with these transforms as entries its component
+        ``name`` receives, each left as that lowering wrote it. The document's
+        own coupling is not its component's to resolve."""
+        from .lower_expression_templates import _lower_expression_templates_kept
+
+        coupling = [
+            {"type": "variable_map", "to": name + path, "transform": entry["transform"]}
+            for path, entry in self.transforms
+        ]
+        lowered = _lower_expression_templates_kept({**document, "coupling": coupling})
+        for (_path, entry), resolved in zip(self.transforms, lowered.pop("coupling")):
+            entry["transform"] = resolved["transform"]
+        if "coupling" in document:
+            lowered["coupling"] = document["coupling"]
+        return lowered
+
+
+#: What the component whose mounts are resolving receives.
+_RECEIVED: contextvars.ContextVar[_Received] = contextvars.ContextVar(
+    "_RECEIVED", default=_Received()
+)
+
+
+@contextlib.contextmanager
+def _receiving(received: _Received | None) -> Iterator[None]:
+    token = _RECEIVED.set(received or _Received())
+    try:
+        yield
+    finally:
+        _RECEIVED.reset(token)
+
+
 def _load_ref_data(
     ref_str: str,
     base_path: str,
@@ -2076,7 +2146,11 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
     The leaf's own `match` rules fire on its mounts' content in the same
     fixpoint, so when the leaf's component declares one, its mounted subsystems'
     typed expressions are taken again from that fixpoint
-    (:func:`_graft_mounted_rewrites`)."""
+    (:func:`_graft_mounted_rewrites`).
+
+    The rules of a component mounted at the top level rewrite the coupling
+    transforms it receives in that fixpoint too, and the definitions a transform
+    reads are kept (esm-spec §10.4, :data:`_RECEIVED`)."""
     from .lower_expression_templates import (
         _has_template_machinery,
         _lower_expression_templates_kept,
@@ -2096,20 +2170,28 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
     if section is None:
         return
 
+    received = _RECEIVED.get()
+
     def compute() -> dict[str, Any] | None:
         doc = copy.deepcopy(templates.pre)
-        if _splice_mounted_forms(doc, parsed):
+        spliced = _splice_mounted_forms(doc, parsed)
+        if received.transforms and _has_template_machinery(doc):
+            lowered = received.lower(doc, key)
+        elif spliced:
             lowered = _lower_expression_templates_kept(doc)
+        elif _has_template_machinery(templates.pre):
+            lowered = copy.deepcopy(templates.lowered)
+        else:
+            lowered = doc
+        if spliced:
             pre_comp = (templates.pre.get(section) or {}).get(key)
             if _declares_match_rule(pre_comp):
                 with marking_template_origins():
                     expanded = templates.finish(expand_document(lowered))
                 _graft_mounted_rewrites(pre_comp, (expanded.get(section) or {}).get(key), component)
-        elif _has_template_machinery(templates.pre):
-            lowered = copy.deepcopy(templates.lowered)
-        else:
-            lowered = doc
-        lowered = templates.finish(mounted_registries(lowered))
+        lowered = templates.finish(
+            mounted_registries(lowered, received.expressions(), received.library)
+        )
         form = (lowered.get(section) or {}).get(key)
         return form if isinstance(form, dict) else None
 
@@ -2288,18 +2370,18 @@ def _graft_rule_rewrites_into_mounts(pre: dict[str, Any], lowered: Any, esm_file
 
 
 def _graft_mounted_receiver_transforms(pre: dict[str, Any], lowered: Any, esm_file: Any) -> None:
-    """Take each ``variable_map`` transform whose receiving component is a
-    top-level ``{ref}`` mount of the root document ``pre`` from the Expand image of
+    """Take each ``variable_map`` transform whose receiving component is, or
+    holds, a ``{ref}`` mount of the root document ``pre`` from the Expand image of
     ``lowered``, the fixpoint run with the mounts spliced in: the transform resolves
     against the receiving component's definitions (esm-spec §10.4), which the
     document's own fixpoint ran without."""
-    from .lower_expression_templates import _variable_map_transforms, expand_document
+    from .lower_expression_templates import _variable_map_transforms, awaits_mount, expand_document
 
     receivers = {**(pre.get("reaction_systems") or {}), **(pre.get("models") or {})}
     mounted = [
         idx
         for idx, _entry, name in _variable_map_transforms(pre)
-        if _is_ref_entry(receivers.get(name))
+        if awaits_mount(receivers.get(name))
     ]
     if not mounted:
         return
@@ -2674,6 +2756,7 @@ def _resolve_subsystems_generic(
     if not component.subsystems:
         return
 
+    received = _RECEIVED.get().below()
     resolved_subsystems: dict[str, Any] = {}
     for sub_name, sub_value in component.subsystems.items():
         # During parsing, a ref object comes through as a dict with a "ref" key
@@ -2738,13 +2821,14 @@ def _resolve_subsystems_generic(
                         code=AMBIGUOUS_SUBSYSTEM_REF,
                         path=mount_pointer,
                     )
-                with _below_edge(sub_value):
+                with _below_edge(sub_value), _receiving(received):
                     resolved = resolve_ref(
                         parsed, sub_name, new_base, new_seen, new_chain, ref_str, leaf_env, forward
                     )
                 # The leaf's references and definitions, for the mounting
                 # component's registry (esm-spec §9.6.4 rule 1).
-                _attach_mounted_template_form(templates, parsed, resolved)
+                with _receiving(received):
+                    _attach_mounted_template_form(templates, parsed, resolved)
                 resolved_subsystems[sub_name] = _apply_edge_lift(
                     resolved, sub_value, parsed, host_index_sets, root_env, mount_pointer
                 )
@@ -2991,6 +3075,7 @@ def resolve_subsystem_refs(
     parent_metaparameters: dict[str, int] | None = None,
     *,
     _host_index_sets: dict[str, Any] | None = None,
+    _received: dict[str, _Received] | None = None,
 ) -> None:
     """Resolve all subsystem references in an ESM file.
 
@@ -3033,30 +3118,33 @@ def resolve_subsystem_refs(
     # esm-spec §4.7 "Working precision crosses a mount": this document's own
     # declaration, else the root default.
     precision = _declared_element_type(esm_file) or _omitted_precision(esm_file.esm)
-    for model in esm_file.models.values():
-        _resolve_model_subsystems(
-            model,
-            base_path,
-            seen,
-            registry,
-            api_meta=api_meta,
-            root_env=root_env,
-            precision=precision,
-            sources=_mount_target(esm_file),
-            host_index_sets=host_index_sets,
-        )
+    received = _received or {}
+    for name, model in esm_file.models.items():
+        with _receiving(received.get(name)):
+            _resolve_model_subsystems(
+                model,
+                base_path,
+                seen,
+                registry,
+                api_meta=api_meta,
+                root_env=root_env,
+                precision=precision,
+                sources=_mount_target(esm_file),
+                host_index_sets=host_index_sets,
+            )
 
-    for rs in esm_file.reaction_systems.values():
-        _resolve_reaction_system_subsystems(
-            rs,
-            base_path,
-            seen,
-            api_meta=api_meta,
-            precision=precision,
-            sources=_mount_target(esm_file),
-            host_index_sets=host_index_sets,
-            root_env=root_env,
-        )
+    for name, rs in esm_file.reaction_systems.items():
+        with _receiving(received.get(name)):
+            _resolve_reaction_system_subsystems(
+                rs,
+                base_path,
+                seen,
+                api_meta=api_meta,
+                precision=precision,
+                sources=_mount_target(esm_file),
+                host_index_sets=host_index_sets,
+                root_env=root_env,
+            )
 
 
 def resolve_model_refs(
@@ -3067,6 +3155,7 @@ def resolve_model_refs(
     _mount_chain: tuple[str, ...] = (),
     _enclosing_precision: str | None = None,
     _forwarded: dict[str, int] | None = None,
+    _received: dict[str, _Received] | None = None,
 ) -> None:
     """Resolve all top-level model and reaction-system references in an ESM file.
 
@@ -3117,6 +3206,8 @@ def resolve_model_refs(
             this document's mount edges (esm-spec §4.7 "Bindings reach through
             an assembly"), kept apart from ``loader_metaparameters``, which
             reach every depth: see :func:`_forward_edge_bindings`.
+        _received: Private. What each component receives from the coupling
+            (:class:`_Received`); absent, what the enclosing component does.
 
     Raises:
         CircularReferenceError: If circular references are detected
@@ -3144,20 +3235,21 @@ def resolve_model_refs(
             if not (isinstance(value, dict) and "ref" in value):
                 resolved[name] = value
                 continue
-            resolved[name] = _resolve_toplevel_mount(
-                form,
-                esm_file,
-                name,
-                value,
-                base_path,
-                registry,
-                host_index_sets,
-                precision,
-                loader_metaparameters=loader_metaparameters,
-                parent_metaparameters=parent_metaparameters,
-                mount_chain=_mount_chain,
-                forwarded=_forwarded,
-            )
+            with _receiving(_RECEIVED.get() if _received is None else _received.get(name)):
+                resolved[name] = _resolve_toplevel_mount(
+                    form,
+                    esm_file,
+                    name,
+                    value,
+                    base_path,
+                    registry,
+                    host_index_sets,
+                    precision,
+                    loader_metaparameters=loader_metaparameters,
+                    parent_metaparameters=parent_metaparameters,
+                    mount_chain=_mount_chain,
+                    forwarded=_forwarded,
+                )
             mounted = True
         setattr(esm_file, form.block, resolved)
     if mounted:
@@ -3309,6 +3401,7 @@ def _resolve_toplevel_mount(
     )
 
     parsed = _parse_esm_data(ref_data)
+    leaf_names = getattr(parsed, form.block)
     leaf_index_sets = dict(parsed.index_sets)
     leaf_precision = _declared_element_type(parsed)
 
@@ -3342,6 +3435,7 @@ def _resolve_toplevel_mount(
             _mount_chain=(*mount_chain, canonical),
             _enclosing_precision=precision,
             _forwarded=forward,
+            _received={edge.get(form.selector) or next(iter(leaf_names), ""): _RECEIVED.get()},
         )
 
     # A top-level ref must resolve to exactly one component of its form's kind
@@ -3879,6 +3973,10 @@ def _load_data(
     # The document before the fixpoint, kept for the registries the mounted
     # leaves join (below, after the mounts resolve).
     _pre_lower = data
+    if isinstance(data, dict) and data.get("coupling"):
+        # A mount writes back the transforms it resolves (`_Received`).
+        _pre_lower = {**data, "coupling": [copy.copy(e) for e in data["coupling"]]}
+    received = _Received.by_component(_pre_lower)
     data = _lower_expression_templates_kept(data)
 
     def instantiate_site(expr, component, location):
@@ -3940,6 +4038,7 @@ def _load_data(
         base_path,
         loader_metaparameters=metaparameters,
         parent_metaparameters=root_meta_env,
+        _received=received,
     )
 
     # Resolve subsystem references so subsystems land as concrete Model
@@ -3955,6 +4054,7 @@ def _load_data(
         loader_metaparameters=metaparameters,
         parent_metaparameters=root_meta_env,
         _host_index_sets=host_index_sets,
+        _received=received,
     )
     # esm-spec §9.6.4 rule 1: a mounted leaf keeps its references and its
     # definitions join the registry of the top-level component it is mounted

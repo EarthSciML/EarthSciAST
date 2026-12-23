@@ -618,7 +618,9 @@ func authoredTemplateNames(origView map[string]any, orders map[string][]string) 
 // collectCouplingTransformSites pairs each entry with. The transforms keep
 // their references (esm-spec §10.4); the receiving component owns them, so its
 // emitted block materializes their closure (§9.6.4 rule 5). Mirrors the Julia
-// reference `_received_transform_refs`.
+// reference `_received_transform_refs`. A component a `coupling_import` binds
+// may be asked for any of its definitions at flatten (libraryBoundComponents),
+// so all of them count.
 func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 	out := map[[2]string][]string{}
 	for key, sites := range collectCouplingTransformSites(view) {
@@ -627,6 +629,16 @@ func receivedTransformRefs(view map[string]any) map[[2]string][]string {
 			collectApplyNames(&refs, s.entry["transform"])
 		}
 		out[key] = refs
+	}
+	bound := libraryBoundComponents(view)
+	for _, kind := range templateComponentKinds {
+		comps, _ := view[kind].(map[string]any)
+		for name := range bound {
+			comp, _ := comps[name].(map[string]any)
+			tpl, _ := comp["operators"].(map[string]any)
+			key := [2]string{kind, name}
+			out[key] = append(out[key], sortedKeys(tpl)...)
+		}
 	}
 	return out
 }

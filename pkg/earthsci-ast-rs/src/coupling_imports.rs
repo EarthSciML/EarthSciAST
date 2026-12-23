@@ -615,6 +615,7 @@ fn expand_one(
     for edge in edges {
         let mut clone = edge.clone();
         rewrite_entry_in_place(&mut clone, &rw, &rw_scoped);
+        check_transform_definitions(&clone, file)?;
         let entry: CouplingEntry = serde_json::from_value(clone).map_err(|e| {
             err(
                 codes::COUPLING_IMPORT_UNRESOLVED,
@@ -626,6 +627,32 @@ fn expand_one(
         expanded.push(entry);
     }
     Ok(expanded)
+}
+
+/// Check that every definition the transform of the bound library edge `edge`
+/// references is one of the component of `file` that owns its `to` (esm-spec
+/// §10.4).
+fn check_transform_definitions(edge: &Value, file: &EsmFile) -> Result<(), DiagnosticError> {
+    let coupling =
+        serde_json::Map::from_iter([("coupling".to_string(), Value::Array(vec![edge.clone()]))]);
+    for (_, owner, _, transform) in
+        crate::lower_expression_templates::variable_map_transforms(&coupling)
+    {
+        let section = match &file.models {
+            Some(models) if models.contains_key(owner) => "models",
+            _ => "reaction_systems",
+        };
+        let definitions = file
+            .component_templates
+            .as_ref()
+            .and_then(|blocks| blocks.get(&format!("{section}.{owner}")));
+        crate::lower_expression_templates::check_definition_references(
+            transform,
+            definitions,
+            &format!("{owner} coupling transform"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Resolve a `bind` value as a component path (esm-spec §10.10.1) — a system or

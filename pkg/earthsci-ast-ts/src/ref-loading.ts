@@ -30,7 +30,10 @@ import {
   lowerExpressionTemplates,
   atLeastEmitVersion,
   materializeComponentBlock,
+  receivedTransformRefs,
+  refClosure,
 } from './lower-expression-templates.js'
+import { ReceivedTransforms } from './received-transforms.js'
 import { deepClone } from './object-utils.js'
 import { applyMountLiftOver } from './lift-over.js'
 import {
@@ -208,7 +211,11 @@ export function resolveSubsystemRefsSync(
     (file as { loaderMetaparameters?: Record<string, number> }).loaderMetaparameters ??
     {}
   // The root's edges carry no forwarded bindings: nothing sits above the root.
-  const meta: MountMeta = { api: apiMeta, forwarded: {} }
+  const meta: MountMeta = {
+    api: apiMeta,
+    forwarded: {},
+    received: (name) => ReceivedTransforms.of(file.coupling, name),
+  }
   // The ROOT document's closed metaparameter environment, attached by `load*`
   // on the same non-enumerable sidecar `loaderMetaparameters` uses. Each §4.7
   // contribution folds against it as it merges (esm-spec §4.7 "Index-set
@@ -273,7 +280,7 @@ export function resolveSubsystemRefsSync(
           registry,
           read,
           pointer,
-          meta,
+          belowComponent(meta, name),
           rootEnv,
           precision,
           hostIndexSets,
@@ -320,7 +327,7 @@ export function resolveSubsystemRefsSync(
         [name],
         read,
         `/reaction_systems/${name}`,
-        meta,
+        belowComponent(meta, name),
         rootEnv,
         precision,
         hostIndexSets,
@@ -661,12 +668,16 @@ function anchorInjectedImport(entry: unknown, mountingBase: string): unknown {
 
 /**
  * The lowered leaf `doc` with each top-level component's `operators`
- * block kept for the mounting document (esm-spec §9.6.4 rule 1): its
- * match-less entries only (the `match` rules have fired in the leaf), and none
- * on a component no reference reads. Mutates and returns `doc`. Mirrors the
- * Julia reference `_mounted_registries!`.
+ * block kept for the mounting document (esm-spec §9.6.4 rule 1): the
+ * match-less entries (the `match` rules have fired in the leaf) that a
+ * reference reaches, one of the component's own or one in a coupling transform
+ * it receives (§10.4). Mutates and returns `doc`. Mirrors the Julia reference
+ * `_mounted_registries!`.
  */
-function mountedRegistries(doc: Record<string, unknown>): Record<string, unknown> {
+function mountedRegistries(
+  doc: Record<string, unknown>,
+  received: ReceivedTransforms,
+): Record<string, unknown> {
   for (const section of ['models', 'reaction_systems'] as const) {
     const comps = doc[section]
     if (!isPlainObject(comps)) continue
@@ -674,12 +685,11 @@ function mountedRegistries(doc: Record<string, unknown>): Record<string, unknown
       if (!isPlainObject(comp)) continue
       const blk = comp.operators
       if (!isPlainObject(blk)) continue
-      const keep: Record<string, unknown> = {}
-      for (const [n, d] of Object.entries(blk)) if (!carriesMatch(d)) keep[n] = d
-      const used = Object.keys(comp).some(
-        (k) => k !== 'operators' && collectApplyNames(comp[k], []).length > 0,
-      )
-      if (Object.keys(keep).length === 0 || !used) delete comp.operators
+      const names = received.asked(blk)
+      for (const [k, v] of Object.entries(comp)) if (k !== 'operators') collectApplyNames(v, names)
+      const reached = refClosure(names, blk)
+      const keep = Object.fromEntries(Object.entries(blk).filter(([n]) => reached.has(n)))
+      if (Object.keys(keep).length === 0) delete comp.operators
       else comp.operators = keep
     }
   }
@@ -735,6 +745,8 @@ function resolveRefDocument(
   ) => void,
   enclosingEnv: Readonly<Record<string, number>> = {},
   read: SyncRefReader = loadRefSync,
+  received: ReceivedTransforms = ReceivedTransforms.NONE,
+  selector?: string,
 ): EsmFile {
   const mountLabel =
     mountForm === 'subsystem'
@@ -788,7 +800,16 @@ function resolveRefDocument(
   const leafEnv = childFoldEnv(enclosingEnv, leafClosedEnv(parsed, effectiveBindings))
   // esm-spec §4.7 "Bindings reach through an assembly": what this leaf hands
   // its own mount edges. See `forwardThroughLeaf`.
-  const { leafMeta, mountDeclared } = forwardThroughLeaf(parsed, refBasePath, bindings, meta, read)
+  const forwarding = forwardThroughLeaf(parsed, refBasePath, bindings, meta, read)
+  const { mountDeclared } = forwarding
+  // esm-spec §10.4: the component this edge mounts resolves the coupling
+  // transforms it receives, so the leaf's own mounts see them as that
+  // component's.
+  const mountedName = selector ?? soleComponentName(parsed)
+  const leafMeta: MountMeta = {
+    ...forwarding.leafMeta,
+    received: (name) => (name === mountedName ? received : ReceivedTransforms.NONE),
+  }
   if (resolveNestedMounts) resolveNestedMounts(parsed, leafRegistry, leafEnv, leafMeta)
   // esm-spec §9.7.10 form A: fold the subsystem-ref edge's injected imports
   // into the referenced component's scope before resolution — and, because the
@@ -834,7 +855,11 @@ function resolveRefDocument(
   // `relowerThroughInlinedMounts`). An `enum` op in a body or a binding still
   // resolves against the leaf's own `enums` block below (esm-spec §9.3).
   const expanded = mountedRegistries(
-    lowerExpressionTemplates(resolved ?? machineryInput) as unknown as Record<string, unknown>,
+    received.lowerLeaf(resolved ?? machineryInput, mountedName) as unknown as Record<
+      string,
+      unknown
+    >,
+    received,
   ) as unknown as EsmFile
   // esm-spec §9.3: the referenced document's `enum` ops resolve against ITS
   // OWN `enums` block, here, while that block is still at hand. The mounting
@@ -866,8 +891,14 @@ function resolveRefDocument(
   return out
 }
 
+/** The name of a document's one top-level component, or `''` when it has several or none. */
+function soleComponentName(doc: EsmFile): string {
+  const names = [...Object.keys(doc.models ?? {}), ...Object.keys(doc.reaction_systems ?? {})]
+  return names.length === 1 ? names[0]! : ''
+}
+
 /**
- * The bindings that reach a mount edge from above, kept as two maps because
+ * What reaches a mount edge from above. The bindings are kept as two maps because
  * they travel differently (esm-spec §4.7 "Bindings reach through an assembly"):
  *
  * - `api` — the load's loader-API bindings (§9.7.6 site 4). They reach EVERY
@@ -875,13 +906,23 @@ function resolveRefDocument(
  * - `forwarded` — edge `bindings` an enclosing edge wrote for a name its leaf
  *   did not declare but a document that leaf mounts does. Each stops at the
  *   first document on its mount path that declares the name.
+ *
+ * `received` gives the coupling transforms the component under each key
+ * receives (§10.4).
  */
 interface MountMeta {
   readonly api: Readonly<Record<string, number>>
   readonly forwarded: Readonly<Record<string, number>>
+  readonly received: (name: string) => ReceivedTransforms
 }
 
-const NO_MOUNT_META: MountMeta = { api: {}, forwarded: {} }
+const NO_MOUNT_META: MountMeta = { api: {}, forwarded: {}, received: () => ReceivedTransforms.NONE }
+
+/** `meta` for the subsystems of the top-level component `name`, at any depth. */
+function belowComponent(meta: MountMeta, name: string): MountMeta {
+  const below = meta.received(name).below()
+  return { ...meta, received: () => below }
+}
 
 /**
  * esm-spec §4.7 "Bindings reach through an assembly", for one edge to `leaf`:
@@ -908,7 +949,7 @@ function forwardThroughLeaf(
   bindings: Readonly<Record<string, number>>,
   meta: MountMeta,
   read: SyncRefReader,
-): { leafMeta: MountMeta; mountDeclared: ReadonlySet<string> | undefined } {
+): { leafMeta: Omit<MountMeta, 'received'>; mountDeclared: ReadonlySet<string> | undefined } {
   const declared = (leaf as { metaparameters?: Record<string, unknown> }).metaparameters ?? {}
   const declares = (k: string): boolean => Object.prototype.hasOwnProperty.call(declared, k)
   const forwarded: Record<string, number> = {}
@@ -1062,6 +1103,9 @@ function mountFormBlock(mountForm: MountForm): string {
  */
 interface RefEdge {
   ref?: string
+  /** The component a top-level edge selects from a leaf that declares several. */
+  model?: string
+  reaction_system?: string
   bindings?: unknown
   operator_imports?: unknown
   /** esm-spec §4.7 "Mount-edge index-set renaming" — index-set name → importer-visible name. */
@@ -1355,6 +1399,8 @@ function resolveRefEdge(
         : undefined,
       enclosingEnv,
       read,
+      meta.received(subName),
+      sub.model ?? sub.reaction_system,
     )
     carryMountedElementType(parsed, leafPrecision, precision, ref, pointer)
     // esm-spec §4.7 "Binding a data source's location at the mount", at BOTH
@@ -1780,27 +1826,23 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     const owners = new Map<string, Set<string>>()
     const rn = hoistMountedTemplates(work, name, owners)
     const block = work.operators
-    if (!isPlainObject(block) || Object.keys(block).length === 0) {
+    // The coupling transforms the component receives resolve against its
+    // registry too (esm-spec §10.4), which is complete only now.
+    const received = ReceivedTransforms.of(file.coupling, name)
+    const asked = received.asked(block)
+    if ((!isPlainObject(block) || Object.keys(block).length === 0) && asked.length === 0) {
       delete comp.operators
       continue
     }
     // A one-component document carrying just what the rewrite pass consults: the
     // version it gates on, the registry `where` constraints resolve against, and
     // the component with its rules attached. Sibling components are left out;
-    // the pass is per component and must not re-check them here. The coupling
-    // transforms the component receives resolve against its registry too
-    // (esm-spec §10.4), which for a top-level mount exists only now.
-    const received = (file.coupling ?? []).filter(
-      (entry) =>
-        entry.type === 'variable_map' &&
-        isPlainObject(entry.transform) &&
-        entry.to?.split('.', 1)[0] === name,
-    ) as { transform: unknown }[]
+    // the pass is per component and must not re-check them here.
     const single: Record<string, unknown> = {
       esm: root.esm,
       index_sets: root.index_sets,
       [section]: { [name]: work },
-      coupling: received,
+      coupling: received.entries,
     }
     const lowered = lowerExpressionTemplates(single, { owners: new Map([[key, owners]]) })
     // The registry the component now carries, when mounted definitions joined
@@ -1815,7 +1857,8 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       const authored =
         sidecars.authoredTemplateNames?.[key] ??
         (isPlainObject(snapshot) ? Object.keys(snapshot).filter((n) => !(rn && n in rn)) : [])
-      setComponentTemplates(file, key, registrySnapshot(lcomp, authored, roots))
+      const names = [...roots, ...asked, ...(receivedTransformRefs(lowered).get(name) ?? [])]
+      setComponentTemplates(file, key, registrySnapshot(lcomp, authored, names))
     }
     const expanded = expandLoadedDocument(lowered) as Record<string, unknown>
     const out = (expanded[section] as Record<string, unknown> | undefined)?.[name]
@@ -1824,7 +1867,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       comps[name] = out
     }
     const transforms = expanded.coupling as { transform: unknown }[]
-    received.forEach((entry, i) => (entry.transform = transforms[i]!.transform))
+    received.entries.forEach((entry, i) => (entry.transform = transforms[i]!.transform))
   }
 }
 
@@ -1980,7 +2023,7 @@ function resolveLeafNestedMounts(
     precision,
     hostIndexSets,
   )
-  for (const model of Object.values(leaf.models ?? {})) {
+  for (const [name, model] of Object.entries(leaf.models ?? {})) {
     resolveModelRefs(
       model as Model,
       refBasePath,
@@ -1989,13 +2032,13 @@ function resolveLeafNestedMounts(
       leafRegistry,
       read,
       pointer,
-      meta,
+      belowComponent(meta, name),
       rootEnv,
       precision,
       hostIndexSets,
     )
   }
-  for (const rs of Object.values(leaf.reaction_systems ?? {})) {
+  for (const [name, rs] of Object.entries(leaf.reaction_systems ?? {})) {
     resolveReactionSystemRefs(
       rs as ReactionSystem,
       refBasePath,
@@ -2003,7 +2046,7 @@ function resolveLeafNestedMounts(
       [...refChain],
       read,
       pointer,
-      meta,
+      belowComponent(meta, name),
       rootEnv,
       precision,
       hostIndexSets,

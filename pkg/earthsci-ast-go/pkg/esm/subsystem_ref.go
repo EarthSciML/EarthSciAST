@@ -69,7 +69,14 @@ func resolveSubsystemRefsWithMeta(file *ESMFile, basePath string, parentMeta, ap
 	// contribute collects here and merges into the root's own registry, the
 	// root's own entry winning a clash.
 	mounted := newMountedSources(file.DataSources)
-	if err := resolveSubsystemRefsInternal(file, basePath, visited, file.IndexSets, mounted, parentMeta, apiMeta, parentMeta, precision); err != nil {
+	received, finishTransforms, err := file.receivedByMounts()
+	if err != nil {
+		return err
+	}
+	if err := resolveSubsystemRefsInternal(file, basePath, visited, file.IndexSets, mounted, parentMeta, apiMeta, parentMeta, precision, received); err != nil {
+		return err
+	}
+	if err := finishTransforms(); err != nil {
 		return err
 	}
 	return mergeMountedDataSourcesTyped(file, mounted)
@@ -79,12 +86,12 @@ func resolveSubsystemRefsWithMeta(file *ESMFile, basePath string, parentMeta, ap
 // visited paths for circular reference detection and threads the importing
 // document's index_sets registry (esm-spec §4.7 index-set merge) and its closed
 // metaparameter environment (esm-spec §9.7.6 binding site 3).
-func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, parentMeta, apiMeta, rootEnv map[string]int64, precision string) error {
+func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, parentMeta, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
 	// Top-level `models.<k>` / `reaction_systems.<k>` mount edges FIRST: the
 	// component each one splices in may itself carry `subsystems`, and the walk
 	// below is what resolves those.
 	host := mountLiftHost{typed: maps.Clone(file.IndexSets), meta: parentMeta}
-	if err := inlineTopLevelRefs(file, basePath, visited, registry, sources, host, apiMeta, rootEnv, precision); err != nil {
+	if err := inlineTopLevelRefs(file, basePath, visited, registry, sources, host, apiMeta, rootEnv, precision, received); err != nil {
 		return err
 	}
 
@@ -96,7 +103,7 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 	for modelName, model := range file.Models {
 		prefix := fmt.Sprintf("/models/%s/subsystems", modelName)
 		landed := map[string]map[string][]string{}
-		if err := resolveSubsystemMap(model.Subsystems, basePath, visited, registry, sources, host, apiMeta, nil, rootEnv, prefix, subsystemMount, precision, landed); err != nil {
+		if err := resolveSubsystemMap(model.Subsystems, basePath, visited, registry, sources, host, apiMeta, nil, rootEnv, prefix, subsystemMount, precision, landed, received(modelName).below()); err != nil {
 			return fmt.Errorf("model %q subsystems: %w", modelName, err)
 		}
 		file.graftMountedOrders(prefix, landed)
@@ -112,7 +119,7 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 	for rsName, rs := range file.ReactionSystems {
 		prefix := fmt.Sprintf("/reaction_systems/%s/subsystems", rsName)
 		landed := map[string]map[string][]string{}
-		if err := resolveSubsystemMap(rs.Subsystems, basePath, visited, registry, sources, host, apiMeta, nil, rootEnv, prefix, subsystemMount, precision, landed); err != nil {
+		if err := resolveSubsystemMap(rs.Subsystems, basePath, visited, registry, sources, host, apiMeta, nil, rootEnv, prefix, subsystemMount, precision, landed, received(rsName).below()); err != nil {
 			return fmt.Errorf("reaction_system %q subsystems: %w", rsName, err)
 		}
 		file.graftMountedOrders(prefix, landed)
@@ -335,7 +342,7 @@ func landTopLevelReactionSystem(file *ESMFile, name string, raw []byte, orders m
 // against an unfolded importer declaration is the fold-before-merge collision
 // issue #198 reported.
 func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
-	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string) error {
+	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, rootEnv map[string]int64, precision string, received receivers) error {
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		edges := file.topLevelRefs[form.section]
@@ -346,7 +353,7 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 			holder := map[string]any{name: edge}
 			landed := map[string]map[string][]string{}
 			if err := resolveSubsystemMap(holder, basePath, visited, registry, sources, host, apiMeta, nil,
-				rootEnv, "/"+form.section, form, precision, landed); err != nil {
+				rootEnv, "/"+form.section, form, precision, landed, received); err != nil {
 				return err
 			}
 			resolvedRaw, ok := holder[name].(map[string]any)
@@ -412,7 +419,7 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 // document that may go on to couple it.
 func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[string]bool,
 	registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64,
-	pathPrefix string, precision string, orders map[string][]string) error {
+	pathPrefix string, precision string, orders map[string][]string, received receivers) error {
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		comps, edges := topLevelRefEntries(view, form)
@@ -421,7 +428,7 @@ func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[
 		}
 		landed := map[string]map[string][]string{}
 		if err := resolveSubsystemMap(edges, basePath, visited, registry, sources, host, apiMeta, forwarded,
-			rootEnv, pathPrefix+"/"+form.section, form, precision, landed); err != nil {
+			rootEnv, pathPrefix+"/"+form.section, form, precision, landed, received); err != nil {
 			return err
 		}
 		for name, resolved := range edges {
@@ -727,7 +734,10 @@ func anchorInjectedImports(entries []any, mountingBase string) []any {
 // "/species" its species, ...), for the caller to graft in at wherever it puts
 // the component (graftOrders). Nested mounts inside the leaf are grafted into
 // the leaf's table first, so the record covers the whole resolved component.
-func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64, pathPrefix string, form mountForm, precision string, landed map[string]map[string][]string) (err error) {
+//
+// `received` gives what the component under each key receives from the coupling
+// above it; its transforms resolve in the leaf's own fixpoint (esm-spec §10.4).
+func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map[string]bool, registry map[string]IndexSet, sources *mountedSources, host mountLiftHost, apiMeta, forwarded, rootEnv map[string]int64, pathPrefix string, form mountForm, precision string, landed map[string]map[string][]string, received receivers) (err error) {
 	if len(subsystems) == 0 {
 		return nil
 	}
@@ -756,7 +766,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 			if nested, ok := edge["subsystems"].(map[string]any); ok {
 				nestedLanded := map[string]map[string][]string{}
 				nestedPath := pathPrefix + "/" + key + "/subsystems"
-				if err := resolveSubsystemMap(nested, basePath, visited, registry, sources, host, apiMeta, forwarded, rootEnv, nestedPath, subsystemMount, precision, nestedLanded); err != nil {
+				if err := resolveSubsystemMap(nested, basePath, visited, registry, sources, host, apiMeta, forwarded, rootEnv, nestedPath, subsystemMount, precision, nestedLanded, received); err != nil {
 					return err
 				}
 				if landed != nil {
@@ -962,6 +972,15 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// declare. The loader-API bindings go down unchanged beside it. Read off
 		// the AUTHORED leaf, before its mounts inline.
 		forward, leafMountDeclaredPre := forwardBindingsThroughMounts(view, refBasePath, explicit, forwarded)
+		// esm-spec §10.4: the mounted component resolves the coupling transforms
+		// it receives, so the leaf's own mounts see them as its component's.
+		mountedName := mountedComponentName(view, edge, form)
+		leafReceivers := func(name string) *receivedTransforms {
+			if name != mountedName {
+				return nil
+			}
+			return received(key)
+		}
 		for _, kind := range templateComponentKinds {
 			comps, ok := view[kind].(map[string]any)
 			if !ok {
@@ -978,7 +997,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 					// a corpus-pinned location).
 					nestedPrefix := fmt.Sprintf("%s/%s/subsystems", pathPrefix, key)
 					nestedLanded := map[string]map[string][]string{}
-					if err := resolveSubsystemMap(subs, refBasePath, visited, leafRegistry, leafSources, childHost, apiMeta, forward, childFoldEnv, nestedPrefix, subsystemMount, leafEffective, nestedLanded); err != nil {
+					if err := resolveSubsystemMap(subs, refBasePath, visited, leafRegistry, leafSources, childHost, apiMeta, forward, childFoldEnv, nestedPrefix, subsystemMount, leafEffective, nestedLanded, leafReceivers(cname).below()); err != nil {
 						return fmt.Errorf("%s %q: resolving nested refs in %q: %w", form.noun, key, refKey, err)
 					}
 					for sub, rel := range nestedLanded {
@@ -1005,7 +1024,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// same path-scoped cycle detection every other edge gets. Matches the
 		// Rust reference, which composes at both forms.
 		if err := inlineNestedTopLevelRefs(view, refBasePath, visited, leafRegistry, leafSources, childHost, apiMeta, forward,
-			childFoldEnv, fmt.Sprintf("%s/%s", pathPrefix, key), leafEffective, orders); err != nil {
+			childFoldEnv, fmt.Sprintf("%s/%s", pathPrefix, key), leafEffective, orders, leafReceivers); err != nil {
 			return fmt.Errorf("%s %q: resolving nested refs in %q: %w", form.noun, key, refKey, err)
 		}
 
@@ -1062,7 +1081,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 			resolveOpts{mountDeclared: leafMountDeclared, mountedLeaf: true}); err != nil {
 			return err
 		}
-		if err := lowerExpressionTemplatesOrdered(view, orders); err != nil {
+		if err := received(key).lowerLeaf(view, mountedName, orders); err != nil {
 			return err
 		}
 		// esm-spec §9.6.4 rule 1: the leaf keeps its references. Each of its
@@ -1071,7 +1090,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// document merges into its own registry when it lowers the mounting
 		// component (hoistMountedTemplates), or, for a top-level mount, carries
 		// as that component's own block.
-		mountedRegistries(view)
+		mountedRegistries(view, received(key))
 
 		// esm-spec §9.3: the referenced document's `enum` ops resolve against
 		// ITS OWN `enums` block, here, while that block is still at hand. The
@@ -1475,11 +1494,12 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 	if p, ok := declaredElementTypeRaw(view); ok {
 		precision = p
 	}
+	received := receiversOf(view)
 	// Top-level `models.<k>` / `reaction_systems.<k>` mount edges first: the
 	// component each one splices in may itself carry `subsystems`, and the walk
 	// below resolves those.
 	if err := inlineNestedTopLevelRefs(view, basePath, visited, staged, mounted, host, apiMeta, nil,
-		parentMeta, "", precision, orders); err != nil {
+		parentMeta, "", precision, orders, received); err != nil {
 		return nil, nil, err
 	}
 	for _, kind := range templateComponentKinds {
@@ -1499,7 +1519,7 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 			prefix := fmt.Sprintf("/%s/%s/subsystems", kind, cname)
 			landed := map[string]map[string][]string{}
 			if err := resolveSubsystemMap(subs, basePath, visited, staged, mounted, host, apiMeta, nil,
-				parentMeta, prefix, subsystemMount, precision, landed); err != nil {
+				parentMeta, prefix, subsystemMount, precision, landed, received(cname).below()); err != nil {
 				return nil, nil, fmt.Errorf("%s %q subsystems: %w", kind, cname, err)
 			}
 			for sub, rel := range landed {

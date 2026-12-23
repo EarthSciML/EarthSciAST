@@ -10505,6 +10505,814 @@
       "lifted_shapes": {}
     },
     {
+      "id": "transform_uses_an_import",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_rule_and_import/fixture.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Sink.gain",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Src.F",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Src.F",
+          "rhs": {"op": "+", "args": [2, 2]},
+          "source_system": "Src",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [2, 2]},
+              "origins": [
+                {
+                  "component": "Src"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Sink.u"], "wrt": "t"},
+          "rhs": "Sink.F_in",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Sink.F_in",
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.gain", "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.gain", "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "Src.scale_by",
+        "Sink.scale_by",
+        "half_rule"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_uses_a_mounted_import",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_rule_and_import/mounted.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Sink.gain",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Src.F",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Src.F",
+          "rhs": {"op": "+", "args": [2, 2]},
+          "source_system": "Src",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [2, 2]},
+              "origins": [
+                {
+                  "component": "Src"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Sink.u"], "wrt": "t"},
+          "rhs": "Sink.F_in",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Sink.F_in",
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.gain", "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.gain", "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "Src.scale_by",
+        "Sink.scale_by",
+        "half_rule"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_uses_a_mounted_definition",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Sink.u"], "wrt": "t"},
+          "rhs": "Sink.F_in",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Sink.F_in",
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [2, "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [2, "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "half_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_uses_a_mounted_reaction_system",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted_reactions.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "species",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Sink.u"], "wrt": "t"},
+          "rhs": "Sink.F_in",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Sink.F_in",
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [2, "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [2, "Src.F"]}, {"op": "*", "args": [0.5, "Sink.offset"]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "half_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_uses_a_mount_below_a_mount",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted_assembly.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Asm.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Asm.Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Asm.z"], "wrt": "t"},
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Asm.Sink.u"], "wrt": "t"},
+          "rhs": "Asm.Sink.F_in",
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": "Asm.Sink.F_in",
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.F_in",
+          "rhs": {"op": "*", "args": [2, "Src.F"]},
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Src.F"]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Asm"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Asm.Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_in_a_library_uses_a_mount",
+      "tier": "coupled",
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/mounted_library_edge.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        },
+        {
+          "name": "Sink.offset",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Sink.u"], "wrt": "t"},
+          "rhs": "Sink.F_in",
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": "Sink.F_in",
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "*", "args": [2, "Src.F"]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Src.F"]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Sink"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "twice",
+        "unused"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "advection_reaction_loaded_ic_bc",
       "tier": "field_ics",
       "fixture": "valid/advection_reaction_loaded_ic_bc.esm",
@@ -15942,6 +16750,12 @@
       "error": "ConflictingDerivativeError",
       "code": "conflicting_derivative",
       "reason": "the two derivative equations of `A.w` write different elements: one in the order x, y, and one in the order y, x. Their right-hand sides cannot be added element by element, and keeping both would define one derivative twice (esm-libraries-spec §4.7.1 step 3)."
+    },
+    {
+      "fixture": "conformance/expression_templates/coupling_transform_mounted_receiver/unknown_definition.esm",
+      "error": "ExpressionTemplateError",
+      "code": "operator_unknown_definition",
+      "reason": "a coupling transform calls a definition the mounted component it feeds does not have (esm-spec §10.4)."
     },
     {
       "fixture": "coupling/compose_translate_endpoint_unresolved.esm",

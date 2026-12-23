@@ -218,10 +218,11 @@ function _load_document(
     _check_authored_document(raw_data, :root)
     # 2. Every §4.7 mount, both forms, through the edge pipeline. Only content
     #    moves now; the mounts' `index_sets` are staged until the root closes.
-    ctx = _root_mount_context(raw_data, metaparameters, source)
-    doc = raw_data
-    if _document_has_mount(raw_data)
-        doc = _to_ordered(raw_data)
+    has_mount = _document_has_mount(raw_data)
+    doc = has_mount ? _to_ordered(raw_data) : raw_data
+    # The context holds `doc`'s coupling entries, whose transforms a mount resolves.
+    ctx = _root_mount_context(doc, metaparameters, source)
+    if has_mount
         _inline_mounts!(doc, base, ctx)
         _strip_mount_provenance!(doc)
     end

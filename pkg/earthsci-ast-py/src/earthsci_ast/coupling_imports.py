@@ -446,6 +446,22 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
     return expanded
 
 
+def _expand_transform_references(edge: dict[str, Any], index: int, esm_file: Any) -> None:
+    """Expand the definitions the transform of the bound library edge ``edge``
+    references, those of the component that owns its ``to`` (esm-spec §10.4), as
+    an authored edge's are at load. In place; ``index`` is its position in the
+    expanded coupling."""
+    from .lower_expression_templates import _expand_all, _variable_map_transforms
+
+    registries = getattr(esm_file, "component_templates", None) or {}
+    for _idx, entry, owner in _variable_map_transforms({"coupling": [edge]}):
+        section = "models" if owner in esm_file.models else "reaction_systems"
+        definitions = registries.get(f"{section}.{owner}") or {}
+        entry["transform"] = _expand_all(
+            entry["transform"], definitions, f"coupling[{index}].transform"
+        )
+
+
 def expand_coupling_imports(
     esm_file: Any,
     base_path: str = ".",
@@ -493,5 +509,6 @@ def expand_coupling_imports(
                 f"coupling_import ref '{ref}' failed to load: {e}",
             ) from e
         for raw_edge in _expand_one(lib, ref, bind, esm_file):
+            _expand_transform_references(raw_edge, len(out), esm_file)
             out.append(_parse_coupling_entry(raw_edge))
     return out

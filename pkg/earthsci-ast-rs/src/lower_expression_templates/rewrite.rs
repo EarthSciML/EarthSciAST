@@ -1223,6 +1223,20 @@ fn check_surviving_refs(
     Ok(())
 }
 
+/// Check every definition `node` references against the component registry
+/// `definitions` (esm-spec §9.6.9), naming `scope` in the diagnostic.
+pub(crate) fn check_definition_references(
+    node: &Value,
+    definitions: Option<&Value>,
+    scope: &str,
+) -> Result<(), ExpressionTemplateError> {
+    let named = definitions
+        .and_then(Value::as_object)
+        .map(build_named)
+        .unwrap_or_default();
+    check_surviving_refs(&to_shared(node), &named, scope, &mut PtrSet::default())
+}
+
 /// What a firing of `rule` writes in place of the matched node (esm-spec §9.6.3
 /// constraint 7): a reference to the rule bound to what the match captured, a
 /// parameter the match never bound being bound to its own name. A rule whose
@@ -1475,7 +1489,7 @@ pub(super) fn build_named(templates: &Map<String, Value>) -> Named {
 /// (top-level, a component's, or a subsystem's at any depth). With
 /// [`scan_without_templates`] finding no `apply_expression_template` op
 /// anywhere, this is the Julia reference's `_has_template_machinery`.
-fn declares_templates(value: &Value) -> bool {
+pub(crate) fn declares_templates(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
     };
@@ -1932,41 +1946,23 @@ fn lower_components(
     // rewritten against the rules of the component that owns the entry's `to`
     // target — the RECEIVING component, where a regridding library import
     // (§9.7) lives — exactly as a field of that component would be.
-    if let Some(Value::Array(entries)) = root.get("coupling") {
-        for (idx, entry) in entries.iter().enumerate() {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-            if obj.get("type").and_then(|v| v.as_str()) != Some("variable_map") {
-                continue;
-            }
-            let Some(transform) = obj.get("transform").filter(|t| t.is_object()) else {
-                continue;
-            };
-            let Some(comp_name) = obj
-                .get("to")
-                .and_then(|v| v.as_str())
-                .map(|t| t.split('.').next().unwrap_or(""))
-            else {
-                continue;
-            };
-            let Some(&li) = by_name.get(comp_name) else {
-                continue;
-            };
-            let l = &lowerings[li].2;
-            let scope = format!("coupling[{idx}].transform");
-            let orig = to_shared(transform);
-            let (tree, _) = rewrite_to_fixpoint(&orig, l, &scope, None)?;
-            sites.push(Site {
-                comp: li,
-                field: SiteField::Transform(idx),
-                orig,
-                tree,
-                parked: Vec::new(),
-                scope,
-                call_scope: String::new(),
-            });
-        }
+    for (idx, comp_name, _, transform) in variable_map_transforms(root) {
+        let Some(&li) = by_name.get(comp_name) else {
+            continue;
+        };
+        let l = &lowerings[li].2;
+        let scope = format!("coupling[{idx}].transform");
+        let orig = to_shared(transform);
+        let (tree, _) = rewrite_to_fixpoint(&orig, l, &scope, None)?;
+        sites.push(Site {
+            comp: li,
+            field: SiteField::Transform(idx),
+            orig,
+            tree,
+            parked: Vec::new(),
+            scope,
+            call_scope: String::new(),
+        });
     }
 
     // esm-spec §9.6.4 rule 3: the rules apply inside the bodies of the

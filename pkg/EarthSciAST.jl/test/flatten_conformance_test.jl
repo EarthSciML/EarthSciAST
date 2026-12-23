@@ -1344,7 +1344,8 @@ end
             catch e
                 e
             end
-            @test err isa EarthSciAST.FlattenError &&
+            # A definition no component has is refused by the load.
+            @test err isa Union{EarthSciAST.FlattenError, ExpressionTemplateError} &&
                 EarthSciAST.error_code(err) == String(entry.code)
         end
     end

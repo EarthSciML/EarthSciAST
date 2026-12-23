@@ -207,6 +207,14 @@ end
         @test obs.rhs.args[2].name == "half_rule"
         @test haskey(flat.template_registry, "Sink.scale_by")
         @test haskey(flat.template_registry, "Src.scale_by")
+        # A mounted receiver resolves the transform as an inline one does, and the
+        # mount keeps only the definitions a reference reaches.
+        mounted = EarthSciAST.load_path(conf(dir, "mounted.esm"))
+        @test EarthSciAST.serialize_expression(mounted.coupling[1].transform) ==
+            EarthSciAST.serialize_expression(tr)
+        @test keys(mounted.component_templates) == keys(f.component_templates)
+        reached = EarthSciAST.load_path(conf("coupling_transform_mounted_receiver", "mounted.esm"))
+        @test Set(keys(reached.component_templates["models.Sink"])) == Set(["half_rule", "twice"])
         # Native build: the observed evaluates as the expanded document's does.
         function _ctx_rhs(path)
             prob = EarthSciAST.esm_problem(path, (0.0, 1.0); compiler = :native)
@@ -219,6 +227,8 @@ end
             @test got == _ctx_rhs(conf(d, "expanded.esm"))
             @test got == [d == "coupling_transform_expression" ? 9.5 : 12.75]
         end
+        @test _ctx_rhs(conf(dir, "mounted.esm")) == [12.75]
+        @test _ctx_rhs(conf("coupling_transform_mounted_receiver", "mounted.esm")) == [9.5]
     end
 
     # -----------------------------------------------------------------------

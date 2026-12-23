@@ -14,6 +14,12 @@
       "equations": []
     },
     "SinkModel": {
+      "expression_templates": {
+        "regrid": {
+          "params": ["src", "weights"],
+          "body": { "op": "*", "args": ["src", "weights"] }
+        }
+      },
       "variables": {
         "sigma": { "type": "parameter", "units": "1/m", "default": 0.0 },
         "h": { "type": "parameter", "units": "J/kg", "default": 0.0 },

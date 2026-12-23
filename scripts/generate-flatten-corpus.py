@@ -470,6 +470,27 @@ CASES: list[tuple[str, str, str]] = [
         "transform_for_a_mounted_receiver",
         "conformance/simplification/fixtures/pending_mount.esm",
     ),
+    # The same where only the transform uses the definitions: imported by the
+    # mounted file, and written inline; declared by it beside one nothing uses,
+    # which is dropped; by a mounted reaction system; by a mount below a mounted
+    # component; and from a coupling library's edge.
+    *[
+        ("coupled", f"transform_{case_id}", f"conformance/expression_templates/{path}.esm")
+        for case_id, path in (
+            ("uses_an_import", "coupling_transform_rule_and_import/fixture"),
+            ("uses_a_mounted_import", "coupling_transform_rule_and_import/mounted"),
+            ("uses_a_mounted_definition", "coupling_transform_mounted_receiver/mounted"),
+            (
+                "uses_a_mounted_reaction_system",
+                "coupling_transform_mounted_receiver/mounted_reactions",
+            ),
+            ("uses_a_mount_below_a_mount", "coupling_transform_mounted_receiver/mounted_assembly"),
+            (
+                "in_a_library_uses_a_mount",
+                "coupling_transform_mounted_receiver/mounted_library_edge",
+            ),
+        )
+    ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (
@@ -777,6 +798,18 @@ REFUSALS: list[dict[str, str]] = [
             ("axis_order", "one in the order x, y, and one in the order y, x"),
         )
     ],
+    {
+        "fixture": (
+            "conformance/expression_templates/coupling_transform_mounted_receiver/"
+            "unknown_definition.esm"
+        ),
+        "error": "ExpressionTemplateError",
+        "code": "operator_unknown_definition",
+        "reason": (
+            "a coupling transform calls a definition the mounted component it feeds does not "
+            "have (esm-spec \u00a710.4)."
+        ),
+    },
     {
         "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
         "error": "OperatorComposeUnresolvedTranslateError",

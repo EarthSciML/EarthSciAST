@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,11 +170,23 @@ func matchlessBlock(tpl map[string]any, order []string) *orderedMap {
 }
 
 // mountedRegistries keeps, on each component of a lowered mounted leaf, the
-// `operators` block the mounting document merges: its match-less
-// entries only (the `match` rules have fired in the leaf), and none on a
-// component no reference reads. Mutates view. Mirrors the Julia
-// `_mounted_registries!`.
-func mountedRegistries(view map[string]any) {
+// `operators` block the mounting document merges: the match-less entries (the
+// `match` rules have fired in the leaf) that a reference reaches, one of the
+// component's own or one in a coupling transform it receives (esm-spec §10.4).
+// A component a `coupling_import` binds keeps every match-less entry. Mutates
+// view. Mirrors the Julia `_mounted_registries!`.
+func mountedRegistries(view map[string]any, received *receivedTransforms) {
+	asked := map[string]bool{}
+	ask := func(into map[string]bool, node any) {
+		var names []string
+		collectApplyNames(&names, node)
+		for _, n := range names {
+			into[n] = true
+		}
+	}
+	for _, transform := range received.expressions() {
+		ask(asked, transform)
+	}
 	for _, kind := range templateComponentKinds {
 		comps, _ := view[kind].(map[string]any)
 		for _, cname := range sortedKeys(comps) {
@@ -185,21 +198,23 @@ func mountedRegistries(view map[string]any) {
 			if !ok {
 				continue
 			}
+			names := maps.Clone(asked)
+			for k, v := range comp {
+				if k != "operators" {
+					ask(names, v)
+				}
+			}
+			reached := refClosure(names, tpl)
 			keep := map[string]any{}
 			for n, d := range tpl {
 				if dm, ok := d.(map[string]any); ok && declHasMatch(dm) {
 					continue
 				}
-				keep[n] = d
-			}
-			used := false
-			for k, v := range comp {
-				if k != "operators" && containsApplyOp(v) {
-					used = true
-					break
+				if reached[n] || (received != nil && received.library) {
+					keep[n] = d
 				}
 			}
-			if len(keep) == 0 || !used {
+			if len(keep) == 0 {
 				delete(comp, "operators")
 			} else {
 				comp["operators"] = keep

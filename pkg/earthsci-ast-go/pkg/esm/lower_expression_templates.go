@@ -1179,22 +1179,8 @@ func collectCouplingTransformSites(view map[string]any) map[[2]string][]coupling
 		return sites
 	}
 	for idx, entryRaw := range coupling {
-		entry, ok := entryRaw.(map[string]any)
+		entry, recv, ok := expressionTransformEntry(entryRaw)
 		if !ok {
-			continue
-		}
-		if t, _ := entry["type"].(string); t != "variable_map" {
-			continue
-		}
-		if _, isObj := entry["transform"].(map[string]any); !isObj {
-			continue
-		}
-		to, _ := entry["to"].(string)
-		recv := to
-		if i := strings.Index(to, "."); i >= 0 {
-			recv = to[:i]
-		}
-		if recv == "" {
 			continue
 		}
 		for _, kind := range templateComponentKinds {
@@ -1654,7 +1640,6 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 					return Lp, nil
 				}
 			}
-			named, rules := L.named, L.rules
 			// Outermost-first, priority-ordered, bounded-fixpoint rewrite per
 			// non-template field (esm-spec §9.6.3): each firing writes a
 			// reference to its rule (constraint 7); references are leaves for
@@ -1681,8 +1666,8 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// Expression transforms of variable_map coupling entries whose
 			// receiving component is this one rewrite to fixpoint with the
 			// same context, as if they were a field of the component (esm-spec
-			// §10.4). A template-less receiver leaves the transform unrewritten.
-			if len(named) > 0 || len(rules) > 0 || len(L.callRules) > 0 {
+			// §10.4), unless its registry still waits for a mount.
+			if !awaitsMount(compObj) {
 				for _, site := range couplingSites[[2]string{kind, cname}] {
 					scope := fmt.Sprintf("coupling[%d].transform", site.idx)
 					rewritten, _, err := rewriteToFixpoint(site.entry["transform"], L, scope, nil)
@@ -1695,7 +1680,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			}
 			lowerings = append(lowerings, cl)
 			if _, dup := registries[cname]; !dup {
-				registries[cname] = named
+				registries[cname] = L.named
 			}
 		}
 	}

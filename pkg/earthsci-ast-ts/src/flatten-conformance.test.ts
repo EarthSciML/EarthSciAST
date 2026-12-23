@@ -251,8 +251,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // by the component's own dotted name, the lift reading through references, an
     // elementwise application in a derivative and one that cannot be lifted, and
     // a transform a mount receives; plus six for derivatives written per element
-    // that an `operator_compose` merges.
-    expect(corpus.cases.length).toBe(91)
+    // that an `operator_compose` merges, and six for transforms that alone use a
+    // definition of the component they feed.
+    expect(corpus.cases.length).toBe(97)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -272,9 +273,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
-    // conflicts with a reaction (esm-libraries-spec §4.7.5), and three composed
-    // derivatives over different elements (§4.7.1).
-    expect(corpus.refusals.length).toBe(30)
+    // conflicts with a reaction (esm-libraries-spec §4.7.5), three composed
+    // derivatives over different elements (§4.7.1), and a transform that calls a
+    // definition its mounted receiver does not have (esm-spec §10.4).
+    expect(corpus.refusals.length).toBe(31)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 

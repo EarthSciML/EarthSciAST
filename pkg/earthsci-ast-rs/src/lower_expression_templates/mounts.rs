@@ -15,11 +15,19 @@ use std::collections::HashMap;
 // ([`merge_flat_registry`]). Nothing here expands a reference.
 
 /// The lowered leaf `doc` with each component's `expression_templates` block
-/// kept for the mounting document: its match-less entries only (the `match`
-/// rules have fired in the leaf, and a rule a firing referenced is
-/// materialized match-less), and none on a component no reference reads.
-/// Mirrors the Julia reference `_mounted_registries!`.
-pub(crate) fn mounted_registries(doc: &mut Value) {
+/// kept for the mounting document: the match-less entries (the `match` rules
+/// have fired in the leaf, and a rule a firing referenced is materialized
+/// match-less) that a reference reaches, one of the component's own or one in
+/// `received`, the coupling transforms the mounted component receives (esm-spec
+/// §10.4). `keep_all` keeps every match-less entry. Mirrors the Julia reference
+/// `_mounted_registries!`.
+pub(crate) fn mounted_registries<'a>(
+    doc: &mut Value,
+    received: impl Iterator<Item = &'a Value>,
+    keep_all: bool,
+) {
+    let mut asked = Vec::new();
+    received.for_each(|transform| collect_apply_names(transform, &mut asked));
     let Some(root) = doc.as_object_mut() else {
         return;
     };
@@ -34,28 +42,29 @@ pub(crate) fn mounted_registries(doc: &mut Value) {
             let Some(Value::Object(block)) = comp.get("operators") else {
                 continue;
             };
+            let reached = (!keep_all).then(|| {
+                let mut names = asked.clone();
+                for (k, v) in comp.iter() {
+                    if k != "operators" {
+                        collect_apply_names(v, &mut names);
+                    }
+                }
+                super::emit::ref_closure(&names.into_iter().collect(), &build_named(block))
+            });
             let keep: Map<String, Value> = block
                 .iter()
-                .filter(|(_, d)| d.get("match").is_none())
+                .filter(|(n, d)| {
+                    d.get("match").is_none() && reached.as_ref().is_none_or(|r| r.contains(*n))
+                })
                 .map(|(n, d)| (n.clone(), d.clone()))
                 .collect();
-            let used = comp
-                .iter()
-                .any(|(k, v)| k != "operators" && has_apply_op(v));
-            if keep.is_empty() || !used {
+            if keep.is_empty() {
                 comp.shift_remove("operators");
             } else {
                 comp.insert("operators".to_string(), Value::Object(keep));
             }
         }
     }
-}
-
-/// Whether `v` holds an `apply_expression_template` op anywhere.
-fn has_apply_op(v: &Value) -> bool {
-    let mut names = Vec::new();
-    collect_apply_names(v, &mut names);
-    !names.is_empty()
 }
 
 /// The subsystems below `node` that carry a template block — a mount point,

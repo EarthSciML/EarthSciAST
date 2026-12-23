@@ -65,7 +65,11 @@ import type {
 } from './types.js'
 import type { Distribution, ParameterUpdateSpec } from './types.js'
 import { numericValue } from './numeric-literal.js'
-import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
+import {
+  expandCouplingImports,
+  expandTransformReferences,
+  type CouplingImportOptions,
+} from './coupling-imports.js'
 import {
   boundLoopSymbols,
   inLeftHandFrame,
@@ -4169,7 +4173,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
   // BEFORE any coupling processing. A file with no such entries yields its
   // `coupling` array verbatim and needs no options.
-  const couplingEntries = expandCouplingImports(file, options) ?? []
+  const couplingEntries = (expandCouplingImports(file, options) ?? []).map((edge) =>
+    expandTransformReferences(edge, file),
+  )
 
   // esm-spec §4.6, §6.3.2: every name a component's equations, update rules
   // and bounds read resolves.

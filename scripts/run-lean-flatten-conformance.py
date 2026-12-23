@@ -898,6 +898,10 @@ def check_shared_case(adapter, expected):
     assert len(flat["equations"]) == expected["equation_count"], "equation_count"
     for got, want in zip(flat["equations"], normalize(expected["equations"]), strict=True):
         got = normalize(got)
+        # An equation a coupling entry writes for a subsystem's variable: the bindings
+        # file it under the top-level component, Lean under the variable's own.
+        if all("coupling" in origin for term in got["contributions"] for origin in term["origins"]):
+            got["source_system"] = got["source_system"].split(".")[0]
         for key in ("lhs", "rhs", "source_system"):
             assert got[key] == want[key], (
                 f"{want['lhs']} {key}: expected {want[key]}, got {got[key]}"

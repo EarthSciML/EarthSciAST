@@ -941,6 +941,41 @@ function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, ref)
 end
 
 """
+    _Received
+
+What a component being mounted receives from the coupling of the documents that
+mount it (esm-spec §10.4). `transforms` holds each expression transform as
+`path => entry`: the raw coupling entry, and its `to` below the component.
+`library` says a `coupling_import` binds the component, so a transform not known
+yet may ask for any of its definitions. `reads` holds the transforms an
+enclosing component receives: it resolves them, against a registry this
+component's definitions join.
+"""
+struct _Received
+    transforms::Vector{Pair{String, Any}}
+    library::Bool
+    reads::Vector{Any}
+end
+_Received(; library::Bool = false, reads = Any[]) = _Received(Pair{String, Any}[], library, reads)
+
+# What each top-level component of the raw `doc` receives from its `coupling`.
+function _received_by_component(doc)
+    bound = _library_bound_components(doc)
+    out = Dict{String, _Received}(name => _Received(; library = true) for name in bound)
+    for (_, entry, _, name) in _variable_map_transforms(doc)
+        received = get!(_Received, out, name)
+        push!(received.transforms, String(entry["to"])[(ncodeunits(name) + 1):end] => entry)
+    end
+    return out
+end
+
+# Every transform that may read the component's definitions.
+_received_transforms(r::_Received) = Any[r.reads; Any[last(t)["transform"] for t in r.transforms]]
+
+# What a subsystem of the component receives.
+_below(r::_Received) = _Received(; library = r.library, reads = _received_transforms(r))
+
+"""
     _MountContext
 
 What the mounts of ONE document share: the load's reader `source`, the
@@ -950,7 +985,8 @@ cycle crossing the two mount forms is caught), the loader-API bindings
 an assembly (§4.7 "Bindings reach through an assembly"), `env`, the mounting
 document's closed metaparameter environment that edge binding expressions fold
 against, `precision`, its effective working precision (§4.7 "Working precision
-crosses a mount"), and `staged`, where its mounts' index sets wait for its close.
+crosses a mount"), `staged`, where its mounts' index sets wait for its close, and
+`received`, what each of its top-level components receives (§10.4).
 """
 struct _MountContext
     source::_DocumentSource
@@ -960,6 +996,7 @@ struct _MountContext
     env::Dict{String, Int}
     precision::String
     staged::_StagedIndexSets
+    received::Dict{String, _Received}
 end
 
 # The context for the mounts of a root document `raw` loaded with the
@@ -968,7 +1005,8 @@ function _root_mount_context(raw, api_meta::AbstractDict{String, <:Integer}, sou
     return _MountContext(
         source, String[], Dict{String, Int}(String(k) => Int(v) for (k, v) in api_meta),
         Dict{String, Int}(), _root_metaparameter_env(raw, api_meta),
-        something(_declared_element_type(raw), _omitted_precision(get(raw, "esm", nothing))), _StagedIndexSets()
+        something(_declared_element_type(raw), _omitted_precision(get(raw, "esm", nothing))), _StagedIndexSets(),
+        _received_by_component(raw)
     )
 end
 
@@ -1041,21 +1079,22 @@ function _fold_edge_bindings(bindings_raw, env::AbstractDict{String, Int}, mount
 end
 
 # The context for the mounts of a leaf that closes as `close`, whose effective
-# precision is `precision`.
-_child_context(ctx::_MountContext, close::_LeafClose, precision::String) = _MountContext(
+# precision is `precision` and whose components receive `received`.
+_child_context(ctx::_MountContext, close::_LeafClose, precision::String, received) = _MountContext(
     ctx.source, ctx.stack, ctx.api_meta,
     _forward_through_assembly(ctx.forwarded, close.edge_bindings, close.decls, close.mount_declared),
-    close.env, precision, _StagedIndexSets()
+    close.env, precision, _StagedIndexSets(), received
 )
 
 """
-    _resolve_mount_edge(edge, target, base, ctx; mount_noun, file_noun, unreadable)
+    _resolve_mount_edge(edge, target, base, ctx, received; mount_noun, file_noun, unreadable)
         -> (comp, leaf_precision, axis_sizes)
 
 The esm-spec §4.7 edge pipeline, shared by both mount forms and by every leaf,
 local or fetched: the referenced document `target` resolves in its OWN scope,
 then this edge's rename and data-source locations apply. `base` is the mounting
-document's base, `ctx` its mount context. The caller owns the cycle check and
+document's base, `ctx` its mount context, `received` what the mounted component
+receives from the coupling above it. The caller owns the cycle check and
 what the two forms do differently with the result (which component it takes,
 where it lands). `unreadable` turns a `_RefUnreadable` into the form's
 diagnostic. In order:
@@ -1067,7 +1106,8 @@ diagnostic. In order:
    and fixpoint, since a `{ref}` resolves "before any other processing" and a
    rule the leaf declares must reach a rewrite-target inside what it mounts;
 4. the edge's §9.7.10 injection, the leaf's §9.7 machinery under its close,
-   the §9.6.3 fixpoint and full expansion, then its `enum` ops against its own
+   the §9.6.3 fixpoint, in which the transforms the component receives resolve
+   (§10.4), then its `enum` ops against its own
    `enums` block (§9.3);
 5. land what the leaf's own mounts staged, folded against its close;
 6. the edge's `index_set_rename` (§4.7 "Mount-edge index-set renaming"), whose
@@ -1076,7 +1116,7 @@ diagnostic. In order:
    against the leaf's own base (§4.7 "A mounted document's data sources").
 """
 function _resolve_mount_edge(
-        edge::_MountEdge, target::_RefTarget, base::_RefBase, ctx::_MountContext;
+        edge::_MountEdge, target::_RefTarget, base::_RefBase, ctx::_MountContext, received::_Received;
         mount_noun::String, file_noun::String, unreadable::Function
     )
     comp = try
@@ -1095,7 +1135,7 @@ function _resolve_mount_edge(
     # What the leaf itself declares is checked and closed in the
     # leaf's own file; a diagnostic escaping this block names it.
     comp, nested_contributed, axis_sizes = _in_file(target.key) do
-        _close_mounted_leaf(comp, edge, target, base, ctx, leaf_precision, mount_noun)
+        _close_mounted_leaf(comp, edge, target, base, ctx, received, leaf_precision, mount_noun)
     end
     if edge.index_set_rename !== nothing
         comp = apply_mount_index_set_rename(
@@ -1113,13 +1153,16 @@ end
 # mounts, and the registry's symbolic sizes before folding.
 function _close_mounted_leaf(
         comp, edge::_MountEdge, target::_RefTarget, base::_RefBase,
-        ctx::_MountContext, leaf_precision, mount_noun::String
+        ctx::_MountContext, received::_Received, leaf_precision, mount_noun::String
     )
     _check_authored_document(comp, :mounted_leaf)
     _reject_library_ref(comp, target.ref, _is_remote(target) ? nothing : target.key)
 
     close = _LeafClose(comp, edge, target.base, ctx, mount_noun)
-    child = _child_context(ctx, close, something(leaf_precision, ctx.precision))
+    name = _mounted_component_name(comp, edge)
+    child = _child_context(
+        ctx, close, something(leaf_precision, ctx.precision), Dict{String, _Received}(name => received)
+    )
     _inline_mounts!(comp, target.base, child)
     # To the mounting document the leaf's whole `data_sources` now comes from
     # this one edge.
@@ -1145,7 +1188,8 @@ function _close_mounted_leaf(
     # `match` rules' fixpoint), which the mounting document merges into its
     # own registry by flatten's rule (`_hoist_mounted_templates!`, or flatten's
     # registry merge for a top-level mount).
-    comp = _mounted_registries!(_lower_expression_templates_kept(resolved === nothing ? comp : resolved))
+    comp = _lower_with_received!(resolved === nothing ? comp : resolved, name, received)
+    comp = _mounted_registries!(comp, received)
     comp = _lower_mounted_enums_at_edge(comp, comp, mount_noun)
     comp isa AbstractDict{String, Any} || (comp = _to_ordered(comp))
 
@@ -1156,11 +1200,44 @@ function _close_mounted_leaf(
     return comp, nested_contributed, axis_sizes
 end
 
+# The component of the leaf `comp` that `edge` mounts: the one its selector
+# names, else the leaf's only one. "" when it names none; the form refuses that.
+function _mounted_component_name(comp, edge::_MountEdge)
+    edge.selector === nothing || return edge.selector
+    names = String[cname for (_, cname, _) in _components(comp)]
+    return length(names) == 1 ? only(names) : ""
+end
+
+# The leaf `comp` lowered with the transforms its component `name` receives as
+# entries of its `coupling`, each left in the mounting document as that lowering
+# wrote it (esm-spec §10.4). The leaf's own coupling is not its component's to
+# resolve.
+function _lower_with_received!(comp, name::String, received::_Received)
+    (isempty(received.transforms) || !_has_template_machinery(comp)) &&
+        return _lower_expression_templates_kept(comp)
+    own = _raw_get(comp, "coupling", nothing)
+    leaf = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(comp))
+    leaf["coupling"] = Any[
+        OrderedDict{String, Any}("type" => "variable_map", "to" => name * path, "transform" => entry["transform"])
+            for (path, entry) in received.transforms
+    ]
+    lowered = _lower_expression_templates_kept(leaf)
+    for ((_, entry), resolved) in zip(received.transforms, lowered["coupling"])
+        entry["transform"] = resolved["transform"]
+    end
+    own === nothing ? delete!(lowered, "coupling") : (lowered["coupling"] = own)
+    return lowered
+end
+
 # The lowered leaf `comp` with each component's `expression_templates` block
-# kept for the mounting document: its match-less entries only (the `match`
-# rules have fired in the leaf), and none on a component no reference reads.
-function _mounted_registries!(comp)
+# kept for the mounting document: the match-less entries (the `match` rules have
+# fired in the leaf) that a reference reaches, one of the component's own or one
+# in a transform `received` (esm-spec §10.4). A component a `coupling_import`
+# binds keeps every match-less entry.
+function _mounted_registries!(comp, received::_Received)
     _is_object(comp) || return comp
+    asked = String[]
+    foreach(tr -> _collect_apply_names!(asked, tr), _received_transforms(received))
     comp = comp isa OrderedDict{String, Any} ? comp : _to_ordered(comp)
     for (_, _, c) in _components(comp)
         blk = _raw_get(c, "operators")
@@ -1168,8 +1245,15 @@ function _mounted_registries!(comp)
         keep = OrderedDict{String, Any}(
             string(n) => d for (n, d) in pairs(blk) if _raw_get(d, "match") === nothing
         )
-        used = any(k -> k != "operators" && _has_apply_op(c[k]), collect(keys(c)))
-        if isempty(keep) || !used
+        if !received.library
+            names = copy(asked)
+            for (k, v) in pairs(c)
+                k == "operators" || _collect_apply_names!(names, v)
+            end
+            reached = _ref_closure(names, keep)
+            filter!(entry -> first(entry) in reached, keep)
+        end
+        if isempty(keep)
             delete!(c, "operators")
         else
             c["operators"] = keep
@@ -1275,7 +1359,9 @@ function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_M
     models = get(doc, "models", nothing)
     if models isa AbstractDict
         for (mname, model) in collect(models)
-            model isa AbstractDict && _inline_model_subsystems!(doc, model, String(mname), base, ctx)
+            model isa AbstractDict || continue
+            received = _below(get(_Received, ctx.received, String(mname)))
+            _inline_model_subsystems!(doc, model, String(mname), base, ctx, received)
         end
     end
     return doc
@@ -1325,23 +1411,23 @@ end
 
 function _inline_model_subsystems!(
         doc::AbstractDict{String, Any}, model::AbstractDict, parent_name::String,
-        base::_RefBase, ctx::_MountContext
+        base::_RefBase, ctx::_MountContext, received::_Received
     )
     subs = get(model, "subsystems", nothing)
     subs isa AbstractDict || return
     for (sub_key, sub) in collect(subs)
         sub isa AbstractDict || continue
         if get(sub, "ref", nothing) isa AbstractString
-            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx)
+            subs[sub_key] = _mount_subsystem!(doc, _MountEdge(sub), String(sub_key), parent_name, base, ctx, received)
         else
-            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx)
+            _inline_model_subsystems!(doc, sub, String(sub_key), base, ctx, received)
         end
     end
     return
 end
 
 """
-    _mount_subsystem!(host, edge, sub_name, parent_name, base, ctx) -> model
+    _mount_subsystem!(host, edge, sub_name, parent_name, base, ctx, received) -> model
 
 The `subsystems.<k>` mount form: resolve `edge` and return the leaf's single
 model, staging its `index_sets` in `ctx` and merging its `data_sources` into
@@ -1352,7 +1438,7 @@ model, staging its `index_sets` in `ctx` and merging its `data_sources` into
 """
 function _mount_subsystem!(
         host::AbstractDict, edge::_MountEdge, sub_name::String, parent_name::String,
-        base::_RefBase, ctx::_MountContext
+        base::_RefBase, ctx::_MountContext, received::_Received
     )
     target = _resolve_ref(base, edge.ref)
     ref = target.ref
@@ -1369,7 +1455,7 @@ function _mount_subsystem!(
                 )
             ) do
                 comp, leaf_precision, axis_sizes = _resolve_mount_edge(
-                    edge, target, base, ctx; mount_noun = "subsystem ref '$(ref)'",
+                    edge, target, base, ctx, received; mount_noun = "subsystem ref '$(ref)'",
                     file_noun = "model", unreadable = _subsystem_unreadable
                 )
                 cmodels = get(comp, "models", nothing)
@@ -1475,7 +1561,7 @@ function _inline_toplevel_form!(
             )
         ) do
             comp, leaf_precision, axis_sizes = _resolve_mount_edge(
-                edge, target, base, ctx; mount_noun = mount_noun, file_noun = form.noun,
+                edge, target, base, ctx, get(_Received, ctx.received, String(name)); mount_noun = mount_noun, file_noun = form.noun,
                 unreadable = u -> _toplevel_unreadable(u, form)
             )
             leaf_components = get(comp, form.block, nothing)
@@ -1624,7 +1710,8 @@ function resolve_subsystem_refs!(file::EsmFile, base_path::AbstractString)
     ctx = _MountContext(
         _DocumentSource(), String[], Dict{String, Int}(), Dict{String, Int}(),
         Dict{String, Int}(), precision_source(file),
-        _StagedIndexSets()
+        _StagedIndexSets(),
+        _received_by_component(Dict{String, Any}("coupling" => Any[serialize_coupling_entry(e) for e in file.coupling]))
     )
     base = _ref_base(String(base_path))
     own = file.data_sources === nothing ? String[] : collect(keys(file.data_sources))
@@ -1633,7 +1720,8 @@ function resolve_subsystem_refs!(file::EsmFile, base_path::AbstractString)
         "index_sets" => file.index_sets
     )
     for (name, model) in file.models
-        mounted = _resolve_typed_subsystems!(model, String(name), base, ctx, host)
+        received = _below(get(_Received, ctx.received, String(name)))
+        mounted = _resolve_typed_subsystems!(model, String(name), base, ctx, host, received)
         isempty(mounted) || (file = _merge_typed_mounted_templates!(file, String(name), model, mounted))
     end
     _merge_staged_index_sets!(file.index_sets, ctx.staged, Dict{String, Int}())
@@ -1683,12 +1771,12 @@ end
 
 function _resolve_typed_subsystems!(
         model::Model, name::String, base::_RefBase, ctx::_MountContext, host::AbstractDict,
-        mounted::Vector{Tuple{String, Any}} = Tuple{String, Any}[], prefix::String = ""
+        received::_Received, mounted::Vector{Tuple{String, Any}} = Tuple{String, Any}[], prefix::String = ""
     )
     for (sub_name, sub) in collect(model.subsystems)
         path = isempty(prefix) ? String(sub_name) : "$prefix.$(sub_name)"
         if sub isa SubsystemRef
-            raw = _mount_subsystem!(host, _MountEdge(sub), String(sub_name), name, base, ctx)
+            raw = _mount_subsystem!(host, _MountEdge(sub), String(sub_name), name, base, ctx, received)
             if _is_object(_raw_get(raw, "operators"))
                 # Kept references: coerced once its definitions have joined
                 # the top-level component's registry (`resolve_subsystem_refs!`).
@@ -1697,7 +1785,7 @@ function _resolve_typed_subsystems!(
                 model.subsystems[sub_name] = coerce_model(raw)
             end
         elseif sub isa Model
-            _resolve_typed_subsystems!(sub, String(sub_name), base, ctx, host, mounted, path)
+            _resolve_typed_subsystems!(sub, String(sub_name), base, ctx, host, received, mounted, path)
         end
     end
     return mounted

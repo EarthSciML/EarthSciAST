@@ -8,7 +8,7 @@ use super::*;
 /// reference names), following references inside materialized bodies, keeping
 /// only MATCH-LESS entries (match rules are never materialized). Mirrors the
 /// Julia reference `_ref_closure`.
-fn ref_closure(
+pub(super) fn ref_closure(
     refnames: &std::collections::BTreeSet<String>,
     named: &Named,
 ) -> std::collections::BTreeSet<String> {
@@ -67,38 +67,75 @@ pub(crate) fn authored_template_names(
     authored
 }
 
+/// Each `variable_map` entry of the document `root` whose `transform` is an
+/// expression, as `(index, receiving component, to, transform)`: the receiving
+/// component is the first segment of `to`, whose registry the transform's
+/// references resolve against (esm-spec §10.4). Mirrors the Julia reference
+/// `_variable_map_transforms`.
+pub(crate) fn variable_map_transforms(
+    root: &Map<String, Value>,
+) -> impl Iterator<Item = (usize, &str, &str, &Value)> {
+    let entries = root.get("coupling").and_then(Value::as_array);
+    entries
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            if entry.get("type").and_then(Value::as_str) != Some("variable_map") {
+                return None;
+            }
+            let transform = entry.get("transform").filter(|t| t.is_object())?;
+            let to = entry.get("to")?.as_str()?;
+            Some((i, to.split('.').next().unwrap_or(""), to, transform))
+        })
+}
+
+/// The top-level components a `coupling_import` entry of the document `root`
+/// binds a role to. The library's edges are expanded at flatten and their
+/// transforms resolve there (esm-spec §10.4), so each such component keeps
+/// every definition it can be asked for.
+pub(crate) fn library_bound_components(
+    root: &Map<String, Value>,
+) -> std::collections::BTreeSet<&str> {
+    root.get("coupling")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("coupling_import"))
+        .filter_map(|entry| entry.get("bind")?.as_object())
+        .flat_map(|bind| bind.values())
+        .filter_map(|actual| actual.as_str()?.split('.').next())
+        .collect()
+}
+
 /// The template names referenced by the `variable_map` transforms each
 /// component RECEIVES, keyed by component name (the first segment of `to`; the
 /// first component of that name, models before reaction systems, as the
 /// lowering pairs them). The transforms keep their references (esm-spec
 /// §10.4); the receiving component owns them, so its emitted block
-/// materializes their closure (§9.6.4 rule 5). Mirrors the Julia reference
-/// `_received_transform_refs`.
+/// materializes their closure (§9.6.4 rule 5). A component a `coupling_import`
+/// binds may be asked for any of its definitions at flatten
+/// ([`library_bound_components`]), so all of them count. Mirrors the Julia
+/// reference `_received_transform_refs`.
 pub(crate) fn received_transform_refs(
     root: &Map<String, Value>,
 ) -> std::collections::HashMap<String, Vec<String>> {
     let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    let Some(Value::Array(entries)) = root.get("coupling") else {
-        return out;
-    };
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        if obj.get("type").and_then(|v| v.as_str()) != Some("variable_map") {
-            continue;
-        }
-        let Some(transform) = obj.get("transform").filter(|t| t.is_object()) else {
-            continue;
-        };
-        let Some(comp_name) = obj
-            .get("to")
-            .and_then(|v| v.as_str())
-            .map(|t| t.split('.').next().unwrap_or(""))
-        else {
-            continue;
-        };
-        collect_apply_names(transform, out.entry(comp_name.to_string()).or_default());
+    for (_, name, _, transform) in variable_map_transforms(root) {
+        collect_apply_names(transform, out.entry(name.to_string()).or_default());
+    }
+    for name in library_bound_components(root) {
+        let block = ["models", "reaction_systems"]
+            .iter()
+            .find_map(|section| root.get(*section)?.get(name))
+            .and_then(|component| component.get("operators")?.as_object());
+        out.entry(name.to_string()).or_default().extend(
+            block
+                .into_iter()
+                .flatten()
+                .filter(|(_, definition)| definition.get("match").is_none())
+                .map(|(n, _)| n.clone()),
+        );
     }
     out
 }

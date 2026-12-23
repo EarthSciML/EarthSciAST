@@ -1152,3 +1152,22 @@ with a pending question among its own clauses.
 - Readings: (a) a definition written per element matches by its variable, as a derivative does; (b) only derivatives do.
 - Recommendation: (a). It is the same reason as for derivatives: the spelling of the loop should not decide whether a coupling has an effect.
 - Ruling:
+
+## Q-174 esm-spec.md §9.6.4 rule 1, §10.10.3: what does a mount keep for a coupling library's edges?
+- Clauses: `spec.10.4.mounted-receiver-definitions`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
+- Problem: A `coupling_import` edge resolves its transform at flatten, after the mount has dropped what nothing reaches. Which definitions the edge needs is only in the library file.
+- What the bindings do: from this change on, all five keep every definition without a `match` of a component that a `coupling_import` binds, so an unused one stays in that component's registry (the flatten case `transform_in_a_library_uses_a_mount` shows it). A component no import binds keeps only what is reached.
+- Readings: (a) keep them all, as now; (b) read the library at load and keep only what its transforms reach.
+- Recommendation: (a). An unused entry changes no value, and (b) reads a file at load that §10.10.3 reads at flatten.
+- Ruling:
+
+## Q-175 esm-spec.md §9.6.4 rule 7: is an import of an inline subsystem visible to a transform into it?
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
+- Problem: A model `Asm` writes a subsystem `Sink` inline, and `Sink` has `operator_imports` for a library that defines `scale_by`. A coupling transform into `Asm.Sink.F_in` calls `scale_by`. With the same subsystem mounted from a file, or with `scale_by` declared in `Sink` itself, the call is found.
+- What the bindings do: all five refuse it with `operator_unknown_definition`, because they do not resolve an inline subsystem's own `operator_imports`. Lean finds it.
+- Readings: (a) an inline subsystem's imports are resolved like a component's; (b) they are not allowed there, and the document is refused at the field.
+- Recommendation: (a), which makes the inline and mounted forms the same.
+- Ruling:

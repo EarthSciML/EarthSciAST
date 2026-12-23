@@ -474,16 +474,27 @@ function _validate_bind(
 end
 
 # Expand a validated library's edges: substitute bound actuals for role names,
-# one simultaneous rewrite per edge (esm-spec §10.10.2).
-function _expand_edges(edges, bind::AbstractDict)::Vector{CouplingEntry}
+# one simultaneous rewrite per edge (esm-spec §10.10.2). A definition an edge's
+# transform references is one of the component that owns the bound `to` (§10.4).
+function _expand_edges(edges, bind::AbstractDict, file::EsmFile)::Vector{CouplingEntry}
     rw = ref_ -> _rewrite_scoped_ref(ref_, bind)
     expanded = CouplingEntry[]
     for edge in edges
         clone = _to_ordered(edge)   # fresh native copy: the rewrite mutates it
         _rewrite_entry!(clone, rw, _scoped_only(rw))
+        for (_, _, tr, owner) in _variable_map_transforms(OrderedDict{String, Any}("coupling" => Any[clone]))
+            _check_surviving_refs(tr, _owned_definitions(file, owner), "$owner coupling transform")
+        end
         push!(expanded, coerce_coupling_entry(clone))
     end
     return expanded
+end
+
+# The registry of the top-level component `name` of the typed `file`.
+function _owned_definitions(file::EsmFile, name::AbstractString)
+    blocks = something(file.component_templates, OrderedDict{String, Any}())
+    section = file.models !== nothing && haskey(file.models, name) ? "models" : "reaction_systems"
+    return get(OrderedDict{String, Any}, blocks, "$section.$name")
 end
 
 """
@@ -497,7 +508,7 @@ diagnostics. Three phases: [`_validate_library`](@ref) (§10.9),
 function _expand_one(lib, ref::AbstractString, bind::AbstractDict, file::EsmFile)::Vector{CouplingEntry}
     roles, edges = _validate_library(lib, ref)
     _validate_bind(bind, roles, ref, file)
-    return _expand_edges(edges, bind)
+    return _expand_edges(edges, bind, file)
 end
 
 """
