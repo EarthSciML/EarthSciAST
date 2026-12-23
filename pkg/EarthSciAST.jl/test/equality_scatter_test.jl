@@ -753,4 +753,66 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             @test bt < 120.0
         end
     end
+
+    # The transposed product of an overlap-joined regrid, as EarthSciASTDiff
+    # writes a regrid's vector-Jacobian product (the Rust twin is
+    # scatter_tests.rs `a_gated_scatter_walks_the_gates_candidates_once`):
+    # `D(c) = faq_j Σ_{q, r : r == j} inside(q, r)·λ[q]·X[r]`, the join over
+    # `(r, q)`. Folded per output cell, every cell walks every candidate pair
+    # (n·(n + 1) visits); the scatter walks the candidates once (n + 1: one
+    # per record, two for the record on the edge of cells 1 and 2).
+    @testset "an overlap-joined transpose walks the join's candidates once" begin
+        gix(a, i) = _sxi(a, i)
+        function gated(n)
+            xs = [Float64((r * 7) % n) + 0.5 for r in 0:(n - 1)]
+            xs[n] = 1.0
+            inside = _sx(
+                "ifelse", _sx(
+                    "and", _sx("<=", gix("W", "q"), gix("X", "r")), _sx("<", gix("X", "r"), gix("E", "q")),
+                    _sx("<=", gix("S", "q"), gix("Y", "r")), _sx("<", gix("Y", "r"), gix("N", "q"))
+                ), 1.0, 0.0
+            )
+            par(v, set) = Dict("type" => "parameter", "units" => "1", "shape" => [set], "default" => v)
+            return Dict{String, Any}(
+                "esm" => "2.0.0", "metadata" => Dict("name" => "gated_scatter"),
+                "index_sets" => Dict(
+                    "cells" => Dict("kind" => "interval", "size" => n),
+                    "recs" => Dict("kind" => "interval", "size" => n)
+                ),
+                "models" => Dict(
+                    "M" => Dict{String, Any}(
+                        "variables" => Dict(
+                            "W" => par(Float64.(0:(n - 1)), "cells"), "E" => par(Float64.(1:n), "cells"),
+                            "S" => par(zeros(n), "cells"), "N" => par(ones(n), "cells"),
+                            "X" => par(xs, "recs"), "Y" => par(fill(0.5, n), "recs"),
+                            "lam" => Dict("type" => "unknown", "units" => "1", "shape" => ["cells"], "default" => 1.0),
+                            "c" => Dict("type" => "unknown", "units" => "1", "shape" => ["recs"], "default" => 0.0),
+                        ),
+                        "equations" => Any[
+                            Dict("lhs" => _sx_lhs("lam", ["k"], ["cells"]), "rhs" => _sx("faq"; output_idx = Any["k"], expr = 0.0, ranges = Dict("k" => Dict("from" => "cells")))),
+                            Dict(
+                                "lhs" => _sx("D", "c"; wrt = "t"),
+                                "rhs" => _sx(
+                                    "faq"; output_idx = Any["j"], reduce = "+",
+                                    ranges = Dict{String, Any}("j" => Any[1, n], "q" => Dict("from" => "cells"), "r" => Dict("from" => "recs")),
+                                    filter = _sx("==", "r", "j"),
+                                    join = Any[Dict("overlap" => Dict("src_env" => ["X", "Y"], "tgt_env" => ["W", "S", "E", "N"], "eps" => 0.0))],
+                                    expr = _sx("*", _sx("*", inside, gix("lam", "q")), gix("X", "r"))
+                                )
+                            ),
+                        ]
+                    )
+                )
+            )
+        end
+        for n in (40, 80)
+            # λ on cancelling magnitudes, so the record on the edge of cells
+            # 1 and 2 folds its two terms in one order only.
+            ics = Dict{String, Any}("M.lam[$k]" => (isodd(k) ? 1.0e16 : 1.0) * k for k in 1:n)
+            a, b = _sx_check(gated(n), ics; form = :table)
+            # The candidates once, not once per output cell.
+            @test get(a.tally, :vi_enum_visits, 0) == n + 1
+        end
+    end
+
 end
