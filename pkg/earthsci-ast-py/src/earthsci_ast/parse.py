@@ -2106,6 +2106,7 @@ def _apply_edge_lift(
     host_index_sets: dict[str, Any],
     host_env: dict[str, int] | None,
     pointer: str,
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> Model | ReactionSystem:
     """Lift the resolved component and give the host's fixpoint its lifted AST."""
     if LIFT_OVER_KEY not in edge:
@@ -2129,7 +2130,9 @@ def _apply_edge_lift(
 
     try:
         axes = read_lift_axes(edge[LIFT_OVER_KEY], pointer)
-        lift_component(raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer)
+        lift_component(
+            raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer, lifted_siblings
+        )
     except MountLiftError as exc:
         raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
 
@@ -2587,6 +2590,7 @@ def _resolve_subsystems_generic(
     sources: _MountedSources | None = None,
     registry: dict[str, Any] | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
     root_env: dict[str, int] | None,
 ) -> None:
     """Shared skeleton behind :func:`_resolve_model_subsystems` and
@@ -2689,7 +2693,13 @@ def _resolve_subsystems_generic(
                 # component's registry (esm-spec §9.6.4 rule 1).
                 _attach_mounted_template_form(templates, parsed, resolved)
                 resolved_subsystems[sub_name] = _apply_edge_lift(
-                    resolved, sub_value, parsed, host_index_sets, root_env, mount_pointer
+                    resolved,
+                    sub_value,
+                    parsed,
+                    host_index_sets,
+                    root_env,
+                    mount_pointer,
+                    lifted_siblings,
                 )
                 if registry is not None:
                     _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
@@ -2734,6 +2744,7 @@ def _resolve_model_subsystems(
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> None:
     """Recursively resolve subsystem refs within a Model.
 
@@ -2810,6 +2821,7 @@ def _resolve_model_subsystems(
                 precision=leaf_effective,
                 sources=_mount_target(parsed),
                 host_index_sets=leaf_index_sets,
+                lifted_siblings=parsed._lifted_mount_names,
             )
             _carry_mounted_element_type(
                 sub_model, leaf_precision, precision, f"subsystem ref '{ref_str}'"
@@ -2831,6 +2843,7 @@ def _resolve_model_subsystems(
                 precision=precision,
                 sources=sources,
                 host_index_sets=host_index_sets,
+                lifted_siblings=lifted_siblings,
             )
 
     _resolve_subsystems_generic(
@@ -2845,6 +2858,7 @@ def _resolve_model_subsystems(
         sources=sources,
         registry=registry,
         host_index_sets=host_index_sets,
+        lifted_siblings=lifted_siblings,
         root_env=root_env,
     )
 
@@ -2860,6 +2874,7 @@ def _resolve_reaction_system_subsystems(
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
     host_index_sets: dict[str, Any],
+    lifted_siblings: frozenset[str] = frozenset(),
     root_env: dict[str, int] | None = None,
 ) -> None:
     """Recursively resolve subsystem refs within a ReactionSystem.
@@ -2889,6 +2904,7 @@ def _resolve_reaction_system_subsystems(
                 precision=leaf_precision or precision,
                 sources=_mount_target(parsed),
                 host_index_sets=dict(parsed.index_sets),
+                lifted_siblings=_lifted_top_level_names(parsed),
                 root_env=_child_fold_env(root_env, leaf_env),
             )
             _carry_mounted_element_type(
@@ -2909,6 +2925,7 @@ def _resolve_reaction_system_subsystems(
                 precision=precision,
                 sources=sources,
                 host_index_sets=host_index_sets,
+                lifted_siblings=lifted_siblings,
                 root_env=root_env,
             )
 
@@ -2923,6 +2940,7 @@ def _resolve_reaction_system_subsystems(
         forwarded=forwarded,
         sources=sources,
         host_index_sets=host_index_sets,
+        lifted_siblings=lifted_siblings,
         root_env=root_env,
     )
 
@@ -2987,6 +3005,7 @@ def resolve_subsystem_refs(
             precision=precision,
             sources=_mount_target(esm_file),
             host_index_sets=host_index_sets,
+            lifted_siblings=esm_file._lifted_mount_names,
         )
 
     for rs in esm_file.reaction_systems.values():
@@ -2998,6 +3017,7 @@ def resolve_subsystem_refs(
             precision=precision,
             sources=_mount_target(esm_file),
             host_index_sets=host_index_sets,
+            lifted_siblings=esm_file._lifted_mount_names,
             root_env=root_env,
         )
 
@@ -3013,6 +3033,15 @@ def _refuse_sibling_reads(esm_file: EsmFile, lifted: set[str]) -> None:
         refuse_sibling_reads(models, lifted)
     except MountLiftError as exc:
         raise SubsystemRefError(str(exc), code=exc.code, path=exc.path) from exc
+
+
+def _lifted_top_level_names(esm_file: EsmFile) -> frozenset[str]:
+    return frozenset(
+        name
+        for block in (esm_file.models, esm_file.reaction_systems)
+        for name, edge in block.items()
+        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
+    )
 
 
 def resolve_model_refs(
@@ -3094,10 +3123,12 @@ def resolve_model_refs(
     precision = (
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
-    lifted = set() if _defer_sibling_check else lifted_models(esm_file.models)
+    lifted = _lifted_top_level_names(esm_file) | esm_file._lifted_mount_names
+    bare_readers = set() if _defer_sibling_check else lifted_models(esm_file.models)
     mounted = False
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
+        resolved_lifts: set[str] = set()
         for name, value in getattr(esm_file, form.block).items():
             # An already-parsed component (inline definition) passes through
             # unchanged; only a `{ref}` stub carried verbatim by
@@ -3118,10 +3149,15 @@ def resolve_model_refs(
                 parent_metaparameters=parent_metaparameters,
                 mount_chain=_mount_chain,
                 forwarded=_forwarded,
+                lifted_siblings=lifted - {name},
             )
+            if LIFT_OVER_KEY in value:
+                resolved_lifts.add(name)
             mounted = True
         setattr(esm_file, form.block, resolved)
-    _refuse_sibling_reads(esm_file, lifted)
+        if resolved_lifts:
+            esm_file._lifted_mount_names |= resolved_lifts
+    _refuse_sibling_reads(esm_file, bare_readers)
     if mounted:
         _reaggregate_component_events(esm_file)
 
@@ -3225,6 +3261,7 @@ def _resolve_toplevel_mount(
     parent_metaparameters: dict[str, int] | None,
     mount_chain: tuple[str, ...],
     forwarded: dict[str, int] | None,
+    lifted_siblings: frozenset[str],
 ) -> Any:
     """Resolve one top-level ``<form.block>.<name>`` ``{ref}`` mount edge and
     return the component to splice in under ``name`` (see
@@ -3331,6 +3368,7 @@ def _resolve_toplevel_mount(
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
             host_index_sets=leaf_index_sets,
+            lifted_siblings=parsed._lifted_mount_names,
             root_env=child_env,
         )
     else:
@@ -3346,13 +3384,14 @@ def _resolve_toplevel_mount(
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
             host_index_sets=leaf_index_sets,
+            lifted_siblings=parsed._lifted_mount_names,
         )
     _carry_mounted_element_type(component, leaf_precision, precision, where)
     # The leaf's references and definitions, for this document's registry
     # (esm-spec §9.6.4 rule 1).
     _attach_mounted_template_form(templates, parsed, component)
     component = _apply_edge_lift(
-        component, edge, parsed, host_index_sets, parent_metaparameters, pointer
+        component, edge, parsed, host_index_sets, parent_metaparameters, pointer, lifted_siblings
     )
     _merge_subsystem_index_sets(
         registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})

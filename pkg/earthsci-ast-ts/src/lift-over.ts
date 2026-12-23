@@ -92,9 +92,12 @@ export function liftedModels(models: unknown): Set<string> {
  * read on the subscripts of one column, which name no element of the lifted
  * variable.
  */
-function refuseLiftedReads(models: unknown, name: string, lifted: ReadonlySet<string>): void {
-  if (!lifted.has(name) || lifted.size < 2) return
-  const component = record(record(models)[name])
+function refuseLiftedReads(
+  component: JsonObject,
+  lifted: ReadonlySet<string>,
+  location: string,
+): void {
+  if (lifted.size === 0) return
   const visit = (system: JsonObject): void => {
     const own = record(system.subsystems)
     const walk = (value: unknown): void => {
@@ -102,10 +105,10 @@ function refuseLiftedReads(models: unknown, name: string, lifted: ReadonlySet<st
         const dot = value.indexOf('.')
         if (dot < 0 || /\s/.test(value)) return
         const other = value.slice(0, dot)
-        if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
+        if (lifted.has(other) && !Object.hasOwn(own, other)) {
           throw new EsmMachineryError(
             ERROR_CODES.LIFT_OVER_UNSUPPORTED,
-            `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
+            `${location}: lift_over cannot read '${value}' of the lifted sibling '${other}' by name; map it to a parameter with a variable_map`,
           )
         }
       } else if (isObject(value) && typeof value.op === 'string') {
@@ -143,11 +146,9 @@ function refuseLiftedReads(models: unknown, name: string, lifted: ReadonlySet<st
 }
 
 /**
- * Refuse a lifted component that reads another component by name where the
- * lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
- * reads"). The rewrite sees one component, so a read of a lifted one would stay
- * on the subscripts of one column, and a bare array of one that is not lifted
- * would stand whole in an equation for one element.
+ * Refuse a lifted component that reads the bare array of a component that is
+ * not lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an
+ * equation for one element. `applyMountLiftOver` refuses a read of a lifted one.
  */
 export function refuseSiblingReads(modelBlock: unknown, lifted: ReadonlySet<string>): void {
   const models = record(modelBlock)
@@ -168,7 +169,6 @@ export function refuseSiblingReads(modelBlock: unknown, lifted: ReadonlySet<stri
         `models.${name}: lift_over cannot read ${message}`,
       )
     }
-    refuseLiftedReads(models, name, lifted)
     for (const { equation } of new ComponentShapes(component, {}).equations) {
       for (const read of bareReads(equation.rhs, false)) {
         const [other, variable] = split(read) ?? []
@@ -1199,6 +1199,7 @@ export function applyMountLiftOver(
   hostIndexSets: unknown,
   hostEnv: Readonly<Record<string, number>>,
   location: string,
+  liftedSiblings: ReadonlySet<string> = new Set(),
 ): void {
   const axes = readAxes(edge, location)
   if (axes === undefined || !isObject(component)) return
@@ -1223,6 +1224,7 @@ export function applyMountLiftOver(
   const wrapper = { [section]: { mounted: component } }
   const expanded = expandDocument(wrapper)[section].mounted
   const table = new ComponentShapes(expanded, leaf)
+  refuseLiftedReads(expanded, liftedSiblings, location)
   liftSystem(expanded, [], table, axes, liftSizes, location)
   for (const equation of table.equations) liftEquation(equation, table, axes, liftSizes, location)
 

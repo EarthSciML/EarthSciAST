@@ -642,6 +642,7 @@ describe('mount-edge lift_over', () => {
     'siblings-refused-axes',
     'siblings-bare-array',
     'siblings-nested',
+    'siblings-subsystem',
   ])('refuses %s, which the lifted equations cannot express', (name) => {
     const file = loadPath(`${fixture}/${name}-host.esm`, { onUnitWarning: () => {} })
     expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(

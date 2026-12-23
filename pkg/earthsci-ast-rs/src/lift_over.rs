@@ -1564,6 +1564,7 @@ pub(crate) fn apply_mount_lift_over(
     leaf_index_sets: &Map<String, Value>,
     host: &LiftHost<'_>,
     noun: &str,
+    received_operators: &[String],
 ) -> Result<(), DiagnosticError> {
     let Some(axes) = read_axes(edge, noun)? else {
         return Ok(());
@@ -1586,10 +1587,17 @@ pub(crate) fn apply_mount_lift_over(
 
     // Expand every reference (esm-spec §9.6.4 rule 2) so that every read of a
     // component variable is visible to the rewrite.
+    let operators = crate::lower_expression_templates::transform_operator_block(
+        &component["operators"],
+        received_operators,
+    );
     let mut doc = json!({ "models": { "__lift_over": std::mem::take(component) } });
     crate::lower_expression_templates::expand(&mut doc)?;
     crate::lower_expression_templates::strip_template_origins(&mut doc);
     *component = doc["models"]["__lift_over"].take();
+    if !operators.is_empty() {
+        component["operators"] = Value::Object(operators);
+    }
 
     let mut vars = HashMap::new();
     collect_vars(component, &mut Vec::new(), &mut vars);

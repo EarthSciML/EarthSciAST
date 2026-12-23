@@ -15,6 +15,7 @@ from earthsci_ast import (
     load_string,
     mount_lift,
     resolve_model_refs,
+    resolve_subsystem_refs,
     to_json,
 )
 from earthsci_ast.inline_tests import run_inline_tests
@@ -525,6 +526,16 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     assert refused.value.code == "lift_over_unsupported"
 
 
+def test_public_resolvers_refuse_a_lifted_subsystem_reading_a_lifted_sibling():
+    doc = _parse_esm_data(load_fixture(FIXTURES / "siblings-subsystem-host.esm"))
+    base_path = str(FIXTURES)
+    resolve_model_refs(doc, base_path)
+
+    with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
+        resolve_subsystem_refs(doc, base_path)
+    assert refused.value.code == "lift_over_unsupported"
+
+
 @pytest.mark.parametrize(
     "document",
     [
@@ -534,6 +545,7 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
         "siblings-refused-axes",
         "siblings-bare-array",
         "siblings-nested",
+        "siblings-subsystem",
     ],
 )
 def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
@@ -541,7 +553,8 @@ def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
         load_path(FIXTURES / f"{document}-host.esm")
     assert refused.value.code == "lift_over_unsupported"
     if document.startswith("siblings"):
-        assert refused.value.path == "/models/Reader"
+        where = "Host/subsystems/Reader" if document == "siblings-subsystem" else "Reader"
+        assert refused.value.path == f"/models/{where}"
 
 
 @pytest.mark.parametrize("name", ["siblings", "siblings-bare-array"])

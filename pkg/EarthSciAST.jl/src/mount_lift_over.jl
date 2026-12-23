@@ -25,7 +25,7 @@ function _mount_lift_axis_size(sets, axis, env)
     return _raw_get(fold_mount_contribution(decl, env), "size", nothing)
 end
 
-function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where)
+function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where; lifted_siblings = Set{String}())
     axes = _read_mount_lift_axes(raw_axes, where)
     axes === nothing && return component
     for axis in axes
@@ -57,6 +57,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
     expanded = expand_document(doc)["models"][name]
     shapes, expanded_equations = _mount_lift_shapes(expanded)
+    _refuse_lifted_reads(component, lifted_siblings, where)
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)
@@ -361,8 +362,8 @@ _lifted_models(models) = Set{String}(
 # Refuse a lifted component that reads another lifted one by name (esm-spec §4.7
 # "Sibling reads"). The rewrite sees one component, so it would leave the read on
 # the subscripts of one column, which name no element of the lifted variable.
-function _refuse_lifted_reads(component, name, lifted, where)
-    length(lifted) < 2 && return
+function _refuse_lifted_reads(component, lifted, where)
+    isempty(lifted) && return
     definitions = get(component, "operators", Dict())
     templates = _TplTable(definitions)
     function visit(model)
@@ -371,8 +372,8 @@ function _refuse_lifted_reads(component, name, lifted, where)
         function check(ref)
             (occursin('.', ref) && !any(isspace, ref)) || return
             other = first(eachsplit(ref, '.'))
-            other != name && other in lifted && !haskey(own, other) && _mount_lift_fail(
-                where, "cannot read a variable of '$other', which is lifted too, by name; " *
+            other in lifted && !haskey(own, other) && _mount_lift_fail(
+                where, "cannot read '$ref' of the lifted sibling '$other' by name; " *
                     "map it to a parameter with a `variable_map`"
             )
             return
@@ -410,7 +411,8 @@ function _refuse_lifted_reads(component, name, lifted, where)
         foreach_expression(model; subsystems = false) do expr, path, _
             startswith(path, "/tests/") || walk(expr)
         end
-        for variable in values(model.variables), rule in something(variable.update, [])
+        variables = model isa Model ? model.variables : Dict()
+        for variable in values(variables), rule in something(variable.update, [])
             rule.handler === nothing && continue
             foreach(check, something(rule.handler.read_vars, []))
             foreach(check, something(rule.handler.read_params, []))
@@ -420,15 +422,13 @@ function _refuse_lifted_reads(component, name, lifted, where)
         end
         return
     end
-    visit(coerce_model(component))
+    visit(haskey(component, "species") ? coerce_reaction_system(component) : coerce_model(component))
     return
 end
 
-# Refuse a lifted component that reads another component by name where the lifted
-# equations cannot say what one cell reads (esm-spec §4.7 "Sibling reads"). The
-# rewrite sees one component, so a read of a lifted one would stay on the
-# subscripts of one column, and a bare array of one that is not lifted would
-# stand whole in an equation for one element.
+# Refuse a lifted component that reads the bare array of a component that is not
+# lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an equation for
+# one element. `_apply_mount_lift` refuses a read of a lifted one.
 function _refuse_sibling_reads(models, lifted)
     siblings = Dict{String, Dict{String, Vector{String}}}()
     for name in sort!(collect(lifted))
@@ -441,7 +441,6 @@ function _refuse_sibling_reads(models, lifted)
             other, variable = String.(split(read, '.'; limit = 2))
             return other == name || other in own ? nothing : (other, variable)
         end
-        _refuse_lifted_reads(component, name, lifted, where)
         # A reference the lift kept stands for its expansion.
         doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
         _, equations = _mount_lift_shapes(expand_document(doc)["models"][name])

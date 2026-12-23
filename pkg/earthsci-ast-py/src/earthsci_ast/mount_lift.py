@@ -143,29 +143,28 @@ def lifted_models(models: dict[str, Any]) -> set[str]:
     }
 
 
-def _refuse_lifted_reads(component: Any, name: str, lifted: set[str], where: str) -> None:
+def _refuse_lifted_reads(component: Any, lifted: frozenset[str], where: str) -> None:
     """Refuse a lifted component that reads another lifted one by name (esm-spec
     §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
     read on the subscripts of one column, which name no element of the lifted
     variable."""
     from .structural_checks import _model_tree_reference_sites, _update_rules_with_paths
 
-    for _, system, sites, _ in _model_tree_reference_sites(component, name, name, ()):
+    for _, system, sites, _ in _model_tree_reference_sites(component, where, where, ()):
         own = system.get("subsystems") or {}
 
-        def walk(node: Any) -> None:
+        def walk(node: Any, own: Any = own) -> None:
             if isinstance(node, str):
                 other, dot, _ = node.partition(".")
                 if (
                     dot
                     and other in lifted
-                    and other != name
                     and other not in own
                     and not any(c.isspace() for c in node)
                 ):
                     raise _unsupported(
                         where,
-                        f"cannot read a variable of {other!r}, which is lifted too, by name; "
+                        f"cannot read {node!r} of the lifted sibling {other!r} by name; "
                         "map it to a parameter with a `variable_map`",
                         path=where,
                     )
@@ -194,11 +193,9 @@ def _refuse_lifted_reads(component: Any, name: str, lifted: set[str], where: str
 
 
 def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
-    """Refuse a lifted component that reads another component by name where the
-    lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
-    reads"). The rewrite sees one component, so a read of a lifted one would stay
-    on the subscripts of one column, and a bare array of one that is not lifted
-    would stand whole in an equation for one element."""
+    """Refuse a lifted component that reads the bare array of a component that is
+    not lifted (esm-spec §4.7 "Sibling reads"): it would stand whole in an
+    equation for one element. ``lift_component`` refuses a read of a lifted one."""
     shapes: dict[str, _Variables] = {}
     for name in sorted(lifted):
         component = models[name]
@@ -210,7 +207,6 @@ def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
             return other if scoped and other != name and other not in own else None
 
         path = f"/models/{name}"
-        _refuse_lifted_reads(component, name, lifted, path)
         for _, system in _systems(component):
             for equation in _equations(system):
                 for read in _bare_reads(equation.get("rhs"), whole=False):
@@ -1089,6 +1085,7 @@ def lift_component(
     host_index_sets: dict[str, Any],
     host_env: dict[str, int],
     where: str,
+    lifted_siblings: frozenset[str] = frozenset(),
 ) -> None:
     """Rewrite one extracted, fully expanded component in place."""
     for axis in axes:
@@ -1106,6 +1103,8 @@ def lift_component(
             )
 
     sizes = [_axis_size(host_index_sets, host_env, axis) for axis in axes]
+    if lifted_siblings:
+        _refuse_lifted_reads(component, lifted_siblings, where)
     variables = _variable_shapes(component, leaf_index_sets)
     for path, system in _systems(component):
         system.pop("tests", None)

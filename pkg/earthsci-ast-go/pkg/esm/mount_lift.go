@@ -16,9 +16,10 @@ const mountLiftField = "lift_over"
 // The early loader has raw declarations, while ResolveSubsystemRefs uses the
 // axes of an already-decoded file. Neither uses the staged mount registry.
 type mountLiftHost struct {
-	raw   map[string]any
-	typed map[string]IndexSet
-	meta  map[string]int64
+	raw    map[string]any
+	typed  map[string]IndexSet
+	meta   map[string]int64
+	lifted map[string]bool
 }
 
 func (h mountLiftHost) declares(axis string) bool {
@@ -232,7 +233,7 @@ type mountLift struct {
 
 // applyMountLiftOver runs on the extracted component after its own load and
 // edge renaming. It leaves ordinary shaped declarations and equations behind.
-func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[string]any, host mountLiftHost, label string) error {
+func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[string]any, host mountLiftHost, label, name string) error {
 	for _, axis := range axes {
 		if _, exists := leafAxes[axis]; exists {
 			return newETErr(CodeLiftOverInvalid, fmt.Sprintf("%s: `lift_over` names index set %q, which the mounted component already runs over (esm-spec §4.7)", label, axis))
@@ -248,6 +249,9 @@ func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[st
 	lift := mountLift{host: host, axes: axes, shapes: mountLiftVariables{}, indexSets: leafAxes, label: label}
 	var equations []mountLiftEquation
 	collectMountLift(component, "", lift.shapes, &equations)
+	if err := refuseLiftedReads(component, name, host.lifted); err != nil {
+		return err
+	}
 	lift.inferShapes(equations, false)
 	return lift.system(component, "")
 }
@@ -706,7 +710,7 @@ func liftedModels(edges map[string]any) map[string]bool {
 // so it would leave the read on the subscripts of one column, which name no
 // element of the lifted variable.
 func refuseLiftedReads(component map[string]any, name string, lifted map[string]bool) error {
-	if !lifted[name] || len(lifted) < 2 {
+	if len(lifted) == 0 {
 		return nil
 	}
 	fields := sortedKeys(rawExprFields)
@@ -720,7 +724,7 @@ func refuseLiftedReads(component map[string]any, name string, lifted map[string]
 				other, _, scoped := strings.Cut(value, ".")
 				if _, local := own[other]; scoped && !local && other != name && lifted[other] && !strings.ContainsFunc(value, unicode.IsSpace) {
 					return newETErr(CodeLiftOverUnsupported, fmt.Sprintf(
-						"model %q: `lift_over` cannot read a variable of %q, which is lifted too, by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, other))
+						"model %q: `lift_over` cannot read %q of the lifted sibling %q by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, value, other))
 				}
 			case []any:
 				for _, item := range value {
@@ -799,11 +803,10 @@ func refuseLiftedReads(component map[string]any, name string, lifted map[string]
 	return visit(component)
 }
 
-// refuseLiftedSiblingReads refuses a lifted component that reads another
-// component by name where the lifted equations cannot say what one cell reads
-// (esm-spec §4.7 "Sibling reads"). The rewrite sees one component, so a read of
-// a lifted one would stay on the subscripts of one column, and a bare array of
-// one that is not lifted would stand whole in an equation for one element.
+// refuseLiftedSiblingReads refuses a lifted component that reads the bare array
+// of a component that is not lifted (esm-spec §4.7 "Sibling reads"): it would
+// stand whole in an equation for one element. applyMountLiftOver refuses a read
+// of a lifted one.
 func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) error {
 	siblings := map[string]mountLiftVariables{}
 	for _, name := range sortedKeys(lifted) {
@@ -817,9 +820,6 @@ func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) err
 		refuse := func(format string, args ...any) error {
 			return withETPath(newETErr(CodeLiftOverUnsupported, fmt.Sprintf("model %q: `lift_over` cannot read ", name)+
 				fmt.Sprintf(format, args...)+" (esm-spec §4.7)"), "/models/"+name)
-		}
-		if err := refuseLiftedReads(component, name, lifted); err != nil {
-			return withETPath(err, "/models/"+name)
 		}
 		var equations []mountLiftEquation
 		collectMountLift(component, "", mountLiftVariables{}, &equations)

@@ -213,7 +213,7 @@ func TestMountLiftOverUnsupportedExpressions(t *testing.T) {
 // esm-spec §4.7, "Constructs only an evaluation per cell accepts" and "Sibling
 // reads".
 func TestMountLiftOverRefusesWhatTheLiftedEquationsCannotExpress(t *testing.T) {
-	for _, name := range []string{"per-cell-only", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested"} {
+	for _, name := range []string{"per-cell-only", "const", "siblings", "siblings-refused-axes", "siblings-bare-array", "siblings-nested", "siblings-subsystem"} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadPath("../../../../tests/conformance/lift_over/" + name + "-host.esm")
 			var diagnostic DiagnosticError

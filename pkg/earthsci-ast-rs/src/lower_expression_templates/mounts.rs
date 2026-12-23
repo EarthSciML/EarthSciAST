@@ -17,9 +17,13 @@ use std::collections::HashMap;
 /// The lowered leaf `doc` with each component's `expression_templates` block
 /// kept for the mounting document: its match-less entries only (the `match`
 /// rules have fired in the leaf, and a rule a firing referenced is
-/// materialized match-less), and none on a component no reference reads.
+/// materialized match-less), and none on a component no reference reads. A
+/// transform on the mounting document can also read the receiver's registry.
 /// Mirrors the Julia reference `_mounted_registries!`.
-pub(crate) fn mounted_registries(doc: &mut Value) {
+pub(crate) fn mounted_registries(
+    doc: &mut Value,
+    receiver: Option<(&str, Option<&str>, &[String])>,
+) {
     let Some(root) = doc.as_object_mut() else {
         return;
     };
@@ -27,7 +31,7 @@ pub(crate) fn mounted_registries(doc: &mut Value) {
         let Some(Value::Object(comps)) = root.get_mut(compkind) else {
             continue;
         };
-        for comp in comps.values_mut() {
+        for (name, comp) in comps {
             let Value::Object(comp) = comp else {
                 continue;
             };
@@ -42,7 +46,12 @@ pub(crate) fn mounted_registries(doc: &mut Value) {
             let used = comp
                 .iter()
                 .any(|(k, v)| k != "operators" && has_apply_op(v));
-            if keep.is_empty() || !used {
+            let received = receiver.is_some_and(|(kind, selected, names)| {
+                kind == compkind
+                    && selected.is_none_or(|selected| selected == name)
+                    && names.iter().any(|name| keep.contains_key(name))
+            });
+            if keep.is_empty() || (!used && !received) {
                 comp.shift_remove("operators");
             } else {
                 comp.insert("operators".to_string(), Value::Object(keep));
