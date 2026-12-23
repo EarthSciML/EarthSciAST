@@ -203,8 +203,9 @@ impl<'r> EwContext<'r> {
     /// The index sets of every `faq` over named index sets that `name`'s body
     /// computes in elementwise position, through the references it makes, each
     /// as the body names it: a parameter that names an index set stays a
-    /// parameter. Empty when one names an index set twice, which has no axis
-    /// to align by (memoized per definition).
+    /// parameter. A repeated axis rules out named placement when deciding
+    /// whether to lift. Once lifting, collect every axis for cell_subst so
+    /// an unread binding cannot cancel placement of the live arrays.
     fn body_axes(&mut self, name: &str, include_unread: bool) -> Rc<Spans> {
         let key = (name.to_string(), include_unread);
         if let Some(hit) = self.body_axes.get(&key) {
@@ -214,9 +215,10 @@ impl<'r> EwContext<'r> {
         if let Some(t) = self.template(name) {
             self.computed_axes(&t.1, &mut out, include_unread);
         }
-        if out
-            .iter()
-            .any(|s| (1..s.len()).any(|d| s[..d].contains(&s[d])))
+        if !include_unread
+            && out
+                .iter()
+                .any(|s| (1..s.len()).any(|d| s[..d].contains(&s[d])))
         {
             out.clear();
         }
@@ -2066,6 +2068,27 @@ mod tests {
         assert_eq!(at["bindings"], json!({"sp_at": "_p1", "lev_at": "_p0"}));
         let pick = &reg[at["name"].as_str().unwrap()]["body"]["args"][1];
         assert_eq!(pick["bindings"]["b"]["args"][1], "lev_at");
+    }
+
+    #[test]
+    fn an_unread_repeated_axis_preserves_the_live_gather() {
+        let pick = call(
+            "pick",
+            json!({"a": 1, "b": faq_of(&["i", "j"], &["sp", "sp"])}),
+        );
+        let live = faq_of(&["s"], &["sp"]);
+        let ops = json!({
+            "pick": {"params": ["a", "b"], "body": "a"},
+            "outer": {"params": [], "body": {"op": "+", "args": [live, pick]}}
+        });
+        let (rhs, reg) = placed_in_x(&call("outer", json!({})), ops);
+        let at = &json!(rhs.unwrap())["expr"];
+        assert_eq!(at["bindings"]["sp_at"], "_p1");
+        let body = &reg[at["name"].as_str().unwrap()]["body"];
+        assert_eq!(
+            body["args"][0],
+            json!({"op": "index", "args": [live, "sp_at"]})
+        );
     }
 
     #[test]
