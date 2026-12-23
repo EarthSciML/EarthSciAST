@@ -1607,7 +1607,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			Units:        v.Units,
 			Default:      v.Default,
 			Description:  v.Description,
-			Shape:        append([]string(nil), v.Dims()...),
+			Shape:        slices.Clone(v.Dims()),
 			// A parameter's `update` rules carry EXPRESSIONS — the `when`
 			// trigger and the value `expression` — whose free names are
 			// ordinary references in this component's scope, so they namespace
@@ -1619,9 +1619,6 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 			Distribution: v.Distribution,
 			LB:           namespaceBound(v.LB, fullPrefix, leaveAlone, subKeys, locals),
 			UB:           namespaceBound(v.UB, fullPrefix, leaveAlone, subKeys, locals),
-		}
-		if len(flatVar.Shape) == 0 {
-			flatVar.Shape = nil
 		}
 		switch role {
 		case "parameter":
@@ -1802,7 +1799,7 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 		component.parameters.set(FlattenedVariable{
 			Name: fullPrefix + "." + name, Role: "parameter", SourceSystem: fullPrefix,
 			Units: p.Units, Default: defaultValue, Description: p.Description,
-			Shape: append([]string(nil), p.Dims()...),
+			Shape: slices.Clone(p.Dims()),
 			// The `when` / `expression` slots are references in this system's
 			// scope; see collectModel.
 			Update:       namespaceVariableUpdate(p.Update, fullPrefix, leaveAlone, subKeys, locals),
@@ -3268,10 +3265,7 @@ func applyVariableMapExpression(components map[string]*componentSystem, order []
 		observed.Units = removed.Units
 		observed.Description = removed.Description
 		observed.SourceSystem = removed.SourceSystem
-		observed.Shape = append([]string(nil), removed.Shape...)
-		if len(observed.Shape) == 0 {
-			observed.Shape = nil
-		}
+		observed.Shape = slices.Clone(removed.Shape)
 		// The target stays in the flattened system under its own name, so
 		// its bounds stay with it (esm-spec §6.3.2).
 		observed.LB = removed.LB
@@ -4102,8 +4096,8 @@ func (f *FlattenedSystem) classificationView() Model {
 			Update:       v.Update,
 			Distribution: v.Distribution,
 		}
-		if len(v.Shape) > 0 {
-			mv.SetDims(append([]string(nil), v.Shape...))
+		if v.Shape != nil {
+			mv.SetDims(slices.Clone(v.Shape))
 		}
 		variables[v.Name] = mv
 	}

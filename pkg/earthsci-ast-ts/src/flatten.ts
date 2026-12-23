@@ -1432,7 +1432,7 @@ function flattenedVariableOf(
   if (variable.units !== undefined) out.units = variable.units
   if (variable.default !== undefined) out.default = variable.default
   if (variable.description !== undefined) out.description = variable.description
-  if (variable.shape !== undefined && variable.shape.length > 0) out.shape = [...variable.shape]
+  if (variable.shape !== undefined) out.shape = [...variable.shape]
   if (variable.update !== undefined) {
     out.update =
       updateScope === undefined

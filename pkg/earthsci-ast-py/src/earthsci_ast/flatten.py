@@ -2003,7 +2003,7 @@ def _collect_model(
             default=var.default,
             description=var.description,
             source_system=full_prefix,
-            shape=list(var.shape) if var.shape else None,
+            shape=list(var.shape) if var.shape is not None else None,
             # A parameter's `update` rules carry EXPRESSIONS — the `when`
             # trigger and the value `expression` — whose free names are
             # ordinary references in this component's scope, so they namespace
@@ -3422,7 +3422,7 @@ def _apply_variable_map_expression(
         units=removed.units if removed else None,
         description=removed.description if removed else None,
         source_system=removed.source_system if removed else target_comp.name,
-        shape=list(removed.shape) if removed and removed.shape else None,
+        shape=list(removed.shape) if removed and removed.shape is not None else None,
         lb=removed.lb if removed else None,
         ub=removed.ub if removed else None,
     )
