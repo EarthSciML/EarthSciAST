@@ -3281,7 +3281,7 @@ function _lane_membership_read(spec::_LaneSpec, ctx, ma::OpExpr, subs, sc, rule:
     for s in subs
         union!(sub_names, free_variables(s))
     end
-    out = NumExpr(0.0)
+    branches = Tuple{ASTExpr, ASTExpr}[]
     for (bounds, value) in zip(all_bounds, ma.values)
         conds = ASTExpr[]
         for (s, (lo, hi)) in zip(subs, bounds)
@@ -3355,6 +3355,34 @@ function _lane_membership_read(spec::_LaneSpec, ctx, ma::OpExpr, subs, sc, rule:
         end
         isempty(thin) || (read = _lane_retarget_thin(spec, read, thin, Set{String}(), rule))
         cond = length(conds) == 1 ? conds[1] : OpExpr("and", conds)
+        push!(branches, (cond, read))
+    end
+    axes = [d for d in eachindex(subs) if subs[d] isa VarExpr && haskey(sc.lanevars, subs[d].name)]
+    return _lane_region_tree(all_bounds, branches, subs, axes, eachindex(branches))
+end
+
+# Split disjoint slabs at a median start so a lane visits only one side.
+# Keep the leaf tests for gaps and other axes. Where regions overlap, retain
+# source order so the last matching value wins.
+function _lane_region_tree(bounds, branches, subs, axes, ids)
+    if length(ids) > 2
+        for d in axes
+            starts = sort!(unique([bounds[i][d][1] for i in ids]))
+            length(starts) > 1 || continue
+            cut = starts[length(starts) ÷ 2 + 1]
+            any(i -> bounds[i][d][1] < cut <= bounds[i][d][2], ids) && continue
+            left = [i for i in ids if bounds[i][d][2] < cut]
+            right = [i for i in ids if bounds[i][d][1] >= cut]
+            return OpExpr("ifelse", ASTExpr[
+                OpExpr("<", ASTExpr[subs[d], IntExpr(cut)]),
+                _lane_region_tree(bounds, branches, subs, axes, left),
+                _lane_region_tree(bounds, branches, subs, axes, right),
+            ])
+        end
+    end
+    out = NumExpr(0.0)
+    for i in ids
+        cond, read = branches[i]
         out = OpExpr("ifelse", ASTExpr[cond, read, out])
     end
     return out

@@ -2375,9 +2375,12 @@ end
     )
     literal = _rrt_faq(["j"], jr, ix(windowed(1, 5; outs = [1, "p"]), 1, "j"))
     function shaped(def; offcell = false)
+        # The reverse fold keeps the final unit after cancellation.
+        q = def === downward ? [1.5, 2.25, 3.125, 4.0, 1.0, -1e16, 1e16] :
+            [1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75]
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]), "F" => unk("x"),
-            "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src")
+            "q" => par(q, "src")
         )
         read = offcell ? op("+", ix("F", "j"), ix("F", 1)) : ix("F", "j")
         return _rrt_doc_of(
@@ -2386,13 +2389,14 @@ end
             ]
         )
     end
-    for def in (regions((1, 5)), regions((1, 2), (3, 5)), downward, literal)
+    for def in (regions((1, 5)), regions((1, 2), (3, 5)), regions((4, 5), (1, 2), (3, 3)), downward, literal)
         prob = shaped(def)
         for chunk in (1, 4)
             lp = lanes(rhs_program(prob), kind, ["x"]; chunk)
             @test isempty(lp.tshared)
             for gathered in (false, true)
-                @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered, tsf = l -> 0.1 + 0.25l) == (5, 0)
+                tsf = l -> def === downward ? 0.5^l : 0.1 + 0.25l
+                @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered, tsf) == (5, 0)
             end
         end
         def === downward && continue
@@ -2577,6 +2581,19 @@ end
             ) == (36, 0)
             @test isempty(lp.tshared)
         end
+    end
+end
+
+@testset "one region per cell takes logarithmically many membership tests" begin
+    depth(e) = e isa RRT.OpExpr && e.op == "ifelse" ?
+        1 + max(depth(e.args[2]), depth(e.args[3])) : 0
+    j = RRT.VarExpr("j")
+    for n in (8, 512)
+        cells = reverse(1:n)
+        bounds = [[(i, i)] for i in cells]
+        branches = [(_op("==", j, RRT.IntExpr(i)), RRT.IntExpr(i)) for i in cells]
+        tree = RRT._lane_region_tree(bounds, branches, [j], [1], eachindex(bounds))
+        @test depth(tree) <= 1 + log2(n)
     end
 end
 
