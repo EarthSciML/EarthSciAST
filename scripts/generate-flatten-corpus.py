@@ -485,6 +485,7 @@ CASES: list[tuple[str, str, str]] = [
             "placeholder_expansion",
             "couple_additive_tendency",
             "couple_replacement",
+            "couple_replacement_indexed",
             "couple_multiplicative",
             "variable_map",
             "pointwise_lift",

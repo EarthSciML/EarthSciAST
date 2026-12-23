@@ -6106,7 +6106,7 @@ impl<'a> ConnectorTargets<'a> {
 /// here — the term is used verbatim, exactly as the Python oracle uses it.
 ///
 /// The target's TENDENCY is its LAST `D(to, t)` equation and its DEFINITION its
-/// LAST bare `to ~ …` equation, in document order (esm-spec §10.3,
+/// LAST equation defining it, bare or indexed, in document order (esm-spec §10.3,
 /// esm-libraries-spec §4.7.2). `transform` selects what the term does:
 ///
 /// * `additive` (also an absent, empty or unrecognised transform) appends the
@@ -6118,8 +6118,8 @@ impl<'a> ConnectorTargets<'a> {
 ///   [`FlattenError::CoupleMultiplicativeNoTendency`];
 /// * `replacement` needs an unknown (state or observed) some component declares,
 ///   that has no tendency and that no implicit equation mentions, else
-///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition's list
-///   becomes the one term; an unknown with no definition gains `to ~ term` in
+///   [`FlattenError::CoupleReplacementNotAlgebraic`]. A definition, bare
+///   or indexed (§6.3.1), becomes `to ~ term`; an unknown with no definition gains `to ~ term` in
 ///   the declaring component and becomes an observed.
 ///
 /// Every check is keyed on the equations as they stand, so an equation an
@@ -6187,7 +6187,9 @@ fn inject_connector_term<'a>(
 
     if transform == Some("replacement") {
         if let Some((b, i)) = targets.definitions.get(target).copied() {
-            per_system[b].equations[i].set_contributions(vec![authored]);
+            let definition = &mut per_system[b].equations[i];
+            definition.set_contributions(vec![authored]);
+            definition.eq.lhs = Expr::Variable(target.to_string());
             return Ok(());
         }
         // The new definition has a bare LHS, so it is inlined even if shaped.

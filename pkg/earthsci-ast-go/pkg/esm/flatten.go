@@ -2599,7 +2599,8 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 // `additive` (the default) and `multiplicative` act on the LAST `D(to)`
 // equation, even when a bare `to ~ g` comes later, and fail with
 // *CoupleAdditiveNoTendencyError / *CoupleMultiplicativeNoTendencyError when
-// there is none. `replacement` acts on the LAST bare `to ~ g` equation, or adds
+// there is none. `replacement` turns the LAST equation that defines `to`, bare
+// or indexed (§6.3.1), into `to ~ expression`, or adds
 // `to ~ expression` to the component that declares an unknown with no defining
 // equation, and fails with *CoupleReplacementNotAlgebraicError when `to` has a
 // `D(to)` equation, is a parameter, names nothing, or occurs in an implicit
@@ -2625,9 +2626,10 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 		system string
 		index  int
 	}
-	// The last TENDENCY (`D(x)`) of each target and its last bare definition
-	// (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
-	// (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
+	// The last TENDENCY (`D(x)`) of each target and its last definition
+	// (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and
+	// `multiplicative` are defined against the ODE RHS (§10.3, §4.7.2), so they
+	// read the first map even when a bare `x ~ g` comes
 	// later; `replacement` reads the second.
 	tendencies := map[string]eqRef{}
 	definitions := map[string]eqRef{}
@@ -2652,7 +2654,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			}
 		}
 		for i, eq := range comp.equations {
-			if name, ok := eq.LHS.(string); ok {
+			if name := definedVariableName(eq.LHS); name != "" {
 				definitions[name] = eqRef{system: sysName, index: i}
 			} else {
 				for name := range derivativeTargets(eq.LHS) {
@@ -2710,7 +2712,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			if def, ok := definitions[ceq.To]; ok {
 				comp := components[def.system]
 				existing := comp.equations[def.index]
-				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, existing.LHS)
+				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, ceq.To)
 				continue
 			}
 			// The unknown is now defined by an equation, so it is an observed

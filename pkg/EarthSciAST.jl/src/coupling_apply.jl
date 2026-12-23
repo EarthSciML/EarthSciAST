@@ -897,7 +897,7 @@ function _index_connector_equation!(targets::_ConnectorTargets, pool::Vector{_Fl
     lhs = _lhs_shape(pool[i].eq.lhs)
     if lhs.role === :derivative
         targets.tendencies[lhs.name] = i
-    elseif lhs.bare
+    elseif lhs.role === :definition
         targets.definitions[lhs.name] = (pool, i)
     elseif targets.implicit_reads !== nothing && _implicit_lhs(pool[i].eq.lhs)
         union!(targets.implicit_reads, free_variables(pool[i].eq.lhs), free_variables(pool[i].eq.rhs))
@@ -1184,9 +1184,9 @@ implicit equation determines cannot be read from its syntax, so `to ~ expression
 could define `to` twice. Otherwise raise
 [`CoupleReplacementNotAlgebraicError`](@ref).
 
-If `to` has a definition — the LAST bare `to ~ …` equation of the pool — its
-contribution list becomes `[expression]`, authored by `origin`, and its
-right-hand side is rebuilt from it. Otherwise `to ~ expression` joins the
+If `to` has a definition — the LAST equation of the pool that defines it, bare
+or indexed (esm-spec §6.3.1) — that equation becomes `to ~ expression`, its
+contribution list `[expression]`, authored by `origin`. Otherwise `to ~ expression` joins the
 equations of the component `to` belongs to, and `to` becomes an observed: it
 moves from `states` to `observeds`, staying in `states` too only when it is
 arrayed, as an authored arrayed observed would (esm-libraries-spec §4.7.5
@@ -1207,7 +1207,7 @@ function _replace_definition!(
     definition = get(targets.definitions, to, nothing)
     if definition !== nothing
         owner_pool, idx = definition
-        owner_pool[idx] = _with_contribs(owner_pool[idx], authored)
+        owner_pool[idx] = _with_contribs(owner_pool[idx], authored; lhs = VarExpr(to))
         return
     end
     var = get(states, to, nothing)

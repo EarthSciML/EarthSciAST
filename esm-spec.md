@@ -7091,7 +7091,7 @@ For `couple`, `connector` defines the `ConnectorSystem` — the set of equations
 |---|---|
 | `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
 | `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the algebraic value of `to`: its last defining equation `to ~ g` becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
+| `replacement` | Replace the algebraic value of `to`: its last defining equation, bare (`to ~ g`) or indexed (`to[i] ~ g`, §6.3.1), becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
 
 `additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
 the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`

@@ -22,6 +22,7 @@ from . import compiler as _compiler
 from . import op_registry
 from ._show import canonical_key
 from .classification import (
+    _base_name,
     _derivative_targets,
     _op,
     cells_set,
@@ -2858,8 +2859,8 @@ def _apply_couple(
     union; ``replacement`` replaces the list.
 
     ``additive`` and ``multiplicative`` act on the LAST ``D(to)`` equation and
-    are refused when there is none; ``replacement`` acts on the LAST bare
-    ``to ~ g`` equation (or adds ``to ~ expression`` to the owner of an unknown
+    are refused when there is none; ``replacement`` turns the LAST equation
+    that defines ``to``, bare or indexed (§6.3.1), into ``to ~ expression`` (or adds ``to ~ expression`` to the owner of an unknown
     with no defining equation) and is refused when ``to`` has a ``D(to)``
     equation, is a parameter, names nothing, or occurs anywhere in an implicit
     equation of the pool as it stands when the connector applies (§10.3,
@@ -2868,8 +2869,8 @@ def _apply_couple(
     if not entry.connector or not entry.connector.equations:
         return
 
-    # The last TENDENCY (`D(x)`) of each target and its last bare definition
-    # (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+    # The last TENDENCY (`D(x)`) of each target and its last definition
+    # (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
     # (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g`
     # comes later; `replacement` reads the second.
     tendencies: dict[str, tuple[str, int]] = {}
@@ -2883,11 +2884,12 @@ def _apply_couple(
                 owners.setdefault(name, comp)
         for i, eq in enumerate(comp.equations):
             targets = _derivative_targets(eq.lhs)
+            defined = _base_name(eq.lhs)
             if targets:
                 for target in targets:
                     tendencies[target] = (sys_name, i)
-            elif isinstance(eq.lhs, str):
-                definitions[eq.lhs] = (sys_name, i)
+            elif defined is not None:
+                definitions[defined] = (sys_name, i)
             elif replacements and _is_implicit_equation(eq):
                 implicit_reads.update(iter_free_names(eq.lhs), iter_free_names(eq.rhs))
 
@@ -2940,7 +2942,7 @@ def _apply_couple(
                 continue
             sys_name, i = definitions[target]
             comp = components[sys_name]
-            comp.equations[i] = _equation_from(comp.equations[i], [authored])
+            comp.equations[i] = _equation_from(comp.equations[i], [authored], lhs=target)
             continue
         if target not in tendencies:
             error = (

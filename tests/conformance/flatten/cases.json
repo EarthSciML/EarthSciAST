@@ -10858,6 +10858,209 @@
       "lifted_shapes": {}
     },
     {
+      "id": "term_provenance_couple_replacement_indexed",
+      "tier": "term_provenance",
+      "fixture": "conformance/term_provenance/fixtures/couple_replacement_indexed.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Column.profile",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Column.field",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Column.load",
+          "role": "state",
+          "units": "1",
+          "default": 0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Column.scale",
+          "role": "parameter",
+          "units": "1",
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Obs.p",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            1,
+            2,
+            3
+          ],
+          "shape": [
+            "levels"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Obs"
+        },
+        {
+          "name": "Obs.f",
+          "role": "parameter",
+          "units": "1",
+          "default": 4,
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Obs"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Column.profile",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Column.field",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "levels",
+            "columns"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Column.profile",
+          "rhs": {"op": "*", "args": [3, "Obs.p"]},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Obs.p"]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Column.field",
+          "rhs": "Obs.f",
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": "Obs.f",
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Column.load"], "wrt": "t"},
+          "rhs": {"op": "index", "args": ["Column.profile", 2]},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "index", "args": ["Column.profile", 2]},
+              "origins": [
+                {
+                  "component": "Column"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Column",
+          "Obs"
+        ],
+        "coupling_rules": [
+          "couple(Column <-> Obs)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "levels",
+        "columns"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "term_provenance_couple_multiplicative",
       "tier": "term_provenance",
       "fixture": "conformance/term_provenance/fixtures/couple_multiplicative.esm",

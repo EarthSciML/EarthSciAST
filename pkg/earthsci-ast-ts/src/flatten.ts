@@ -88,6 +88,7 @@ import { isElementwiseNode } from './op-registry.js'
 import { lowerReactionsToEquations } from './reactions.js'
 import {
   algebraicUnknowns,
+  baseVariableName,
   brownianParameters as classifyBrownian,
   derivativeTarget,
   discreteParameters as classifyDiscrete,
@@ -2249,8 +2250,8 @@ function mapVariableBounds(
  * list.
  *
  * `additive` and `multiplicative` act on the LAST `D(to)` equation and are
- * refused when there is none; `replacement` acts on the LAST bare `to ~ g`
- * equation (or adds `to ~ expression` to the component that declares an
+ * refused when there is none; `replacement` turns the LAST equation that
+ * defines `to`, bare or indexed (§6.3.1), into `to ~ expression` (or adds `to ~ expression` to the component that declares an
  * unknown with no defining equation) and is refused when `to` has a `D(to)`
  * equation, is a parameter, names nothing, or is mentioned by an implicit
  * equation (§10.3, §4.7.2).
@@ -2265,8 +2266,8 @@ function applyCouple(
   const connectorEquations = connector?.equations
   if (connectorEquations === undefined || connectorEquations.length === 0) return
 
-  // The last TENDENCY (`D(x)`) of each target and its last bare definition
-  // (`x ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
+  // The last TENDENCY (`D(x)`) of each target and its last definition
+  // (`x ~ g`, or the indexed `x[i] ~ g`). `additive` and `multiplicative` are defined against the ODE RHS
   // (§10.3, §4.7.2), so they read the first map even when a bare `x ~ g` comes
   // later; `replacement` reads the second.
   const tendencies = new Map<string, [string, number]>()
@@ -2284,8 +2285,9 @@ function applyCouple(
     }
     comp.equations.forEach((eq, i) => {
       const target = derivativeTarget(eq.lhs)
+      const defined = baseVariableName(eq.lhs)
       if (target !== undefined) tendencies.set(target, [sysName, i])
-      else if (typeof eq.lhs === 'string') definitions.set(eq.lhs, [sysName, i])
+      else if (defined !== undefined) definitions.set(defined, [sysName, i])
       else if (replacements && isImplicitLhs(eq.lhs)) {
         for (const name of unboundNames(eq.lhs)) implicitReads.add(name)
         for (const name of unboundNames(eq.rhs)) implicitReads.add(name)
@@ -2353,7 +2355,7 @@ function applyCouple(
       }
       const [sysName, i] = definition
       const comp = components[sysName]
-      comp.equations[i] = equationFrom(comp.equations[i], [authored])
+      comp.equations[i] = { ...equationFrom(comp.equations[i], [authored]), lhs: target }
       continue
     }
 
