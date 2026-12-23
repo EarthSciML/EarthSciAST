@@ -80,7 +80,9 @@ if (mode === 'print') {
   for (const item of items) {
     const stem = path.join(out, item.id)
     try {
-      const doc = parseDocument(fs.readFileSync(item.path, 'utf-8'), item.format)
+      const doc = parseDocument(fs.readFileSync(item.path, 'utf-8'), item.format, {
+        canonical: true,
+      })
       fs.writeFileSync(`${stem}.json`, exact(doc))
     } catch (e) {
       fs.writeFileSync(`${stem}.error`, message(e))

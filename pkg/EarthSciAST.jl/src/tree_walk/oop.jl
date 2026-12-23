@@ -99,9 +99,10 @@ _oop_batch_enabled() = !_oop_merge_disabled()
 #   _NK_PARAM/_NK_TIME/_NK_CACHED  shared `sym`/`idx` (lane-invariant scalar)
 #   _NK_PARAM_GATHER  `payload` the ONE shared buffer; shared `idx` or `slots`
 #   _NK_CONST_GATHER / _NK_STATE_GATHER  `nodes`: each lane's ORIGINAL node,
-#                     resolved per lane at eval (subscripts are host integer
-#                     arithmetic — `_index_int` — so this is host work; the
-#                     state read is still one whole-array gather)
+#                     resolved per lane at eval. A state gather's subscripts are
+#                     host integer arithmetic (`_index_int`), and the read is
+#                     still one whole-array gather. A const gather's may also be
+#                     computed from the state, in some lanes and not in others.
 #   _NK_LOOPVAR       `refs`: each lane's counter Ref (values read per lane)
 #   _NK_CONTRACTION_LOOP  shared `op`/`literal`/`lo:step:hi`; `refs` all lanes'
 #                     counters; `children[1]` the batched body
@@ -165,7 +166,7 @@ const _OOP_NO_BATCH = _OopScalarBatches(_OopScalarBatch[], Tuple{Int, _Node}[], 
 #              const/state-gather payloads AND their whole subscript subtrees
 #              (each lane resolves its own — congruence across lanes is not
 #              required there, only that the kind sits at the same position)
-function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = false)::Bool
+function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
     k = n.kind
     if k === _NK_LITERAL
         fixed_lit ? print(io, "L", n.literal) : print(io, "l")
@@ -180,9 +181,6 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = fals
     elseif k === _NK_PARAM_GATHER
         print(io, "pg", objectid(n.payload))
     elseif k === _NK_CONST_GATHER
-        # The emitter handles computed selectors, but a read that a lazy
-        # guard may skip needs the scalar walk.
-        guarded && return false
         print(io, "cg")
     elseif k === _NK_STATE_GATHER
         print(io, "sg")
@@ -194,12 +192,12 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = fals
             io, "cl(", n.op, ",", n.literal, ",", spec.lo, ":", spec.step,
             ":", spec.hi, "){"
         )
-        _oop_batch_sig!(io, n.children[1], false, guarded) || return false
+        _oop_batch_sig!(io, n.children[1], false) || return false
         print(io, "}")
     elseif k === _NK_CONTRACTION
         print(io, "cn(", n.op, ",", n.literal, "){")
         for c in n.children
-            _oop_batch_sig!(io, c, false, guarded) || return false
+            _oop_batch_sig!(io, c, false) || return false
             print(io, ",")
         end
         print(io, "}")
@@ -208,17 +206,16 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = fals
         if op === :^ || op === :pow
             length(n.children) == 2 || return false
             print(io, "pw{")
-            _oop_batch_sig!(io, n.children[1], false, guarded) || return false
+            _oop_batch_sig!(io, n.children[1], false) || return false
             print(io, ",")
             # The exponent's IMMEDIATE literal is pinned; a non-literal exponent
             # recurses normally (its own literals stay wildcards).
-            _oop_batch_sig!(io, n.children[2], true, guarded) || return false
+            _oop_batch_sig!(io, n.children[2], true) || return false
             print(io, "}")
         else
             print(io, "o(", op, "){")
-            for (i, c) in enumerate(n.children)
-                lazy = guarded || (i > 1 && op in (:ifelse, :and, :or))
-                _oop_batch_sig!(io, c, false, lazy) || return false
+            for c in n.children
+                _oop_batch_sig!(io, c, false) || return false
                 print(io, ",")
             end
             print(io, "}")
@@ -231,6 +228,16 @@ end
 function _oop_batch_sig(n::_Node)::Union{Nothing, String}
     io = IOBuffer()
     return _oop_batch_sig!(io, n, false) ? String(take!(io)) : nothing
+end
+
+# The batched tree `b` over only its lanes `sel`.
+function _oop_batch_lanes(b::_OopBatchNode, sel::Vector{Int})::_OopBatchNode
+    pick(v) = isempty(v) ? v : v[sel]
+    return _OopBatchNode(
+        b.kind, b.op, b.literal, b.idx, b.sym, b.payload, pick(b.lanes_f), pick(b.slots),
+        pick(b.nodes), pick(b.refs), b.lo, b.hi, b.step,
+        _OopBatchNode[_oop_batch_lanes(c, sel) for c in b.children]
+    )
 end
 
 # Lower `L` congruent lane nodes to one batched node. Defensive: every

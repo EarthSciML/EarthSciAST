@@ -53,10 +53,13 @@ struct _DEMap
     # that wants it and dropped by the next write, because a base taken before a
     # write describes the map as it was.
     base::Base.RefValue{Union{Nothing, _DEVal}}
+    # Slots read since the last write by reads a base would serve
+    # (`_de_canon_pays!`).
+    demand::Base.RefValue{Int}
 end
 _DEMap(n::Int) = _DEMap(
     Vector{_DESlot}(nothing, n), zeros(Int32, n),
-    Base.RefValue{Union{Nothing, _DEVal}}(nothing)
+    Base.RefValue{Union{Nothing, _DEVal}}(nothing), Ref(0)
 )
 
 function _de_mark!(M::_DEMap, slots, section::Int32)
@@ -226,7 +229,7 @@ _de_ty(ctx::_DECtx, L::Int) = _de_ty(L, ctx.precision)
 _de_ty_i1(L::Int) = _MLIR.IR.TensorType(Int64[L], _MLIR.IR.Type(Bool))
 _de_ty_i64(dims::Vector{Int}) = _MLIR.IR.TensorType(Int64.(dims), _MLIR.IR.Type(Int64))
 _de_ty_i32(dims::Vector{Int}) = _MLIR.IR.TensorType(Int64.(dims), _MLIR.IR.Type(Int32))
-_de_tally!(ctx::_DECtx, k::Symbol) = (ctx.stats[k] = get(ctx.stats, k, 0) + 1; nothing)
+_de_tally!(ctx::_DECtx, k::Symbol, n::Int = 1) = (ctx.stats[k] = get(ctx.stats, k, 0) + n; nothing)
 
 # READ ATTRIBUTION. Every emitted `slice` / `gather` / `concatenate` is tallied
 # a second time under `<op>@<site>.<why>` — which EMITTER SITE was running and
@@ -311,7 +314,7 @@ end
 
 # ---- shape plumbing ----------------------------------------------------------
 
-function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int)::_DEVal
+function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int, T::Type = ctx.precision)::_DEVal
     a.len == L && return a
     a.len == 1 || _de_refuse(
         ctx,
@@ -323,7 +326,7 @@ function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int)::_DEVal
     )
     _de_tally!(ctx, :broadcast_in_dim)
     op = _hlo.broadcast_in_dim(
-        a.v; result_0 = _de_ty(ctx, L),
+        a.v; result_0 = _de_ty(L, T),
         broadcast_dimensions = _MLIR.IR.DenseArrayAttribute(Int64[0]),
         location = _de_loc()
     )
@@ -563,10 +566,11 @@ function _de_runs_as_gather(
         needzero::Bool
     )
     prods = _DEVal[]
+    at = Dict{_MLIR.IR.Value, Int}()
     for r in runs
-        sv = r[1]
-        sv === nothing && continue
-        any(q -> q.v == (sv::_DEVal).v, prods) || push!(prods, sv::_DEVal)
+        r[1] === nothing && continue
+        sv = r[1]::_DEVal
+        haskey(at, sv.v) || (push!(prods, sv); at[sv.v] = length(prods))
     end
     # All zeros: the slice path already emits exactly one constant for that.
     isempty(prods) && return nothing
@@ -579,8 +583,7 @@ function _de_runs_as_gather(
             pos[i] = zpos
         else
             sv, q = e::Tuple{_DEVal, Int}
-            k = findfirst(x -> x.v == sv.v, prods)::Int
-            pos[i] = offs[k] + q
+            pos[i] = offs[at[sv.v]] + q
         end
     end
     return _de_gather_op(ctx, base, pos)
@@ -678,6 +681,14 @@ _de_take(ctx::_DECtx, src::_DEVal, positions::Vector{Int})::_DEVal =
 # eight. So it is built only for a read that would otherwise cost more than the
 # piece cap in ops, which is the same line `_de_gather_is_cheaper` draws.
 #
+# AND ONLY ONCE THE READS PAY FOR IT. Planning the base visits every slot of the
+# map, and the next write drops it. A section that alternates small reads with
+# writes of one map (an observed fill, a prefix scan) would plan the whole map
+# at each step, so there the base waits until the reads since the last write
+# cover half the map, and an earlier read plans from its own producers. Planning
+# is then linear in the slots read. Once the fills are done nothing writes the
+# extended state again, and its base is built at the first read that wants it.
+#
 # BUILDING IT NEVER CALLS `_de_src`. An unwritten slot is the structural zero
 # every read form already carries; whether reading one is an ORDERING VIOLATION
 # is a property of the READ, and the read has already asked that question by the
@@ -688,11 +699,21 @@ function _de_canon_worth(opts::DirectEmitOptions, npieces::Int)
     return npieces > opts.gather_max_pieces
 end
 
+_de_canon_settled(ctx::_DECtx, M::_DEMap) =
+    M === ctx.ue && ctx.section == length(ctx.sections)
+
+function _de_canon_pays!(ctx::_DECtx, M::_DEMap, nread::Int)
+    M.base[] === nothing || return true
+    M.demand[] += nread
+    return _de_canon_settled(ctx, M) || 2 * M.demand[] >= length(M.m)
+end
+
 function _de_canon_base(ctx::_DECtx, M::_DEMap)::Union{Nothing, _DEVal}
     hit = M.base[]
     hit === nothing || return hit
     n = length(M.m)
     n == 0 && return nothing
+    _de_tally!(ctx, :plan_steps, n)
     prods = _DEVal[]
     at = Dict{_MLIR.IR.Value, Int}()
     needzero = false
@@ -803,17 +824,20 @@ _de_read(ctx::_DECtx, M::_DEMap, s::Int, why::Symbol = :read1)::_DEVal =
         _de_slice(ctx, e[1], e[2], e[2]; why = why)
 )
 
+# Slot 0 reads a structural zero: a ghost cell, or an entry a guard discards.
 function _de_gather(ctx::_DECtx, M::_DEMap, slots::Vector{Int})::_DEVal
     isempty(slots) &&
         _de_refuse(ctx, "an empty read", "a read of zero positions reached the emitter.")
-    srcs = _DESlot[_de_src(ctx, M, s) for s in slots]
+    _de_tally!(ctx, :plan_steps, length(slots))
+    srcs = _DESlot[s == 0 ? nothing : _de_src(ctx, M, s) for s in slots]
     runs, nzero = _de_run_decompose(srcs)
-    if _de_canon_worth(ctx.opts, length(runs))
+    if _de_canon_worth(ctx.opts, length(runs)) && _de_canon_pays!(ctx, M, length(slots))
         cb = _de_canon_base(ctx, M)
         # On a base in slot order the SAME read decomposes over plain slot
         # indices, so it re-enters the cost model one level down: affine slots
         # become one slice with no index constant, shattered ones one gather.
-        cb === nothing || return _de_emit_runs(ctx, _DESlot[(cb, s) for s in slots])
+        cb === nothing ||
+            return _de_emit_runs(ctx, _DESlot[s == 0 ? nothing : (cb, s) for s in slots])
     end
     return _de_emit_decomposed(ctx, srcs, runs, nzero)
 end
@@ -821,6 +845,7 @@ end
 function _de_write!(ctx::_DECtx, M::_DEMap, slots::Vector{Int}, val::_DEVal)
     m = M.m
     M.base[] = nothing
+    M.demand[] = 0
     if val.len == 1
         for s in slots
             m[s] = (val, 1)

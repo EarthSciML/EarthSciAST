@@ -395,17 +395,21 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node, ::Type{T} = Float64)::T where {T
         end
         return _de_host_fold(ctx, nd.op, T(nd.literal), terms)
     end
-    # Keep guarded gathers lazy when resolving a host subscript.
-    if nd.op === :ifelse
-        branch = _de_hostval(ctx, nd.children[1], T) != 0 ? 2 : 3
-        return _de_hostval(ctx, nd.children[branch], T)
-    elseif nd.op === :and
-        return all(ch -> _de_hostval(ctx, ch, T) != 0, nd.children)
-    elseif nd.op === :or
-        return any(ch -> _de_hostval(ctx, ch, T) != 0, nd.children)
+    return _de_host_lazy_op(ctx, nd.op, nd.children, ch -> _de_hostval(ctx, ch, T), T)
+end
+
+# An operator over the host values `val(child)`, evaluating only the operands
+# the interpreter evaluates: a guard keeps the table read it protects from being
+# resolved out of range.
+function _de_host_lazy_op(ctx::_DECtx, op::Symbol, children, val::F, ::Type{T})::T where {F, T}
+    if op === :ifelse
+        return val(children[val(children[1]) != 0 ? 2 : 3])
+    elseif op === :and
+        return all(ch -> val(ch) != 0, children)
+    elseif op === :or
+        return any(ch -> val(ch) != 0, children)
     end
-    c = Any[_de_hostval(ctx, ch, T) for ch in nd.children]
-    return _de_host_op(ctx, nd.op, c, T)
+    return _de_host_op(ctx, op, Any[val(ch) for ch in children], T)
 end
 
 # The host twins of `_de_fold_terms` and `_de_chain`. Under `tree_fold` they

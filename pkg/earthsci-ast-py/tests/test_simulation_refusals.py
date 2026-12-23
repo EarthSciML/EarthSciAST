@@ -390,7 +390,9 @@ def test_state_free_scalar_compile_failure_is_recorded_not_dropped(monkeypatch):
 
 def test_an_untaken_ifelse_branch_the_sympy_tier_cannot_lower_still_builds():
     """`ifelse(false, 1/0, 1)`: `false` has no SymPy lowering, and Julia and Rust
-    both answer the taken branch. The document builds and reads back."""
+    both answer the taken branch. The document builds and reads back. The
+    simplification pass would decide this all-literal conditional before the
+    SymPy tier sees it, so it is switched off here."""
     from earthsci_ast.problem import observed_field
 
     text = _doc(
@@ -416,7 +418,13 @@ def test_an_untaken_ifelse_branch_the_sympy_tier_cannot_lower_still_builds():
             }
         }
     )
-    prob = esm_problem(load_string(text), model_name="M", tspan=(0.0, 1.0), compiler="sympy")
+    prob = esm_problem(
+        load_string(text),
+        model_name="M",
+        tspan=(0.0, 1.0),
+        compiler="sympy",
+        passes="simplification=off",
+    )
     assert prob.scalar_build is None
     assert prob.scalar_build_error is not None
     assert float(np.asarray(observed_field(prob, "M.flux"))) == pytest.approx(1.0)
