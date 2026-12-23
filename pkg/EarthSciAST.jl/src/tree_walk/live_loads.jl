@@ -12,7 +12,7 @@
 # state (the edges and corners of a stencil's domain). Every class is a loop
 # nest the build emits and Julia compiles, so the compile time follows.
 #
-# Such an input gets a block of slots after the observeds', and the kernels
+# The entries read from such an input get slots after the observeds', and the kernels
 # concerned read it there. Only kernels whose class grows by it are changed: the
 # rest, and every affine box kernel the merge leaves alone, read the live buffer
 # directly as before. The indices were resolved and checked against the input's
@@ -24,9 +24,9 @@
 # kernel's direct read sees an unannounced write at the next call, and so does
 # this one.
 #
-# At a value type other than Float64 a block holds the input as that type (a dual
-# number with zero partials), as a materialized observed's does. The value is the
-# same; a derivative that is zero may change its sign (`-0.0 + 0.0`).
+# The loads always hold Float64 values, including under AD. Promoting a live
+# value to a dual before evaluating an operation such as sqrt at zero can
+# introduce NaN partials.
 #
 # In place and over the whole domain only. The out-of-place product takes its
 # buffers as arguments, a tile keeps every box kernel, and a lane program
@@ -38,28 +38,36 @@ mutable struct _LivePlan
     const base::Int
     n::Int
     const bufs::Vector{Vector{Float64}}
-    const offs::IdDict{Vector{Float64}, Int}
+    const slots::IdDict{Vector{Float64}, Dict{Int, Int}}
 end
-_LivePlan(base::Int) = _LivePlan(base, 0, Vector{Float64}[], IdDict{Vector{Float64}, Int}())
+_LivePlan(base::Int) = _LivePlan(
+    base, 0, Vector{Float64}[], IdDict{Vector{Float64}, Dict{Int, Int}}()
+)
 
-# The run-time half: buffer `bufs[k]` goes to `o[at[k]:…]` of the observed
-# buffer. A program workspace rebuilds it around its own buffers.
 struct _LiveLoads
     bufs::Vector{Vector{Float64}}
-    at::Vector{Int}
+    # For each source buffer, its (source index => packed index) pairs.
+    entries::Vector{Vector{Pair{Int, Int}}}
     n::Int
 end
-function _live_loads(pl::_LivePlan, n_states::Int)
+function _live_loads(pl::_LivePlan)
     isempty(pl.bufs) && return nothing
-    return _LiveLoads(pl.bufs, Int[pl.offs[b] - n_states + 1 for b in pl.bufs], pl.n)
+    entries = [sort!(collect(pl.slots[b]); by = last) for b in pl.bufs]
+    return _LiveLoads(pl.bufs, entries, pl.n)
 end
 
-@inline _run_live_loads!(::Nothing, o) = nothing
-function _run_live_loads!(l::_LiveLoads, o)
+function _run_live_loads!(l::_LiveLoads, ext::_ObsExtVec)
+    epoch = _epoch_value(ext.epoch)
+    ext.epoch.announced && ext.live_epoch === epoch && return nothing
+    o = ext.f64
+    off = length(o) - l.n
     for k in eachindex(l.bufs)
         b = l.bufs[k]
-        copyto!(o, l.at[k], b, 1, length(b))
+        for (src, dst) in l.entries[k]
+            @inbounds o[off + dst] = b[src]
+        end
     end
+    ext.live_epoch = epoch
     return nothing
 end
 
@@ -73,26 +81,41 @@ end
 # respect to parameters reads its shadow (discrete_shadow.jl).
 _is_live_read(a::_AccDesc) = _oop_x_forcfam(a.kind) && a.arr isa Vector{Float64}
 
-# The slot before buffer `b`'s block, which is made on first use.
-function _live_offset!(pl::_LivePlan, b::Vector{Float64})
-    return get!(pl.offs, b) do
-        off = pl.base + pl.n
-        push!(pl.bufs, b)
-        pl.n += length(b)
-        off
-    end
-end
-
-# The same read, at the same address, of the buffer's block.
-function _live_as_state(a::_AccDesc, pl::_LivePlan)
+# Build a slot table over the kernel's lanes, deduplicating source indices
+# even when several leaves or stages read the same entry.
+function _live_as_state(a::_AccDesc, pl::_LivePlan, cells::_CellSet, out, mis)
     _is_live_read(a) || return a
     b = a.arr::Vector{Float64}
-    off = _live_offset!(pl, b)
-    a.kind === _AK_ARR_FIXED && return _AccStateFixed(off + a.idx)
-    conn = a.kind === _AK_FORCING_BOX ? ((off + 1):(off + length(b))) : a.conn .+ off
-    return _mkacc(
-        _AK_STATE_TBL_BOX; conn = conn, s1 = a.s1, s2 = a.s2, s3 = a.s3, off = a.off, sx = a.sx
-    )
+    slots = get!(pl.slots, b) do
+        push!(pl.bufs, b)
+        Dict{Int, Int}()
+    end
+    function slot(i)
+        packed = get!(slots, i) do
+            pl.n += 1
+        end
+        return pl.base + packed
+    end
+    if a.kind === _AK_ARR_FIXED
+        i = slot(a.idx)
+        return _AccStateTblBox(i:i, 0, 0, 0, 1)
+    end
+    conn = Vector{Int}(undef, length(out))
+    for l in eachindex(conn)
+        addr = _oop_boxaddr(a, mis, l)
+        conn[l] = slot(a.kind === _AK_FORCING_BOX ? addr : a.conn[addr])
+    end
+    mis === nothing && return _AccStateTblBox(conn, 1, 0, 0, 1)
+    strides = cumprod(Int[1; length.(cells.ranges[1:(end - 1)])])
+    off = 1 - sum((first(r) - 1) * s for (r, s) in zip(cells.ranges, strides))
+    return _AccStateTblBox(conn, strides, off)
+end
+
+# Class merging can expand an invariant recipe with an access into every
+# lane. Keep the original kernels when that would repeat invariant work.
+function _live_merge_loses_invariants(K::_AccKernel)
+    return _cellset_ncells(K.cells) > 1 &&
+        any(r -> !_oop_inv_nodes_identical(_Node[r], _ -> K, 1), K.cse.inv_recipes)
 end
 
 # `kernels` with the live reads that keep them out of a common class made slot
@@ -116,13 +139,16 @@ function _load_live_reads!(
     out = nothing
     for js in sort!(collect(values(groups)); by = first)
         (length(js) > 1 && any(j -> reads[j], js)) || continue
+        any(j -> _live_merge_loses_invariants(kernels[j]), js) && continue
         own = _oop_x_kernel_sig(kernels[js[1]], true)
         all(j -> _oop_x_kernel_sig(kernels[j], true) == own, js) && continue
         out === nothing && (out = collect(_AccKernel, kernels))
         for j in js
             reads[j] || continue
             K = kernels[j]
-            out[j] = _AccKernel(K.cells, K.spine, _AccDesc[_live_as_state(a, pl) for a in K.acc], K.cse)
+            lanes, mis = _oop_acc_lanes(K.cells)
+            acc = _AccDesc[_live_as_state(a, pl, K.cells, lanes, mis) for a in K.acc]
+            out[j] = _AccKernel(K.cells, K.spine, acc, K.cse)
         end
     end
     return out === nothing ? kernels : out

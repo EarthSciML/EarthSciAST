@@ -7,10 +7,8 @@
 # hold:
 #   1. GROWTH — the kernels the build emits, and the size of their code, do not
 #      grow with N. (Counted, never timed.)
-#   2. IDENTITY — the values are the interpreter's, bit for bit. The derivatives
-#      are equal; the sign of a zero in them may differ, because a slot holds a
-#      dual number with zero partials where a buffer holds a plain number (as a
-#      materialized observed's slot does).
+#   2. IDENTITY — the values are the interpreter's, bit for bit. Live reads
+#      retain their scalar type when differentiating.
 #   3. LIVENESS — a write to an input is seen at the next call, announced or not,
 #      and a program workspace reads the forcing set it is handed.
 using Test
@@ -38,23 +36,23 @@ function _ll_doc(ntr::Int; observed::Bool = false)
             jidx(w, jop("min", jop("+", "i", 2 - d), 2))
         )
         flux = jop("+", jop("*", 0.75, up(1)), jop("*", 0.25, up(2)))
+        source = s
+        if observed
+            source = "tot$n"
+            vars[source] = Dict("type" => "unknown", "shape" => ["x"])
+            push!(eqs, Dict("lhs" => source, "rhs" => faq(jop("*", 2.0, jidx(q, "i"), jidx(s, "i")))))
+        end
         push!(
             eqs, Dict(
                 "lhs" => faq(Dict("op" => "D", "args" => Any[jidx(q, "i")], "wrt" => "t")),
                 "rhs" => faq(
                     jop(
                         "+", jop("*", "k", jop("-", flux, jidx(q, "i"))),
-                        jop("*", jidx(s, "i"), jop("exp", jop("*", -1, jidx(q, "i"))))
+                        jop("*", jidx(source, "i"), jop("exp", jop("*", -1, jidx(q, "i"))))
                     )
                 )
             )
         )
-    end
-    # A materialized observed, so the slot space has a second part already.
-    if observed
-        vars["tot"] = Dict("type" => "unknown", "shape" => ["x"])
-        push!(eqs, Dict("lhs" => "tot", "rhs" => faq(jop("*", 2.0, jidx("q1", "i"), jidx("s1", "i")))))
-        eqs[1]["rhs"]["expr"] = jop("+", eqs[1]["rhs"]["expr"], jop("*", 0.0, jidx("tot", "i")))
     end
     return Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "live_loads"),
@@ -159,6 +157,93 @@ end
         @test isequal(native, interp)
         @test isequal(native[1], native[4]) && isequal(native[2], native[3])
         @test !isequal(native[1], native[2])
+    end
+
+    @testset "sparse reads pack only the diagonal entries" begin
+        doc = _ll_doc(2)
+        model = doc["models"]["M"]
+        pa = _ll_arrays(2)
+        for n in 1:2
+            model["variables"]["s$n"]["shape"] = ["x", "x"]
+            pa["M.s$n"] = [Float64(i + j + n) for i in 1:_LL_NX, j in 1:_LL_NX]
+            model["equations"][n]["rhs"]["expr"] = jop("*", jidx("s$n", "i", "i"), jidx("q$n", "i"))
+        end
+        prob = esm_problem(doc, (0.0, 1.0); param_arrays = pa)
+        ref = esm_problem(doc, (0.0, 1.0); param_arrays = pa, compiler = :interpreter)
+        @test prob.f!.observed.loads.n == 2 * _LL_NX
+        @test isequal(_ll_du(prob, prob.u0), _ll_du(ref, prob.u0))
+        pa["M.s2"][2, 2] += 1
+        @test isequal(_ll_du(prob, prob.u0), _ll_du(ref, prob.u0))
+    end
+
+    @testset "Jacobian at a zero live value" begin
+        doc = _ll_doc(2)
+        for (n, eq) in enumerate(doc["models"]["M"]["equations"])
+            eq["rhs"]["expr"] = jop("*", jop("sqrt", jidx("s$n", "i")), jidx("q$n", "i"))
+        end
+        pa = _ll_arrays(2)
+        pa["M.s1"] .= 4.0
+        pa["M.s2"] .= 9.0
+        pa["M.s2"][2] = 0.0
+        prob = esm_problem(doc, (0.0, 1.0); param_arrays = pa)
+        ref = esm_problem(doc, (0.0, 1.0); param_arrays = pa, compiler = :interpreter)
+        @test _ll_stats(prob).n_live_loads == 2
+        jac(pr) = ForwardDiff.jacobian(u -> _ll_du(pr, u), pr.u0)
+        @test jac(prob) == jac(ref)
+    end
+
+    @testset "runtime array parameter writes are visible" begin
+        doc = _ll_doc(2)
+        for (name, value) in _ll_arrays(2)
+            doc["models"]["M"]["variables"][split(name, '.')[2]]["default"] = value
+        end
+        for program_build in (false, true)
+            prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = true, program_build)
+            @test _ll_stats(prob).n_live_loads > 0
+            before = _ll_du(prob, prob.u0)
+            forcing_buffers(prob)[Symbol("M.s2")][2] += 1
+            @test _ll_du(prob, prob.u0, prob.p, 0.5) != before
+        end
+    end
+
+    @testset "fixed live reads keep invariant math hoisted" begin
+        doc = _ll_doc(2)
+        for (n, eq) in enumerate(doc["models"]["M"]["equations"])
+            eq["rhs"]["expr"] = jop("*", jop("exp", jidx("w$n", 1)), jidx("q$n", "i"))
+        end
+        prob = esm_problem(doc, (0.0, 1.0); param_arrays = _ll_arrays(2))
+        @test _ll_stats(prob).n_live_loads == 0
+        @test _ll_stats(prob).n_acc_inv_slots == 2
+    end
+
+    @testset "scalar parameter changes reuse the announced load" begin
+        pa, pa_ref = _ll_arrays(2), _ll_arrays(2)
+        prob = _ll_problem(2, pa)
+        ref = _ll_problem(2, pa_ref; compiler = :interpreter)
+        LLA._declare_announced!(prob)
+        @test _ll_stats(prob).n_live_loads > 0
+        @test isequal(_ll_du(prob, prob.u0), _ll_du(ref, prob.u0))
+        # Delay the announcement to detect an unexpected copy after changing p.
+        pa["M.s2"][2] += 1
+        p2 = (; var"M.k" = 0.4)
+        @test isequal(_ll_du(prob, prob.u0, p2), _ll_du(ref, prob.u0, p2))
+        pa_ref["M.s2"][2] += 1
+        LLA.notify_forcing_refresh!(prob)
+        @test isequal(_ll_du(prob, prob.u0, p2), _ll_du(ref, prob.u0, p2))
+    end
+
+    @testset "live loads feed a merged observed fill" begin
+        pa = _ll_arrays(2)
+        prob = _ll_problem(2, pa; doc = (; observed = true))
+        @test _ll_stats(prob).n_mat_array_obs == 2
+        @test only(prob.f!.observed.levels).kernels.n_emitted == 1
+        u = prob.u0
+        before = _ll_du(prob, u)
+        slot = prob.var_map["M.q2[2]"]
+        pa["M.s2"][2] += 1
+        after = _ll_du(prob, u)
+        @test findall(!iszero, after - before) == [slot]
+        @test after[slot] - before[slot] ≈ 2 * u[slot] * exp(-u[slot])
     end
 
     @testset "an index outside the input is still refused" begin

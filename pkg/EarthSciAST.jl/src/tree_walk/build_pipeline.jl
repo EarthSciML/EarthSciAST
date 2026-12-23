@@ -1129,7 +1129,7 @@ function _seal_fill_levels(
         out.dynamic, out.constant, out.forcing, out.time, out.lane, _OopFillLevel[], acc_kernels,
         scan_folds,
         fused_scans, class_merge_diag, n_state_scan_folds,
-        live === nothing ? nothing : _live_loads(live, n_states)
+        live === nothing ? nothing : _live_loads(live)
     )
 end
 

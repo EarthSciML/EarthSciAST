@@ -237,18 +237,19 @@ function (f::_Rhs)(du, u, p, t)
         _run_stage!(f.state, du, u, p, t, T)
     else
         ext = obs.ext
-        o = _obsext_buf(ext, T)
-        uv = _ObsSplitVec(_obsext_state(ext, u, T), o, obs.n_states)
+        loads = obs.loads
+        n_live = loads === nothing ? 0 : loads.n
+        o = _obsext_buf(ext, T, n_live)
+        live = loads !== nothing && T !== Float64 ?
+            view(ext.f64, (length(o) + 1):length(ext.f64)) : nothing
+        state = length(ext.f64) == n_live ? u : _obsext_state(ext, u, T)
+        uv = _ObsSplitVec(state, o, obs.n_states, live)
         duv = _ObsSplitVec(du, o, obs.n_states)
         if !isempty(obs.const_levels) && _obsext_const_stale(ext, T, p)
             _fill_obs_levels!(obs.const_levels, duv, uv, p, t, T)
             _obsext_mark_const!(ext, T, p)
         end
-        if obs.loads !== nothing && (!ext.epoch.announced || _obsext_forcing_stale(ext, T, p))
-            _run_live_loads!(obs.loads, o)
-            # Stale forcing levels run next and mark it themselves.
-            isempty(obs.forcing_levels) && _obsext_mark_forcing!(ext, T, p)
-        end
+        loads === nothing || _run_live_loads!(loads, ext)
         # Under unannounced writers a new `t` refills the lane tier too, as
         # it does the forcing tier.
         lstale = !isempty(obs.lane_levels) && (
