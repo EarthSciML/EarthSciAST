@@ -33,7 +33,23 @@ permissions:
   contents: read
 
 jobs:
+  # Holds a pull request's CI until a reviewer of the `pr-ci` environment
+  # (normally codebot, once it has reviewed the commit) approves the run.
+  # On other events it passes at once. Don't skip it there instead: a skipped job
+  # also skips all jobs after it that don't override `if`, so CI on main and
+  # releases would silently shrink.
+  approve:
+    name: CI approval (docs)
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'pr-ci' || '' }}   # only pull requests wait
+      deployment: false
+    steps:
+      - run: echo "CI approved"
+
   plan:
+    needs: approve
     runs-on: ubuntu-latest
     outputs:
       bindings: ${{ steps.plan.outputs.bindings }}
