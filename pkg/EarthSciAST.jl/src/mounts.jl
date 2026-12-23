@@ -1531,7 +1531,7 @@ function _inline_toplevel_form!(
             component = _apply_mount_lift(
                 component, edge.lift_over, get(comp, "index_sets", nothing),
                 get(doc, "index_sets", nothing), ctx.env, mount_noun;
-                lifted_siblings = setdiff(lifted, (name,))
+                lifted_siblings = lifted, self_name = name
             )
             component isa AbstractDict && delete!(component, "tests")
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)

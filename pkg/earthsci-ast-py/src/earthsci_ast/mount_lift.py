@@ -143,7 +143,9 @@ def lifted_models(models: dict[str, Any]) -> set[str]:
     }
 
 
-def _refuse_lifted_reads(component: Any, lifted: frozenset[str], where: str) -> None:
+def _refuse_lifted_reads(
+    component: Any, lifted: frozenset[str], where: str, self_name: str | None
+) -> None:
     """Refuse a lifted component that reads another lifted one by name (esm-spec
     §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
     read on the subscripts of one column, which name no element of the lifted
@@ -158,6 +160,7 @@ def _refuse_lifted_reads(component: Any, lifted: frozenset[str], where: str) -> 
                 other, dot, _ = node.partition(".")
                 if (
                     dot
+                    and other != self_name
                     and other in lifted
                     and other not in own
                     and not any(c.isspace() for c in node)
@@ -1086,6 +1089,7 @@ def lift_component(
     host_env: dict[str, int],
     where: str,
     lifted_siblings: frozenset[str] = frozenset(),
+    self_name: str | None = None,
 ) -> None:
     """Rewrite one extracted, fully expanded component in place."""
     for axis in axes:
@@ -1104,7 +1108,7 @@ def lift_component(
 
     sizes = [_axis_size(host_index_sets, host_env, axis) for axis in axes]
     if lifted_siblings:
-        _refuse_lifted_reads(component, lifted_siblings, where)
+        _refuse_lifted_reads(component, lifted_siblings, where, self_name)
     variables = _variable_shapes(component, leaf_index_sets)
     for path, system in _systems(component):
         system.pop("tests", None)

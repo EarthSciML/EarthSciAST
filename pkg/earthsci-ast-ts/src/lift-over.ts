@@ -96,6 +96,7 @@ function refuseLiftedReads(
   component: JsonObject,
   lifted: ReadonlySet<string>,
   location: string,
+  selfName?: string,
 ): void {
   if (lifted.size === 0) return
   const visit = (system: JsonObject): void => {
@@ -105,7 +106,7 @@ function refuseLiftedReads(
         const dot = value.indexOf('.')
         if (dot < 0 || /\s/.test(value)) return
         const other = value.slice(0, dot)
-        if (lifted.has(other) && !Object.hasOwn(own, other)) {
+        if (other !== selfName && lifted.has(other) && !Object.hasOwn(own, other)) {
           throw new EsmMachineryError(
             ERROR_CODES.LIFT_OVER_UNSUPPORTED,
             `${location}: lift_over cannot read '${value}' of the lifted sibling '${other}' by name; map it to a parameter with a variable_map`,
@@ -1200,6 +1201,7 @@ export function applyMountLiftOver(
   hostEnv: Readonly<Record<string, number>>,
   location: string,
   liftedSiblings: ReadonlySet<string> = new Set(),
+  selfName?: string,
 ): void {
   const axes = readAxes(edge, location)
   if (axes === undefined || !isObject(component)) return
@@ -1224,7 +1226,7 @@ export function applyMountLiftOver(
   const wrapper = { [section]: { mounted: component } }
   const expanded = expandDocument(wrapper)[section].mounted
   const table = new ComponentShapes(expanded, leaf)
-  refuseLiftedReads(expanded, liftedSiblings, location)
+  refuseLiftedReads(expanded, liftedSiblings, location, selfName)
   liftSystem(expanded, [], table, axes, liftSizes, location)
   for (const equation of table.equations) liftEquation(equation, table, axes, liftSizes, location)
 

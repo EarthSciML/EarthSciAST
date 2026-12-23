@@ -500,18 +500,24 @@ pub(crate) fn components_read(system: &Value) -> BTreeSet<String> {
     fn walk(
         system: &Value,
         registry: &crate::operator_refs::OperatorRegistry,
+        memo: &crate::operator_refs::DependencyMemo,
         out: &mut BTreeSet<String>,
     ) {
         let subsystems = system["subsystems"].as_object();
         let mut read = |site: &Value| {
             if let Ok(expr) = serde_json::from_value::<Expr>(site.clone()) {
-                crate::operator_refs::for_each_site_dependency(&expr, registry, &mut |name| {
-                    if let Some((head, _)) = name.split_once('.')
-                        && !subsystems.is_some_and(|own| own.contains_key(head))
-                    {
-                        out.insert(head.to_string());
-                    }
-                });
+                crate::operator_refs::for_each_site_dependency(
+                    memo,
+                    &expr,
+                    registry,
+                    &mut |name| {
+                        if let Some((head, _)) = name.split_once('.')
+                            && !subsystems.is_some_and(|own| own.contains_key(head))
+                        {
+                            out.insert(head.to_string());
+                        }
+                    },
+                );
             }
         };
         for block in [
@@ -558,14 +564,14 @@ pub(crate) fn components_read(system: &Value) -> BTreeSet<String> {
             }
         }
         for sub in subsystems.into_iter().flat_map(Map::values) {
-            walk(sub, registry, out);
+            walk(sub, registry, memo, out);
         }
     }
     let registry = crate::operator_refs::OperatorRegistry::from_json(
         system["operators"].as_object().into_iter().flatten(),
     );
     let mut out = BTreeSet::new();
-    walk(system, &registry, &mut out);
+    walk(system, &registry, &Default::default(), &mut out);
     out
 }
 

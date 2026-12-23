@@ -1664,7 +1664,8 @@ function inlineTopLevelRef(
         hostIndexSets,
         rootEnv,
         `${form.block}.${name} (ref '${ref}')`,
-        new Set([...lifted].filter((sibling) => sibling !== name)),
+        lifted,
+        name,
       )
       mergeSubsystemIndexSets(registry, parsed, ref, rootEnv)
 

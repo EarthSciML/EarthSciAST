@@ -711,5 +711,23 @@ def test_lift_leaves_mismatched_named_axis_orders_to_broadcast(tmp_path):
     assert gather["args"][0]["op"] == "+"
 
 
+def test_top_level_mounts_share_the_lifted_names(monkeypatch):
+    from earthsci_ast import parse
+
+    doc = _parse_esm_data(load_fixture(FIXTURES / "siblings-host.esm"))
+    seen = []
+    original = parse._resolve_toplevel_mount
+
+    def resolve(*args, lifted_siblings, **kwargs):
+        seen.append(lifted_siblings)
+        return original(*args, lifted_siblings=lifted_siblings, **kwargs)
+
+    monkeypatch.setattr(parse, "_resolve_toplevel_mount", resolve)
+    with pytest.raises(SubsystemRefError, match="lifted sibling"):
+        resolve_model_refs(doc, str(FIXTURES))
+    assert seen[0] is seen[1]
+    assert seen[0] == {"Source", "Reader"}
+
+
 def test_a_dotted_location_is_not_a_sibling_read():
     load_path(FIXTURES / "siblings-location-host.esm")

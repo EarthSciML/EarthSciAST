@@ -979,6 +979,32 @@ fn a_recorded_axis_must_be_declared_by_the_host() {
 }
 
 #[test]
+fn a_guess_keeps_its_external_input() {
+    let mut doc = small_host();
+    let _column = mount_test_column(
+        &mut doc,
+        "guess_input",
+        json!({
+            "variables": {"y": {"type": "unknown", "units": "1"}},
+            "guesses": {"y": "Shared.initial"},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": {"op": "-", "args": ["y"]}}
+            ]
+        }),
+    );
+    doc["models"]["Shared"] = json!({
+        "variables": {"initial": {"type": "parameter", "units": "1", "default": 3}},
+        "equations": []
+    });
+    let file = recording(&doc).unwrap();
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert!(cell.inputs.contains_key("Shared.initial"));
+    assert!(cell.system.parameters.contains_key("Shared.initial"));
+    assert!(matches!(&cell.system.guesses["Col.y"], Expr::Variable(n) if n == "Shared.initial"));
+}
+
+#[test]
 fn an_initial_condition_keeps_its_external_input() {
     let mut doc = small_host();
     let _column = mount_test_column(

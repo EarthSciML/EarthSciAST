@@ -25,7 +25,7 @@ function _mount_lift_axis_size(sets, axis, env)
     return _raw_get(fold_mount_contribution(decl, env), "size", nothing)
 end
 
-function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where; lifted_siblings = Set{String}())
+function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where; lifted_siblings = Set{String}(), self_name = nothing)
     axes = _read_mount_lift_axes(raw_axes, where)
     axes === nothing && return component
     for axis in axes
@@ -57,7 +57,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
     expanded = expand_document(doc)["models"][name]
     shapes, expanded_equations = _mount_lift_shapes(expanded)
-    _refuse_lifted_reads(component, lifted_siblings, where)
+    _refuse_lifted_reads(component, lifted_siblings, where, self_name)
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)
@@ -362,7 +362,7 @@ _lifted_models(models) = Set{String}(
 # Refuse a lifted component that reads another lifted one by name (esm-spec §4.7
 # "Sibling reads"). The rewrite sees one component, so it would leave the read on
 # the subscripts of one column, which name no element of the lifted variable.
-function _refuse_lifted_reads(component, lifted, where)
+function _refuse_lifted_reads(component, lifted, where, self_name)
     isempty(lifted) && return
     definitions = get(component, "operators", Dict())
     templates = _TplTable(definitions)
@@ -372,7 +372,7 @@ function _refuse_lifted_reads(component, lifted, where)
         function check(ref)
             (occursin('.', ref) && !any(isspace, ref)) || return
             other = first(eachsplit(ref, '.'))
-            other in lifted && !haskey(own, other) && _mount_lift_fail(
+            other != self_name && other in lifted && !haskey(own, other) && _mount_lift_fail(
                 where, "cannot read '$ref' of the lifted sibling '$other' by name; " *
                     "map it to a parameter with a `variable_map`"
             )

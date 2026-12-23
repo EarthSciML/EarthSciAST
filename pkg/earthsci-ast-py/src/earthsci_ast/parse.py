@@ -2107,6 +2107,7 @@ def _apply_edge_lift(
     host_env: dict[str, int] | None,
     pointer: str,
     lifted_siblings: frozenset[str] = frozenset(),
+    self_name: str | None = None,
 ) -> Model | ReactionSystem:
     """Lift the resolved component and give the host's fixpoint its lifted AST."""
     if LIFT_OVER_KEY not in edge:
@@ -2131,7 +2132,14 @@ def _apply_edge_lift(
     try:
         axes = read_lift_axes(edge[LIFT_OVER_KEY], pointer)
         lift_component(
-            raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer, lifted_siblings
+            raw,
+            axes,
+            parsed.index_sets,
+            host_index_sets,
+            host_env or {},
+            pointer,
+            lifted_siblings,
+            self_name,
         )
     except MountLiftError as exc:
         raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
@@ -3149,7 +3157,7 @@ def resolve_model_refs(
                 parent_metaparameters=parent_metaparameters,
                 mount_chain=_mount_chain,
                 forwarded=_forwarded,
-                lifted_siblings=lifted - {name},
+                lifted_siblings=lifted,
             )
             if LIFT_OVER_KEY in value:
                 resolved_lifts.add(name)
@@ -3391,7 +3399,14 @@ def _resolve_toplevel_mount(
     # (esm-spec §9.6.4 rule 1).
     _attach_mounted_template_form(templates, parsed, component)
     component = _apply_edge_lift(
-        component, edge, parsed, host_index_sets, parent_metaparameters, pointer, lifted_siblings
+        component,
+        edge,
+        parsed,
+        host_index_sets,
+        parent_metaparameters,
+        pointer,
+        lifted_siblings,
+        name,
     )
     _merge_subsystem_index_sets(
         registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})

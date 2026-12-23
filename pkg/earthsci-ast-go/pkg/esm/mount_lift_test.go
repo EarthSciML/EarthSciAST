@@ -336,3 +336,24 @@ func TestLiftedSiblingLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSiblingShapesFollowOnlyReadDefinitions(t *testing.T) {
+	operators := map[string]any{}
+	call := func(i int, arg string) any {
+		return map[string]any{"op": "apply_operator", "name": fmt.Sprint("f", i), "bindings": map[string]any{"x": arg}}
+	}
+	var body any = "x"
+	for i := 0; i < 24; i++ {
+		operators[fmt.Sprint("f", i)] = map[string]any{"params": []any{"x"}, "body": body}
+		body = map[string]any{"op": "+", "args": []any{call(i, "x"), call(i, "x")}}
+	}
+	s := newSiblingShapes(map[string]any{
+		"operators": operators,
+		"variables": map[string]any{"c": map[string]any{}, "a": map[string]any{"shape": []any{"lev"}}, "out": map[string]any{}},
+		"equations": []any{map[string]any{"lhs": "out", "rhs": call(23, "a")}},
+	})
+	require.Empty(t, s.shape("c"))
+	require.Empty(t, s.calls)
+	require.Equal(t, []string{"lev"}, s.shape("out"))
+	require.Len(t, s.calls, 24)
+}
