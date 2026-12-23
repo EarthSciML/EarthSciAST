@@ -1308,6 +1308,33 @@ end
         @test operation_counts[1][2] <= 2  # at most one state slice per table
     end
 
+    @testset "scalar batches partition shared tables by selector shape" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        for n in (8, 16)
+            vars = Dict{String, Any}(
+                "a" => merge(_de_param([2.0, 7.0, 17.0]), Dict("shape" => ["entry"])),
+                "b" => merge(_de_param([11.0, 13.0, 19.0]), Dict("shape" => ["entry"]))
+            )
+            eqs = Dict{String, Any}[]
+            for (state, table) in (("x", "a"), ("y", "b"), ("z", "a"))
+                vars[state] = _de_state(shape = ["n"])
+                cell = _de_ix(state, "i")
+                lower_bin = state == "z" ? _de_o("ifelse", _de_o(">", cell, 0.5), 2, 3) : 2
+                sub = _de_o("ifelse", _de_o(">", cell, 1.5), 1, lower_bin)
+                push!(eqs, Dict("lhs" => _de_ao(_de_Dt(cell)), "rhs" => _de_ao(_de_ix(table, sub))))
+            end
+            sets = merge(_de_nset(n), Dict("entry" => Dict("kind" => "interval", "size" => 3)))
+            doc = _de_doc("MixedLookupSelectors", vars, eqs; index_sets = sets)
+            ics = Dict("M.$state[$i]" => Float64(mod(i, 3)) for state in ("x", "y", "z") for i in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test length(only(fo.rhs.rhs_batches.groups).slots) == 3n
+            d, counts, _ = _de_compare("mixed lookup selectors, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 3
+            @test get(counts, "slice", 0) <= 3  # at most one state slice per selector group
+        end
+    end
+
     @testset "scalar contraction with a computed constant gather" begin
         n = 8
         subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)

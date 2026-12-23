@@ -236,12 +236,10 @@ function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
     wraps = Symbol[]
     for d in eachindex(first_node.children)
         nodes = _E._Node[nd.children[d] for nd in lanes]
-        sig = _E._oop_batch_sig(first(nodes))
-        sig === nothing && return nothing
         n, pol = cg.dims[d], cg.boundary[d]
         wrap = :none
         for nd in nodes
-            _E._oop_batch_sig(nd) == sig && _de_batch_selector(ctx, fr, nd) || return nothing
+            _de_batch_selector(ctx, fr, nd) || return nothing
             # Prove each original selector before combining lanes. A failed
             # proof is diagnosed by the scalar walk in its original order.
             r = _de_subrange(ctx, fr, nd)
@@ -272,19 +270,16 @@ function _de_batch_cgather(
     # Float32 has a separate host-integer path for precision-sensitive axes.
     (L > 1 && ctx.precision === Float64) || return nothing
     nodes = b.nodes
-    cg = first(nodes).payload
-    fr = _DEScalarFrame(cache, nothing)
-    if all(nd -> nd.payload === cg, nodes)
-        plan = _de_batch_cgather_plan(ctx, nodes, fr)
-        return plan === nothing ? nothing : _de_batch_cgather_emit(ctx, plan, L, cache)
-    end
 
-    # A structural batch can contain several tables at this position. Group
-    # by payload identity in first-appearance order, keeping each lane index.
-    by_table = IdDict{_E._ConstGatherArray, Vector{Int}}()
+    # The outer signature hides both the table and its selectors. Group by
+    # payload identity and per-axis selector signatures in first-appearance order.
+    by_table = IdDict{_E._ConstGatherArray, Dict{Tuple, Vector{Int}}}()
     groups = Vector{Int}[]
     for (l, nd) in enumerate(nodes)
-        group = get!(by_table, nd.payload::_E._ConstGatherArray) do
+        sig = Tuple(_E._oop_batch_sig(ch) for ch in nd.children)
+        any(isnothing, sig) && return nothing
+        by_selector = get!(() -> Dict{Tuple, Vector{Int}}(), by_table, nd.payload::_E._ConstGatherArray)
+        group = get!(by_selector, sig) do
             push!(groups, Int[])
             return last(groups)
         end
@@ -293,8 +288,10 @@ function _de_batch_cgather(
 
     # Check all groups before emitting anything so a failed proof falls back
     # to the scalar walk with the original diagnostic order.
+    fr = _DEScalarFrame(cache, nothing)
     plans = [_de_batch_cgather_plan(ctx, view(nodes, group), fr) for group in groups]
     any(isnothing, plans) && return nothing
+    length(groups) == 1 && return _de_batch_cgather_emit(ctx, only(plans), L, cache)
     pieces = _DEVal[
         _de_bcast(ctx, _de_batch_cgather_emit(ctx, plan, length(group), cache), length(group))
             for (group, plan) in zip(groups, plans)
