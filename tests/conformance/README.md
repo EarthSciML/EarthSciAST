@@ -41,6 +41,11 @@ tests/conformance/
 │   ├── manifest.json               #   `"runner": "inline_tests"`
 │   ├── fixtures/<id>.esm           #   one document: a filter on an equation and on an observed
 │   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
+├── faq_stepped_ranges/             # what a `faq` range [start, step, stop] iterates (CONFORMANCE_SPEC §5.45.4)
+│   ├── README.md                   #   the contract, and the misreading it pins
+│   ├── manifest.json               #   `"runner": "inline_tests"`
+│   ├── fixtures/<id>.esm           #   one document per position a stepped symbol is read in
+│   └── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 ├── recurrence/                     # a causal self-reference's ordered sweep (CONFORMANCE_SPEC §5.19, §5.45.4)
 │   ├── README.md                   #   the contract: why the fixtures pin ORDER, the routes, the refusals
 │   ├── manifest.json               #   `"runner": "inline_tests"`; the documents live in tests/fixtures/recurrence
