@@ -542,6 +542,17 @@ end
             )
         end
 
+        @testset "exact compound rows with computed columns" begin
+            # The row is in range, but its intermediate sum loses low bits in Float32.
+            lookup(name, offset) = _op(
+                "index", "B", _op("-", _op("+", "k", offset), offset), side(name)
+            )
+            compare(
+                scalar_program(["a" => lookup("a", 2^25), "b" => lookup("b", 2^26)]),
+                ([1.0, -1.0], [-1.0, 1.0]), [2]
+            )
+        end
+
         @testset "guards that discard a read past the table" begin
             # Lanes whose guards switch at different counters. The branch a guard
             # discards reads past the end of the table, which the native program

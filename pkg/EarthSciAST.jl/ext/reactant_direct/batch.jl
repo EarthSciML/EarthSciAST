@@ -354,7 +354,7 @@ function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
         if exact
             # Resolve and wrap in host integer arithmetic before emitting the
             # gather. In binary32, even one rounded counter can change the row.
-            vals = Int[_E._const_gather_sub(cg, d, _de_host_subscript(ctx, nd)) for nd in nodes]
+            vals = Int[_E._const_gather_sub(cg, d, _de_index_int(ctx, nd)) for nd in nodes]
             push!(axes, allequal(vals) ? first(vals) : vals)
             push!(wraps, :none)
         else
