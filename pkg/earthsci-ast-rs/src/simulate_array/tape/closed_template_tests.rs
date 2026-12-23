@@ -1197,3 +1197,39 @@ fn a_called_apply_holds_only_the_weights_it_reads() {
         }
     }
 }
+
+#[test]
+fn a_called_apply_holds_only_its_fixed_weight() {
+    let n = 16;
+    let weights: Vec<Vec<_>> = (0..n)
+        .map(|i| (0..n).map(|j| i * n + j + 1).collect())
+        .collect();
+    let doc = document(
+        "fixed_weight",
+        json!({"rows": {"kind": "interval", "size": n},
+               "cols": {"kind": "interval", "size": n}}),
+        json!({
+            "variables": {
+                "w": {"type": "unknown", "shape": ["rows", "cols"]},
+                "u": {"type": "unknown"}
+            },
+            "operators": {
+                "weighted": {"params": ["weights", "x"],
+                    "body": op("*", vec![ix("weights", vec![json!(2), json!(3)]), json!("x")])}
+            },
+            "equations": [
+                {"lhs": "w", "rhs": {"op": "const", "args": [], "value": weights}},
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                 "rhs": apply("weighted", json!({"weights": "w", "x": "u"}))}
+            ]
+        }),
+    );
+    let (prog, _) = oracle_ab(doc);
+    let f = prog
+        .funcs
+        .iter()
+        .find(|f| f.rules.iter().any(|r| r.name == "operator weighted"))
+        .expect("weighted is a compiled call");
+    assert!(f.tables.const_data.iter().all(|d| d.values.len() < n * n));
+    assert!(f.slab.total_elems < n * n);
+}

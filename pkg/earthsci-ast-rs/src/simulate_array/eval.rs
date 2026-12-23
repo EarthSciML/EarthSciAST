@@ -2016,6 +2016,10 @@ pub(crate) fn take_fault() -> Option<Fault> {
     CONST_OOB.with(|c| c.borrow_mut().take().map(|l| l.fault))
 }
 
+pub(super) fn fault_pending() -> bool {
+    CONST_OOB.with(|c| c.borrow().is_some())
+}
+
 /// The fault latch of one evaluation: made on entry, it holds whatever the
 /// caller had latched and leaves the latch empty for the evaluation;
 /// [`Self::take`] and [`Self::finish`] read the evaluation's own fault, and

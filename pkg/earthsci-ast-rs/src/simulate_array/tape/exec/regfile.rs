@@ -34,6 +34,10 @@ impl RegFile {
             .flatten()
             .unwrap_or_default();
         if v.len() < len {
+            // Keep register files used by different workers off the same
+            // cache line even if the allocator places them next to each other.
+            #[cfg(not(target_arch = "wasm32"))]
+            v.reserve(len - v.len() + super::fused::PAD_BYTES / std::mem::size_of::<f64>());
             v.resize(len, 0.0);
         }
         RegFile(v)

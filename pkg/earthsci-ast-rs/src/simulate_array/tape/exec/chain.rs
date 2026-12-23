@@ -533,7 +533,11 @@ pub(super) fn take_fold_tuples() -> usize {
 unsafe fn run_job(workers: &mut FusedWorkers, job: &Job) {
     #[cfg(test)]
     let tuples = std::sync::atomic::AtomicUsize::new(0);
-    workers.run_with_workers(job.ways, &|w, fregs, cursor| {
+    let regs_len = job
+        .fused
+        .as_ref()
+        .map_or(0, |g| super::fused::group_regs_len(g.fs));
+    workers.run_with_workers(job.ways, regs_len, &|w, fregs, cursor| {
         let (c0, c1) = cell_share(job.n_out, job.lead, w, job.ways, job.seg_dst);
         if c0 >= c1 {
             return;

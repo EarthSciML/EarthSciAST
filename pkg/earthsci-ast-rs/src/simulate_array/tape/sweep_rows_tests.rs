@@ -714,6 +714,105 @@ fn priming_scalar_sweep_reuses_frames_until_exit() {
 }
 
 #[test]
+fn priming_many_specialized_sweeps_uses_a_small_frame_cache() {
+    use super::exec::{take_frame_cache_capacity, take_frame_creations};
+    use super::ir::Instr;
+
+    let n = 24;
+    let mut doc = lane_doc(1, 2, json!(0));
+    let model = &mut doc["models"]["M"];
+    let mut equations = Vec::new();
+    let mut terms = Vec::new();
+    model["variables"]["seed"] = json!({"type": "parameter", "default": 1.0});
+    for k in 0..n {
+        let var = format!("r{k}");
+        let lookup = format!("lookup{k}");
+        let prev = ix(&var, vec![json!("i"), op("-", vec![json!("j"), json!(1)])]);
+        let body = op(
+            "ifelse",
+            vec![
+                op("==", vec![json!("j"), json!(1)]),
+                json!("seed"),
+                apply(&lookup, json!({"x": prev})),
+            ],
+        );
+        let mut eq = lane_doc(1, 2, body)["models"]["M"]["equations"][0].clone();
+        eq["lhs"] = json!(var);
+        equations.push(eq);
+        model["variables"][&var] = json!({"type": "unknown", "shape": ["i", "j"]});
+        model["operators"][&lookup] = json!({"params": ["x"], "body": idx(
+            json!({"op": "const", "args": [], "value": [k + 1, k + 2]}), &[json!("x")])});
+        terms.push(ix(&var, vec![json!("i"), json!(2)]));
+    }
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = op("+", terms);
+    equations.push(dy);
+    model["equations"] = json!(equations);
+    model["variables"].as_object_mut().unwrap().remove("r");
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    assert_eq!(prog.funcs.len(), n);
+    assert_eq!(
+        prog.instrs[..prog.n_const as usize]
+            .iter()
+            .filter(|ins| matches!(ins, Instr::Sweep { .. }))
+            .count(),
+        n
+    );
+    let mut scratch = scratch_with(&compiled, prog);
+    let params = compiled.debug_resolve_params(&Default::default());
+    take_frame_cache_capacity();
+    take_frame_creations();
+    assert_eq!(
+        fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+        [(1..=n).sum::<usize>() as f64]
+    );
+    assert_eq!(take_frame_creations(), n);
+    assert!(take_frame_cache_capacity() < n);
+}
+
+#[test]
+fn dependent_priming_calls_share_one_function_context() {
+    use super::exec::take_frame_creations;
+    use super::ir::Instr;
+
+    let mut doc = table_sweep_doc(1, 2, 128, json!(0));
+    let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
+    model["variables"]["a"] = json!({"type": "unknown"});
+    model["variables"]["b"] = json!({"type": "unknown"});
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = json!("b");
+    model["equations"] = json!([
+        {"lhs": "a", "rhs": apply("lookup", json!({"x": "p"}))},
+        {"lhs": "b", "rhs": apply("lookup", json!({"x": "a"}))},
+        dy
+    ]);
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    assert_eq!(prog.funcs.len(), 1);
+    assert_eq!(
+        prog.instrs[..prog.n_const as usize]
+            .iter()
+            .filter(|ins| matches!(ins, Instr::Call { .. }))
+            .count(),
+        2
+    );
+    let mut scratch = scratch_with(&compiled, prog);
+    let mut params = compiled.debug_resolve_params(&Default::default());
+    for seed in [3.0, 7.0] {
+        params[0] = seed;
+        take_frame_creations();
+        assert_eq!(
+            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+            [seed]
+        );
+        assert_eq!(take_frame_creations(), 1);
+    }
+}
+
+#[test]
 fn oversized_batched_call_scratch_falls_back_to_scalar() {
     for (name, lanes, len, args) in [
         ("lookup", 4096, 2048, json!({"x": prev()})),

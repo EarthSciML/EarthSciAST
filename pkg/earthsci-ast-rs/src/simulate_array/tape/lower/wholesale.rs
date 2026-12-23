@@ -690,12 +690,7 @@ impl<'m> TapeBuilder<'m> {
         if !in_bounds {
             return Ok(LV::Lit(0.0));
         }
-        let cad = self.lv_cadence(&basev);
-        let sec = self.placement(cad);
-        let out = self.new_slot(&[], &[], true, sec);
-        let src = self.src_of(&basev);
-        self.emit(Instr::LoadElem { src, idx, out }, sec);
-        Ok(LV::Scalar(out))
+        Ok(self.emit_load_elem_at(&basev, idx))
     }
 
     fn lower_elementwise_cell(&mut self, cell: &ElementwiseCell, indices: &[Expr]) -> LResult<LV> {

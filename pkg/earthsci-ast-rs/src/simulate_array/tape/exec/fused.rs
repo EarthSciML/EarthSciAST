@@ -1452,18 +1452,17 @@ unsafe fn pre_fold_strided(pre: &PreReduce, sv: &super::resolve::SrcView, out: *
     }
 }
 
+pub(super) fn group_regs_len(fs: &FusedSpec) -> usize {
+    (fs.n_regs as usize + fs.n_load_regs as usize) * FCHUNK
+}
+
 /// Execute one fused group. Iterates the precompiled run schedule; each run
 /// is strip-mined into `FCHUNK`-element chunks whose micro-ops execute over
 /// the register file, then live-out registers store to the slab. Per element
 /// this applies exactly the same scalar kernels in the same order as the
 /// unfused instructions (elementwise maps — chunking cannot change a bit).
 #[inline(never)]
-pub(super) unsafe fn exec_fused(
-    spec: usize,
-    cx: &Cx,
-    fregs: &mut [f64],
-    scratch: &mut FusedScratch,
-) {
+pub(super) unsafe fn exec_fused(spec: usize, cx: &Cx, scratch: &mut FusedScratch) {
     let (g, cursor, _workers) = unsafe { resolve_fused(spec, cx, scratch, true) };
     let fs = g.fs;
     // A large group is split into windows across the caller's worker
@@ -1476,6 +1475,7 @@ pub(super) unsafe fn exec_fused(
             return;
         }
     }
+    let fregs = &mut super::regfile::RegFile::take(group_regs_len(fs));
     if let Some(pt) = g.pre {
         let n = fs.pre.as_ref().map_or(0, |p| p.n_inner);
         unsafe { run_pre_tiled(&g, pt, g.red, fregs, cursor, 0, n) };
