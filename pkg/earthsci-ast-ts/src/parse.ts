@@ -906,13 +906,13 @@ function captureTemplateApplicationRhs(data: unknown): Record<string, unknown> {
     })
     if (isObject(model.subsystems)) {
       for (const [name, sub] of Object.entries(model.subsystems)) {
-        if (isObject(sub)) visit(sub, `${path}/subsystems/${name}`)
+        if (isObject(sub)) visit(sub, `${path}/subsystems/${pointerToken(name)}`)
       }
     }
   }
   if (isObject(data) && isObject(data.models)) {
     for (const [name, model] of Object.entries(data.models)) {
-      if (isObject(model)) visit(model, `/models/${name}`)
+      if (isObject(model)) visit(model, `/models/${pointerToken(name)}`)
     }
   }
   return out

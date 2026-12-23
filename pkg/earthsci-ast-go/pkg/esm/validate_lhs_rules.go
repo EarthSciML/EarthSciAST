@@ -230,8 +230,9 @@ func (s *structuralScan) metaparameterNames() map[string]bool {
 }
 
 // validateLHSRules runs both checks over one model's equations and, recursively,
-// over its inline subsystems.
-func (s *structuralScan) validateLHSRules(modelName string, sc lhsScope, basePath string) {
+// over its inline subsystems. component is the model's full path, for messages;
+// modelName is its own key.
+func (s *structuralScan) validateLHSRules(component, modelName string, sc lhsScope, basePath string) {
 	meta := s.metaparameterNames()
 	declared := func(name string) bool {
 		if name == s.indep || name == "t" || meta[name] {
@@ -248,7 +249,7 @@ func (s *structuralScan) validateLHSRules(modelName string, sc lhsScope, basePat
 				Path: path,
 				Code: ErrorEquationDefinesParameter,
 				Message: fmt.Sprintf("Equation %d defines '%s', which is a parameter; "+
-					"an equation defines unknowns only", i, base),
+					"an equation defines unknowns only", i, s.qualifiedName(component, base)),
 				Details: map[string]any{"variable": base},
 			})
 		}
@@ -264,7 +265,7 @@ func (s *structuralScan) validateLHSRules(modelName string, sc lhsScope, basePat
 				Path: path,
 				Code: ErrorUnboundIndexSymbol,
 				Message: fmt.Sprintf("Equation %d (defining '%s') subscripts its left-hand side "+
-					"with '%s', which no faq binds", i, lhsDefinedName(lhs), sym),
+					"with '%s', which no faq binds", i, s.qualifiedName(component, lhsDefinedName(lhs)), sym),
 				Details: map[string]any{"symbol": sym, "variable": lhsDefinedName(lhs)},
 			})
 		}
@@ -274,6 +275,6 @@ func (s *structuralScan) validateLHSRules(modelName string, sc lhsScope, basePat
 		if !ok {
 			continue
 		}
-		s.validateLHSRules(name, lhsScopeOfRaw(sub), fmt.Sprintf("%s/subsystems/%s", basePath, name))
+		s.validateLHSRules(scopedName(component, name), name, lhsScopeOfRaw(sub), fmt.Sprintf("%s/subsystems/%s", basePath, name))
 	}
 }

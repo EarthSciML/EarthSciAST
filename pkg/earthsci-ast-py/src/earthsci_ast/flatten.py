@@ -87,6 +87,7 @@ from .structural_checks import (
     judge_record_shapes,
     local_scoped_ref_problem,
     record_shape_findings,
+    resolve_in_component,
     unwalkable_name_findings,
     written_records_per_sample,
 )
@@ -459,7 +460,8 @@ def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
                         continue
                     raise UndefinedVariableError(
                         f"{pointer}/equations/{i}/{side}",
-                        f"Variable '{name}' referenced in an equation of '{owner}' "
+                        f"Variable '{resolve_in_component(owner, model, name)}' referenced in "
+                        f"an equation of '{owner}' "
                         "is not declared there (esm-spec §4.6)",
                     )
         visit(model, owner, pointer)
@@ -4233,7 +4235,7 @@ def _check_record_shapes(esm_file: EsmFile, coupling_entries: list[Any]) -> dict
             misplaced, count = judge_record_shapes(index_sets, shapes, undeclared_is_plain=True)
             written, _where = written_records_per_sample(rule.from_source, source)
             findings = record_shape_findings(
-                vname, rule.source, source, shapes, misplaced, count, written
+                vname, scoped, rule.source, source, shapes, misplaced, count, written
             )
             if findings:
                 code, message, _details = findings[0]

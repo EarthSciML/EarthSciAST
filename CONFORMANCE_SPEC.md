@@ -8439,6 +8439,8 @@ a claim about *why* the file is invalid, not merely *that* it is:
   validation**, so a fixture with a non-empty `schema_errors` MUST have
   `structural_errors: []`. A fixture that wants to pin a structural check must be
   schema-VALID.
+  An entry may also carry `names`: the qualified names (§7.2) its `message` MUST contain. The
+  rest of the pinned `message` is for human readers and is never compared.
 - `path` is the **JSON Pointer of the node that carries the defect** — `/models/M/equations/0/rhs`,
   not `/models/M`; `/coupling/0/from`, not `/coupling/0`. Three corollaries, each of which
   bit a real pin (audit 2026-07-14):
@@ -8470,7 +8472,8 @@ a claim about *why* the file is invalid, not merely *that* it is:
   means modernising the fixture, never relaxing a checker.
 
 A conforming harness MUST compare emitted `(code, path)` pairs (structural) and
-`(keyword, path)` pairs (schema) against these pins. Asserting
+`(keyword, path)` pairs (schema) against these pins. It MUST also check that the message of a
+structural finding whose pin has `names` contains each as a complete name. Asserting
 only "some error was produced" is what let 42 pins drift undetected (audit 2026-07-14, F4).
 
 #### 7.1.3 Checker semantics that MUST NOT re-diverge
@@ -8498,14 +8501,31 @@ A binding MUST NOT "fix" a rejection by editing the fixture.
 {
   "code": "undefined_variable",
   "path": "/models/SuperFast/equations/0/rhs",
-  "message": "Variable 'O4' referenced in equation but not declared in variables",
+  "message": "Variable 'SuperFast.O4' referenced in equation is not declared",
   "details": {
-    "variable_name": "O4",
+    "variable": "O4",
     "equation_index": 0,
     "available_variables": ["O3", "NO", "NO2"]
   }
 }
 ```
+
+**A message names a component's variable by its qualified name.** When a structural error's
+`message` names a variable, parameter or species that an expression, equation, event, test or
+declaration of a component refers to, it MUST write the component path, a `.`, and the name:
+`SuperFast.O4`, or `Atmosphere.Chemistry.O4` inside the subsystem `Chemistry` of `Atmosphere`.
+The component is the one the error's `path` lies in, whether or not it declares the name.
+For an authored dotted reference, apply esm-spec §4.6 first. If its first segment names a
+local subsystem, prefix the component path even when the reference already starts with that
+path. Any other authored dotted reference is read from the top of the document and is quoted
+as written whether or not it resolves. A full path already computed by the implementation
+is also written as is.
+
+Three things are quoted as the document writes them:
+
+- a scoped reference in an `unresolved_scoped_ref` error, because the spelling is the defect;
+- a document key, such as a test's override key or a declaration key that is itself refused;
+- `details.variable`, `details.parameter` and `details.species`, which `path` already locates.
 
 ### 7.3 Test Failure Reporting
 
