@@ -183,7 +183,6 @@ fn load(
     let options = crate::parse::LoadOptions {
         base_path: Some(parent_of(&key).into()),
         metaparameters: metaparameters.clone(),
-        ..Default::default()
     };
     crate::parse::load_document_owned(value, &options)
 }

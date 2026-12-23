@@ -677,3 +677,7 @@ def test_lift_leaves_mismatched_named_axis_orders_to_broadcast(tmp_path):
     gather = equation["rhs"]["expr"]
     assert gather["op"] == "index"
     assert gather["args"][0]["op"] == "+"
+
+
+def test_a_dotted_location_is_not_a_sibling_read():
+    load_path(FIXTURES / "siblings-location-host.esm")

@@ -2,7 +2,8 @@
 
 import { ERROR_CODES } from './errors.js'
 import { boundLoopSymbols, forEachChild, mapChildren } from './expression.js'
-import type { Expr, ExpressionNode } from './types.js'
+import { forEachExpressionScope } from './traverse.js'
+import type { Expr, ExpressionNode, Model } from './types.js'
 import { EsmMachineryError, expandDocument } from './lower-expression-templates.js'
 import { deepClone, isObject, setOwn } from './object-utils.js'
 import { isElementwiseNode, isScalarOperator } from './op-registry.js'
@@ -86,6 +87,62 @@ export function liftedModels(models: unknown): Set<string> {
 }
 
 /**
+ * Refuse a lifted component that reads another lifted one by name (esm-spec
+ * §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+ * read on the subscripts of one column, which name no element of the lifted
+ * variable.
+ */
+function refuseLiftedReads(models: unknown, name: string, lifted: ReadonlySet<string>): void {
+  if (!lifted.has(name) || lifted.size < 2) return
+  const component = record(record(models)[name])
+  const visit = (system: JsonObject): void => {
+    const own = record(system.subsystems)
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string') {
+        const dot = value.indexOf('.')
+        if (dot < 0 || /\s/.test(value)) return
+        const other = value.slice(0, dot)
+        if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
+          throw new EsmMachineryError(
+            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+            `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
+          )
+        }
+      } else if (isObject(value) && typeof value.op === 'string') {
+        forEachChild(value as unknown as ExpressionNode, walk)
+        for (const join of array(value.join).map(record)) {
+          for (const pair of array(join.on)) array(pair).forEach(walk)
+          const gate = record(join.overlap)
+          array(gate.src_env).forEach(walk)
+          array(gate.tgt_env).forEach(walk)
+        }
+      }
+    }
+    forEachExpressionScope(system as unknown as Model, '', (scope) => {
+      for (const { expr, path } of scope) if (!path.startsWith('/tests/')) walk(expr)
+    })
+    for (const raw of Object.values(record(system.variables))) {
+      const variable = record(raw)
+      walk(variable.lb)
+      walk(variable.ub)
+      for (const update of Array.isArray(variable.update) ? variable.update : [variable.update]) {
+        const rule = record(update)
+        walk(rule.when)
+        walk(rule.expression)
+        const handler = record(rule.handler)
+        array(handler.read_vars).forEach(walk)
+        array(handler.read_params).forEach(walk)
+        const conversion = record(rule.from).unit_conversion
+        if (isObject(conversion)) walk(conversion)
+      }
+    }
+    for (const reaction of array(system.reactions).map(record)) walk(reaction.rate)
+    for (const child of Object.values(own)) visit(record(child))
+  }
+  visit(component)
+}
+
+/**
  * Refuse a lifted component that reads another component by name where the
  * lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
  * reads"). The rewrite sees one component, so a read of a lifted one would stay
@@ -111,16 +168,7 @@ export function refuseSiblingReads(modelBlock: unknown, lifted: ReadonlySet<stri
         `models.${name}: lift_over cannot read ${message}`,
       )
     }
-    const names = new Set<string>()
-    collectNames({ ...component, description: undefined }, names)
-    for (const read of names) {
-      const other = split(read)?.[0]
-      if (other !== undefined && lifted.has(other)) {
-        fail(
-          `'${read}' by name, a variable of a component that is lifted too; map it to a parameter with a variable_map`,
-        )
-      }
-    }
+    refuseLiftedReads(models, name, lifted)
     for (const { equation } of new ComponentShapes(component, {}).equations) {
       for (const read of bareReads(equation.rhs, false)) {
         const [other, variable] = split(read) ?? []

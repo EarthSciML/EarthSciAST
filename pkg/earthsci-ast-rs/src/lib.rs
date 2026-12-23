@@ -301,8 +301,9 @@ pub use graph::{
 };
 pub use lift_record::{CellInput, FieldTerm, LiftedCell, LiftedMount, write_lifts};
 pub use parse::{
-    LoadOptions, document_json_text, load_document, load_document_with_options, load_path,
-    load_path_with_options, load_string, load_string_with_options,
+    LoadOptions, document_json_text, load_document, load_document_recording_lifts,
+    load_document_with_options, load_path, load_path_with_options, load_string,
+    load_string_with_options,
 };
 pub use reactions::{
     DeriveError, derive_odes, lower_reactions_to_equations, stoichiometric_matrix,

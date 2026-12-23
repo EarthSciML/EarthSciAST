@@ -356,6 +356,72 @@ _lifted_models(models) = Set{String}(
         if edge isa AbstractDict && haskey(edge, "ref") && haskey(edge, "lift_over")
 )
 
+# Refuse a lifted component that reads another lifted one by name (esm-spec §4.7
+# "Sibling reads"). The rewrite sees one component, so it would leave the read on
+# the subscripts of one column, which name no element of the lifted variable.
+function _refuse_lifted_reads(component, name, lifted, where)
+    length(lifted) < 2 && return
+    definitions = get(component, "operators", Dict())
+    templates = _TplTable(definitions)
+    function visit(model)
+        own = model.subsystems
+        visited = Set{String}()
+        function check(ref)
+            (occursin('.', ref) && !any(isspace, ref)) || return
+            other = first(eachsplit(ref, '.'))
+            other != name && other in lifted && !haskey(own, other) && _mount_lift_fail(
+                where, "cannot read a variable of '$other', which is lifted too, by name; " *
+                    "map it to a parameter with a `variable_map`"
+            )
+            return
+        end
+        function walk(e)
+            if e isa VarExpr
+                check(e.name)
+            elseif e isa OpExpr
+                if _tpl_is_call(e)
+                    foreach(walk, e.args)
+                    for (key, binding) in pairs(something(e.bindings, Dict()))
+                        _tpl_reads_binding(templates, e, key) && walk(binding)
+                    end
+                else
+                    foreach_child(walk, e)
+                end
+                for clause in something(e.join, [])
+                    if clause isa _OverlapJoinSpec
+                        foreach(check, clause.src_env)
+                        foreach(check, clause.tgt_env)
+                    else
+                        for (left, right) in clause
+                            check(left)
+                            check(right)
+                        end
+                    end
+                end
+                if _tpl_is_call(e) && haskey(definitions, e.name) && !(e.name in visited)
+                    push!(visited, e.name)
+                    walk(expression_from_json(definitions[e.name]["body"]))
+                end
+            end
+            return
+        end
+        foreach_expression(model; subsystems = false) do expr, path, _
+            startswith(path, "/tests/") || walk(expr)
+        end
+        for variable in values(model.variables), rule in something(variable.update, [])
+            rule.handler === nothing && continue
+            foreach(check, something(rule.handler.read_vars, []))
+            foreach(check, something(rule.handler.read_params, []))
+        end
+        for sub in values(own)
+            sub isa Model && visit(sub)
+        end
+        return
+    end
+    visit(coerce_model(component))
+    return
+end
+
 # Refuse a lifted component that reads another component by name where the lifted
 # equations cannot say what one cell reads (esm-spec §4.7 "Sibling reads"). The
 # rewrite sees one component, so a read of a lifted one would stay on the
@@ -373,14 +439,7 @@ function _refuse_sibling_reads(models, lifted)
             other, variable = String.(split(read, '.'; limit = 2))
             return other == name || other in own ? nothing : (other, variable)
         end
-        names = _mount_lift_names!(Set{String}(), Any[v for (k, v) in component if k != "description"])
-        for read in sort!(collect(names))
-            p = parts(read)
-            p !== nothing && first(p) in lifted && _mount_lift_fail(
-                where, "cannot read '$read' by name, a variable of a component that is lifted " *
-                    "too; map it to a parameter with a `variable_map`"
-            )
-        end
+        _refuse_lifted_reads(component, name, lifted, where)
         # A reference the lift kept stands for its expansion.
         doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
         _, equations = _mount_lift_shapes(expand_document(doc)["models"][name])

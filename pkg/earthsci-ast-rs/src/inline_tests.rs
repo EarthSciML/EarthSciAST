@@ -1893,7 +1893,6 @@ pub fn ephemeral_injected_file(
     let options = crate::parse::LoadOptions {
         base_path: Some(base_dir.to_path_buf()),
         metaparameters: std::collections::BTreeMap::new(),
-        ..Default::default()
     };
     crate::parse::load_string_with_options(&text, &options)
 }

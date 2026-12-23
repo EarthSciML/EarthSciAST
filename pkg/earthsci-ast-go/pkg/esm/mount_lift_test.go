@@ -292,3 +292,9 @@ func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
 		})
 	}
 }
+
+func TestLiftedSiblingLocation(t *testing.T) {
+	if _, err := LoadPath("../../../../tests/conformance/lift_over/siblings-location-host.esm"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -301,7 +301,6 @@ mod tests {
         let options = crate::LoadOptions {
             base_path: Some(dir.path().to_path_buf()),
             metaparameters: Default::default(),
-            ..Default::default()
         };
         crate::load_string_with_options(text, &options).map_err(|e| e.to_string())
     }

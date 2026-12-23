@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use earthsci_ast::{
     Compiler, EsmFile, Expr, LiftedCell, LoadOptions, Model, ModelVariable, ProblemOptions,
-    Subsystem, esm_problem, flatten, load_document_with_options, load_path, rhs_program, to_json,
-    write_lifts,
+    Subsystem, esm_problem, flatten, load_document_recording_lifts, load_document_with_options,
+    load_path, rhs_program, to_json, write_lifts,
 };
 use ndarray::{ArrayD, Axis};
 use serde_json::{Value, json};
@@ -24,10 +24,10 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 fn recording(document: &Value) -> Result<EsmFile, earthsci_ast::EsmError> {
     let options = LoadOptions {
-        record_lifts: true,
-        ..Default::default()
+        base_path: None,
+        metaparameters: Default::default(),
     };
-    load_document_with_options(document, &options)
+    load_document_recording_lifts(document, &options)
 }
 
 fn document(name: &str) -> Value {
@@ -638,4 +638,186 @@ fn a_term_from_outside_is_refused_by_its_entry() {
     ] {
         assert!(refusal.contains(part), "{refusal}");
     }
+}
+
+#[test]
+fn a_cell_builds_with_a_shared_input_used_only_for_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = dir.path().join("reader.esm");
+    std::fs::write(
+        &reader,
+        json!({
+            "esm": "2.7.0",
+            "metadata": {"name": "reader", "description": "Read a shared initial value."},
+            "models": {"Reader": {
+                "variables": {"y": {"type": "unknown", "units": "1"}},
+                "equations": [
+                    {"lhs": {"op": "ic", "args": ["y"]}, "rhs": "Shared.c"},
+                    {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0}
+                ]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut host = document("siblings-unlifted-host.esm");
+    host["esm"] = json!("2.7.0");
+    host["models"]["Reader"]["ref"] = json!(reader);
+    host.as_object_mut().unwrap().remove("coupling");
+    let file = recording(&host).unwrap();
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert!(!cell.inputs["Shared.c"].per_cell);
+    assert!(cell.system.parameters.contains_key("Shared.c"));
+    let prob = problem(&cell_document(&file, cell, &[0]), Compiler::Interpreter).unwrap();
+    assert_eq!(
+        earthsci_ast::initial_state(&prob).unwrap().as_slice(),
+        &[0.5]
+    );
+}
+
+#[test]
+fn a_selected_model_cannot_read_a_lifted_sibling_in_its_assembly() {
+    let root = json!({
+        "esm": "2.4.0",
+        "metadata": {"name": "root", "description": "Mount a model from an assembly."},
+        "models": {"Mounted": {"ref": "assembly.esm", "model": "Reader"}}
+    });
+    let mut sources = earthsci_ast::Sources::new();
+    for (path, source) in [
+        ("/assembly.esm", "siblings-host.esm"),
+        ("/siblings-source.esm", "siblings-source.esm"),
+        ("/siblings-reader.esm", "siblings-reader.esm"),
+    ] {
+        sources.insert_file(path, std::fs::read_to_string(fixture(source)).unwrap());
+    }
+    let err = earthsci_ast::resolve_refs(
+        &root.to_string(),
+        "/root.esm",
+        &sources,
+        &Default::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("lift_over_unsupported") && err.contains("Reader") && err.contains("Source"),
+        "{err}"
+    );
+}
+
+#[test]
+fn recorded_shapes_follow_a_doubling_operator_chain() {
+    let mut host = document("siblings-unlifted-host.esm");
+    let params: Vec<_> = (0..30).map(|i| format!("p{i}")).collect();
+    let apply = |name, bindings| json!({"op": "apply_operator", "name": name, "args": [], "bindings": bindings});
+    let forward: serde_json::Map<_, _> = params.iter().map(|p| (p.clone(), json!(p))).collect();
+    let mut operators = serde_json::Map::new();
+    operators.insert(
+        "step0".to_string(),
+        json!({"params": params, "body": {"op": "+", "args": params}}),
+    );
+    // Each level changes one slot, yielding 2^30 distinct name tuples at
+    // step0. Both fields have the same axes, so only one shape tuple reaches it.
+    for (i, param) in params.iter().enumerate() {
+        let mut other = forward.clone();
+        other.insert(param.clone(), json!("G"));
+        operators.insert(
+            format!("step{}", i + 1),
+            json!({
+                "params": params, "body": {"op": "+", "args": [
+                    apply(format!("step{i}"), forward.clone()), apply(format!("step{i}"), other)
+                ]}
+            }),
+        );
+    }
+    let rhs = apply(
+        "step30".to_string(),
+        params.iter().map(|p| (p.clone(), json!("F"))).collect(),
+    );
+    host["models"]["Host"]["variables"]["G"] = host["models"]["Host"]["variables"]["F"].clone();
+    host["models"]["Host"]["operators"] = json!(operators);
+    host["models"]["Host"]["variables"]["forcing"] = json!({"type": "unknown", "units": "1"});
+    host["models"]["Host"]["equations"] = json!([{"lhs": "forcing", "rhs": rhs}]);
+    host["coupling"][0]["from"] = json!("Host.forcing");
+    let flat = flatten(&recording(&host).unwrap()).unwrap();
+    assert!(flat.lifted[0].inputs["Reader.a"].per_cell);
+}
+
+#[test]
+fn recorded_lifts_read_join_keys_from_called_operators() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = dir.path().join("reader.esm");
+    std::fs::write(
+        &reader,
+        json!({
+            "esm": "2.7.0",
+            "metadata": {"name": "reader", "description": "Count matching keys."},
+            "index_sets": {
+                "keys": {"kind": "interval", "size": 1},
+                "lev": {"kind": "interval", "size": 3}
+            },
+            "models": {"Reader": {
+                "variables": {
+                    "want": {"type": "parameter", "units": "1", "shape": ["keys"], "default": [10]},
+                    "y": {"type": "unknown", "units": "1", "default": 0}
+                },
+                "operators": {
+                    "count": {"params": [], "body": {
+                        "op": "faq", "args": [], "output_idx": [],
+                        "ranges": {"k": {"from": "keys"}, "r": {"from": "lev"}},
+                        "semiring": "sum_product", "expr": 1,
+                        "join": [{"on": [["want", "Shared.prof"]]}]
+                    }}
+                },
+                "equations": [{
+                    "lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+                    "rhs": {"op": "apply_operator", "args": [], "name": "count", "bindings": {}}
+                }]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut host = document("siblings-unlifted-host.esm");
+    host["esm"] = json!("2.7.0");
+    host["models"]["Reader"]["ref"] = json!(reader);
+    host.as_object_mut().unwrap().remove("coupling");
+    let file = recording(&host).unwrap();
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert!(!cell.inputs["Shared.prof"].per_cell);
+    assert_eq!(cell.inputs.len(), 1);
+    let prob = problem(&cell_document(&file, cell, &[0]), Compiler::Interpreter).unwrap();
+    assert_eq!(tendencies(&prob).unwrap()["Reader.y"][[]], 1.0);
+
+    let source = dir.path().join("source.esm");
+    std::fs::write(
+        &source,
+        json!({
+            "esm": "2.7.0",
+            "metadata": {"name": "source", "description": "Supply the keys."},
+            "index_sets": {"lev": {"kind": "interval", "size": 3}},
+            "models": {"Shared": host["models"]["Shared"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    host["models"]["Shared"] = json!({"ref": source, "lift_over": ["x"]});
+    let err = write_lifts(&recording(&host).unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("lift_over_unsupported") && err.contains("Reader") && err.contains("Shared"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_dotted_location_is_not_a_sibling_read() {
+    let name = "siblings-location-host.esm";
+    load_path(fixture(name)).unwrap();
+    let file = record(name);
+    let flat = flatten(&file).unwrap();
+    assert!(flat.lifted[0].inputs.is_empty());
+    write_lifts(&file).unwrap().unwrap();
 }

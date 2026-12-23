@@ -9,7 +9,7 @@ from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
 from .index_ranges import is_empty_region, region_value_axes
-from .json_walk import _walk_json
+from .json_walk import _walk_json, iter_child_values
 from .lower_expression_templates import _tpl_binders
 from .op_registry import scalar_fn_names
 
@@ -142,6 +142,55 @@ def lifted_models(models: dict[str, Any]) -> set[str]:
     }
 
 
+def _refuse_lifted_reads(component: Any, name: str, lifted: set[str], where: str) -> None:
+    """Refuse a lifted component that reads another lifted one by name (esm-spec
+    §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+    read on the subscripts of one column, which name no element of the lifted
+    variable."""
+    from .structural_checks import _model_tree_reference_sites, _update_rules_with_paths
+
+    for _, system, sites, _ in _model_tree_reference_sites(component, name, name, ()):
+        own = system.get("subsystems") or {}
+
+        def walk(node: Any) -> None:
+            if isinstance(node, str):
+                other, dot, _ = node.partition(".")
+                if (
+                    dot
+                    and other in lifted
+                    and other != name
+                    and other not in own
+                    and not any(c.isspace() for c in node)
+                ):
+                    raise _unsupported(
+                        where,
+                        f"cannot read a variable of {other!r}, which is lifted too, by name; "
+                        "map it to a parameter with a `variable_map`",
+                    )
+            elif isinstance(node, dict) and "op" in node:
+                for _, child in iter_child_values(node):
+                    walk(child)
+                for join in node.get("join") or []:
+                    for pair in join.get("on") or []:
+                        for key in pair:
+                            walk(key)
+                    gate = join.get("overlap") or {}
+                    for key in [*(gate.get("src_env") or []), *(gate.get("tgt_env") or [])]:
+                        walk(key)
+
+        for path, expr, *_ in sites:
+            if "/tests[" not in path:
+                walk(expr)
+        for variable in (system.get("variables") or {}).values():
+            walk(variable.get("lb"))
+            walk(variable.get("ub"))
+            for _, rule in _update_rules_with_paths(variable.get("update")):
+                handler = rule.get("handler") or {}
+                for field in ("read_vars", "read_params"):
+                    for ref in handler.get(field) or []:
+                        walk(ref)
+
+
 def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
     """Refuse a lifted component that reads another component by name where the
     lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
@@ -158,15 +207,7 @@ def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
             scoped = dot and not any(c.isspace() for c in read)
             return other if scoped and other != name and other not in own else None
 
-        names: list[str] = []
-        _walk_json(component, on_str=names.append, skip_keys=frozenset({"description"}), dedup=True)
-        for read in names:
-            if owner(read) in lifted:
-                raise _unsupported(
-                    f"/models/{name}",
-                    f"cannot read {read!r} by name, a variable of a component that is lifted "
-                    "too; map it to a parameter with a `variable_map`",
-                )
+        _refuse_lifted_reads(component, name, lifted, f"/models/{name}")
         for _, system in _systems(component):
             for equation in _equations(system):
                 for read in _bare_reads(equation.get("rhs"), whole=False):
