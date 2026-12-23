@@ -458,6 +458,33 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "empty_index_set",
+   "path": "fixtures/empty_index_set.esm",
+   "model": "Probe",
+   "golden": "golden/empty_index_set.json",
+   "tags": [
+    "ode",
+    "empty-index-set",
+    "transpose"
+   ],
+   "note": "An array over an index set of size 0 has no cells and adds nothing to the state vector; a reduction over no members is the identity of its operation.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
   }
  ]
 }

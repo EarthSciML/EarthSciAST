@@ -1102,7 +1102,7 @@ impl Counter<'_, '_> {
                 out,
                 ..
             } => {
-                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                let n = src_shape.iter().product::<usize>() as u64 * times;
                 self.arith(format!("Reduce:{}", bin_name(*op)), n);
                 let s = self.src(src);
                 self.plain(&[s], n, Some(*out), false);
@@ -1114,7 +1114,7 @@ impl Counter<'_, '_> {
                 out,
                 ..
             } => {
-                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                let n = src_shape.iter().product::<usize>() as u64 * times;
                 self.arith(format!("Scan:{}", bin_name(*op)), n);
                 let s = self.src(src);
                 self.plain(&[s], n, Some(*out), false);

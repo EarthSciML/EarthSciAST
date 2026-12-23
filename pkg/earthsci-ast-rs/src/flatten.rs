@@ -3254,7 +3254,7 @@ fn extract_field_ics(
             .and_then(|v| v.shape.as_ref())
             .and_then(|sets| sets.iter().map(|s| size(s)).collect::<Option<Vec<_>>>())
             .unwrap_or_default();
-        let n = ext.iter().product::<usize>().max(1);
+        let n = ext.iter().product::<usize>();
         let mut mine = vec![false; n];
         crate::initialization::mark_coverage(rhs, &ext, &size, &mut mine);
         let seen = covered

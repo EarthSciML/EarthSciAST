@@ -239,7 +239,7 @@ fn assemblies_covered(prog: &TapeProgram) -> Vec<bool> {
         };
         let shape = &prog.tables.slots[*out as usize].shape;
         let rm = rm_strides(shape);
-        let mut hit = vec![false; shape.iter().product::<usize>().max(1)];
+        let mut hit = vec![false; shape.iter().product::<usize>()];
         for (_, region) in &prog.tables.assemblies[*table as usize].parts {
             let spec = &prog.tables.regions[*region as usize];
             let n: usize = spec.shape.iter().product();

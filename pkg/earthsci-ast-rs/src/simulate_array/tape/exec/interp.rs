@@ -1355,7 +1355,7 @@ pub(super) unsafe fn exec_calls(
     if !unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true, ways) } {
         for (k, ins) in calls.iter().enumerate() {
             let out = out_of(ins);
-            let len = prog.tables.slots[out as usize].elems().max(1);
+            let len = prog.tables.slots[out as usize].elems();
             // SAFETY: the result is the function's slot of the same box, in
             // the frame's own slab; `out` is this program's slot, written by
             // this call alone.
@@ -1829,7 +1829,7 @@ unsafe fn exec_calls_frames(
     let n = envs.n;
     for (m, ins) in calls.iter().enumerate() {
         let out = out_of(ins);
-        let elems = prog.tables.slots[out as usize].elems().max(1);
+        let elems = prog.tables.slots[out as usize].elems();
         for k in 0..n {
             // SAFETY: as in `exec_calls`.
             unsafe {
@@ -1986,11 +1986,11 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let ax = desc.shape[a];
             let post: usize = desc.shape[a + 1..].iter().product();
             let mut p = slab.at(off);
-            for _ in 0..pre.max(1) {
+            for _ in 0..pre {
                 for q in 0..ax {
                     let v = (*lo + q as i64) as f64;
                     unsafe {
-                        for _ in 0..post.max(1) {
+                        for _ in 0..post {
                             *p = v;
                             p = p.add(1);
                         }
@@ -2340,9 +2340,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                     for d in 0..sv.shape.len() {
                         dbase += w.dest_lo[d] as i64 * cm[d];
                     }
-                    debug_assert!(
-                        sv.flat_offset + sv.shape.iter().product::<usize>().max(1) <= dy_len
-                    );
+                    debug_assert!(sv.flat_offset + sv.shape.iter().product::<usize>() <= dy_len);
                     unsafe {
                         copy_strided(
                             dy.offset(dbase as isize),

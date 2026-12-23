@@ -2895,7 +2895,7 @@ pub(crate) fn inline_parameter_arrays(
             let (Some(want), Some(scalar)) = (want, default.as_scalar()) else {
                 continue;
             };
-            let n = want.iter().copied().product::<usize>().max(1);
+            let n = want.iter().copied().product::<usize>();
             (want, vec![scalar; n])
         };
         let prec = crate::precision::active();
@@ -3268,7 +3268,7 @@ fn build_slot_tables(
             Some(Err(e)) => return Err(inline_shape_mismatch(format!("state '{name}'"), e)),
             _ => StateDefault::Scalar(var.and_then(|v| v.default_scalar())),
         };
-        let total = shape.iter().copied().product::<usize>().max(1);
+        let total = shape.iter().copied().product::<usize>();
         state_defaults.push(default);
         var_shapes.insert(
             name.clone(),
@@ -4446,7 +4446,7 @@ fn lower_wholearray_producer_lift(
     let lhs_idx_exprs: Vec<Expr> = loops.iter().map(|l| Expr::Variable(l.clone())).collect();
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, false)?;
     let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, producers);
-    let total = shape.shape.iter().copied().product::<usize>().max(1);
+    let total = shape.shape.iter().copied().product::<usize>();
     covered_slots.insert_range(shape.flat_offset, total);
     rhs_rules.push(RhsRule::ArrayLoop {
         var_name: var.clone(),
@@ -4490,7 +4490,7 @@ fn lower_wholearray_percell(
     rhs_rules: &mut Vec<RhsRule>,
 ) -> Result<(), CompileError> {
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, true)?;
-    let total = shape.shape.iter().copied().product::<usize>().max(1);
+    let total = shape.shape.iter().copied().product::<usize>();
     if wholearray_body_loops_as_percell(rhs, array_axes, var_shapes) {
         let ndim = shape.shape.len();
         let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
@@ -4548,7 +4548,7 @@ fn cover_held_at_ic_slots(
 ) {
     for name in held_at_ic {
         if let Some(vs) = var_shapes.get(name) {
-            let total = vs.shape.iter().copied().product::<usize>().max(1);
+            let total = vs.shape.iter().copied().product::<usize>();
             covered_slots.insert_range(vs.flat_offset, total);
         }
     }
@@ -6909,7 +6909,7 @@ pub(super) fn infer_shapes(
         let shape: Vec<usize> = mins
             .iter()
             .zip(maxes.iter())
-            .map(|(lo, hi)| (hi - lo + 1).max(1) as usize)
+            .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
             .collect();
         out.insert(name_s, shape);
     }
