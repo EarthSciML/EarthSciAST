@@ -1211,7 +1211,9 @@ end
 # range of a contraction, the gates of a `join`, `key`, `distinct`) is resolved
 # at build for each loop position. This check of the finished equation refuses
 # all of them, whatever field they come from.
-function _lane_check_positions(spec::_LaneSpec, sc::_LaneScope, rhs::ASTExpr, rule::String)
+function _lane_check_positions(
+        spec::_LaneSpec, sc::_LaneScope, rhs::ASTExpr, rule::String; check_body::Bool = true
+    )
     tt = _build_templates()
     index_param = tt === nothing ? nothing : _lane_index_param(tt)
     lane(n) = haskey(sc.lanevars, n)
@@ -1243,6 +1245,7 @@ function _lane_check_positions(spec::_LaneSpec, sc::_LaneScope, rhs::ASTExpr, ru
                     refuse("the range of '$k' depends on the lane index")
             end
         end
+        check_body || return nothing
         if o.op == "index" && !isempty(o.args)
             base = o.args[1]
             by_lane = base isa VarExpr ? held((base::VarExpr).name) :
@@ -1627,7 +1630,22 @@ function _range_restrict_parts(
             push!(eqs, eq)
         end
     end
-    isempty(fallback) || throw(_LaneWholeFallback(fallback))
+    if !isempty(fallback)
+        # A body rewrite can fail before the position check. Check the
+        # aggregate's own join and bounds before moving it to a whole-domain
+        # time fill, which would run again at each independently stepped cell.
+        for n in fallback
+            n in spec.tnames && haskey(spec.obs_shapes, n) || continue
+            R = defs[n]
+            R isa OpExpr && _is_faq_op(R.op) || continue
+            outs = _output_idx_strings(R)
+            sh = spec.obs_shapes[n]
+            length(outs) == length(sh) || continue
+            sc, rr = _lane_scope_ranges(spec, outs, sh, R.ranges, n)
+            _lane_check_positions(spec, sc, reconstruct(R; ranges = rr), n; check_body = false)
+        end
+        throw(_LaneWholeFallback(fallback))
+    end
     # The pre-gathered buffers join the live forcing buffers the build binds.
     for (k, v) in live
         param_arrays[k] = v

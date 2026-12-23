@@ -2289,7 +2289,10 @@ end
     )
     # `D(u) = F - u`, `F[j] = Σ_i factor · q[i]` over the terms `terms` admits;
     # `inline` writes the sum in the equation of `u` itself.
-    function program(factor, terms; inline = false, diagnostic_only = false, second_keys = nothing, kwargs...)
+    function program(
+            factor, terms; inline = false, diagnostic_only = false, second_keys = nothing,
+            off_cell = false, kwargs...
+        )
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]),
             "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
@@ -2300,6 +2303,10 @@ end
         terms === overlap && merge!(vars, line)
         sum = merge(_rrt_faq(["j"], ijr, op("*", factor, "f", ix("q", "i"))), terms)
         eqs = Any[Dict("lhs" => "f", "rhs" => op("+", 1, op("*", 0.1, "k")))]
+        if off_cell
+            vars["S"] = unk("x")
+            push!(eqs, Dict("lhs" => "S", "rhs" => _rrt_faq(["j"], jr, op("cos", op("+", "t", "j")))))
+        end
         if inline
             push!(eqs, dudt(sum))
         else
@@ -2342,6 +2349,12 @@ end
         @test _rrt_lane_refusal(() -> lanes(prog, kind, ["x"]; chunk = 4)) === :refused
         @test _rrt_lane_refusal(() -> cell_program(prog, ["x"]; chunk = 4)) === :refused
     end
+    # The off-cell read fails the lane rewrite before its join can be checked.
+    prog = rhs_program(
+        program(ix("S", 1), keyed; off_cell = true, const_arrays = Dict("M.ks" => [5, 1, 3, 0, 2, 4, 0]))
+    )
+    @test _rrt_lane_refusal(() -> lanes(prog, kind, ["x"]; chunk = 4)) === :refused
+    @test _rrt_lane_refusal(() -> cell_program(prog, ["x"]; chunk = 4)) === :refused
     prob = program(ix("u", "j"), bounded; diagnostic_only = true)
     lp = lanes(rhs_program(prob), kind, ["x"]; chunk = 4)
     @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets) == (5, 0)
