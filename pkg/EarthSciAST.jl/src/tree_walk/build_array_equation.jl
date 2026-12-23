@@ -1465,17 +1465,20 @@ function _compile_fill_once!(::_PerCellLicense, a::_FaqEq, sc::_FaqScope)
     body = isempty(resolved_obs) ? a.rhs_body :
         _sub_preserving(a.rhs_body, resolved_obs, _SubMemo())
     cs = sc.cs
+    # The body is a graph: a sub-expression reached from several parents is
+    # resolved once and compiled once, as in the per-cell build.
+    memo = _BuildMemo()
     cell_state = _build_state()
     cell_state.array_cell_depth += 1
     got = try
-        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs))
+        _resolve_array_contraction_term(body, a.idx_names, String[], _resolve_ctx(cs); memo = memo)
     finally
         cell_state.array_cell_depth -= 1
     end
     got isa _Decline && return got
     refs, _, resolved = got
     node = try
-        _compile_in(cs, resolved)
+        _compile_in(cs, resolved, memo)
     catch err
         # Only a document-level refusal is a decline (see resolve_loops.jl).
         err isa EarthSciASTError || rethrow()
