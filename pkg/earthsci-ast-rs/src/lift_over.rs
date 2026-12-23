@@ -48,7 +48,7 @@ pub(crate) struct LiftHost<'a> {
 }
 
 /// Read and validate an edge's `lift_over`. `None` when absent.
-fn read_axes(
+pub(crate) fn read_axes(
     edge: &Map<String, Value>,
     noun: &str,
 ) -> Result<Option<Vec<String>>, DiagnosticError> {
@@ -289,7 +289,7 @@ fn range_from(o: &Map<String, Value>, sym: &str) -> Option<String> {
 
 /// Every string and every `ranges` key in `v`: the names a fresh loop symbol
 /// must avoid.
-fn names_in(v: &Value, out: &mut HashSet<String>) {
+pub(crate) fn names_in(v: &Value, out: &mut HashSet<String>) {
     match v {
         Value::String(s) => {
             out.insert(s.clone());
@@ -338,6 +338,11 @@ fn add_offset(coordinate: Value, offset: i64) -> Value {
     } else {
         json!({"op": "+", "args": [coordinate, offset]})
     }
+}
+
+/// Is `e` a `const` whose value is an array?
+fn is_const_array(e: &Value) -> bool {
+    op_of(e) == Some("const") && e.get("value").is_some_and(Value::is_array)
 }
 
 /// An array-valued expression read at the cell ([`Cell::read_array`]).
@@ -425,6 +430,11 @@ impl Cell<'_> {
                 Some("index") => self.rewrite_index(o, bound),
                 Some("faq") => self.rewrite_nested_faq(o, bound),
                 Some("makearray") => self.rewrite_nested_makearray(o, bound),
+                Some("const") if is_const_array(e) => Err(self.fail(
+                    "an array constant is read in a value position, where the lifted equation \
+                     computes one element and nothing says which"
+                        .to_string(),
+                )),
                 Some("apply_operator") => Err(self.fail(
                     "a definition reference survived expansion; it cannot be read per cell"
                         .to_string(),
@@ -436,7 +446,11 @@ impl Cell<'_> {
                         Ok(e.clone())
                     }
                 }
-                Some(_) => {
+                Some(op) => {
+                    // An elementwise operator reads its operand at the cell;
+                    // any other operator says itself how it reads an array.
+                    let takes_whole =
+                        op != "broadcast" && !crate::op_registry::is_scalar_operator(op);
                     let mut out = o.clone();
                     let mut inner;
                     let bound = if let Some(name) = integral_binder(o) {
@@ -447,9 +461,22 @@ impl Cell<'_> {
                         bound
                     };
                     for k in ["args", "expr", "filter", "key", "lower", "upper"] {
-                        if let Some(x) = o.get(k) {
-                            out.insert(k.to_string(), self.rewrite(x, bound)?);
-                        }
+                        let Some(x) = o.get(k) else { continue };
+                        let read = match x.as_array().filter(|_| takes_whole) {
+                            Some(args) => Value::Array(
+                                args.iter()
+                                    .map(|a| {
+                                        if is_const_array(a) {
+                                            Ok(a.clone())
+                                        } else {
+                                            self.rewrite(a, bound)
+                                        }
+                                    })
+                                    .collect::<Result<_, _>>()?,
+                            ),
+                            None => self.rewrite(x, bound)?,
+                        };
+                        out.insert(k.to_string(), read);
                     }
                     Ok(Value::Object(out))
                 }
@@ -619,7 +646,9 @@ impl Cell<'_> {
     /// An operand of an array read at the cell: an array one read as an
     /// array, a scalar one read at the cell.
     fn array_operand(&self, e: &Value, bound: &HashSet<String>) -> Result<Value, DiagnosticError> {
-        if self.array_rank(e, bound).is_some() {
+        if is_const_array(e) {
+            Ok(e.clone())
+        } else if self.array_rank(e, bound).is_some() {
             self.array_value(e, bound)
         } else {
             self.rewrite(e, bound)
@@ -1551,14 +1580,7 @@ pub(crate) fn apply_mount_lift_over(
     }
     for a in &axes {
         if leaf_index_sets.contains_key(a) {
-            return Err(err(
-                codes::LIFT_OVER_INVALID,
-                format!(
-                    "{noun}: `lift_over` names index set '{a}', which the mounted component \
-                     already runs over; rename the component's axis at the edge \
-                     (`index_set_rename`) or lift over a different one"
-                ),
-            ));
+            return Err(own_axis(noun, a));
         }
     }
 
@@ -1588,8 +1610,231 @@ pub(crate) fn apply_mount_lift_over(
     }
 
     let mut path = Vec::new();
+    refuse_events(component, &mut path, noun)?;
     lift_system(component, &mut path, &table, &axes, host, noun)?;
     Ok(())
+}
+
+/// What the lift refuses whatever form it takes, for a component kept as its
+/// author wrote it ([`crate::lift_record`]): a lift axis the component runs
+/// over, an event, and a `makearray` whose regions or region values fit no
+/// placement of §4.3.2. Its `examples` do not cross the edge.
+pub(crate) fn check_kept_component(
+    component: &mut Value,
+    axes: &[String],
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    fn runs_over(v: &Value, axis: &str) -> bool {
+        match v {
+            Value::Array(a) => a.iter().any(|x| runs_over(x, axis)),
+            Value::Object(o) => {
+                o.get("from").and_then(Value::as_str) == Some(axis)
+                    || o.get("shape")
+                        .and_then(Value::as_array)
+                        .is_some_and(|s| s.iter().any(|a| a.as_str() == Some(axis)))
+                    || o.values().any(|x| runs_over(x, axis))
+            }
+            _ => false,
+        }
+    }
+    for a in axes {
+        if runs_over(component, a) {
+            return Err(own_axis(noun, a));
+        }
+    }
+    refuse_events(component, &mut Vec::new(), noun)?;
+    check_regions(component, noun)
+}
+
+/// Refuse, in a system and its subsystems, a `makearray` region value of a
+/// rank that covers its region neither way (§4.3.2), and a `makearray` read
+/// elementwise whose regions have another rank than the result.
+fn check_regions(sys: &Value, noun: &str) -> Result<(), DiagnosticError> {
+    /// The first region value anywhere in `v` that does not fit its region.
+    fn misfit(v: &Value) -> Option<String> {
+        match v {
+            Value::Array(a) => a.iter().find_map(misfit),
+            Value::Object(o) => {
+                if o.get("op").and_then(Value::as_str) == Some("makearray") {
+                    let list = |k: &str| o.get(k).and_then(Value::as_array).into_iter().flatten();
+                    for (region, value) in list("regions").zip(list("values")) {
+                        let rank = value.as_object().map_or(0, faq_rank);
+                        let Some(dims) = region.as_array().filter(|_| rank > 0) else {
+                            continue;
+                        };
+                        let fold = |v: &Value| {
+                            crate::template_imports::fold_mount_contribution(v, &BTreeMap::new())
+                        };
+                        let singleton: Vec<bool> = dims
+                            .iter()
+                            .map(|d| {
+                                let bound = |i: usize| d.get(i).map(fold).and_then(|b| b.as_i64());
+                                bound(0).is_some() && bound(0) == bound(1)
+                            })
+                            .collect();
+                        if let Err(why) = crate::types::region_value_cover(rank, &singleton) {
+                            return Some(why);
+                        }
+                    }
+                }
+                o.values().find_map(misfit)
+            }
+            _ => None,
+        }
+    }
+    /// The first `makearray` that `e`, a value of rank `rank`, reads
+    /// elementwise and that has another rank.
+    fn other_rank(e: &Value, rank: usize) -> Option<usize> {
+        let o = e.as_object()?;
+        match o.get("op")?.as_str()? {
+            "makearray" => o
+                .get("regions")?
+                .as_array()?
+                .iter()
+                .filter_map(|r| r.as_array().map(Vec::len))
+                .find(|&r| r != rank),
+            op if crate::op_registry::is_scalar_operator(op) => o
+                .get("args")?
+                .as_array()?
+                .iter()
+                .find_map(|a| other_rank(a, rank)),
+            _ => None,
+        }
+    }
+    let Some(o) = sys.as_object() else {
+        return Ok(());
+    };
+    for eq in o
+        .get("equations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (lhs, rhs) = (&eq["lhs"], &eq["rhs"]);
+        let refuse = |why: String| {
+            err(
+                codes::LIFT_OVER_UNSUPPORTED,
+                format!(
+                    "lift_over: {noun}, equation for {}: {why}",
+                    serde_json::to_string(lhs).unwrap_or_default()
+                ),
+            )
+        };
+        if let Some(why) = misfit(rhs) {
+            return Err(refuse(why));
+        }
+        let faq = rhs.as_object().filter(|r| faq_rank(r) > 0);
+        let declared = lhs_target(lhs, rhs)
+            .and_then(|(name, _)| o.get("variables")?.get(&name)?.get("shape")?.as_array())
+            .map(Vec::len);
+        let result = match faq {
+            Some(f) => Some((&rhs["expr"], faq_rank(f))),
+            None => declared.map(|rank| (rhs, rank)),
+        };
+        if let Some((value, rank)) = result
+            && let Some(found) = other_rank(value, rank)
+        {
+            return Err(refuse(format!(
+                "a nested `makearray` region of rank {found} read where the result has rank {rank}"
+            )));
+        }
+    }
+    if let Some(why) = o.get("operators").and_then(misfit) {
+        return Err(err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("lift_over: {noun}, a definition: {why}"),
+        ));
+    }
+    for sub in o
+        .get("subsystems")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        check_regions(sub.1, noun)?;
+    }
+    Ok(())
+}
+
+fn own_axis(noun: &str, axis: &str) -> DiagnosticError {
+    err(
+        codes::LIFT_OVER_INVALID,
+        format!(
+            "{noun}: `lift_over` names index set '{axis}', which the mounted component \
+             already runs over; rename the component's axis at the edge \
+             (`index_set_rename`) or lift over a different one"
+        ),
+    )
+}
+
+/// Refuse a system's events, and drop the blocks that do not cross a lifting
+/// edge, in the system and its subsystems.
+fn refuse_events(
+    sys: &mut Value,
+    path: &mut Vec<String>,
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(o) = sys.as_object_mut() else {
+        return Ok(());
+    };
+    // The leaf's own inline tests and examples assert column shapes; they do
+    // not cross a lifting edge.
+    o.remove("tests");
+    o.remove("examples");
+    for k in ["discrete_events", "continuous_events", "events"] {
+        if o.get(k).is_some_and(|v| !v.is_null()) {
+            return Err(err(
+                codes::LIFT_OVER_UNSUPPORTED,
+                format!(
+                    "{noun}: `lift_over` does not lift `{k}` (system '{}')",
+                    path.join(".")
+                ),
+            ));
+        }
+    }
+    for (k, sub) in o
+        .get_mut("subsystems")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        path.push(k.clone());
+        refuse_events(sub, path, noun)?;
+        path.pop();
+    }
+    Ok(())
+}
+
+/// The shape of every model variable of a document, by scoped name, where
+/// `known` gives the ones already decided: the declared shape, or the axes its
+/// definition spans ([`infer_shapes`]).
+pub(crate) fn document_shapes(
+    document: &Value,
+    index_sets: &Map<String, Value>,
+    known: &HashMap<String, Vec<String>>,
+) -> Result<HashMap<String, Vec<String>>, DiagnosticError> {
+    let mut models = json!({"models": document.get("models").cloned().unwrap_or(json!({}))});
+    crate::lower_expression_templates::expand(&mut models)?;
+    crate::lower_expression_templates::strip_template_origins(&mut models);
+    let root = json!({"subsystems": models["models"].take()});
+    let mut vars = HashMap::new();
+    collect_vars(&root, &mut Vec::new(), &mut vars);
+    let mut shapes: HashMap<String, Vec<String>> = vars
+        .iter()
+        .filter_map(|(k, v)| v.declared.clone().map(|s| (k.clone(), s)))
+        .collect();
+    shapes.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut table = Table {
+        shapes,
+        vars,
+        index_sets,
+    };
+    infer_shapes(&root, &mut table);
+    let names: Vec<String> = table.vars.keys().cloned().collect();
+    for k in names {
+        table.shapes.entry(k).or_default();
+    }
+    Ok(table.shapes)
 }
 
 /// Infer the shape of each variable declared without one from its defining
@@ -1700,21 +1945,6 @@ fn lift_system(
     let Some(o) = sys.as_object_mut() else {
         return Ok(());
     };
-    // The leaf's own inline tests and examples assert column shapes; they do
-    // not cross a lifting edge.
-    o.remove("tests");
-    o.remove("examples");
-    for k in ["discrete_events", "continuous_events", "events"] {
-        if o.get(k).is_some_and(|v| !v.is_null()) {
-            return Err(err(
-                codes::LIFT_OVER_UNSUPPORTED,
-                format!(
-                    "{noun}: `lift_over` does not lift `{k}` (system '{}')",
-                    path.join(".")
-                ),
-            ));
-        }
-    }
     if let Some(Value::Object(vars)) = o.get_mut("variables") {
         for (name, decl) in vars.iter_mut() {
             let key = if path.is_empty() {

@@ -660,6 +660,9 @@ pub const ARRAY_EVALUATOR: &str = "Rust array evaluator";
 /// [`CompileError::UnsupportedConstruct`]'s `construct` for a `variable_map`
 /// whose `lifting` esm-spec §10.5 reserves.
 pub const RESERVED_LIFTING: &str = "variable_map lifting";
+/// [`CompileError::UnsupportedConstruct`]'s `construct` for a component whose
+/// `lift_over` is recorded and not written into its equations.
+pub const RECORDED_LIFT: &str = "recorded lift_over";
 /// The `lifting` kinds esm-spec §10.5 reserves: no binding evaluates them yet,
 /// so a build refuses them.
 pub const RESERVED_LIFTINGS: [&str; 2] = ["mean", "integral"];
@@ -680,6 +683,36 @@ pub fn refuse_reserved_lifting(flat: &FlattenedSystem) -> Result<(), CompileErro
             ),
         }),
         None => Ok(()),
+    }
+}
+
+/// Refuse to build a flattened system that records a lift (esm-spec §4.7
+/// "Evaluation per cell"): its equations are the host's alone, and one cell of
+/// the lifted components is beside them, so a build of either as the whole
+/// system would leave out a component or give one cell's value for all.
+pub fn refuse_recorded_lifts(flat: &FlattenedSystem) -> Result<(), CompileError> {
+    match flat.lifted.first() {
+        Some(cell) => Err(recorded_lift(&cell.components.join("', '"), &cell.over)),
+        None => Ok(()),
+    }
+}
+
+/// [`refuse_recorded_lifts`] for a document.
+pub(crate) fn refuse_lifted_mounts(file: &crate::EsmFile) -> Result<(), CompileError> {
+    match file.lifted_mounts.first() {
+        Some(lift) => Err(recorded_lift(&lift.component, &lift.over)),
+        None => Ok(()),
+    }
+}
+
+fn recorded_lift(components: &str, over: &[String]) -> CompileError {
+    CompileError::UnsupportedConstruct {
+        construct: RECORDED_LIFT,
+        evaluator: ARRAY_EVALUATOR,
+        detail: format!(
+            "of '{components}' over {over:?}: build one cell from `FlattenedSystem::lifted`, or \
+             the document `write_lifts` gives"
+        ),
     }
 }
 

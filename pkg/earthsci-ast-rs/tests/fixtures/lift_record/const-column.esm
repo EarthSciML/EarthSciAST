@@ -1,0 +1,72 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_const_column",
+    "description": "An array constant read in a value position (EarthSciIntegrator issue 380)."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1.0,
+                  2.0,
+                  3.0
+                ]
+              },
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "b"
+        }
+      ]
+    }
+  }
+}

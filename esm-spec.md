@@ -2409,7 +2409,31 @@ The two cases are told apart by name, not by position: a name in both the refere
 
 *Pipeline and checks.* The lift is the last step of the edge pipeline above: after the leaf resolves in its own scope, after `index_set_rename` (so `H` must avoid the leaf's post-rename axes), on the component extracted for the edge. Both mount forms apply it. `lift_over` MUST be a non-empty array of distinct index-set names, none of which the mounted component itself runs over; otherwise `lift_over_invalid`. A construct the lift cannot read per cell — an event, a nested `makearray` whose rank is not the result's, a `reshape`/`transpose`/`concat` of a component variable, a reaction system's `reactions` — is refused at load with `lift_over_unsupported`. The lift axes must be index sets of the mounting document; an undeclared one is `undefined_index_set` where the lifted shapes are first read, as for any shape. Rust, Julia, Python, TypeScript and Go implement `lift_over`. A binding that does not implement it MUST refuse an edge carrying it with `lift_over_unsupported`.
 
-*Round trip.* Like `index_set_rename`, `lift_over` is consumed at the mount and does not survive `parse → emit`: the emitted document carries the lifted component, with its `H ++ S` shapes and per-cell equations, and the second load has no edge left to lift. Fixtures: `tests/conformance/lift_over/`.
+*Sibling reads (normative).* An equation of a mounted component may name a variable of another top-level component directly. The lift reads such a name by what that component is:
+
+- a component lifted over the same axes in the same order is read at the same cell, as the component's own variables are;
+- a component that is not lifted gives every cell the same value, on the variable's own shape. A variable of it that runs over a lift axis is read through a coupling to a parameter (item 4) and not by name;
+- a component lifted over other axes, or over the same ones in another order, is refused with `lift_over_unsupported`.
+
+A binding whose rewrite cannot read a name this way MUST refuse the document with `lift_over_unsupported`, and MUST refuse to emit it. It MUST NOT leave the read on the subscripts of one column, which name no element of the lifted variable.
+
+*Evaluation per cell (normative).* Items 1 to 5 say what a lift denotes. They do not require a binding to build the lifted equations before it evaluates. A binding MAY keep the component as its author wrote it, record the lift axes, and evaluate the component once for each cell of `H`, provided that:
+
+- **Every value and every fault is the one the lifted equations denote.** The lifted equations define each observed over the whole of `H ++ S`, so in every cell an arrayed observed is evaluated over its whole range `S` and a fault at any element of it is raised, whether or not a consumer reads that element or guards its read (§4.3.3, "An arrayed observed's reads happen over its whole range").
+- **Couplings, outputs and the host see the shapes of item 1.** Every variable of the component still has the shape `H ++ S` to whatever reads it from outside.
+
+A parameter of the component that nothing supplies per cell (one that keeps its `default`, or takes a source over `S` alone) has one value for all cells, and such a binding MAY hold it once.
+
+*References in a component evaluated per cell.* Item 3 fixes what a reference denotes after the lift, and lets a rewrite expand it or call a lifted twin. A binding that evaluates per cell needs neither. It MUST keep every operator and template reference of the component as the reference its author wrote, and evaluate that definition at the cell. The definition's parameters and free names are then the column's own arrays, which is what item 3's expansion reads at that cell.
+
+*Constructs only an evaluation per cell accepts.* The rewrite must say in the format's expressions what one cell computes, and it cannot for some constructs. A binding that evaluates per cell MAY accept these:
+
+- an equation whose left side is an expression, such as the algebraic constraint `0 = f(x)`;
+- a `reshape`, `transpose` or `concat` of a component variable.
+
+Two refusals hold in every binding. An event and a reaction system's `reactions` are not lifted, and a region value that fits neither placement of §4.3.2 (item 2) is wrong before any lift. A binding that only rewrites MUST refuse a document that uses one of the listed constructs with `lift_over_unsupported`, so such a document is not portable across bindings. Emitting it is refused with the same code in every binding, because the emitted document carries the lifted equations and there are none to write.
+
+*Round trip.* Like `index_set_rename`, `lift_over` is consumed at the mount and does not survive `parse → emit`: the emitted document carries the lifted component, with its `H ++ S` shapes and per-cell equations, and the second load has no edge left to lift. A binding that keeps the component as authored writes the lift when it emits, so its emitted document is the same one. Fixtures: `tests/conformance/lift_over/`.
 
 **`from_faq` resolves at DOCUMENT scope, and `id` is unique per document.**
 A `kind: "derived"` index set names its producing node via `from_faq`. Since

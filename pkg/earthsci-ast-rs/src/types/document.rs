@@ -183,6 +183,19 @@ pub struct EsmFile {
     #[serde(default, skip)]
     pub extent_sized_index_sets: std::collections::BTreeMap<String, serde_json::Value>,
 
+    /// The top-level models mounted with `lift_over` that a load kept as
+    /// authored ([`crate::LoadOptions::record_lifts`]); empty after any other
+    /// load, which writes the lift into the equations. [`crate::to_json`]
+    /// writes the lifts before it emits; serializing the document directly is
+    /// refused while any is recorded, since it would drop them.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "crate::lift_record::refuse_to_serialize"
+    )]
+    pub lifted_mounts: Vec<crate::lift_record::LiftedMount>,
+
     /// Closed root bindings used to re-evaluate source-sized axes after sampling.
     #[doc(hidden)]
     #[serde(default, skip)]
@@ -212,6 +225,7 @@ impl Default for EsmFile {
             coupling_roles: None,
             domain: None,
             component_templates: None,
+            lifted_mounts: Vec::new(),
             coupling_import_base: None,
             document_base: None,
             extent_sized_index_sets: Default::default(),

@@ -1294,6 +1294,9 @@ pub fn esm_problem<'a>(
     mut opts: ProblemOptions,
 ) -> Result<EsmProblem, SimulateError> {
     let input = input.into();
+    if let ProblemInput::File(file) = &input {
+        crate::compile_error::refuse_lifted_mounts(file).map_err(SimulateError::Compile)?;
+    }
     let set = std::mem::take(&mut opts.strip);
     // Every system this build flattens takes the document passes under the
     // build's switches (esm-libraries-spec §2.5.14).
@@ -1335,6 +1338,7 @@ fn strip_and_build(
             &crate::parse::LoadOptions {
                 base_path: base,
                 metaparameters: opts.metaparameters.clone(),
+                ..Default::default()
             },
         )
         .map_err(|e| {
@@ -1831,6 +1835,7 @@ fn build_problem(
             let load_opts = crate::parse::LoadOptions {
                 base_path: opts.base_path.clone(),
                 metaparameters: opts.metaparameters.clone(),
+                ..Default::default()
             };
             let loaded = if json_from_text && source_text.is_some() {
                 // The Problem keeps the file's text, so the loader may consume
@@ -2244,6 +2249,7 @@ fn refuse_insufficient_keys(
             let load_opts = crate::parse::LoadOptions {
                 base_path: opts.base_path.clone(),
                 metaparameters: opts.metaparameters.clone(),
+                ..Default::default()
             };
             match crate::parse::load_document_with_options(raw, &load_opts) {
                 Ok(f) => {
@@ -2635,6 +2641,7 @@ fn static_observed_fields(
         (None, None) => return nothing(),
     };
     crate::compile_error::refuse_reserved_lifting(flat).map_err(SimulateError::Compile)?;
+    crate::compile_error::refuse_recorded_lifts(flat).map_err(SimulateError::Compile)?;
     // The evaluable-core gate runs first (esm-spec §9.6.3 constraint 6): it
     // walks every equation, so an unknown no equation defines — which makes
     // the system not state-free below — does not let a rewrite-target operator

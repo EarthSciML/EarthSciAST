@@ -76,6 +76,7 @@ pub(crate) fn run_simulate(
             &earthsci_ast::LoadOptions {
                 base_path: file.parent().map(std::path::Path::to_path_buf),
                 metaparameters: mp.clone(),
+                ..Default::default()
             },
         )
     })

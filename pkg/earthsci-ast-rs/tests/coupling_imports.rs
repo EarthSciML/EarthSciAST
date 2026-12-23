@@ -376,6 +376,7 @@ fn load_opts(dir: &std::path::Path) -> LoadOptions {
     LoadOptions {
         base_path: Some(dir.to_path_buf()),
         metaparameters: BTreeMap::new(),
+        ..Default::default()
     }
 }
 
@@ -680,6 +681,7 @@ fn a_default_less_coupling_target_makes_an_omitted_import_an_error() {
         &LoadOptions {
             base_path: None,
             metaparameters: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("loads");

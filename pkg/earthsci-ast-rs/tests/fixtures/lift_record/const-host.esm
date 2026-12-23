@@ -1,0 +1,58 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_const_host",
+    "description": "The rewrite has no form for the column's array constant, and refuses it; a cell gives a[k] * k."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "const-column.esm",
+      "lift_over": [
+        "x"
+      ]
+    },
+    "Host": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "lev"
+          ],
+          "default": [
+            [
+              1.0,
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              5.0,
+              7.0
+            ]
+          ]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Col.a",
+      "transform": "param_to_var"
+    }
+  ]
+}

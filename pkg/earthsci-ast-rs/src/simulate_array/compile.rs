@@ -860,6 +860,7 @@ impl ArrayCompiled {
             });
         }
         crate::compile_error::refuse_reserved_lifting(flat)?;
+        crate::compile_error::refuse_recorded_lifts(flat)?;
         if let Some(event) = flat.continuous_events.first() {
             return Err(crate::compile_error::continuous_event_refusal(
                 crate::compile_error::ARRAY_EVALUATOR,

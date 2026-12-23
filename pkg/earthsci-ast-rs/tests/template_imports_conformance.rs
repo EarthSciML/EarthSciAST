@@ -1029,6 +1029,7 @@ fn load_in(dir: &Path, text: &str) -> Result<earthsci_ast::EsmFile, earthsci_ast
     let options = LoadOptions {
         base_path: Some(dir.to_path_buf()),
         metaparameters: BTreeMap::new(),
+        ..Default::default()
     };
     load_string_with_options(text, &options)
 }

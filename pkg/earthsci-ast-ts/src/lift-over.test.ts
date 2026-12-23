@@ -634,4 +634,11 @@ describe('mount-edge lift_over', () => {
       expect.objectContaining({ code: 'lift_over_unsupported' }),
     )
   })
+
+  it('refuses a construct only an evaluation per cell accepts', () => {
+    const file = loadPath(`${fixture}/per-cell-only-host.esm`, { onUnitWarning: () => {} })
+    expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+      expect.objectContaining({ code: 'lift_over_unsupported' }),
+    )
+  })
 })

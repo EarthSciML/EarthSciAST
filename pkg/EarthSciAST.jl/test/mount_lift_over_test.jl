@@ -376,6 +376,11 @@ include("testutils.jl")
         end
     end
 
+    @testset "a construct only an evaluation per cell accepts is refused" begin
+        failure = validate_path(joinpath(dirname(host_path), "per-cell-only-host.esm"))
+        @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+    end
+
     @testset "a nested makearray of another rank is still refused" begin
         failure = validate_path(joinpath(dirname(host_path), "index-forms-refused-nested-rank-host.esm"))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)

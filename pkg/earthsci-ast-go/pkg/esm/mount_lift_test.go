@@ -210,6 +210,14 @@ func TestMountLiftOverUnsupportedExpressions(t *testing.T) {
 	}
 }
 
+// esm-spec §4.7, "Constructs only an evaluation per cell accepts".
+func TestMountLiftOverRefusesAConstructOnlyACellAccepts(t *testing.T) {
+	_, err := LoadPath("../../../../tests/conformance/lift_over/per-cell-only-host.esm")
+	var diagnostic DiagnosticError
+	require.ErrorAs(t, err, &diagnostic)
+	require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+}
+
 func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {

@@ -106,6 +106,7 @@ pub(crate) mod faq;
 pub(crate) mod ic_migration;
 pub(crate) mod initialization;
 pub(crate) mod lift_over;
+mod lift_record;
 pub(crate) mod old_spellings;
 // The tier-2 EXTENSION SEAM (API_SPEC.md §3): the one deliberately-named place
 // where a Rust-only internal is handed to a caller. Everything reachable from
@@ -298,6 +299,7 @@ pub use graph::{
     VariableKind, VariableNode, component_exists, component_graph, expression_graph,
     expression_graph_with_options, get_component_type, to_dot, to_json_graph, to_mermaid,
 };
+pub use lift_record::{CellInput, FieldTerm, LiftedCell, LiftedMount, write_lifts};
 pub use parse::{
     LoadOptions, document_json_text, load_document, load_document_with_options, load_path,
     load_path_with_options, load_string, load_string_with_options,

@@ -828,6 +828,14 @@ pub struct FlattenedSystem {
     /// index sets"). Empty when no lift ran.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub lifted_shapes: IndexMap<String, Vec<i64>>,
+    /// The components mounted with `lift_over` that the load kept as authored
+    /// (esm-spec §4.7, [`crate::LoadOptions::record_lifts`]): one entry per
+    /// list of lift axes, holding ONE cell of the components lifted over it.
+    /// The rest of this struct is then the host alone, and its expressions may
+    /// read any of [`crate::LiftedCell::variables`]. Empty (and omitted when
+    /// serialized) after any other load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifted: Vec<crate::lift_record::LiftedCell>,
     /// Provenance metadata.
     pub metadata: FlattenMetadata,
 }
@@ -1429,8 +1437,11 @@ fn check_region_cover<'e>(
 
 /// The core flattening algorithm, operating over an already-`coupling_import`-
 /// expanded [`EsmFile`] (see [`flatten_with_options`]).
-fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
+pub(crate) fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     check_component_keys(file)?;
+    if !file.lifted_mounts.is_empty() {
+        return crate::lift_record::flatten_recorded(file);
+    }
     let has_models = file.models.as_ref().is_some_and(|m| !m.is_empty());
     let has_rs = file
         .reaction_systems
@@ -1666,6 +1677,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         template_registry,
         loader_fields,
         lifted_shapes,
+        lifted: Vec::new(),
         metadata: FlattenMetadata {
             source_systems,
             coupling_rules_applied,

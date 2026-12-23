@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1097,
+    "symbols": 1102,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 388,
       "typescript": 244,
       "python": 282,
-      "rust": 461,
+      "rust": 466,
       "go": 487
     },
     "by_tier": {
-      "extension": 775,
+      "extension": 780,
       "stable": 322
     }
   },
@@ -893,6 +893,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "capture_coupling_diagnostics"
+      }
+    },
+    {
+      "name": "cell_input",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "CellInput"
       }
     },
     {
@@ -4449,6 +4457,14 @@
       }
     },
     {
+      "name": "field_term",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FieldTerm"
+      }
+    },
+    {
       "name": "final_state",
       "kind": "function",
       "tier": "extension",
@@ -5497,6 +5513,22 @@
         "python": "LIBRARY_VERSION",
         "rust": "LIBRARY_VERSION",
         "typescript": "LIBRARY_VERSION"
+      }
+    },
+    {
+      "name": "lifted_cell",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "LiftedCell"
+      }
+    },
+    {
+      "name": "lifted_mount",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "LiftedMount"
       }
     },
     {
@@ -9746,6 +9778,14 @@
       "tier": "extension",
       "bindings": {
         "julia": "write_junit_xml"
+      }
+    },
+    {
+      "name": "write_lifts",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "write_lifts"
       }
     },
     {
