@@ -911,6 +911,15 @@
       "note": "Harness rule: the one comparison of message text, for qualified names only."
     },
     {
+      "id": "conf.7.1.composed-derivatives-same-elements",
+      "section": "7.1",
+      "quote": "it MUST refuse them, neither adding the right-hand sides nor keeping both equations",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "Two derivative equations of one variable that an operator_compose matches are added only when they write the same elements in the same loops; otherwise the entry is conflicting_derivative."
+    },
+    {
       "id": "conf.7.1.unresolved-order-not-unbound",
       "section": "7.1",
       "quote": "A binding whose evaluator cannot tell whether the missing name is declared MUST NOT report `E_TREEWALK_UNBOUND_NAME` for it",

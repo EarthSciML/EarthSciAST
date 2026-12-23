@@ -1445,7 +1445,8 @@ function _apply_coupling!(st::FlattenState)
             st.merged_renames,
             _apply_operator_compose!(
                 st.equations, entry, st.states, st.observeds;
-                renames = st.merged_renames, components = st.components
+                renames = st.merged_renames, components = st.components,
+                index_sets = file.index_sets
             )
         )
     end

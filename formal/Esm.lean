@@ -32,6 +32,7 @@ import Esm.Flatten.Lift
 import Esm.Flatten.Regions
 import Esm.Coupling.Couple
 import Esm.Coupling.Compose
+import Esm.Coupling.Cells
 import Esm.Coupling.Import
 import Esm.Events.Affects
 import Esm.Initialization.Start

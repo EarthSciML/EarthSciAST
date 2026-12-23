@@ -1403,6 +1403,9 @@ order; the application sequence and the reporting sequence are separate.
 
 1. **Extract dependent variables.** For each equation in both systems, extract the dependent variable from the LHS:
    - If the LHS is `D(var, t)`, the dependent variable is `var`.
+   - If the LHS is a derivative written per element, `faq{k}(D(var[k], t))` over any number of
+     axes, the dependent variable is `var` too. It is matched like `D(var, t)`: directly, by
+     `translate`, by the bare-name fallback and by `_var` expansion.
    - Otherwise, the dependent variable is the LHS expression itself.
 
 2. **Apply translations.** If a `translate` map is provided, build a mapping from system A
@@ -1497,8 +1500,38 @@ order; the application sequence and the reporting sequence are separate.
      `rhs_A + factor * rhs_B` argument-order-independent; those follow step 4 and step 5 as written,
      and the sum is arithmetically the same either way.
 
+   **The matched equations must write the same elements.** A variable's derivative may be
+   written per element, and by several equations that each write a region of it. B's equation is
+   added to the equation of A whose left-hand side writes the same elements in the same loops.
+   If A has equations for the variable and none of them does, the entry MUST be refused with
+   `conflicting_derivative` (`ConflictingDerivativeError`): the two right-hand sides cannot be
+   added element by element, and keeping both equations would define one derivative twice. Two
+   per-element left-hand sides write the same elements in the same loops when their output
+   indices, paired in order,
+   - are read by the variable at the same axes, at the same offset (`w[k+1]` and `w[m+1]`), and
+   - range over the same indices in the same order. Two `{"from": s}` ranges do so when they name
+     the same index set; two intervals when they visit the same integers in the same order
+     (`[1, 2, 4]` and `[1, 2, 3]`); an interval and a `{"from": s}` range when the interval is
+     `1` to the size of `s` and the variable's declared `shape`, if it has one, names `s` at that
+     axis.
+
+   The names of the loop symbols do not matter. `D(x, t)` writes every element of `x` in axis
+   order, so it writes the same elements as a per-element left-hand side that covers the whole
+   variable in axis order. For a variable that declares no `shape`, a `{"from": s}` range and an
+   interval that starts at 1 count as covering their axis. Pinned by the flatten cases `compose_per_cell`,
+   `compose_per_cell_ranges`, `compose_per_cell_translate`, `compose_per_cell_whole`,
+   `compose_per_cell_regions` and `compose_per_cell_placeholder`, and refused by
+   `tests/coupling/compose_per_cell_partial_range.esm`,
+   `tests/coupling/compose_per_cell_axis_order.esm` and
+   `tests/coupling/compose_per_cell_whole_against_part.esm`.
+
 4. **Combine matched equations.** For each matched pair:
-   - The final equation for variable `x` has the original LHS: `D(x, t)`.
+   - The final equation for variable `x` has the original LHS: `D(x, t)`. Two per-element
+     equations keep A's LHS, so `faq{k}(D(A.w[k])) ~ faq{k}(2*k)` and
+     `faq{m}(D(B.w[m])) ~ faq{m}(3*m)` become
+     `faq{k}(D(A.w[k])) ~ faq{k}(2*k) + faq{m}(3*m)`: element `k` has the derivative `5*k`. When
+     only one of the two is per element, the merged LHS is `D(x, t)` if `x` declares a `shape`,
+     and A's LHS otherwise.
    - The RHS is the sum of both systems' RHS expressions: `rhs_A + factor * rhs_B`, where `factor` is the conversion factor from the translate map (default 1).
    - On a **translation match**, B's dependent variable is rewritten to A's target throughout
      `rhs_B` before summing. §10.2 says a `translate` pair names two spellings of *the same physical
@@ -2352,7 +2385,7 @@ The hybrid flattening path defines eight named errors that every implementation 
 
 | Error | Status | Trigger |
 |---|---|---|
-| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), or a state left with two initial conditions `ic(x)` after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
+| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), two equations of one derivative that an `operator_compose` matches but that write different elements (§4.7.1 step 3), or a state left with two initial conditions `ic(x)` after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
 | `DimensionPromotionError` | **raised (repurposed)** | Not by Interface validation (which no longer exists), but by the §10.5 pointwise spatial lift / array shape-promotion: a species' operator makearrays yield no full-rank interior-stencil gather, or elementwise array-observed operands resolve to conflicting grid shapes. |
 | `DomainUnitMismatchError` | **raised (optional parity)** | An OPTIONAL preflight over `variable_map` couplings whose `transform == "identity"`, when the source and target variables carry non-empty, declared-**different** units. A units check on an identity `variable_map`, not tied to any Interface; `conversion_factor` and `param_to_var` transforms are exempt. Implemented in the Julia binding. |
 | `UnmappedDomainError` | *reserved / never raised* | Formerly: a cross-domain coupling with no `Interface` mapping rule. With Interfaces removed and 0D↔N-D handled by implicit broadcast, nothing raises it. |

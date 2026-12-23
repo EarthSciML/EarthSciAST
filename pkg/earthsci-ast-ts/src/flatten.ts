@@ -137,6 +137,8 @@ import {
   intervalSize,
   lhsWrite,
   regionName,
+  sameCells,
+  writesWholeVariable,
   type LhsWrite,
   type WrittenRegion,
 } from './region-cover.js'
@@ -838,6 +840,16 @@ function lhsDependentVar(lhs: Expression): string | undefined {
     return lhsDependentVar((lhs as { expr: Expression }).expr)
   }
   return undefined
+}
+
+/**
+ * The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
+ * form `faq{k}(D(x[k]))`; `undefined` for any other left-hand side.
+ */
+function derivativeNode(lhs: Expression): ExpressionNode | undefined {
+  if (!isNode(lhs)) return undefined
+  if (lhs.op === 'faq') return derivativeNode((lhs as { expr: Expression }).expr)
+  return lhs.op === 'D' ? (lhs as ExpressionNode) : undefined
 }
 
 /** True when `expr` contains any array-op node. */
@@ -1872,10 +1884,42 @@ function retargetPendingEntry(
   return entry
 }
 
+/**
+ * The left-hand side of two merged equations for `target` (esm-libraries-spec
+ * §4.7.1 step 4): the derivative one, A's when both are. When one of them is for
+ * a whole variable that declares a `shape`, so is the merged one, `D(target)`:
+ * the other covers the same elements.
+ */
+function mergedLhs(
+  aLhs: Expression,
+  bLhs: Expression,
+  target: string,
+  shape: readonly string[] | undefined,
+): Expression {
+  const lhs = derivativeNode(aLhs) === undefined && derivativeNode(bLhs) !== undefined ? bLhs : aLhs
+  const derivative = derivativeNode(lhs)
+  const whole = writesWholeVariable(aLhs) || writesWholeVariable(bLhs)
+  if (derivative === undefined || !whole || !shape?.length) return lhs
+  return { ...derivative, args: [target] }
+}
+
+/** The `shape` the component that declares `name` gives it. */
+function declaredShape(
+  components: Record<string, ComponentSystem>,
+  name: string,
+): readonly string[] | undefined {
+  for (const { stateVars, observed, parameters } of Object.values(components)) {
+    const declared = stateVars[name] ?? observed[name] ?? parameters[name]
+    if (declared !== undefined) return declared.shape
+  }
+  return undefined
+}
+
 function applyOperatorCompose(
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
-  renames: Record<string, string> = {},
+  renames: Record<string, string>,
+  indexSets: Readonly<Record<string, unknown>>,
 ): Record<string, string> {
   const systems = (entry as unknown as { systems?: string[] }).systems
   if (systems === undefined || systems.length < 2) return {}
@@ -1885,10 +1929,11 @@ function applyOperatorCompose(
 
   const translate = retargetTranslateMap(buildTranslateMap(entry), renames)
 
-  const aIndex: Record<string, number> = {}
+  // A variable written region by region has several equations.
+  const aIndex: Record<string, number[]> = {}
   a.equations.forEach((eq, i) => {
     const dep = lhsDependentVar(eq.lhs)
-    if (dep !== undefined) aIndex[dep] = i
+    if (dep !== undefined) (aIndex[dep] ??= []).push(i)
   })
 
   const survivingB: FlattenedEquation[] = []
@@ -1948,7 +1993,20 @@ function applyOperatorCompose(
     }
 
     if (Object.prototype.hasOwnProperty.call(aIndex, targetDep)) {
+      // Step 3: the equation of A that writes the same elements in the same loops.
+      const shape = declaredShape(components, targetDep)
+      const bLhs = substitute(bEq.lhs, { [bDep]: targetDep }) as Expression
       const i = aIndex[targetDep]
+        .filter((k) => sameCells(a.equations[k].lhs, bLhs, shape, indexSets))
+        .at(-1)
+      if (i === undefined) {
+        throw new ConflictingDerivativeError(
+          `operator_compose(${a.name} + ${b.name}): the equations of ${a.name} and ${b.name} for ` +
+            `'${targetDep}' are over different index ranges, so their right-hand sides cannot be ` +
+            'added cell by cell (esm-libraries-spec §4.7.1). Write both over the same ranges, in ' +
+            'the same axis order.',
+        )
+      }
       const aEq = a.equations[i]
       // §4.7.1 step 4: on a TRANSLATION match, B's dependent variable is
       // rewritten to A's target throughout `rhs_B` before summing — a
@@ -1977,7 +2035,11 @@ function applyOperatorCompose(
           },
         ]
       }
-      a.equations[i] = equationFrom(aEq, [...contributionsOf(aEq), ...bContribs])
+      a.equations[i] = equationFrom(
+        aEq,
+        [...contributionsOf(aEq), ...bContribs],
+        mergedLhs(aEq.lhs, bLhs, targetDep, shape),
+      )
       mergedPositions.add(i)
       if (targetDep !== bDep) {
         mergedAway[bDep] = targetDep
@@ -2861,9 +2923,10 @@ function applyCouplings(
   // merged-away spelling resolves to the survivor instead of dangling.
   const mergedRenames: Record<string, string> = {}
 
+  const indexSets = (file.index_sets ?? {}) as Record<string, unknown>
   for (const oc of composes) {
     expandOperatorComposePlaceholders(components, oc)
-    composeRenames(mergedRenames, applyOperatorCompose(components, oc, mergedRenames))
+    composeRenames(mergedRenames, applyOperatorCompose(components, oc, mergedRenames, indexSets))
   }
   Object.assign(metadata.mergedVariableRenames, mergedRenames)
 

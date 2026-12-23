@@ -38,6 +38,7 @@ import {
   VariableMapShapeConflictError,
 } from './flatten.js'
 import { updateRules } from './classification.js'
+import { EsmDiagnosticError } from './errors.js'
 import { canonicalJson, loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
 import type {
   AffectEquation,
@@ -249,8 +250,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // stepped cover, the loop of a left-hand `faq` read as a number, a definition
     // by the component's own dotted name, the lift reading through references, an
     // elementwise application in a derivative and one that cannot be lifted, and
-    // a transform a mount receives.
-    expect(corpus.cases.length).toBe(85)
+    // a transform a mount receives; plus six for derivatives written per element
+    // that an `operator_compose` merges.
+    expect(corpus.cases.length).toBe(91)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -270,8 +272,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
-    // conflicts with a reaction (esm-libraries-spec §4.7.5).
-    expect(corpus.refusals.length).toBe(27)
+    // conflicts with a reaction (esm-libraries-spec §4.7.5), and three composed
+    // derivatives over different elements (§4.7.1).
+    expect(corpus.refusals.length).toBe(30)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -466,8 +469,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       } catch (e) {
         caught = e
       }
-      expect(caught).toBeInstanceOf(FlattenError)
-      expect((caught as FlattenError).code).toBe(entry.code)
+      expect(caught).toBeInstanceOf(EsmDiagnosticError)
+      expect((caught as EsmDiagnosticError).code).toBe(entry.code)
     },
   )
 

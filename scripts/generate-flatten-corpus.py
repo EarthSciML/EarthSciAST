@@ -226,6 +226,25 @@ CASES: list[tuple[str, str, str]] = [
         "operator_compose_translate_target_without_equation",
         "coupling/compose_translate_target_without_equation.esm",
     ),
+    # Derivatives written per element (`faq{k}(D(w[k]))`), merged by the variable
+    # they define: over the same and over differently spelled ranges, through a
+    # `translate` factor, against `D(w)`, region by region, and for every state
+    # by `_var`.
+    *[
+        (
+            "operator_compose",
+            case_id,
+            f"conformance/array_expression_forms/fixtures/{case_id}.esm",
+        )
+        for case_id in (
+            "compose_per_cell",
+            "compose_per_cell_ranges",
+            "compose_per_cell_translate",
+            "compose_per_cell_whole",
+            "compose_per_cell_regions",
+            "compose_per_cell_placeholder",
+        )
+    ],
     # --- arrayed model exercising index_sets ---------------------------------
     (
         "arrayed",
@@ -741,6 +760,23 @@ REFUSALS: list[dict[str, str]] = [
             "(esm-spec \u00a710.3, libraries \u00a74.7.2; formal question Q-148)."
         ),
     },
+    *[
+        {
+            "fixture": f"coupling/compose_per_cell_{case}.esm",
+            "error": "ConflictingDerivativeError",
+            "code": "conflicting_derivative",
+            "reason": (
+                f"the two derivative equations of `A.w` write different elements: {detail}. Their "
+                "right-hand sides cannot be added element by element, and keeping both would "
+                "define one derivative twice (esm-libraries-spec \u00a74.7.1 step 3)."
+            ),
+        }
+        for case, detail in (
+            ("partial_range", "every element, and [2, 3]"),
+            ("whole_against_part", "`D(w)`, and [2, 3]"),
+            ("axis_order", "one in the order x, y, and one in the order y, x"),
+        )
+    ],
     {
         "fixture": "coupling/compose_translate_endpoint_unresolved.esm",
         "error": "OperatorComposeUnresolvedTranslateError",

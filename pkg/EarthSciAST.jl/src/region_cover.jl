@@ -165,6 +165,119 @@ _box_show(name, box) = string(name, "[", join((_axis_show(r) for r in box), ", "
 _element_show(name, el) = string(name, "[", join(el, ", "), "]")
 
 """
+    _same_cells(a, b, shape, index_sets) -> Bool
+
+Whether the left-hand sides `a` and `b` write the same elements of one variable
+in the same loops, so their right-hand sides add element by element
+(esm-libraries-spec §4.7.1 step 3).
+
+Both name the same variable, whose declared `shape` is given when it has one.
+Equal left-hand sides do, and two whole-variable ones. A whole-variable and a
+per-cell one do when the per-cell one runs over the whole variable, one loop per
+axis in axis order. Two per-cell ones do when, pairing their output indices in
+order, the ranges visit the same indices in the same order and the subscripts are
+equal. A form this cannot decide does not.
+"""
+function _same_cells(a::ASTExpr, b::ASTExpr, shape, index_sets::AbstractDict)::Bool
+    _expr_equal(a, b) && return true
+    whole_a, whole_b = _writes_whole_variable(a), _writes_whole_variable(b)
+    whole_a && whole_b && return true
+    shape = shape === nothing || isempty(shape) ? nothing : shape
+    if whole_a || whole_b
+        cells = _lhs_cells(whole_a ? b : a)
+        return cells !== nothing && _covers_whole_variable(cells, shape, index_sets)
+    end
+    x, y = _lhs_cells(a), _lhs_cells(b)
+    (x === nothing || y === nothing) && return false
+    length(x.loops) == length(y.loops) || return false
+    length(x.subscripts) == length(y.subscripts) || return false
+    paired = Dict{String, String}(zip(y.loops, x.loops))
+    for (i, j) in zip(x.subscripts, y.subscripts)
+        j = _rename_variables(j, paired)
+        at = _offset_subscript(i)
+        _expr_equal(i, j) || (at !== nothing && at == _offset_subscript(j)) || return false
+    end
+    return all(zip(x.loops, x.ranges, y.ranges)) do (s, ours, theirs)
+        axis = shape === nothing || length(shape) != length(x.subscripts) ? nothing :
+            findfirst(k -> first(something(_offset_subscript(k), (nothing, 0))) == s, x.subscripts)
+        if theirs isa IndexSetRef
+            theirs = IndexSetRef(theirs.from; of = String[get(paired, p, p) for p in theirs.of])
+        end
+        _same_range(ours, theirs, axis === nothing ? nothing : shape[axis], index_sets)
+    end
+end
+
+# `x` or `D(x)`, not an element or a per-cell form.
+_writes_whole_variable(lhs::ASTExpr) = _without_derivative(lhs) isa VarExpr
+
+# `lhs` without one enclosing time derivative.
+_without_derivative(lhs::ASTExpr) =
+    _is_time_derivative(lhs) && !isempty(lhs.args) ? lhs.args[1] : lhs
+
+# A per-cell left-hand side as the output indices of its `faq` with their
+# ranges (none for `index(u, …)`) and the subscripts of the variable, or
+# `nothing` when it is not one or its `faq` does more than range over its
+# output indices.
+function _lhs_cells(lhs::ASTExpr)
+    node = _without_derivative(lhs)
+    node isa OpExpr || return nothing
+    loops, ranges = String[], Any[]
+    if node.op == "faq"
+        (node.filter === nothing && node.join === nothing && node.key === nothing) || return nothing
+        (node.output_idx === nothing || node.expr_body === nothing) && return nothing
+        all(s -> s isa AbstractString, node.output_idx) || return nothing
+        append!(loops, node.output_idx)
+        declared = _ranges_dict(node)
+        (allunique(loops) && issetequal(loops, keys(declared))) || return nothing
+        append!(ranges, (declared[s] for s in loops))
+        node = _without_derivative(node.expr_body)
+    end
+    (node isa OpExpr && node.op == "index" && length(node.args) >= 2) || return nothing
+    node.args[1] isa VarExpr || return nothing
+    return (; loops, ranges, subscripts = node.args[2:end])
+end
+
+function _covers_whole_variable(cells, shape, index_sets)
+    n = length(cells.loops)
+    length(cells.subscripts) == n || return false
+    shape === nothing || length(shape) == n || return false
+    return all(enumerate(cells.loops)) do (axis, s)
+        _offset_subscript(cells.subscripts[axis]) == (s, 0) || return false
+        r = cells.ranges[axis]
+        shape === nothing ||
+            return _same_range(IndexSetRef(shape[axis]), r, shape[axis], index_sets)
+        r isa IndexSetRef && return isempty(r.of)
+        # No declared extent: a range that starts at 1 may be all of it.
+        visited = _visited_indices(r, nothing, index_sets)
+        return visited !== nothing && first(visited) == 1 && step(visited) == 1
+    end
+end
+
+# Two ranges visit the same indices in the same order. Two that both name an
+# index set name the same one: a `faq` aligns by the names of its sets
+# (esm-spec §4.3.4), not by their sizes.
+function _same_range(a, b, axis, index_sets)
+    a isa IndexSetRef && b isa IndexSetRef && return a.from == b.from && a.of == b.of
+    visited = _visited_indices(a, axis, index_sets)
+    return visited !== nothing && visited == _visited_indices(b, axis, index_sets)
+end
+
+# The indices a range visits, in order, or `nothing`. A `{from}` range is read
+# only when its set is the axis's own, or the axis has none.
+function _visited_indices(r, axis, index_sets)
+    if r isa IndexSetRef
+        (isempty(r.of) && (axis === nothing || axis == r.from)) || return nothing
+        return _interval_extent(index_sets, r.from)
+    end
+    (r isa AbstractVector && length(r) in (2, 3)) || return nothing
+    all(x -> x isa Integer && !(x isa Bool), r) || return nothing
+    start, by, stop = length(r) == 2 ? (r[1], 1, r[2]) : r
+    by == 0 && return nothing
+    visited = _CoverAxis(start, by, stop)
+    return length(visited) == 1 ? _CoverAxis(start, 1, start) : visited
+end
+
+"""
     _region_cover_refusal(name, var, lhss, index_sets, lifted) -> Union{String, Nothing}
 
 Whether the regions the left-hand sides `lhss` write cover the index space of

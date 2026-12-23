@@ -37,7 +37,10 @@ Four forms name elements of an array without computing anything new:
   (a declared unknown, which must not make a cycle) and
   `left_hand_loop_symbols_derivative`;
 * a definition written for scalars and applied to an array in `D(u) ~ rhs` is
-  evaluated once per element (§9.6.11): `derivative_elementwise_application`.
+  evaluated once per element (§9.6.11): `derivative_elementwise_application`;
+* an `operator_compose` adds the right-hand sides of two derivatives written per
+  element (esm-libraries-spec §4.7.1): `compose_per_cell` and the five fixtures
+  named after it, one per way the two left-hand sides can be spelled.
 
 Rust and Python ran the six corpus documents here. Julia refused every one of
 them under both of its compilers: the shape ops reached its evaluator with a

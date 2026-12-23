@@ -13,8 +13,10 @@
  * grow with the extent of the array.
  */
 
-import { isExprNode } from './expression.js'
+import { deepEqualExpr, isExprNode } from './expression.js'
 import { isFloatLit, numericValue } from './numeric-literal.js'
+import { deepEqual } from './operator-definitions.js'
+import { substitute } from './substitute.js'
 import type { Expression, ExpressionNode } from './types.js'
 import { lhsAssignmentTarget } from './validate/expr-utils.js'
 
@@ -203,6 +205,184 @@ function faqRegion(
     return UNANALYSABLE
   }
   return { kind: 'box', box }
+}
+
+// ---------------------------------------------------------------------------
+// Two left-hand sides over the same cells
+// ---------------------------------------------------------------------------
+
+type IndexSets = Readonly<Record<string, unknown>>
+
+/**
+ * Whether the left-hand sides `a` and `b` write the same elements of one
+ * variable in the same loops, so their right-hand sides add element by element
+ * (esm-libraries-spec §4.7.1 step 3).
+ *
+ * Both name the same variable, whose declared `shape` is given when it has one.
+ * Equal left-hand sides do, and two whole-variable ones. A whole-variable and a
+ * per-cell one do when the per-cell one runs over the whole variable, one loop
+ * per axis in axis order. Two per-cell ones do when, pairing their output indices
+ * in order, the ranges visit the same indices in the same order and the
+ * subscripts are equal. A form this cannot decide does not.
+ */
+export function sameCells(
+  a: Expression,
+  b: Expression,
+  shape: readonly string[] | undefined,
+  indexSets: IndexSets,
+): boolean {
+  const wholeA = writesWholeVariable(a)
+  const wholeB = writesWholeVariable(b)
+  if ((wholeA && wholeB) || deepEqualExpr(a, b)) return true
+  const declared = shape !== undefined && shape.length > 0 ? shape : undefined
+  if (wholeA || wholeB) {
+    const cells = lhsCells(wholeA ? b : a)
+    return cells !== undefined && coversWholeVariable(cells, declared, indexSets)
+  }
+  const x = lhsCells(a)
+  const y = lhsCells(b)
+  if (
+    x === undefined ||
+    y === undefined ||
+    x.loops.length !== y.loops.length ||
+    x.subscripts.length !== y.subscripts.length
+  ) {
+    return false
+  }
+  const paired = Object.fromEntries(y.loops.map((s, i) => [s, x.loops[i]]))
+  return (
+    x.subscripts.every((sub, k) => {
+      const theirs = substitute(y.subscripts[k], paired) as Expression
+      if (deepEqualExpr(sub, theirs)) return true
+      const [ours, other] = [shiftedIndex(sub), shiftedIndex(theirs)]
+      return ours !== undefined && ours[0] === other?.[0] && ours[1] === other[1]
+    }) &&
+    x.loops.every((s, i) =>
+      sameRange(x.ranges[i], renamedRange(y.ranges[i], paired), axisSet(x, s, declared), indexSets),
+    )
+  )
+}
+
+/** `x` or `D(x)`, not an element or a per-cell form. */
+export function writesWholeVariable(lhs: Expression): boolean {
+  return typeof stripD(lhs) === 'string'
+}
+
+/**
+ * A per-cell left-hand side: the output indices of its `faq` with their ranges
+ * (none for `index(u, …)`), and the subscripts of the variable.
+ */
+interface LhsCells {
+  readonly loops: readonly string[]
+  readonly ranges: readonly unknown[]
+  readonly subscripts: readonly Expression[]
+}
+
+/**
+ * `lhs` read as a per-cell write, or `undefined` when it is not one or its `faq`
+ * does more than range over its output indices.
+ */
+function lhsCells(lhs: Expression): LhsCells | undefined {
+  let node = stripD(lhs)
+  let loops: string[] = []
+  let ranges: unknown[] = []
+  if (isExprNode(node) && node.op === 'faq') {
+    const { filter, join, key, output_idx, ranges: declared, expr } = node
+    if (filter != null || join != null || key != null || expr === undefined) return undefined
+    if (!Array.isArray(output_idx) || typeof declared !== 'object') return undefined
+    if (!output_idx.every((s): s is string => typeof s === 'string')) return undefined
+    const names = Object.keys(declared)
+    loops = output_idx
+    if (new Set(loops).size !== loops.length || names.length !== loops.length) return undefined
+    if (!loops.every((s) => names.includes(s))) return undefined
+    ranges = loops.map((s) => (declared as Record<string, unknown>)[s])
+    node = stripD(expr as Expression)
+  }
+  if (!isExprNode(node) || node.op !== 'index' || typeof node.args?.[0] !== 'string') {
+    return undefined
+  }
+  const subscripts = node.args.slice(1)
+  return subscripts.length > 0 ? { loops, ranges, subscripts } : undefined
+}
+
+function coversWholeVariable(
+  cells: LhsCells,
+  shape: readonly string[] | undefined,
+  indexSets: IndexSets,
+): boolean {
+  const { loops, ranges, subscripts } = cells
+  if (subscripts.length !== loops.length) return false
+  if (shape !== undefined && shape.length !== loops.length) return false
+  return loops.every((s, axis) => {
+    const at = shiftedIndex(subscripts[axis])
+    if (at === undefined || at[0] !== s || at[1] !== 0) return false
+    const range = ranges[axis]
+    if (shape !== undefined) return sameRange({ from: shape[axis] }, range, shape[axis], indexSets)
+    if (indexSetName(range) !== undefined) return true
+    // No declared extent: a range that starts at 1 may be all of it.
+    const visited = visitedIndices(range, undefined, indexSets)
+    return visited !== undefined && visited.start === 1 && visited.step === 1
+  })
+}
+
+/** The index set `shape` names on the axis the loop `s` subscripts. */
+function axisSet(
+  cells: LhsCells,
+  s: string,
+  shape: readonly string[] | undefined,
+): string | undefined {
+  if (shape?.length !== cells.subscripts.length) return undefined
+  return shape[cells.subscripts.findIndex((sub) => shiftedIndex(sub)?.[0] === s)]
+}
+
+/** `range` with the parents its `of` names renamed. */
+function renamedRange(range: unknown, names: Readonly<Record<string, string>>): unknown {
+  const of = (range as { of?: unknown } | null)?.of
+  if (!Array.isArray(of)) return range
+  return { ...(range as object), of: of.map((s) => names[s as string] ?? s) }
+}
+
+/** The index set of a `{"from": <set>}` range without `of`. */
+function indexSetName(range: unknown): string | undefined {
+  if (typeof range !== 'object' || range === null || Array.isArray(range)) return undefined
+  const { from, ...rest } = range as { from?: unknown }
+  return typeof from === 'string' && Object.keys(rest).length === 0 ? from : undefined
+}
+
+/**
+ * Two ranges visit the same indices in the same order. Two that both name an
+ * index set name the same one: a `faq` aligns by the names of its sets (esm-spec
+ * §4.3.4), not by their sizes.
+ */
+function sameRange(
+  a: unknown,
+  b: unknown,
+  axis: string | undefined,
+  indexSets: IndexSets,
+): boolean {
+  if (!Array.isArray(a) && !Array.isArray(b)) return deepEqual(a, b)
+  const x = visitedIndices(a, axis, indexSets)
+  const y = visitedIndices(b, axis, indexSets)
+  return x !== undefined && x.start === y?.start && x.step === y.step && x.count === y.count
+}
+
+/**
+ * The indices a range visits, in order. A `{"from": <set>}` range is read only
+ * when `set` is the axis's own, or the axis has none.
+ */
+function visitedIndices(
+  range: unknown,
+  axis: string | undefined,
+  indexSets: IndexSets,
+): { start: number; step: number; count: number } | undefined {
+  const name = indexSetName(range)
+  if (name !== undefined && axis !== undefined && name !== axis) return undefined
+  const interval = rangeInterval(range, indexSets)
+  if (interval === undefined) return undefined
+  const [lo, hi, step] = interval
+  const count = Math.max(Math.floor((hi - lo) / step) + 1, 0)
+  const falling = Array.isArray(range) && range.length === 3 && (integerLiteral(range[1]) ?? 0) < 0
+  return falling && count > 1 ? { start: hi, step: -step, count } : { start: lo, step, count }
 }
 
 // ---------------------------------------------------------------------------

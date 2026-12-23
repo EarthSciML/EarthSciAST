@@ -16,7 +16,7 @@ import (
 // Python oracle by scripts/generate-flatten-corpus.py).
 //
 // The corpus pins the canonical FlattenedSystem field set of esm-libraries-spec
-// §4.7.5 step 4 for 19 shared fixtures, plus two documents flatten must REFUSE.
+// §4.7.5 step 4 for the shared fixtures, plus the documents flatten must REFUSE.
 // ORDER IS PART OF THE CONTRACT — a parameter vector is positional — so every
 // list here is compared as a SEQUENCE, never as a set. That is the property most
 // likely to differ silently: Go sorted every role list alphabetically until this
@@ -29,14 +29,17 @@ import (
 // kind (§5.5.3.1): the corpus records each one that way, so an expression
 // mismatch is a mismatch of the TREE and not of a printer.
 
+// flattenRefusal is one document the corpus says flatten must refuse.
+type flattenRefusal struct {
+	Fixture string `json:"fixture"`
+	Error   string `json:"error"`
+	Code    string `json:"code"`
+	Reason  string `json:"reason"`
+}
+
 type flattenCorpus struct {
-	Cases    []flattenCase `json:"cases"`
-	Refusals []struct {
-		Fixture string `json:"fixture"`
-		Error   string `json:"error"`
-		Code    string `json:"code"`
-		Reason  string `json:"reason"`
-	} `json:"refusals"`
+	Cases    []flattenCase    `json:"cases"`
+	Refusals []flattenRefusal `json:"refusals"`
 }
 
 type flattenVarRecord struct {
@@ -514,6 +517,7 @@ func TestFlattenConformance(t *testing.T) {
 				// The oracle's ExpressionTemplateError refusals happen at LOAD;
 				// Go raises the same named error there.
 				if refusal.Error == "ExpressionTemplateError" && isExpressionTemplateError(err) {
+					checkRefusalCode(t, refusal, err)
 					return
 				}
 				t.Fatalf("load %s: unexpected error %v (corpus expects a %s from flatten)",
@@ -528,14 +532,20 @@ func TestFlattenConformance(t *testing.T) {
 				t.Fatalf("%s: flatten refused with %T (%v), corpus expects a %s",
 					refusal.Fixture, err, err, refusal.Error)
 			}
-			if refusal.Code != "" {
-				var de DiagnosticError
-				if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
-					t.Fatalf("%s: flatten refused with %v, corpus pins the code %s",
-						refusal.Fixture, err, refusal.Code)
-				}
-			}
+			checkRefusalCode(t, refusal, err)
 		})
+	}
+}
+
+// checkRefusalCode checks that err carries the code the corpus pins, if any.
+func checkRefusalCode(t *testing.T, refusal flattenRefusal, err error) {
+	t.Helper()
+	if refusal.Code == "" {
+		return
+	}
+	var de DiagnosticError
+	if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
+		t.Fatalf("%s: refused with %v, corpus pins the code %s", refusal.Fixture, err, refusal.Code)
 	}
 }
 
@@ -666,7 +676,8 @@ func errorClassCode(name string) string {
 }
 
 func isExpressionTemplateError(err error) bool {
-	return strings.Contains(fmt.Sprintf("%T", err), "ExpressionTemplateError")
+	var templateError *ExpressionTemplateError
+	return errors.As(err, &templateError)
 }
 
 func normalizeShapes(m map[string][]int) map[string][]int {

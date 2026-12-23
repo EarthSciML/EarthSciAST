@@ -2,7 +2,7 @@
  "category": "array_expression_forms",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+ "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). The `compose_per_cell*` fixtures merge derivatives written per element by `operator_compose` (esm-libraries-spec §4.7.1). Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -583,6 +583,222 @@
      ],
      "code": "unsupported_construct",
      "reason": "The Lean inline-test runner evaluates no operator applications and no integrated state. Lean scores the lifted equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell",
+   "path": "fixtures/compose_per_cell.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "An `operator_compose` of `faq{k}(D(w[k])) ~ 2*k` and `faq{m}(D(A.w[m])) ~ 3*m` is one equation: 5*k.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell_ranges",
+   "path": "fixtures/compose_per_cell_ranges.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell_ranges.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "The same with `{\"from\": \"x\"}` on one side and `[1, 3]` on the other.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell_translate",
+   "path": "fixtures/compose_per_cell_translate.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell_translate.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "The same through a `translate` entry with factor 10: 32*k.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell_whole",
+   "path": "fixtures/compose_per_cell_whole.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell_whole.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A derivative of the whole variable and one per element, each way round.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell_regions",
+   "path": "fixtures/compose_per_cell_regions.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell_regions.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A derivative written in two regions, each merged with the matching region of the other system.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "compose_per_cell_placeholder",
+   "path": "fixtures/compose_per_cell_placeholder.esm",
+   "model": "A",
+   "golden": "golden/compose_per_cell_placeholder.json",
+   "tags": [
+    "operator-compose",
+    "derivative",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A per-element derivative of `_var`, merged with every state.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
     }
    ]
   }

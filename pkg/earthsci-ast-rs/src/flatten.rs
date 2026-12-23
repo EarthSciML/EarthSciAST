@@ -1355,6 +1355,14 @@ fn balance_refusal(message: String, details: serde_json::Value) -> FlattenError 
     }))
 }
 
+/// The size of the declared `interval` index set `set`.
+fn interval_size(index_sets: &IndexMap<String, crate::types::IndexSet>, set: &str) -> Option<i64> {
+    index_sets
+        .get(set)
+        .filter(|s| s.kind == "interval")
+        .and_then(|s| s.size)
+}
+
 /// Refuse a gap or an overlap in the regions the equations writing the
 /// arrayed unknown `name` cover (esm-spec §4.9.4 item 2, Q-149), and an
 /// element written outside its declared index space.
@@ -1364,12 +1372,7 @@ fn check_region_cover<'e>(
     equations: impl Iterator<Item = &'e Equation>,
 ) -> Result<(), FlattenError> {
     use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
-    let interval_size = |set: &str| {
-        flat.index_sets
-            .get(set)
-            .filter(|s| s.kind == "interval")
-            .and_then(|s| s.size)
-    };
+    let interval_size = |set: &str| interval_size(&flat.index_sets, set);
     let regions: Vec<_> = equations
         .map(|eq| lhs_region(&eq.lhs, &interval_size))
         .collect();
@@ -2856,6 +2859,8 @@ fn apply_coupling_entries(
     };
     let mut descriptions: Vec<Option<String>> = vec![None; entries.len()];
     let independent = crate::structural::independent_variable(file);
+    let no_index_sets = IndexMap::new();
+    let index_sets = file.index_sets.as_ref().unwrap_or(&no_index_sets);
     for rank in 0..=2 {
         for (i, entry) in entries.iter().enumerate() {
             if kind_rank(entry) != rank {
@@ -2869,6 +2874,7 @@ fn apply_coupling_entries(
                 &mut one,
                 &mut outcome,
                 parameter_sources,
+                index_sets,
                 &independent,
             )?;
             descriptions[i] = one.into_iter().next();
@@ -5106,6 +5112,7 @@ pub(crate) fn unscoped_coupling_names(expr: &Expr, independent: &str) -> Vec<Str
     names.into_iter().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_coupling_entry(
     entry: &CouplingEntry,
     index: usize,
@@ -5113,6 +5120,7 @@ fn apply_coupling_entry(
     coupling_rules_applied: &mut Vec<String>,
     outcome: &mut CouplingOutcome,
     parameter_sources: &IndexMap<String, ParameterSource>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
     independent: &str,
 ) -> Result<(), FlattenError> {
     let merged_renames = &mut outcome.merged_variable_renames;
@@ -5130,6 +5138,7 @@ fn apply_coupling_entry(
                 *require_match,
                 per_system,
                 merged_renames,
+                index_sets,
             )?;
             compose_renames(merged_renames, made);
             coupling_rules_applied.push(
@@ -5291,6 +5300,74 @@ fn compose_dependent(lhs: &Expr) -> Option<String> {
         | crate::classification::LhsForm::Bare(name) => Some(name),
         crate::classification::LhsForm::Expression => None,
     }
+}
+
+/// The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
+/// form `faq{k}(D(x[k]))`; `None` for any other left-hand side.
+fn derivative_node(lhs: &Expr) -> Option<&ExpressionNode> {
+    match lhs {
+        Expr::Operator(node) if node.op == "D" => Some(node),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            derivative_node(node.expr.as_deref()?)
+        }
+        _ => None,
+    }
+}
+
+/// The one of A's equations at `positions`, all for the variable of `b_lhs`,
+/// that B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last
+/// that writes the same elements in the same loops. Two definitions, neither of
+/// them a derivative, are matched by the variable alone.
+fn position_writing_the_same_cells(
+    a_equations: &[FlatEq],
+    positions: &[usize],
+    b_lhs: &Expr,
+    shape: Option<&[String]>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
+) -> Option<usize> {
+    let size = |set: &str| interval_size(index_sets, set);
+    positions.iter().rev().copied().find(|&i| {
+        let a_lhs = &a_equations[i].eq.lhs;
+        (derivative_node(a_lhs).is_none() && derivative_node(b_lhs).is_none())
+            || crate::region_cover::same_cells(a_lhs, b_lhs, shape, &size)
+    })
+}
+
+/// The left-hand side of two merged equations for `target` (esm-libraries-spec
+/// §4.7.1 step 4): the derivative one, A's when both are. When one of them is
+/// for a whole variable that declares a shape, so is the merged one,
+/// `D(target)`: the other covers the same elements.
+fn merged_lhs(a_lhs: &Expr, b_lhs: &Expr, target: &str, shaped: bool) -> Expr {
+    use crate::region_cover::writes_whole_variable;
+    let lhs = match (derivative_node(a_lhs), derivative_node(b_lhs)) {
+        (None, Some(_)) => b_lhs,
+        _ => a_lhs,
+    };
+    match derivative_node(lhs) {
+        Some(derivative)
+            if shaped && (writes_whole_variable(a_lhs) || writes_whole_variable(b_lhs)) =>
+        {
+            Expr::operator(ExpressionNode {
+                args: vec![Expr::Variable(target.to_string())],
+                ..derivative.clone()
+            })
+        }
+        _ => lhs.clone(),
+    }
+}
+
+/// The shape a component declares for `name`, when it declares one.
+fn declared_shape(per_system: &[SystemBlock], name: &str) -> Option<Vec<String>> {
+    per_system
+        .iter()
+        .find_map(|block| {
+            [&block.state_vars, &block.observed_vars, &block.parameters]
+                .into_iter()
+                .find_map(|table| table.get(name))
+        })?
+        .shape
+        .clone()
+        .filter(|shape| !shape.is_empty())
 }
 
 /// Normalize an `operator_compose` `translate` map, **INVERTED** for matching
@@ -5460,6 +5537,7 @@ fn apply_operator_compose(
     require_match: Option<bool>,
     per_system: &mut [SystemBlock],
     renames: &IndexMap<String, String>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
 ) -> Result<IndexMap<String, String>, FlattenError> {
     if systems.len() < 2 {
         return Ok(IndexMap::new());
@@ -5496,11 +5574,12 @@ fn apply_operator_compose(
             })
             .collect();
 
-    // Step 1: A's equations, indexed by dependent variable.
-    let mut a_index: IndexMap<String, usize> = IndexMap::new();
+    // Step 1: A's equations, indexed by dependent variable. A variable written
+    // region by region has several.
+    let mut a_index: IndexMap<String, Vec<usize>> = IndexMap::new();
     for (i, FlatEq { eq, .. }) in per_system[a_idx].equations.iter().enumerate() {
         if let Some(dep) = compose_dependent(&eq.lhs) {
-            a_index.insert(dep, i);
+            a_index.entry(dep).or_default().push(i);
         }
     }
 
@@ -5551,10 +5630,35 @@ fn apply_operator_compose(
         }
 
         // Step 5: no counterpart in A, so the equation stays in B untouched.
-        let Some(&i) = a_index.get(&target) else {
+        let Some(positions) = a_index.get(&target) else {
             unmatched.push(b_dep);
             surviving.push(b_fe);
             continue;
+        };
+
+        // Step 3, "Per-cell equations": the equation of A that writes the same
+        // elements in the same loops.
+        let subs: HashMap<String, Expr> =
+            std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
+        let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
+        let shape = declared_shape(per_system, &target);
+        let Some(i) = position_writing_the_same_cells(
+            &per_system[a_idx].equations,
+            positions,
+            &b_lhs,
+            shape.as_deref(),
+            index_sets,
+        ) else {
+            return Err(FlattenError::ConflictingDerivative {
+                message: format!(
+                    "operator_compose({} + {}): the equations of {} and {} for '{target}' are \
+                     over different index ranges, so their right-hand sides cannot be added \
+                     cell by cell (esm-libraries-spec §4.7.1). Write both over the same ranges, \
+                     in the same axis order.",
+                    systems[0], systems[1], systems[0], systems[1]
+                ),
+                species: vec![target],
+            });
         };
 
         // Step 4. B's dependent variable is rewritten to A's target throughout
@@ -5572,11 +5676,8 @@ fn apply_operator_compose(
         // contribution; when B already carries several, they collapse into ONE
         // `factor * (b1 + b2 + …)` whose origins are the union: indivisible,
         // because distributing the factor would change the arithmetic.
-        let b_eq = b_fe.eq;
         let mut b_contributions = b_fe.contributions;
         if target != b_dep {
-            let subs: HashMap<String, Expr> =
-                std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
             for c in &mut b_contributions {
                 c.expr = crate::substitute::substitute(&c.expr, &subs);
             }
@@ -5596,21 +5697,10 @@ fn apply_operator_compose(
         merged.extend(b_contributions);
         a_fe.set_contributions(merged);
         // Step 4: "the final equation for variable x has the original LHS:
-        // D(x, t)". Where A defines the quantity by a bare equation and B
-        // gives it a tendency, the merged equation is that tendency, spelled
-        // in A's name (which the ownership rule below may still retarget).
-        let a_lhs = &per_system[a_idx].equations[i].eq.lhs;
-        if !matches!(
-            crate::classification::lhs_form(a_lhs),
-            crate::classification::LhsForm::Derivative(_)
-        ) && matches!(
-            crate::classification::lhs_form(&b_eq.lhs),
-            crate::classification::LhsForm::Derivative(_)
-        ) {
-            let subs: HashMap<String, Expr> =
-                std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
-            per_system[a_idx].equations[i].eq.lhs = crate::substitute::substitute(&b_eq.lhs, &subs);
-        }
+        // D(x, t)", spelled in A's name (which the ownership rule below may
+        // still retarget).
+        let a_lhs = &mut per_system[a_idx].equations[i].eq.lhs;
+        *a_lhs = merged_lhs(a_lhs, &b_lhs, &target, shape.is_some());
         merged_positions.insert(i);
         if target != b_dep {
             if is_bare_match {

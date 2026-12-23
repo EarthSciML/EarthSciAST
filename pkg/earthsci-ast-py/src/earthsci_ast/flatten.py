@@ -86,6 +86,7 @@ from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .reactions import derive_odes
+from .region_cover import same_cells
 from .structural_checks import (
     _pointer_token,
     declared_scoped_members,
@@ -1390,6 +1391,14 @@ def _lhs_dependent_var(lhs: Expr) -> str | None:
     return None
 
 
+def _derivative_node(lhs: Expr) -> ExprNode | None:
+    """The ``D`` of a derivative equation's left-hand side ``D(x)``, or of its
+    per-cell form ``faq{k}(D(x[k]))``; None for any other left-hand side."""
+    if isinstance(lhs, ExprNode) and lhs.op == "faq":
+        return _derivative_node(lhs.expr)
+    return lhs if isinstance(lhs, ExprNode) and lhs.op == "D" else None
+
+
 def _has_array_op(expr: Expr) -> bool:
     """Return True if ``expr`` contains any array op node."""
     if isinstance(expr, ExprNode):
@@ -2417,12 +2426,16 @@ def _apply_operator_compose(
     components: OrderedDict[str, _ComponentSystem],
     entry: OperatorComposeCoupling,
     renames: dict[str, str] | None = None,
+    index_sets: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Merge B's equations into A by matching dependent variables.
 
     Per spec §4.7.1: for each B equation with LHS ``D(x, t)``, find A's
     equation with LHS ``D(x, t)`` (translation-aware) and sum their RHS into
-    a single equation. Unmatched B equations are appended unchanged.
+    a single equation. Unmatched B equations are appended unchanged. The per-cell
+    form ``faq{k}(D(x[k]))`` is matched by ``x`` too, onto the equation of A that
+    writes the same elements; when A has equations for ``x`` but none of them
+    does, the entry is refused.
 
     Two things step 5 used to leave silent are reported here (§4.7.1 step 5):
     an entry that merges NOTHING and an entry that merges only SOME of the
@@ -2450,12 +2463,13 @@ def _apply_operator_compose(
 
     translate = _retarget_translate_map(_build_translate_map(entry), renames or {})
 
-    # Index A's equations by namespaced dependent variable.
-    a_index: dict[str, int] = {}
+    # Index A's equations by namespaced dependent variable. A variable written
+    # region by region has several.
+    a_index: dict[str, list[int]] = {}
     for i, eq in enumerate(a.equations):
         dep = _lhs_dependent_var(eq.lhs)
         if dep is not None:
-            a_index[dep] = i
+            a_index.setdefault(dep, []).append(i)
 
     surviving_b: list[FlattenedEquation] = []
     # b_dep -> target_dep for every match that RENAMED the dependent variable.
@@ -2509,7 +2523,18 @@ def _apply_operator_compose(
                     break
 
         if target_dep in a_index:
-            i = a_index[target_dep]
+            shape = _declared_shape(components, target_dep)
+            b_lhs = substitute(b_eq.lhs, {b_dep: target_dep})
+            i = _position_writing_the_same_cells(
+                a.equations, a_index[target_dep], b_lhs, shape, index_sets or {}
+            )
+            if i is None:
+                raise ConflictingDerivativeError(
+                    f"operator_compose({a_name} + {b_name}): the equations of {a_name} and "
+                    f"{b_name} for {target_dep!r} are over different index ranges, so their "
+                    "right-hand sides cannot be added cell by cell (esm-libraries-spec §4.7.1). "
+                    "Write both over the same ranges, in the same axis order."
+                )
             a_eq = a.equations[i]
             # B's contributions are APPENDED to A's, in order, origins unchanged
             # (esm-libraries-spec §4.7.5 provenance table). A `translate` factor
@@ -2529,14 +2554,13 @@ def _apply_operator_compose(
                     )
                 ]
             # Step 4: "the final equation for variable x has the original LHS:
-            # D(x, t)". Where A defines the quantity by a bare equation and B
-            # gives it a tendency, the merged equation takes B's `D` left-hand
-            # side, spelled in A's name (the ownership rule below may still
+            # D(x, t)", spelled in A's name (the ownership rule below may still
             # retarget it).
-            new_lhs = a_eq.lhs
-            if _is_d_lhs(b_eq.lhs) and not _is_d_lhs(a_eq.lhs):
-                new_lhs = substitute(b_eq.lhs, {b_dep: target_dep})
-            a.equations[i] = _equation_from(a_eq, a_eq.contributions + b_contribs, lhs=new_lhs)
+            a.equations[i] = _equation_from(
+                a_eq,
+                a_eq.contributions + b_contribs,
+                lhs=_merged_lhs(a_eq.lhs, b_lhs, target_dep, shape),
+            )
             merged_positions.add(i)
             if target_dep != b_dep:
                 merged_away[b_dep] = target_dep
@@ -2666,9 +2690,48 @@ def _bare_name_owner(
     return target_dep
 
 
-def _is_d_lhs(lhs: Expr) -> bool:
-    """Whether an equation's left-hand side is a time derivative ``D(x, t)``."""
-    return isinstance(lhs, ExprNode) and lhs.op == "D"
+def _position_writing_the_same_cells(
+    a_equations: list[FlattenedEquation],
+    positions: list[int],
+    b_lhs: Expr,
+    shape: list[str] | None,
+    index_sets: dict[str, Any],
+) -> int | None:
+    """The one of A's equations at ``positions``, all for the variable of
+    ``b_lhs``, that B's equation is added to (esm-libraries-spec §4.7.1 step 3):
+    the last that writes the same elements in the same loops, or None."""
+    for i in reversed(positions):
+        if same_cells(a_equations[i].lhs, b_lhs, shape, index_sets):
+            return i
+    return None
+
+
+def _merged_lhs(a_lhs: Expr, b_lhs: Expr, target: str, shape: list[str] | None) -> Expr:
+    """The left-hand side of two merged equations for ``target``
+    (esm-libraries-spec §4.7.1 step 4): the derivative one, A's when both are.
+    When one of them is for a whole variable that declares a ``shape``, so is
+    the merged one, ``D(target)``: the other covers the same elements."""
+    lhs = a_lhs if _derivative_node(a_lhs) or not _derivative_node(b_lhs) else b_lhs
+    derivative = _derivative_node(lhs)
+    if derivative is None or lhs is derivative or not shape:
+        return lhs
+    if any(_is_whole_variable(side) for side in (a_lhs, b_lhs)):
+        return replace(derivative, args=[target])
+    return lhs
+
+
+def _is_whole_variable(lhs: Expr) -> bool:
+    """``x`` or ``D(x)``, not an element or a per-cell form."""
+    node = _derivative_node(lhs)
+    return isinstance(lhs, str) or (lhs is node and isinstance(node.args[0], str))
+
+
+def _declared_shape(components: OrderedDict[str, _ComponentSystem], name: str) -> list[str] | None:
+    for comp in components.values():
+        for table in (comp.state_vars, comp.observed, comp.parameters):
+            if name in table:
+                return table[name].shape
+    return None
 
 
 def _report_operator_compose_merge(
@@ -3591,7 +3654,10 @@ def _apply_couplings(
 
     for oc in operator_compose_entries:
         _expand_operator_compose_placeholders(components, oc)
-        _compose_renames(merged_renames, _apply_operator_compose(components, oc, merged_renames))
+        _compose_renames(
+            merged_renames,
+            _apply_operator_compose(components, oc, merged_renames, esm_file.index_sets),
+        )
 
     metadata.merged_variable_renames.update(merged_renames)
 

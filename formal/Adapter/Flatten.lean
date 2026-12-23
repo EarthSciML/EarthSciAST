@@ -1079,8 +1079,51 @@ private def renderFactor (factor : Json) : String :=
   | .num (.int z) => s!"{z}.0"
   | other => Doc.render other
 
+/-- The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
+form `faq{k}(D(x[k]))`. -/
+private partial def derivativeNode (lhs : Json) : Option Json :=
+  match opName lhs with
+  | some "faq" => (get lhs "expr").bind derivativeNode
+  | some "D" => some lhs
+  | _ => none
+
+/-- The left-hand side of two merged equations for `target` (esm-libraries-spec
+§4.7.1 step 4): the derivative one, `A`'s when both are. When one of them is for
+a whole variable that declares a shape, so is the merged one, `D(target)`: the
+other covers the same elements. -/
+private def mergedLhs (target : String) (shape : List String) (a b : Json) : Json :=
+  let lhs := if (derivativeNode a).isNone && (derivativeNode b).isSome then b else a
+  match derivativeNode lhs with
+  | some derivative =>
+    if !shape.isEmpty && (Regions.writesWhole a || Regions.writesWhole b)
+    then set derivative "args" (.arr [.str target]) else lhs
+  | none => lhs
+
+/-- `A`'s equations for one variable, which may be written region by region: each
+with its position among `A`'s equations and whether it took a merge. The merge
+rules see them as one equation for that variable. -/
+private abbrev Group := List (Nat × Equation × Bool)
+
+/-- `A`'s equations grouped by the variable they define, by first appearance. An
+equation that defines none is alone. -/
+private def groupByTarget (equations : List Equation) : List Group :=
+  let (groups, _) := equations.zipIdx.foldl (init := (#[], ({} : Std.HashMap String Nat)))
+    fun ((groups : Array Group), places) (equation, i) =>
+      match definitionTarget equation with
+      | none => (groups.push [(i, equation, false)], places)
+      | some name => match places[name]? with
+        | some place => (groups.modify place (· ++ [(i, equation, false)]), places)
+        | none => (groups.push [(i, equation, false)], places.insert name groups.size)
+  groups.toList
+
+/-- Replace the last member that `accepts`; none when no member does. -/
+private def Group.replaceLast (group : Group) (accepts : Equation → Bool)
+    (f : Equation → Equation) : Option Group := do
+  let i ← (group.reverse.find? fun (_, equation, _) => accepts equation).map Prod.fst
+  return group.map fun member => if member.1 == i then (i, f member.2.1, true) else member
+
 open Esm.Coupling.Compose in
-private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entry : Json) :
+private def applyCompose (indexSets : Entries) (roots : List String) (index : Nat) (flat : Flat) (entry : Json) :
     Except Failure Flat := do
   let [.str a, .str b] ← readList entry "systems"
     | throw (invalid s!"coupling[{index}].systems must name two systems")
@@ -1117,28 +1160,39 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
     else expanded := expanded.push equation
   let equations := expanded.toList
   -- Steps 2-4: the match decisions, on A's and B's equations as they now
-  -- stand, then each matched equation of B merges into A's last equation for
-  -- its target. `Compose.composeTables` computes both through hash tables and
+  -- stand, then each matched equation of B merges into the last of A's
+  -- equations for its target that writes the same cells.
+  -- `Compose.composeTables` computes the decisions through hash tables and
   -- is `Compose.compose` (`composeTables_eq_compose`), which reads `translate`
   -- only through the plan (`compose_of_plan`).
-  let aEquations := equations.filter (·.slot == a)
+  let aGroups := groupByTarget (equations.filter (·.slot == a))
   let bEquations := equations.filter (·.slot == b)
-  let absorb (old equation : Equation) (dep : String) (target : Target Json) :
-      Except Failure Equation := do
-    if writesElements old.lhs || writesElements equation.lhs then
-      throw (unsupported s!"coupling[{index}] merges an equation for elements of {target.dep}")
+  let shapes := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var.shape?.getD []))
+  let renameLoops := fun (names : List (String × String)) subscript =>
+    ((mapExpr (replaceNames (names.map fun (name, new) => (name, .str new))) .value subscript).toOption).getD subscript
+  let absorb (old equation : Group) (dep : String) (target : Target Json) : Except Failure Group := do
+    let [(_, equation, _)] := equation | throw (invalid "B's equations merge one at a time")
     let onto ← equation.mapNames (replaceNames [(dep, .str target.dep)])
     let terms := match target.factor with
       | some factor =>
         if isInt 1 factor then onto.contributions
         else [(op "*" [factor, foldTerms onto.contributions], unionOrigins onto.contributions [])]
       | none => onto.contributions
-    let lhs := if opName equation.lhs == some "D" && opName old.lhs != some "D" then onto.lhs else old.lhs
-    return { old with lhs }.withTerms (old.contributions ++ terms)
-  let result ← composeTables definitionTarget absorb a b (fun name => previous[name]?.getD name)
-    translate aEquations bEquations
-  let aMerged := result.a
-  let bKept := result.bKept
+    let shape := shapes[target.dep]?.getD []
+    let merge (old : Equation) :=
+      { old with lhs := mergedLhs target.dep shape old.lhs onto.lhs }.withTerms (old.contributions ++ terms)
+    match old.replaceLast (Regions.sameCells indexSets shape renameLoops ·.lhs onto.lhs) merge with
+    | some merged => return merged
+    | none =>
+      let algebraic (lhs : Json) := writesElements lhs && (derivativeNode lhs).isNone
+      if algebraic onto.lhs || old.any fun (_, equation, _) => algebraic equation.lhs then
+        throw (unsupported s!"coupling[{index}] merges an algebraic equation for elements of {target.dep}")
+      throw ⟨"conflicting_derivative",
+        s!"operator_compose({a} + {b}): {target.dep} is written over different index ranges"⟩
+  let result ← composeTables (fun group => group.head?.bind (definitionTarget ·.2.1)) absorb a b
+    (fun name => previous[name]?.getD name) translate aGroups (bEquations.map fun e => [(0, e, false)])
+  let aMerged := Std.HashMap.ofList (result.a.toList.flatMap Prod.fst)
+  let bKept := result.bKept.flatMap (·.map (·.2.1))
   let mut moved := result.moved
   let bare := result.bare
   let authored := result.authored
@@ -1585,8 +1639,9 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
   for ((entry, _), index) in entries do
     unless ["operator_compose", "couple", "variable_map"].contains (kind entry) do
       throw (unsupported s!"coupling[{index}] is outside operator_compose, couple and variable_map")
+  let indexSets := Esm.Rewrite.Imports.entries document "index_sets"
   let flat ← entries.foldlM (init := { decls, equations }) fun flat ((entry, _), index) =>
-    if kind entry == "operator_compose" then applyCompose roots index flat entry else pure flat
+    if kind entry == "operator_compose" then applyCompose indexSets roots index flat entry else pure flat
   let flat ← entries.foldlM (init := flat) fun flat ((entry, _), index) =>
     if kind entry == "couple" then applyCouple names roots time index flat entry else pure flat
   let rootRanks := Std.HashMap.ofList roots.zipIdx

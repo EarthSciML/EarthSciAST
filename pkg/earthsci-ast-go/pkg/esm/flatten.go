@@ -52,6 +52,9 @@ type ConflictingDerivativeError struct{ Message string }
 
 func (e *ConflictingDerivativeError) Error() string { return e.Message }
 
+// DiagnosticCode returns the code flatten and validate share for the conflict.
+func (e *ConflictingDerivativeError) DiagnosticCode() string { return ErrorConflictingDerivative }
+
 // conflictingDerivativeSpecies returns the species, sorted by qualified name,
 // that an explicit `D(X)` equation of a model and a reaction both determine
 // (esm-libraries-spec §4.7.5, "Conflict detection"). A species is exempt when
@@ -1254,6 +1257,16 @@ func lhsDependentVar(lhs Expression) string {
 	return ""
 }
 
+// derivativeNode is the `D` of a derivative equation's left-hand side `D(x)`, or
+// of its per-cell form `faq{k}(D(x[k]))`; ok is false for any other left-hand side.
+func derivativeNode(lhs Expression) (ExprNode, bool) {
+	node, ok := asExprNode(lhs)
+	if ok && node.Op == "faq" {
+		return derivativeNode(node.Expr)
+	}
+	return node, ok && node.Op == OpDerivative
+}
+
 // exprHasArrayOp reports whether expr contains any array op node.
 func exprHasArrayOp(expr Expression) bool {
 	found := false
@@ -2246,10 +2259,57 @@ func renameBindings(renames map[string]string) map[string]Expression {
 	return bindings
 }
 
+// positionWritingTheSameCells is the one of A's equations at positions, all for
+// the variable of bLHS, that B's equation is added to (esm-libraries-spec §4.7.1
+// step 3): the last that writes the same elements in the same loops.
+func positionWritingTheSameCells(aEquations []FlattenedEquation, positions []int, bLHS Expression,
+	shape []string, sizes map[string]int64) (int, bool) {
+	for _, i := range slices.Backward(positions) {
+		if sameCells(aEquations[i].LHS, bLHS, shape, sizes) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// mergedLHS is the left-hand side of two merged equations for target
+// (esm-libraries-spec §4.7.1 step 4): the derivative one, A's when both are. When
+// one of them is for a whole variable that declares a shape, so is the merged
+// one, `D(target)`: the other covers the same elements.
+func mergedLHS(aLHS, bLHS Expression, target string, shape []string) Expression {
+	lhs := aLHS
+	derivative, ok := derivativeNode(aLHS)
+	if !ok {
+		if derivative, ok = derivativeNode(bLHS); !ok {
+			return aLHS
+		}
+		lhs = bLHS
+	}
+	if len(shape) > 0 && (writesWholeVariable(aLHS) || writesWholeVariable(bLHS)) {
+		derivative.Args = []any{target}
+		return derivative
+	}
+	return lhs
+}
+
+// declaredShape is the shape the component that declares name gives it, or nil.
+func declaredShape(components map[string]*componentSystem, name string) []string {
+	for _, c := range components {
+		for _, table := range []*varTable{c.stateVars, c.observed, c.parameters} {
+			if v, ok := table.m[name]; ok {
+				return v.Shape
+			}
+		}
+	}
+	return nil
+}
+
 // applyOperatorCompose merges B's equations into A, returning every state
 // spelling the merge DELETED mapped onto the survivor it was folded into, for
-// the caller's running document-wide rename (issue #230).
-func applyOperatorCompose(components map[string]*componentSystem, entry OperatorComposeCoupling, renames map[string]string) (map[string]string, error) {
+// the caller's running document-wide rename (issue #230). sizes holds the
+// document's interval index sets of known size.
+func applyOperatorCompose(components map[string]*componentSystem, entry OperatorComposeCoupling,
+	renames map[string]string, sizes map[string]int64) (map[string]string, error) {
 	a, aok := components[entry.Systems[0]]
 	b, bok := components[entry.Systems[1]]
 	if !aok || !bok {
@@ -2258,8 +2318,9 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 	translate := retargetTranslateMap(buildTranslateMap(entry), renames)
 
 	// Index A's equations by namespaced dependent variable, keeping insertion
-	// order so the fallback scan below is deterministic.
-	aIndex := map[string]int{}
+	// order so the fallback scan below is deterministic. A variable written
+	// region by region has several.
+	aIndex := map[string][]int{}
 	var aOrder []string
 	for i, eq := range a.equations {
 		dep := lhsDependentVar(eq.LHS)
@@ -2269,7 +2330,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		if _, seen := aIndex[dep]; !seen {
 			aOrder = append(aOrder, dep)
 		}
-		aIndex[dep] = i
+		aIndex[dep] = append(aIndex[dep], i)
 	}
 
 	var surviving []FlattenedEquation
@@ -2331,11 +2392,22 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 				}
 			}
 		}
-		i, ok := aIndex[targetDep]
+		positions, ok := aIndex[targetDep]
 		if !ok {
 			unmatched = append(unmatched, bDep)
 			surviving = append(surviving, bEq)
 			continue
+		}
+		rename := map[string]Expression{bDep: targetDep}
+		shape := declaredShape(components, targetDep)
+		bLHS := substituteExpr(bEq.LHS, rename)
+		i, ok := positionWritingTheSameCells(a.equations, positions, bLHS, shape, sizes)
+		if !ok {
+			return nil, &ConflictingDerivativeError{Message: fmt.Sprintf(
+				"operator_compose(%s + %s): the equations of %s and %s for '%s' are over different index ranges, "+
+					"so their right-hand sides cannot be added cell by cell (esm-libraries-spec §4.7.1). "+
+					"Write both over the same ranges, in the same axis order.",
+				a.name, b.name, a.name, b.name, targetDep)}
 		}
 		aEq := a.equations[i]
 		// §4.7.1 step 4: on a TRANSLATION match, B's dependent variable is
@@ -2354,7 +2426,6 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		// contribution; when B already carries several, they collapse into ONE
 		// `factor * (b1 + b2 + ...)` whose origins are the union: indivisible,
 		// because distributing the factor would change the arithmetic.
-		rename := map[string]Expression{bDep: targetDep}
 		bIn := bEq.contributionList()
 		bContribs := make([]Contribution, len(bIn))
 		for k, c := range bIn {
@@ -2367,7 +2438,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 			}}
 		}
 		merged := append(append([]Contribution(nil), aEq.contributionList()...), bContribs...)
-		a.equations[i] = equationFrom(aEq, merged, aEq.LHS)
+		a.equations[i] = equationFrom(aEq, merged, mergedLHS(aEq.LHS, bLHS, targetDep, shape))
 		mergedPositions[i] = true
 		if targetDep != bDep {
 			if _, seen := mergedAway[bDep]; !seen {
@@ -3810,10 +3881,11 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// by-name endpoints of every entry that has not run yet, so an entry naming
 	// a merged-away spelling resolves to the survivor instead of dangling.
 	mergedRenames := map[string]string{}
+	sizes := intervalSizes(file.IndexSets)
 
 	for _, oc := range composes {
 		expandOperatorComposePlaceholders(components, oc)
-		made, err := applyOperatorCompose(components, oc, mergedRenames)
+		made, err := applyOperatorCompose(components, oc, mergedRenames, sizes)
 		if err != nil {
 			return err
 		}

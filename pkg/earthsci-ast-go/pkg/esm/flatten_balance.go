@@ -126,7 +126,11 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		return err
 	}
 
-	sizes := intervalSizes(flat.IndexSets)
+	sets := make(map[string]IndexSet, len(flat.IndexSets))
+	for _, s := range flat.IndexSets {
+		sets[s.Name] = s.Set
+	}
+	sizes := intervalSizes(sets)
 	for _, v := range unknowns {
 		if eqs := writers[v.Name]; len(eqs) > 0 {
 			if err := checkRegionCover(flat.Equations, v, eqs, sizes); err != nil {
@@ -150,11 +154,11 @@ func writesElements(lhs Expression) bool {
 }
 
 // intervalSizes maps every `interval` index set of known integer size to it.
-func intervalSizes(sets []FlattenedIndexSet) map[string]int64 {
+func intervalSizes(sets map[string]IndexSet) map[string]int64 {
 	out := map[string]int64{}
-	for _, s := range sets {
-		if s.Set.Kind == "interval" && s.Set.Size != nil {
-			out[s.Name] = int64(*s.Set.Size)
+	for name, s := range sets {
+		if s.Kind == "interval" && s.Size != nil {
+			out[name] = int64(*s.Size)
 		}
 	}
 	return out

@@ -23,6 +23,7 @@ from typing import Any
 
 from .classification import _args, _field, _is_time_derivative, _op, _slot
 from .expr_walk import walk
+from .substitute import substitute
 
 #: The indices ``lo, lo + step, …, hi`` along one axis: ``hi`` is one of them,
 #: ``step`` is positive, and it is 1 when there is a single index. Empty when
@@ -156,6 +157,141 @@ def _range_extent(spec: Any, index_sets: dict[str, Any]) -> Axis | None:
         size = _interval_size(index_sets.get(spec["from"]))
         return None if size is None else (1, size, 1)
     return None
+
+
+def same_cells(a: Any, b: Any, shape: list[str] | None, index_sets: dict[str, Any]) -> bool:
+    """Whether two left-hand sides write the same elements of one variable in
+    the same loops, so their right-hand sides add element by element
+    (esm-libraries-spec §4.7.1 step 3).
+
+    Both name the same variable, whose declared ``shape`` is given when it has
+    one. Equal left-hand sides do, and two whole-variable ones. A whole-variable
+    and a per-cell one do when the per-cell one runs over the whole variable,
+    one loop per axis in axis order. Two per-cell ones do when, pairing their
+    output indices in order, the ranges visit the same indices in the same order
+    and the subscripts are equal. A form this cannot decide does not."""
+    whole_a, whole_b = (isinstance(_strip_time_derivative(lhs), str) for lhs in (a, b))
+    if a == b or (whole_a and whole_b):
+        return True
+    cells_a, cells_b = _cells(a), _cells(b)
+    if whole_a or whole_b:
+        cells = cells_b if whole_a else cells_a
+        return cells is not None and _whole_variable(cells, shape, index_sets)
+    if cells_a is None or cells_b is None or len(cells_a.loops) != len(cells_b.loops):
+        return False
+    paired = dict(zip(cells_b.loops, cells_a.loops, strict=True))
+    if len(cells_a.subscripts) != len(cells_b.subscripts) or not all(
+        _same_subscript(x, substitute(y, paired))
+        for x, y in zip(cells_a.subscripts, cells_b.subscripts, strict=True)
+    ):
+        return False
+    return all(
+        _same_range(cells_a.ranges[s], _renamed_range(cells_b.ranges[t], paired), axis, index_sets)
+        for t, s in paired.items()
+        for axis in [_axis_set(cells_a, s, shape)]
+    )
+
+
+@dataclass(frozen=True)
+class _Cells:
+    """A per-cell left-hand side: the output indices of its ``faq`` (none for
+    ``index(u, …)``), their ranges, and the subscripts of the variable."""
+
+    loops: list[str]
+    ranges: dict[str, Any]
+    subscripts: list[Any]
+
+
+def _cells(lhs: Any) -> _Cells | None:
+    """``lhs`` read as a per-cell write, or ``None`` when it is not one or its
+    ``faq`` does more than range over its output indices."""
+    node = _strip_time_derivative(lhs)
+    loops: list[str] = []
+    ranges: dict[str, Any] = {}
+    if _op(node) == "faq":
+        if any(_slot(node, name, name) is not None for name in ("filter", "join", "key")):
+            return None
+        loops = list(_slot(node, "output_idx", "output_idx") or [])
+        ranges = dict(_slot(node, "ranges", "ranges") or {})
+        node = _strip_time_derivative(_slot(node, "expr", "expr"))
+        if not all(isinstance(s, str) for s in loops) or sorted(loops) != sorted(ranges):
+            return None
+    args = _args(node)
+    if _op(node) != "index" or len(args) < 2 or not isinstance(args[0], str):
+        return None
+    return _Cells(loops, ranges, args[1:])
+
+
+def _whole_variable(cells: _Cells, shape: list[str] | None, index_sets: dict[str, Any]) -> bool:
+    if [_shifted_index(s) for s in cells.subscripts] != [(s, 0) for s in cells.loops]:
+        return False
+    if shape and len(shape) != len(cells.loops):
+        return False
+    for axis, s in enumerate(cells.loops):
+        spec = cells.ranges[s]
+        if shape:
+            if not _same_range({"from": shape[axis]}, spec, shape[axis], index_sets):
+                return False
+        elif _set_name(spec) is None:
+            # No declared extent: a range that starts at 1 may be all of it.
+            visited = _visited(spec, None, index_sets)
+            if visited is None or (visited.start, visited.step) != (1, 1):
+                return False
+    return True
+
+
+def _axis_set(cells: _Cells, loop: str, shape: list[str] | None) -> str | None:
+    """The index set ``shape`` names on the axis ``loop`` subscripts."""
+    if not shape or len(shape) != len(cells.subscripts):
+        return None
+    for axis, sub in enumerate(cells.subscripts):
+        if (_shifted_index(sub) or (None,))[0] == loop:
+            return shape[axis]
+    return None
+
+
+def _same_subscript(a: Any, b: Any) -> bool:
+    shifted = _shifted_index(a)
+    return a == b or (shifted is not None and shifted == _shifted_index(b))
+
+
+def _renamed_range(spec: Any, names: dict[str, str]) -> Any:
+    if isinstance(spec, dict) and spec.get("of"):
+        return {**spec, "of": [names.get(s, s) for s in spec["of"]]}
+    return spec
+
+
+def _set_name(spec: Any) -> str | None:
+    """The index set of a ``{"from": <set>}`` range without ``of``."""
+    if isinstance(spec, dict) and set(spec) == {"from"} and isinstance(spec["from"], str):
+        return spec["from"]
+    return None
+
+
+def _same_range(a: Any, b: Any, axis: str | None, index_sets: dict[str, Any]) -> bool:
+    """Two ranges visit the same indices in the same order. Two that both name
+    an index set name the same one: a ``faq`` aligns by the names of its sets
+    (esm-spec §4.3.4), not by their sizes."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a == b
+    visited = _visited(a, axis, index_sets)
+    return visited is not None and visited == _visited(b, axis, index_sets)
+
+
+def _visited(spec: Any, axis: str | None, index_sets: dict[str, Any]) -> range | None:
+    """The indices a range visits, in order. A ``{"from": <set>}`` range is read
+    only when ``set`` is the axis's own, or the axis has none."""
+    name = _set_name(spec)
+    if name is not None:
+        size = _interval_size(index_sets.get(name))
+        return None if size is None or axis not in (None, name) else range(1, size + 1)
+    if not isinstance(spec, (list, tuple)) or not all(_int_literal(v) for v in spec):
+        return None
+    if len(spec) not in (2, 3) or (len(spec) == 3 and spec[1] == 0):
+        return None
+    start, step, stop = (spec[0], 1, spec[1]) if len(spec) == 2 else spec
+    visited = range(start, stop + (1 if step > 0 else -1), step)
+    return visited if len(visited) != 1 else range(start, start + 1)
 
 
 def declared_space(shape: list[str] | None, index_sets: dict[str, Any]) -> Box | None:

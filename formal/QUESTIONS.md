@@ -1133,3 +1133,22 @@ with a pending question among its own clauses.
 - Readings: (a) the lift covers defining equations and initial conditions only, and an application in a differential equation is written through a variable; (b) the lift covers it too, over the index sets `u` declares.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
 - Ruling: Reading (b) (2026-12-23). DONE: §9.6.11 lifts `D(x) = rhs` over the index sets `x` declares. All five bindings and Lean write the lifted equation, byte for byte (`tests/conformance/flatten_wire/fixtures/derivative_application.esm`), and `D(u) ~ linear(table, axis, u, n)` builds (`array_expression_forms/derivative_elementwise_application`).
+
+## Q-172 esm-libraries-spec.md §4.7.1: which per-element left-hand sides besides equal ones can `operator_compose` add?
+- Clauses: `conf.7.1.composed-derivatives-same-elements`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
+- Problem: The ruling refuses "differing index ranges". Some pairs write the same elements, or a set of elements the sum is defined on, and still differ in their loops. (1) The same elements in another loop order: `faq{i,j}(D(w[i,j]))` against `faq{q,p}(D(w[p,q]))`, `[1, 3]` against `[3, -1, 1]`, or `w[k]` over `[1, 3]` against `w[m+1]` over `[0, 2]`. (2) Ranges over two different index sets of one size, `{"from": "x"}` against `{"from": "z"}`. (3) `D(w)` against equations that together cover w in regions, or one that covers part of it.
+- What the bindings and Lean do: all refuse each of them with `conflicting_derivative`, from this change on.
+- Readings: (a) refuse them, and the author writes both sides alike; (b) rewrite B's right-hand side into A's loops for (1), and split the whole-variable equation at the regions for (3). (2) stays refused, because a `faq` aligns axes by the names of their index sets (esm-spec §4.3.4).
+- Recommendation: (a). Every case has a one-line rewrite by the author, and the message says what it is. (1) can be added later without changing an accepted document.
+- Ruling:
+
+## Q-173 esm-libraries-spec.md §4.7.1: does `operator_compose` merge definitions written per element?
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that `operator_compose` merges derivatives written per element
+- Problem: Step 1 now reads `faq{k}(D(w[k]))` as an equation for `w`. `faq{k}(w[k]) ~ …`, a definition with no derivative, is still "the LHS expression itself", so A's `faq{k}(w[k]) ~ 2*k` and B's `faq{m}(w[m]) ~ 3*m`, joined by `translate`, are not matched. Written `w ~ …` on both sides, they are summed.
+- What the bindings do: Rust merges the two. Python, Go, TypeScript and Julia keep both. Lean refuses the document as `unsupported_construct`.
+- Readings: (a) a definition written per element matches by its variable, as a derivative does; (b) only derivatives do.
+- Recommendation: (a). It is the same reason as for derivatives: the spelling of the loop should not decide whether a coupling has an effect.
+- Ruling:

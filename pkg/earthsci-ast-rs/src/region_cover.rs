@@ -253,6 +253,208 @@ fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -
     analyse(node, interval_size).map_or(Region::Unanalysable, Region::Box)
 }
 
+/// Whether the left-hand sides `a` and `b` write the same elements of one
+/// variable in the same loops, so their right-hand sides add element by element
+/// (esm-libraries-spec §4.7.1 step 3).
+///
+/// Both name the same variable, whose declared `shape` is given when it has
+/// one. Equal left-hand sides do, and two whole-variable ones. A whole-variable
+/// and a per-cell one do when the per-cell one runs over the whole variable, one
+/// loop per axis in axis order. Two per-cell ones do when, pairing their output
+/// indices in order, the ranges visit the same indices in the same order and the
+/// subscripts are equal. A form this cannot decide does not.
+pub(crate) fn same_cells(
+    a: &Expr,
+    b: &Expr,
+    shape: Option<&[String]>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> bool {
+    let shape = shape.filter(|s| !s.is_empty());
+    match (writes_whole_variable(a), writes_whole_variable(b)) {
+        _ if a == b => true,
+        (true, true) => true,
+        (true, false) => Cells::of(b).is_some_and(|c| c.is_whole_variable(shape, interval_size)),
+        (false, true) => Cells::of(a).is_some_and(|c| c.is_whole_variable(shape, interval_size)),
+        (false, false) => match (Cells::of(a), Cells::of(b)) {
+            (Some(a), Some(b)) => a.same_as(&b, shape, interval_size),
+            _ => false,
+        },
+    }
+}
+
+/// `x` or `D(x)`, not an element or a per-cell form.
+pub(crate) fn writes_whole_variable(lhs: &Expr) -> bool {
+    matches!(strip_derivative(lhs), Some(Expr::Variable(_)))
+}
+
+/// `lhs` without one enclosing `D`.
+fn strip_derivative(lhs: &Expr) -> Option<&Expr> {
+    match lhs {
+        Expr::Operator(node) if node.op == "D" => node.args.first(),
+        _ => Some(lhs),
+    }
+}
+
+/// A per-cell left-hand side: the output indices of its `faq` with their ranges
+/// (none for `index(u, …)`), and the subscripts of the variable.
+struct Cells<'e> {
+    loops: Vec<(&'e str, &'e RangeSpec)>,
+    subscripts: &'e [Expr],
+}
+
+impl<'e> Cells<'e> {
+    /// `lhs` read as a per-cell write; `None` when it is not one, or its `faq`
+    /// does more than range over its output indices.
+    fn of(lhs: &'e Expr) -> Option<Self> {
+        let mut node = strip_derivative(lhs)?;
+        let mut loops = Vec::new();
+        if let Expr::Operator(faq) = node
+            && crate::faq::is_faq_op(&faq.op)
+        {
+            if faq.filter.is_some() || faq.join.is_some() || faq.key.is_some() {
+                return None;
+            }
+            let ranges = faq.ranges.as_ref()?;
+            for s in faq.output_idx.as_ref()? {
+                loops.push((s.as_str(), ranges.get(s)?));
+            }
+            let distinct: HashSet<&str> = loops.iter().map(|(s, _)| *s).collect();
+            if distinct.len() != loops.len() || ranges.len() != loops.len() {
+                return None;
+            }
+            node = strip_derivative(faq.expr.as_deref()?)?;
+        }
+        let Expr::Operator(index) = node else {
+            return None;
+        };
+        match index.args.split_first() {
+            Some((Expr::Variable(_), subscripts))
+                if index.op == "index" && !subscripts.is_empty() =>
+            {
+                Some(Self { loops, subscripts })
+            }
+            _ => None,
+        }
+    }
+
+    fn is_whole_variable(
+        &self,
+        shape: Option<&[String]>,
+        interval_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> bool {
+        self.subscripts.len() == self.loops.len()
+            && shape.is_none_or(|s| s.len() == self.loops.len())
+            && self.loops.iter().zip(self.subscripts).enumerate().all(
+                |(axis, ((s, range), subscript))| {
+                    shifted_index(subscript) == Some((s, 0))
+                        && match (shape, range) {
+                            (Some(shape), _) => {
+                                let whole = RangeSpec::IndexSetRef {
+                                    from: shape[axis].clone(),
+                                    of: None,
+                                };
+                                same_range(&whole, range, Some(&shape[axis]), interval_size)
+                            }
+                            (None, RangeSpec::IndexSetRef { of: None, .. }) => true,
+                            // No declared extent: a range that starts at 1 may
+                            // be all of it.
+                            (None, _) => visited(range, None, interval_size)
+                                .is_some_and(|(x, down)| !down && (x.lo, x.step) == (1, 1)),
+                        }
+                },
+            )
+    }
+
+    fn same_as(
+        &self,
+        other: &Self,
+        shape: Option<&[String]>,
+        interval_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> bool {
+        if self.loops.len() != other.loops.len() || self.subscripts.len() != other.subscripts.len()
+        {
+            return false;
+        }
+        let paired: HashMap<String, Expr> = (other.loops.iter().zip(&self.loops))
+            .map(|((theirs, _), (ours, _))| (theirs.to_string(), Expr::Variable(ours.to_string())))
+            .collect();
+        self.subscripts.iter().zip(other.subscripts).all(|(x, y)| {
+            let y = crate::substitute::substitute(y, &paired);
+            *x == y || shifted_index(x).is_some_and(|x| shifted_index(&y) == Some(x))
+        }) && (self.loops.iter().zip(&other.loops)).all(|((s, ours), (_, theirs))| {
+            let theirs = renamed_range(theirs, &paired);
+            same_range(ours, &theirs, self.axis_set(s, shape), interval_size)
+        })
+    }
+
+    /// The index set `shape` names on the axis `s` subscripts.
+    fn axis_set<'s>(&self, s: &str, shape: Option<&'s [String]>) -> Option<&'s str> {
+        let shape = shape.filter(|shape| shape.len() == self.subscripts.len())?;
+        let axis = self
+            .subscripts
+            .iter()
+            .position(|sub| shifted_index(sub).is_some_and(|(name, _)| name == s))?;
+        Some(&shape[axis])
+    }
+}
+
+/// `range` with the parents its `of` names renamed.
+fn renamed_range(range: &RangeSpec, names: &HashMap<String, Expr>) -> RangeSpec {
+    match range {
+        RangeSpec::IndexSetRef { from, of: Some(of) } => RangeSpec::IndexSetRef {
+            from: from.clone(),
+            of: Some(
+                of.iter()
+                    .map(|s| match names.get(s) {
+                        Some(Expr::Variable(name)) => name.clone(),
+                        _ => s.clone(),
+                    })
+                    .collect(),
+            ),
+        },
+        _ => range.clone(),
+    }
+}
+
+/// Two ranges visit the same indices in the same order. Two that both name an
+/// index set name the same one: a `faq` aligns by the names of its sets
+/// (esm-spec §4.3.4), not by their sizes.
+fn same_range(
+    a: &RangeSpec,
+    b: &RangeSpec,
+    axis: Option<&str>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> bool {
+    match (a, b) {
+        (RangeSpec::IndexSetRef { .. }, RangeSpec::IndexSetRef { .. }) => a == b,
+        _ => {
+            let indices = visited(a, axis, interval_size);
+            indices.is_some() && indices == visited(b, axis, interval_size)
+        }
+    }
+}
+
+/// The indices a range visits, and whether in falling order. A
+/// `{"from": <set>}` range is read only when `set` is the axis's own, or the
+/// axis has none.
+fn visited(
+    range: &RangeSpec,
+    axis: Option<&str>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<(Axis, bool)> {
+    match range {
+        RangeSpec::Interval([start, stop]) => Some((Axis::stepped(*start, 1, *stop)?, false)),
+        RangeSpec::Strided([start, step, stop]) => {
+            let indices = Axis::stepped(*start, *step, *stop)?;
+            Some((indices, *step < 0 && indices.lo < indices.hi))
+        }
+        RangeSpec::IndexSetRef { from, of: None } if axis.is_none_or(|set| set == from) => {
+            Some((Axis::dense(1, interval_size(from)?), false))
+        }
+        _ => None,
+    }
+}
+
 /// Why the regions writing one arrayed unknown do not cover its index space
 /// exactly once. Each names one element (1-based subscripts, one per axis;
 /// empty when the unknown's rank is unknown) and the equations involved, by
