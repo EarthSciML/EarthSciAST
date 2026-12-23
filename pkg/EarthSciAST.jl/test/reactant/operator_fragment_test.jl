@@ -458,6 +458,150 @@ end
         end
     end
 
+    # Each batch below groups equations whose counted sums differ only in what
+    # they read, so one lane-batched table read has to serve all of them.
+    @testset "batched table reads" begin
+        n = 12
+        counted(expr) = Dict(
+            "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
+            "ranges" => Dict("k" => [1, n]), "expr" => expr
+        )
+        side(name) = _op("ifelse", _op(">", name, 0), 1, 2)
+        table(rows, scale) = [[scale * r, scale * r + 40] for r in 1:rows]
+        function scalar_program(rhs)
+            variables = Dict{String, Any}(
+                "K" => Dict("type" => "parameter", "default" => collect(1.0:n) .^ 2, "shape" => ["row"]),
+                "B" => Dict("type" => "parameter", "default" => table(n, 1.0), "shape" => ["row", "col"]),
+                "C" => Dict("type" => "parameter", "default" => table(n, 0.5), "shape" => ["row", "col"])
+            )
+            for (name, _) in rhs
+                variables[name] = Dict("type" => "unknown", "default" => 1.0)
+            end
+            doc = Dict(
+                "esm" => "2.4.0", "metadata" => Dict("name" => "Batched tables"),
+                "index_sets" => Dict(
+                    "row" => Dict("kind" => "interval", "size" => n),
+                    "col" => Dict("kind" => "interval", "size" => 2)
+                ),
+                "models" => Dict(
+                    "M" => Dict(
+                        "variables" => variables,
+                        "equations" => [
+                            Dict("lhs" => merge(_op("D", name), Dict("wrt" => "t")), "rhs" => counted(expr))
+                                for (name, expr) in rhs
+                        ]
+                    )
+                )
+            )
+            return rhs_program(esm_problem(doc, (0.0, 1.0)))
+        end
+        function native(prog, u)
+            du = zeros(length(u))
+            rhs!(
+                du, prog, rhs_workspace(prog), u, Float64[], parameter_vector(prog), 0.0,
+                default_forcing_set(prog)
+            )
+            return du
+        end
+        group_sizes(ir) = sort([length(g.slots) for g in ir.f.rhs.rhs_batches.groups])
+        function compare(prog, states, sizes)
+            for T in (Float32, Float64)
+                ir = operator_ir(prog; unspecified_eltype = T)
+                @test group_sizes(ir) == sizes
+                frag = emit_fragment(ir)
+                aux, p, t = ConcreteRArray(T[]), ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+                run = Reactant.@compile donated_args = :none frag(ConcreteRArray(T.(states[1])), aux, p, t, ())
+                for u in states
+                    @test Array(run(ConcreteRArray(T.(u)), aux, p, t, ())) == T.(native(prog, u))
+                end
+            end
+            return
+        end
+
+        @testset "lanes reading different tables, rows and columns" begin
+            # One lane reads host data, two read `B` at one row, one reads `B` at
+            # another row, and one reads a different array.
+            back = _op("-", n + 1, "k")
+            compare(
+                scalar_program(
+                    [
+                        "a" => _ix("K", "k"),
+                        "b" => _op("index", "B", "k", side("b")),
+                        "c" => _op("index", "B", back, side("a")),
+                        "d" => _op("index", "B", "k", side("c")),
+                        "e" => _op("index", "C", "k", side("e")),
+                    ]
+                ),
+                ([1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, -1.0, 1.0, -1.0], [1.0, -1.0, 1.0, -1.0, 1.0]),
+                [5]
+            )
+        end
+
+        @testset "guards that discard a read past the table" begin
+            # Lanes whose guards switch at different counters. The branch a guard
+            # discards reads past the end of the table, which the native program
+            # never evaluates.
+            past_end(m, name) = _op("ifelse", _op("<", "k", m), _ix("K", _op("+", "k", n + 1 - m)), name)
+            compare(
+                scalar_program(["a" => past_end(4, "a"), "b" => past_end(7, "b")]),
+                ([1.0, 2.0], [-3.0, 0.5]), [2]
+            )
+            # The same with a computed column.
+            past_end2(m, name) = _op(
+                "ifelse", _op("<", "k", m), _op("index", "B", _op("+", "k", n + 1 - m), side(name)), name
+            )
+            compare(
+                scalar_program(["a" => past_end2(4, "a"), "b" => past_end2(7, "b")]),
+                ([1.0, 2.0], [-3.0, 0.5]), [2]
+            )
+        end
+
+        @testset "a subscript that can leave its table is refused" begin
+            # A subscript that can leave its table raises natively. The fragment has
+            # no way to raise, so the batch is refused as a single equation is.
+            prog = scalar_program(["a" => _ix("K", _op("+", "k", side("a"))), "b" => _ix("K", _op("+", "k", side("b")))])
+            @test_throws EarthSciAST.TreeWalkError native(prog, [1.0, 1.0])
+            for T in (Float32, Float64)
+                ir = operator_ir(prog; unspecified_eltype = T)
+                @test group_sizes(ir) == [2]
+                frag = emit_fragment(ir)
+                @test_throws "outside 1..$n" Reactant.@compile frag(
+                    ConcreteRArray(ones(T, 2)), ConcreteRArray(T[]), ConcreteRArray(parameter_vector(prog)),
+                    ConcreteRNumber(0.0), ()
+                )
+            end
+        end
+    end
+
+    @testset "table reads at computed subscripts in whole-domain and lane fragments" begin
+        N, n = 4, 12
+        body = _op("index", "B", "k", _op("ifelse", _op(">", _ix("u", "i"), 0), 1, 2))
+        prob = cell_problem(
+            [
+                "u" => Dict(
+                    "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
+                    "ranges" => Dict("k" => [1, n]), "expr" => body
+                ),
+            ];
+            N, sets = Dict("row" => n, "col" => 2),
+            arrays = Dict("B" => ([[r, r + 40] for r in 1.0:n], ["row", "col"])), version = "2.4.0"
+        )
+        prog = rhs_program(prob)
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.5)
+        aux = ConcreteRArray(Float64[])
+        u = [1.0, -1.0, -2.0, 3.0]
+        expected = [v > 0 ? sum(1.0:n) : sum(41.0:(40 + n)) for v in u]
+        whole = emit_fragment(operator_ir(prog))
+        run = Reactant.@compile whole(ConcreteRArray(u), aux, p, t, ())
+        @test Array(run(ConcreteRArray(u), aux, p, t, ())) == expected
+        lane = emit_fragment(operator_ir(prog; target = Lanes(:cells, ["cell"], 3)))
+        cells = Int32[4 2 1]
+        ul = u[vec(cells)]
+        @test native_lanes(prog, cells, ul) == expected[vec(cells)]
+        runl = Reactant.@compile lane(ConcreteRArray(ul), aux, p, t, (), ConcreteRArray(cells))
+        @test Array(runl(ConcreteRArray(ul), aux, p, t, (), ConcreteRArray(cells))) == expected[vec(cells)]
+    end
+
     @testset "vector parameters and caller-owned loop" begin
         prob = fragment_problem()
         ir = operator_ir(prob)

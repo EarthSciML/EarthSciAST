@@ -1268,6 +1268,32 @@ end
         @test get(d.stats, :const_gather_computed, 0) > 0
     end
 
+    # A counted sum past `reduce_min` is one term box, whose table is built
+    # ahead of the guard that discards some of its entries.
+    @testset "a counted box skips table reads its guard discards" begin
+        n = 48
+        table = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
+        tail(m) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+            "expr" => _de_o("ifelse", _de_o("<", "k", m), _de_ix(table, _de_o("+", "k", n + 1 - m)), "x")
+        )
+        for bounds in ((20,), (20, 31))
+            names = ["y$i" for i in eachindex(bounds)]
+            doc = _de_doc(
+                "GuardedBox", Dict("x" => _de_state(), (y => _de_state() for y in names)...),
+                [
+                    Dict("lhs" => _de_Dt("x"), "rhs" => 0.0);
+                    [Dict("lhs" => _de_Dt(y), "rhs" => tail(m)) for (y, m) in zip(names, bounds)]
+                ]
+            )
+            fo, u0, p, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5))
+            fi!, _, _, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5); form = :inplace, batch = false)
+            d, _ = _de_compare("guarded box, $(length(bounds)) lanes", fo, fi!, p, [(u0, 0.0)])
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+        end
+    end
+
     @testset "`log10`" begin
         fo, u0, p, _, _ = EarthSciAST.Internal.build(_de_log10doc(); form = :oop)
         fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_log10doc())

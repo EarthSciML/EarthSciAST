@@ -149,17 +149,23 @@ _de_is_cgather(nd::_E._Node) =
 
 # Integer address arithmetic can rebase a counter that Float32 cannot
 # represent. Fractional selectors still round in the fragment's precision.
-function _de_integral_subscript(nd::_E._Node)::Bool
+function _de_integral_subscript(nd::Union{_E._Node, _E._OopBatchNode})::Bool
     nd.kind === _E._NK_LOOPVAR && return true
-    nd.kind === _E._NK_LITERAL && return isinteger(nd.literal)
+    nd.kind === _E._NK_LITERAL &&
+        return _de_lanes_uniform(nd) ? isinteger(nd.literal) : all(isinteger, nd.lanes_f)
     return nd.kind === _E._NK_OP &&
         nd.op in (:+, :-, :neg, :*, :min, :max, :floor, :ceil) &&
         all(_de_integral_subscript, nd.children)
 end
 
+# A subscript a binary32 fragment resolves on the host in integer arithmetic,
+# beside others that are computed.
+_de_exact_subscript(ctx::_DECtx, nd::_E._Node)::Bool =
+    ctx.precision === Float32 && _de_integral_subscript(nd)
+
 function _de_host_subscript(ctx::_DECtx, nd::_E._Node)::Int
     # Reuse the range proof to stay within safe bounds for integer arithmetic.
-    if ctx.precision === Float32 && _de_integral_subscript(nd) &&
+    if _de_exact_subscript(ctx, nd) &&
             _de_subrange(ctx, nothing, nd, 0, Float64) !== nothing
         return _de_index_int(ctx, nd)
     end
@@ -179,21 +185,48 @@ function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     return _de_cgather(ctx, fr, nd; src = _de_buffer_read(ctx, cg.flat, nothing))
 end
 
-# A live read supplies its traced buffer as `src`.
+# One subscript of a computed read is a node or, for a lane-batched read, one
+# node per lane. Its exact host value, its range over the lanes, and its value.
+_de_sub_host(ctx::_DECtx, cg, d::Int, ch::_E._Node) =
+    _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch))
+function _de_sub_host(ctx::_DECtx, cg, d::Int, chs::Vector{_E._Node})
+    vals = Int[_de_sub_host(ctx, cg, d, ch) for ch in chs]
+    return allequal(vals) ? vals[1] : vals
+end
+
+function _de_sub_range(ctx::_DECtx, fr, chs::Vector{_E._Node})
+    rs = [_de_subrange(ctx, fr, ch) for ch in chs]
+    any(isnothing, rs) && return nothing
+    return (minimum(first, rs), maximum(last, rs))
+end
+_de_sub_range(ctx::_DECtx, fr, ch::_E._Node) = _de_subrange(ctx, fr, ch)
+
+_de_sub_walk(ctx::_DECtx, fr, ch::_E._Node) = _de_walk(ctx, fr, ch)
+function _de_sub_walk(ctx::_DECtx, fr, chs::Vector{_E._Node})
+    b = _E._oop_batch_lower(chs)
+    b === nothing && return _de_concat(ctx, _DEVal[_de_walk(ctx, fr, ch) for ch in chs])
+    return _de_batch(ctx, b, length(chs), fr.cache)
+end
+
+# `nd` is a node, or the nodes of the lanes that read one array at subscripts of
+# one shape (`_de_batch_cgather`). A live read supplies its traced buffer as
+# `src`.
 function _de_cgather(
-        ctx::_DECtx, fr, nd::_E._Node; src::Union{Nothing, _DEVal} = nothing
+        ctx::_DECtx, fr, nd::Union{_E._Node, Vector{_E._Node}};
+        src::Union{Nothing, _DEVal} = nothing
     )::_DEVal
-    cg = nd.payload::_E._ConstGatherArray
+    node1 = nd isa _E._Node ? nd : nd[1]
+    cg = node1.payload::_E._ConstGatherArray
     kind = src === nothing ? "const array" : "forcing array"
     nm = isempty(cg.name) ? "a $kind" : "the $kind `$(cg.name)`"
-    subs = Union{Int, _DEVal}[]
+    subs = Union{Int, Vector{Int}, _DEVal}[]
     wraps = Symbol[]
-    for d in eachindex(nd.children)
-        ch = nd.children[d]
+    for d in eachindex(node1.children)
+        ch = nd isa _E._Node ? nd.children[d] : _E._Node[x.children[d] for x in nd]
         n = cg.dims[d]
         pol = cg.boundary[d]
-        if ctx.precision === Float32 && _de_integral_subscript(ch)
-            push!(subs, _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch)))
+        if _de_exact_subscript(ctx, ch isa _E._Node ? ch : ch[1])
+            push!(subs, _de_sub_host(ctx, cg, d, ch))
             push!(wraps, :none)
             continue
         end
@@ -201,7 +234,7 @@ function _de_cgather(
         # away from zero).
         inside_axis(r) = r !== nothing &&
             1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
-        r = _de_subrange(ctx, fr, ch)
+        r = _de_sub_range(ctx, fr, ch)
         if pol === :live && fr isa _DEKernelFrame && !inside_axis(r)
             # Merging can hide correlations between frozen subscripts in one
             # lane. Check their original ranges before refusing the gather.
@@ -227,7 +260,7 @@ function _de_cgather(
                 "outside 1..$n, where the `$(pol)` boundary policy raises at run time; " *
                 "a compiled program has no channel to report it."
         )
-        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(_de_walk(ctx, fr, ch))))
+        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_sub_walk(ctx, fr, ch)))
         push!(wraps, inside ? :none : pol)
     end
     if isempty(subs)
@@ -238,8 +271,8 @@ function _de_cgather(
     # integers exactly only up to 2^24, so a periodic wrap, a stride multiply
     # or an offset sum done in it would address the wrong element of a larger
     # table.
-    L = maximum(s -> s isa Int ? 1 : s.len, subs)
-    lanes = map(s -> s isa Int ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
+    L = maximum(s -> s isa _DEVal ? s.len : length(s), subs)
+    lanes = map(s -> !(s isa _DEVal) ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
     if src !== nothing
         _de_tally!(ctx, :live_gather_traced)
         return _de_untraced(
@@ -274,13 +307,11 @@ function _de_cg_linear(subs, dims, strides, wraps)
         end
         lin = lin .+ (s .- 1) .* strides[d]
     end
-    return lin isa Int ? Reactant.Ops.constant([lin]) : lin
+    return lin isa TracedRArray ? lin : Reactant.Ops.constant(lin isa Int ? [lin] : lin)
 end
 
-_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...) =
+_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, Vector{Int}, TracedRArray{Float64, 1}}...) =
     _rx_take(flat, _de_cg_linear(subs, dims, strides, wraps))
-
-_de_bcast_any(v::_DEVal) = v
 
 function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...)
     lin = _de_cg_linear(subs, dims, strides, wraps)

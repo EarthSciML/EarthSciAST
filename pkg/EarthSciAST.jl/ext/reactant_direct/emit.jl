@@ -161,10 +161,13 @@ end
 
 # Host comparisons in a Float32 fragment must round their operands just as
 # the emitted comparisons do. Logical combinations of these flags are exact.
-function _de_host_guard32(nd::_E._Node)::Bool
+# A lane-batched table read keeps its subscripts in `nodes`, not `children`.
+function _de_host_guard32(nd::Union{_E._Node, _E._OopBatchNode})::Bool
     nd.kind === _E._NK_OP || return false
     if haskey(_DE_COMPARE, nd.op)
-        return all(ch -> isempty(ch.children) || _de_integral_subscript(ch), nd.children)
+        return all(nd.children) do ch
+            (isempty(ch.children) && ch.kind !== _E._NK_CONST_GATHER) || _de_integral_subscript(ch)
+        end
     end
     return nd.op in (:and, :or, :not) && all(_de_host_guard32, nd.children)
 end
