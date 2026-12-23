@@ -154,9 +154,9 @@ struct LaneProgram{F}
     # A fixed-bound section evaluates inactive lanes and needs their inputs.
     pad_lanes::Bool
 
-    # Neither program's type is specialized on: the types of a large
-    # document's kernels made the compiler take minutes for this call.
-    function LaneProgram(
+    # Share inference and native code across kernel types. The constructed
+    # program still carries the concrete lane kernel type for evaluation.
+    Base.@nospecializeinfer function LaneProgram(
             @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
             index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
             params, shared, tbuf, tshared, scalar, passes, geo, pad_lanes
@@ -1615,12 +1615,13 @@ end
 # rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
 # state and the rule. Returns the carried states and, with them, every
 # observed that reads one (which no kept rule reads), for the build to drop.
-function _lane_carried(@nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux)
+Base.@nospecializeinfer function _lane_carried(@nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux)
     # A 0-d state has the empty shape. A state with no recorded shape at all
     # is not carried: the layout check in `_lanes` refuses it.
+    scalars = op.internal.scalars
     function carries(n)
         n in shared_aux && return false
-        sh = haskey(op.internal.scalars, n) ? String[] : get(shapes, n, nothing)
+        sh = haskey(scalars, n) ? String[] : get(shapes, n, nothing)
         sh === nothing && return false
         return !(all(in(sh), S) && (kind !== :cells || all(in(S), sh)))
     end
@@ -1746,10 +1747,10 @@ A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
 `range_box_invalid`.
 """
-lanes(@nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
+Base.@nospecializeinfer lanes(@nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
     _lanes(op, kind, sets, chunk)
 
-function _lanes(
+Base.@nospecializeinfer function _lanes(
         @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
     )
     _require_native(op, "lanes")
@@ -1797,6 +1798,7 @@ function _lanes(
     end
     inst = _lane_instance(op, kind, S, chunk; form, dropped)
     internal = inst.internal
+    whole = op.internal
     # ---- the lane layout and its copy plans ----
     function blocks(names)
         out = LaneBlock[]
@@ -1812,7 +1814,7 @@ function _lanes(
             sh = shapes[n]
             ib = _layout_block(internal, n)
             nl = [d for d in eachindex(sh) if !(sh[d] in S)]
-            wb = _layout_block(op.internal, n)
+            wb = _layout_block(whole, n)
             extents = Int[wb.hi[d] for d in nl]
             push!(out, LaneBlock(n, sh[nl], extents, off))
             fd = findfirst(s -> s in S, sh)
@@ -1839,10 +1841,8 @@ function _lanes(
     )
     # A gather of a live buffer reads the call's forcing set: the live buffers
     # are the forcing slots, by name.
-    gslots = Int[
-        something(findfirst(s -> s.name == g.name, op.shared.slots), 0)
-            for g in inst.gathers
-    ]
+    slots = op.shared.slots
+    gslots = Int[something(findfirst(s -> s.name == g.name, slots), 0) for g in inst.gathers]
     for (g, k) in zip(inst.gathers, gslots)
         k == 0 && haskey(inst.pa, g.name) && error(
             "internal error: lanes: the pre-gathered input '$(g.name)' is a live buffer " *
@@ -1873,12 +1873,13 @@ end
 # operator's own program at the lane's state, auxiliaries and time, bit for
 # bit. `cells` has no rows. The lane layout lists the kept states in the
 # operator's flat-layout order, one element each.
-function _scalar_lanes(@nospecialize(op::RhsProgram), chunk::Int, writes, aux_names)
+Base.@nospecializeinfer function _scalar_lanes(@nospecialize(op::RhsProgram), chunk::Int, writes, aux_names)
+    scalars = op.internal.scalars
     function blocks(names)
         out = LaneBlock[]
         plans = _LaneCopy[]
         for (k, n) in enumerate(names)
-            slot = get(op.internal.scalars, n, nothing)
+            slot = get(scalars, n, nothing)
             slot === nothing && error(
                 "internal error: lanes: the state '$n' of lanes over no index set is not 0-d"
             )
@@ -1929,7 +1930,7 @@ end
 # an observed of `t` with no lane set is: the build is retried with it in
 # `spec.whole` until no observed falls back. The one-time call is then the
 # whole-domain program's, and a call at mixed times refuses those observeds.
-function _lane_instance(
+Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
         dropped = Set{String}()
     )
@@ -1945,7 +1946,7 @@ function _lane_instance(
     return
 end
 
-function _lane_instance(
+Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
         front, shapes; form = :inplace
     )

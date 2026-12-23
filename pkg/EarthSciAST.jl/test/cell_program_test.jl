@@ -112,6 +112,29 @@ end
 
 _cp_bits(v) = reinterpret(UInt64, Float64(v))
 
+# Exercise the keyword entry point from a caller that knows the kernel type.
+_cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
+
+@testset "cell build shares inference across kernel types" begin
+    fixtures = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "range_restricted_rhs", "fixtures")
+    column = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_column.esm")), (0.0, 1.0)))
+    pointwise = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_pointwise.esm")), (0.0, 1.0)))
+    @test typeof(column.f!) !== typeof(pointwise.f!)
+
+    # Inspect the construction body separately from loading and evaluation.
+    # The keyword wrapper may infer with a concrete argument, but the body
+    # that constructs the program should have only a shared specialization.
+    body = Base.bodyfunction(which(cell_program, (typeof(column), Vector{String})))
+    method = only(methods(body))
+    for prog in (column, pointwise)
+        cp = _cp_build_columns(prog)
+        @test fieldtype(typeof(cp.lanes), :f!) === typeof(cp.lanes.f!)
+    end
+    program_args = [mi.specTypes.parameters[end - 1] for mi in Base.specializations(method)]
+    @test EarthSciAST.RhsProgram in program_args
+    @test all(T -> T === EarthSciAST.RhsProgram, program_args)
+end
+
 # The slots of the whole-domain layout on `cell` of each state that carries
 # both cell sets.
 function _cp_slots_on(L, cell)
