@@ -537,6 +537,18 @@ end
             )
         end
 
+        @testset "rounded computed subscripts divided by one" begin
+            compare(
+                scalar_program(
+                    [
+                        "a" => _ix("K", _op("floor", _op("/", side("a"), 1))),
+                        "b" => _ix("K", _op("ceil", _op("/", side("b"), 1.0))),
+                    ]
+                ),
+                ([1.0, -1.0], [-1.0, 1.0]), [2]
+            )
+        end
+
         @testset "guards that discard a read past the table" begin
             # Lanes whose guards switch at different counters. The branch a guard
             # discards reads past the end of the table, which the native program

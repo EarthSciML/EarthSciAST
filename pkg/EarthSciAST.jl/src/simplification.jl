@@ -198,13 +198,14 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
         fired = s.fired
         r = _simp_rule(s, e, vp)
         r === nothing && break
-        # Integer subscripts round a direct quotient with fld/cld. Keep the
-        # quotient in place unless the rewrite already gives its exact integer.
+        # Integer subscripts round a direct quotient with fld/cld. Dividing
+        # by positive one is an identity, and exact integer folds are safe.
         if (
                 site === :base && _simp_op(s, e) != "const" &&
                     (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
             ) || (
                 site === :rounded && _simp_op(s, e) == "/" &&
+                    _simp_lit(s, _simp_args(s, e)[2]) != 1 &&
                     !(_simp_isnode(s, r) && _simp_op(s, r) == "/") &&
                     !_simp_integral_quotient_fold(s, e, r)
             )
