@@ -240,10 +240,11 @@ _de_ip(f!, u, p, t) = (du = zero(u); f!(du, u, p, t); du)
 _de_unwrap(e) = EarthSciAST._find_direct_emit_error(e)
 _de_seed(n) = [0.6sin(0.7k) - 0.15 for k in 1:n]
 
-# Count `stablehlo.<op>` / `chlo.<op>` occurrences in a printed module.
+# Count `stablehlo.<op>` / `chlo.<op>` occurrences in a printed module. An
+# operation's own attribute (`#stablehlo.gather<…>`) is not another operation.
 function _de_census(modstr::AbstractString)
     c = Dict{String, Int}()
-    for m in eachmatch(r"\b(?:stablehlo|chlo)\.([a-z_0-9]+)", modstr)
+    for m in eachmatch(r"(?<!#)\b(?:stablehlo|chlo)\.([a-z_0-9]+)", modstr)
         k = m.captures[1]
         c[k] = get(c, k, 0) + 1
     end
@@ -427,7 +428,7 @@ end
 # because the per-cell loop takes the tent only when it has more terms than the
 # output has cells (`M*M > NI*NJ`, see `_de_halo_build`); a shorter tent is the
 # affine tier's, compiled once for the whole array, and leaves nothing to batch.
-function _de_halo(; NI = 6, NJ = 6, M = 7)
+function _de_halo(; NI = 6, NJ = 6, M = 7, guarded = false, shift_weight = false)
     NQ = max(NI, NJ) + M - 1
     W = [
         [
@@ -439,6 +440,7 @@ function _de_halo(; NI = 6, NJ = 6, M = 7)
         "op" => "-",
         "args" => Any[Dict{String, Any}("op" => "+", "args" => Any[a, b]), 1]
     )
+    weight_k = shift_weight ? _de_o("-", "k", 1) : "k"
     agg = Dict{String, Any}(
         "op" => "faq", "semiring" => "sum_product", "args" => Any[],
         "output_idx" => Any["i", "j"],
@@ -451,7 +453,7 @@ function _de_halo(; NI = 6, NJ = 6, M = 7)
                 Dict{String, Any}(
                     "op" => "index", "args" => Any[
                         Dict{String, Any}("op" => "const", "args" => Any[], "value" => W),
-                        "i", "j", "k", "l",
+                        "i", "j", weight_k, "l",
                     ]
                 ),
                 Dict{String, Any}(
@@ -461,6 +463,9 @@ function _de_halo(; NI = 6, NJ = 6, M = 7)
             ]
         )
     )
+    if guarded
+        agg["expr"] = _de_o("ifelse", _de_o(">", "k", 1), agg["expr"], 0.0)
+    end
     zero_rhs = Dict{String, Any}(
         "op" => "faq", "args" => Any[],
         "output_idx" => Any["a", "b"],
@@ -1196,6 +1201,29 @@ end
         @test get(d.stats, :slice, 0) < get(dn.stats, :slice, 0)
     end
 
+    @testset "host-guarded table reads in scalar batches" begin
+        for shift_weight in (false, true)
+            doc, ics, NI, NJ, M = _de_halo(; NI = 2, NJ = 4, M = 3, guarded = true, shift_weight)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test length(only(fo.rhs.rhs_batches.groups).slots) == NI * NJ
+            options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = shift_weight ? 1 : M * M + 1)
+            d, _ = _de_compare(
+                "guarded halo, shifted weights = $shift_weight", fo, fi!, p, [(u0, 0.0)];
+                census = false, options
+            )
+            if shift_weight
+                # The inactive k = 1 term would read the weight table at k - 1 = 0.
+                @test get(d.stats, :scalar_batch, 0) == 0
+                @test get(d.stats, :counted_reduce_box, 0) == 0
+            else
+                @test get(d.stats, :scalar_batch, 0) == 1
+                @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == M * M
+                @test get(d.stats, Symbol("slice1@rhs_scalar.stategather"), 0) == 0
+            end
+        end
+    end
+
     @testset "a long counted fold emits one rectangular term body" begin
         operation_counts = Int[]
         for n in (48, 96)
@@ -1238,6 +1266,103 @@ end
         end
         @test operation_counts[1] > 0
         @test operation_counts[1] == operation_counts[2]
+    end
+
+    @testset "scalar batches emit one computed constant gather" begin
+        function lookup_doc(n, row)
+            sub = _de_o("ifelse", _de_o(">", _de_ix("x", "i"), 0.5), 1, row)
+            table = merge(_de_param([[2.0, 11.0], [7.0, 13.0]]), Dict("shape" => ["row", "col"]))
+            eq = Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(_de_ix("table", sub, 1)))
+            return _de_doc(
+                "BatchedLookup", Dict("x" => _de_state(shape = ["n"]), "table" => table), [eq];
+                index_sets = merge(
+                    _de_nset(n), Dict(
+                        axis => Dict("kind" => "interval", "size" => 2) for axis in ("row", "col")
+                    )
+                )
+            )
+        end
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        operation_counts = Tuple{Int, Int}[]
+        for n in (8, 16)
+            doc = lookup_doc(n, 2)
+            ics = Dict("M.x[$i]" => Float64(isodd(i)) for i in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test fo.rhs.rhs_batches.n_batched == n
+            d, cd_, _ = _de_compare("batched lookup, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 1
+            push!(operation_counts, (get(cd_, "gather", 0), get(cd_, "slice", 0)))
+        end
+        @test operation_counts == [(1, 0), (1, 0)]
+
+        # Row 3 is invalid even though its linear offset is inside the table.
+        fo, u0, p, _, _ = _de_halo_build(lookup_doc(8, 3), Dict{String, Any}(); compiler)
+        d = EXT_DE.direct_rhs(fo)
+        ur, pr, tr = RX_DE.ConcreteRArray(u0), _de_dev(p), RX_DE.ConcreteRNumber(0.0)
+        err = try
+            RX_DE.@compile d(ur, pr, tr)
+            nothing
+        catch e
+            _de_unwrap(e)
+        end
+        @test err isa ESM_DE.DirectEmitError
+        @test occursin("subscript on dimension 1", err.detail)
+    end
+
+    @testset "scalar batches partition computed gathers by table" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        operation_counts = Tuple{Int, Int}[]
+        for n in (8, 16)
+            vars = Dict{String, Any}()
+            eqs = Dict{String, Any}[]
+            for (state, table, values) in (("x", "a", [2.0, 7.0]), ("y", "b", [11.0, 13.0]))
+                vars[state] = _de_state(shape = ["n"])
+                vars[table] = merge(_de_param(values), Dict("shape" => ["entry"]))
+                cell = _de_ix(state, "i")
+                sub = _de_o("ifelse", _de_o(">", cell, 0.5), 1, 2)
+                push!(eqs, Dict("lhs" => _de_ao(_de_Dt(cell)), "rhs" => _de_ao(_de_ix(table, sub))))
+            end
+            sets = merge(_de_nset(n), Dict("entry" => Dict("kind" => "interval", "size" => 2)))
+            doc = _de_doc("TwoLookupTables", vars, eqs; index_sets = sets)
+            ics = Dict("M.x[$i]" => Float64(isodd(i)) for i in 1:n)
+            merge!(ics, Dict("M.y[$i]" => Float64(iseven(i)) for i in 1:n))
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test length(only(fo.rhs.rhs_batches.groups).slots) == 2n
+            d, counts, _ = _de_compare("two lookup tables, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 2
+            push!(operation_counts, (get(counts, "gather", 0), get(counts, "slice", 0)))
+        end
+        @test operation_counts[1] == operation_counts[2]
+        @test operation_counts[1][2] <= 2  # at most one state slice per table
+    end
+
+    @testset "scalar batches partition shared tables by selector shape" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        for n in (8, 16)
+            vars = Dict{String, Any}(
+                "a" => merge(_de_param([2.0, 7.0, 17.0]), Dict("shape" => ["entry"])),
+                "b" => merge(_de_param([11.0, 13.0, 19.0]), Dict("shape" => ["entry"]))
+            )
+            eqs = Dict{String, Any}[]
+            for (state, table) in (("x", "a"), ("y", "b"), ("z", "a"))
+                vars[state] = _de_state(shape = ["n"])
+                cell = _de_ix(state, "i")
+                lower_bin = state == "z" ? _de_o("ifelse", _de_o(">", cell, 0.5), 2, 3) : 2
+                sub = _de_o("ifelse", _de_o(">", cell, 1.5), 1, lower_bin)
+                push!(eqs, Dict("lhs" => _de_ao(_de_Dt(cell)), "rhs" => _de_ao(_de_ix(table, sub))))
+            end
+            sets = merge(_de_nset(n), Dict("entry" => Dict("kind" => "interval", "size" => 3)))
+            doc = _de_doc("MixedLookupSelectors", vars, eqs; index_sets = sets)
+            ics = Dict("M.$state[$i]" => Float64(mod(i, 3)) for state in ("x", "y", "z") for i in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test length(only(fo.rhs.rhs_batches.groups).slots) == 3n
+            d, counts, _ = _de_compare("mixed lookup selectors, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 3
+            @test get(counts, "slice", 0) <= 3  # at most one state slice per selector group
+        end
     end
 
     @testset "scalar contraction with a computed constant gather" begin

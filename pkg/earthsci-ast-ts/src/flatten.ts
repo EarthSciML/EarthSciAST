@@ -98,6 +98,7 @@ import {
   type SystemKind,
 } from './classification.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { componentOf, pointerToken } from './json-pointer.js'
 import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
@@ -109,11 +110,12 @@ import {
 } from './validate/model-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
-import { validateDataSourceExpressions } from './validate/coupling-checks.js'
+import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
 import {
   countDerivatives,
   declaresName,
   extractVariableReferences,
+  qualifiedReference,
   writesArrayPart,
 } from './validate/expr-utils.js'
 import {
@@ -1394,11 +1396,12 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
       findings.push(e)
     }
     for (const [subName, sub] of Object.entries(model.subsystems ?? {})) {
-      if (!('ref' in sub)) visit(sub, subName, `${path}/subsystems/${subName}`, isCoupled)
+      if (!('ref' in sub))
+        visit(sub, subName, `${path}/subsystems/${pointerToken(subName)}`, isCoupled)
     }
   }
   for (const [name, model] of Object.entries(file.models ?? {})) {
-    if (!('ref' in model)) visit(model, name, `/models/${name}`, coupled.has(name))
+    if (!('ref' in model)) visit(model, name, `/models/${pointerToken(name)}`, coupled.has(name))
   }
   for (const e of [
     ...validateDataSourceExpressions(file),
@@ -1410,9 +1413,16 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   if (finding === undefined) return
   const details = finding.details as { variable?: string; reference?: string }
   const variable = details.variable ?? details.reference
+  // A scoped reference is quoted as written; its spelling is the defect.
+  const component = componentOf(finding.path)
+  const model = inlineModelAt(file, component)
+  const shown =
+    finding.code === ERROR_CODES.UNDEFINED_VARIABLE && variable !== undefined && model !== undefined
+      ? qualifiedReference(variable, component, model)
+      : variable
   const equation = equationSite.exec(finding.path)
   throw new FlattenError(
-    `${finding.path}: '${variable}' does not resolve in the component that carries it ` +
+    `${finding.path}: '${shown}' does not resolve in the component that carries it ` +
       `(esm-spec §4.6, §6.3.2)`,
     finding.code,
     {
@@ -1585,7 +1595,13 @@ function collectReactionSystem(
   const locals = new Set([...Object.keys(rs.species ?? {}), ...Object.keys(rs.parameters ?? {})])
 
   if ((rs.reactions ?? []).length > 0) {
-    namespaceEquations(lowerReactionsToEquations(rs), component, fullPrefix, undefined, locals)
+    namespaceEquations(
+      lowerReactionsToEquations(rs, (name) => qualifiedReference(name, fullPrefix, rs)),
+      component,
+      fullPrefix,
+      undefined,
+      locals,
+    )
   }
   namespaceEquations(rs.constraint_equations ?? [], component, fullPrefix, undefined, locals)
 

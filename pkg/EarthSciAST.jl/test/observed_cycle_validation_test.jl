@@ -121,7 +121,7 @@ _oc_param() = ESM_OC.ModelVariable(ESM_OC.ParameterVariable; units = "1", defaul
         @test errs[1].path == "/models/M"
         # Sorted roots: `a` is entered first, so `a` closes the cycle.
         @test errs[1].details["cycle"] == ["a", "b", "a"]
-        @test occursin("a -> b -> a", errs[1].message)
+        @test occursin("M.a -> M.b -> M.a", errs[1].message)
     end
 
     @testset "one cycle is reported per model" begin

@@ -26,6 +26,7 @@
 
 import { ERROR_CODES } from '../errors.js'
 import { observedDefinitions } from '../classification.js'
+import { qualifiedName } from '../json-pointer.js'
 import { isRecurrenceCandidate, recurrenceGroups } from '../recurrence.js'
 import type { EsmFile, Model } from '../types.js'
 import type { StructuralError } from './types.js'
@@ -187,7 +188,7 @@ export function validateObservedCycles(
         path: componentPath,
         code: ERROR_CODES.OBSERVED_CYCLE,
         message:
-          `Observed dependency cycle: ${cycle.join(' -> ')}. Each of these observed ` +
+          `Observed dependency cycle: ${cycle.map((name) => qualifiedName(componentPath, name)).join(' -> ')}. Each of these observed ` +
           'variables is defined in terms of the next, so no evaluation order satisfies every ' +
           'definition (esm-spec §4.9.6). Break the cycle by splitting one observed into a ' +
           'pre-value and a post-value.',

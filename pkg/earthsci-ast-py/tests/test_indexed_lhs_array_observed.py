@@ -407,7 +407,7 @@ def test_the_bare_index_lhs_stays_as_authored_in_the_flattened_equations(tmp_pat
     [
         # A SCALAR RHS binds no range, so nothing binds `k`: esm-spec §6.3.1
         # makes the free subscript itself invalid.
-        ("scalar_rhs", {"lhs": _idx("w"), "rhs": 5.0}, UNBOUND_INDEX_SYMBOL, "'w'"),
+        ("scalar_rhs", {"lhs": _idx("w"), "rhs": 5.0}, UNBOUND_INDEX_SYMBOL, "'Column.w'"),
         # An OFFSET subscript writes a shifted window, not the whole array.
         (
             "offset_subscript",
@@ -423,7 +423,7 @@ def test_the_bare_index_lhs_stays_as_authored_in_the_flattened_equations(tmp_pat
             "unbound_subscript",
             {"lhs": _idx("w", "j"), "rhs": _agg({"op": "*", "args": [2.0, _idx("u")]})},
             UNBOUND_INDEX_SYMBOL,
-            "'w'",
+            "'Column.w'",
         ),
         # A NESTED gather addresses a cell of a cell, not the whole array, and
         # nothing binds its inner subscript `j`.
@@ -434,7 +434,7 @@ def test_the_bare_index_lhs_stays_as_authored_in_the_flattened_equations(tmp_pat
                 "rhs": _agg({"op": "*", "args": [2.0, _idx("u")]}),
             },
             UNBOUND_INDEX_SYMBOL,
-            "'w'",
+            "'Column.w'",
         ),
     ],
 )

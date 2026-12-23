@@ -7,6 +7,7 @@
 import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { ERROR_CODES } from '../errors.js'
 import { icNodes } from '../initialization.js'
+import { componentOf, qualifiedName } from '../json-pointer.js'
 import {
   checkDimensions,
   tryParseUnit,
@@ -23,6 +24,7 @@ import type { StructuralError } from './types.js'
 import {
   collectIndexSymbols,
   extractVariableReferences,
+  qualifiedReference,
   resolveScopedReference,
 } from './expr-utils.js'
 import { forEachExpressionScope } from '../traverse.js'
@@ -77,7 +79,7 @@ export function validateReactionConsistency(
           errors.push({
             path: `${reactionPath}/${role}/${j}/species`,
             code: ERROR_CODES.UNDEFINED_SPECIES,
-            message: `Species "${reactant.species}" in reaction ${role} is not declared`,
+            message: `Species "${qualifiedReference(reactant.species, componentOf(systemPath), reactionSystem)}" in reaction ${role} is not declared`,
             details: { species: reactant.species, reaction_id: reaction.id },
           })
         }
@@ -129,7 +131,7 @@ export function validateReactionConsistency(
         errors.push({
           path: `${reactionPath}/rate`,
           code: ERROR_CODES.UNDEFINED_PARAMETER,
-          message: `Variable "${varRef}" in rate expression is not declared as species or parameter`,
+          message: `Variable "${qualifiedName(reactionPath, varRef)}" in rate expression is not declared as species or parameter`,
           details: { variable: varRef, reaction_id: reaction.id },
         })
       }
@@ -362,7 +364,7 @@ export function validateReactionReferenceIntegrity(
           errors.push({
             path: site.path,
             code: ERROR_CODES.UNDEFINED_VARIABLE,
-            message: `Variable "${varRef}" referenced in equation is not declared`,
+            message: `Variable "${qualifiedName(site.path, varRef)}" referenced in equation is not declared`,
             details: { variable: varRef },
           })
         }

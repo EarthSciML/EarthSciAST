@@ -402,7 +402,7 @@ pub(crate) fn refuse_faq_bare_array_operands(
             &eq.rhs,
             &format!("/equations/{k}/rhs"),
             &shapes,
-            false,
+            &str::to_string,
             &mut errors,
         );
         if let Some(e) = errors.first() {

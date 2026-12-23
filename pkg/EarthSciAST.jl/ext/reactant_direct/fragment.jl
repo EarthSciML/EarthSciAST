@@ -293,13 +293,16 @@ function _fragment_index_node(nd::_E._Node, inputs, L, valid::Ref)
         return ifelse.(c, a, b)
     elseif op === :floor || op === :ceil
         a = only(args)
-        if a.kind === _E._NK_OP && a.op === :/ && length(a.children) == 2
-            x, y = ev(a.children[1]), ev(a.children[2])
+        parts = _E._subscript_quotient_parts(a, _E._subscript_operator)
+        if parts !== nothing
+            operands, negated = parts
+            x, y = ev(operands[1]), ev(operands[2])
             q, r = div.(x, y), rem.(x, y)
             same_sign = (r .< Int32(0)) .== (y .< Int32(0))
-            round_up = op === :ceil
+            round_up = (op === :ceil) != negated
             needs_adjustment = (r .!= Int32(0)) .& (same_sign .== round_up)
-            return q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
+            rounded = q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
+            return negated ? .-rounded : rounded
         end
         return ev(a)
     elseif op === :neg || (op === :- && length(args) == 1)
