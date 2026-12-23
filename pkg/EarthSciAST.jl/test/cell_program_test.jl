@@ -560,7 +560,8 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
             "bindings" => Dict("a" => _cp_ix("x", "k"), "c" => "e")
         )
         for (k, e, shape) in (
-                    (levels, columns, nothing), (Any[1, _CP_NLEV], columns, nothing),
+                    (levels, columns, nothing), (levels, Any[1, 1, 4], nothing),
+                    (Any[1, _CP_NLEV], columns, nothing), (levels, columns, ["lev", "col"]),
                     (levels, Dict("from" => "col"), nothing), (levels, Dict("from" => "col"), ["lev", "col"]),
                 ), body in (inplace, referenced)
             jac = Dict{String, Any}("type" => "unknown")
@@ -578,6 +579,29 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
             )
             doc["models"]["M"]["operators"] = Dict(
                 "scaled" => Dict("params" => Any["a", "c"], "body" => Dict("op" => "*", "args" => Any["a", "c"]))
+            )
+            _cp_check_levels(doc)
+            if shape !== nothing && e == columns && body === inplace
+                doc["models"]["M"]["equations"][1]["rhs"]["ranges"]["e"] = Any[1, 3]
+                @test_throws "array_shape_mismatch" esm_problem(doc, (0.0, 1.0))
+            end
+        end
+    end
+
+    @testset "an inline loop named like the level set remains independent" begin
+        for column in 1:_CP_NLEV
+            doc = _cp_model(
+                ["lev" => _CP_NLEV],
+                Dict("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0), "jac" => Dict("type" => "unknown")),
+                Any[
+                    Dict(
+                        "lhs" => "jac", "rhs" => _cp_faq(
+                            ["k", "lev"], Dict("k" => Dict("from" => "lev"), "lev" => Any[1, _CP_NLEV]),
+                            Dict("op" => "*", "args" => Any["lev", _cp_ix("x", "k")])
+                        )
+                    ),
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix("jac", "k", column)),
+                ]
             )
             _cp_check_levels(doc)
         end

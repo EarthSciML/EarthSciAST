@@ -2422,7 +2422,7 @@ end
 # ---------------------------------------------------------------------------
 # A time per lane (U19): 0-d observeds of `t` computed per lane.
 
-_range_promote_model(spec, model, index_sets = nothing) = model
+_range_promote_model(spec, model, index_sets) = (model, index_sets)
 
 """
     _range_name_faq_axes(spec::_LaneSpec, model, index_sets) -> model
@@ -2443,6 +2443,10 @@ planner's Jacobian column index), or along two, keeps its anonymous set, as
 in Rust, without keeping the other axes from their names; an observed none of
 whose axes has a name is left as it is, and so is every axis of an observed
 with two definitions, which the validator reports.
+
+A shapeless producer over mixed ranges gets its shape here as well. Its named
+ranges supply their own axes, and an inline range cannot reuse one of those
+axes. Any synthetic axes are added to the lane build's index-set registry.
 """
 function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     named(s) = haskey(spec.ext, s)
@@ -2486,7 +2490,8 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     for n in order
         haskey(axes, n) && continue
         r = _range_faq_output_sets(
-            spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape
+            spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape,
+            n, index_sets
         )
         r === nothing && continue
         axes[n] = r[1]
@@ -2509,8 +2514,8 @@ end
 # set (`_range_name_faq_axes`). An axis with none keeps its anonymous set of
 # the promoted shape `promoted` (`x__r`) and its range, as Rust's
 # `faq_output_sets` leaves it anonymous without obscuring the named axes; with
-# no promoted shape, any such axis gives `nothing`.
-function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = nothing)
+# no promoted shape, mixed ranges can supply a new anonymous axis.
+function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted, name, index_sets)
     (body isa OpExpr && _is_faq_op((body::OpExpr).op)) || return nothing
     F = body::OpExpr
     outs = _output_idx_strings(F)
@@ -2518,15 +2523,23 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
         return nothing
     F.expr_body === nothing && return nothing
     rd = _ranges_dict(F)
+    inline_axes = promoted === nothing ? _inline_producer_axes(F) : nothing
+    named_axes = Set{String}()
+    if inline_axes !== nothing
+        union!(named_axes, (s for (_, s) in inline_axes if s isa String))
+    end
+    mixed = !isempty(named_axes)
     sets = String[]
     newr = Dict{String, Any}(rd)
     for (d, o) in enumerate(outs)
         r = get(rd, o, nothing)
         r === nothing && return nothing
         set = _lane_range_set(r)
-        set !== nothing && haskey(spec.ext, set) && (push!(sets, set); continue)
+        set !== nothing && (mixed || haskey(spec.ext, set)) && (push!(sets, set); continue)
         hi = if set !== nothing
             extent(set)
+        elseif mixed
+            _inline_axis_extent(r)
         elseif r isa AbstractVector && length(r) == 2 && _lane_int(r[1]) == 1
             _lane_int(r[2])
         else
@@ -2534,17 +2547,33 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
         end
         hi === nothing && return nothing
         axis = promoted !== nothing && length(promoted) == length(outs) ? promoted[d] : nothing
+        if mixed && !(o in named_axes)
+            is = get(index_sets, o, nothing)
+            is isa IndexSet && is.kind == "interval" && is.size == hi && (axis = o)
+        end
         if axis !== nothing && get(spec.ext, axis, nothing) == hi
             push!(sets, axis)
             newr[o] = IndexSetRef(axis)
             continue
         end
-        read = filter!(s -> extent(s) == hi, _range_subscript_sets!(Set{String}(), F.expr_body, o, axes))
+        read = filter!(
+            s -> !(o in named_axes) && !(s in named_axes) && extent(s) == hi,
+            _range_subscript_sets!(Set{String}(), F.expr_body, o, axes)
+        )
         if length(read) == 1
             push!(sets, only(read))
             newr[o] = IndexSetRef(only(read))
         elseif axis !== nothing
             push!(sets, axis)
+            mixed && (newr[o] = Any[1, hi])
+        elseif mixed
+            anon = string(name, "__", o)
+            while haskey(index_sets, anon)
+                anon *= "_"
+            end
+            index_sets[anon] = IndexSet("interval"; size = hi)
+            push!(sets, anon)
+            newr[o] = Any[1, hi]
         else
             return nothing
         end
@@ -2601,7 +2630,7 @@ function _range_subscript_sets!(out::Set{String}, e, o::String, axes)
 end
 
 """
-    _range_promote_model(spec::_LaneSpec, model, index_sets) -> model
+    _range_promote_model(spec::_LaneSpec, model, index_sets) -> (model, index_sets)
 
 Before a lane build classifies its variables, in every lane build (an
 out-of-place fragment's, and for observeds free of `t`, too, since one that
@@ -2622,9 +2651,10 @@ It, and every array observed with no lane set that depends on `t`, is
 evaluated once per call at one time; they are recorded in `spec.tshared`
 (those the state equations read), and a call at mixed times refuses them.
 """
-function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, IndexSet}())
+function _range_promote_model(spec::_LaneSpec, model, index_sets)
+    index_sets = copy(index_sets)
     model = _range_name_faq_axes(spec, model, index_sets)
-    spec.tbuf === nothing && return model
+    spec.tbuf === nothing && return model, index_sets
     defs = Dict{String, ASTExpr}()
     for eq in model.equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
@@ -2678,7 +2708,7 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
     end
     spec.tshared = sort!([n for n in tdep if n in reach && !(n in P) && !laned(n)])
     spec.tnames = union!(Set{String}(["t"]), tdep)
-    isempty(P) && isempty(init_only) && return model
+    isempty(P) && isempty(init_only) && return model, index_sets
     spec.promoted = P
     L1 = spec.sets[1]
     vars = copy(model.variables)
@@ -2715,7 +2745,7 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
             push!(eqs, eq)
         end
     end
-    return reconstruct(model; variables = vars, equations = eqs, initialization_equations = Equation[])
+    return reconstruct(model; variables = vars, equations = eqs, initialization_equations = Equation[]), index_sets
 end
 
 # The loop variable of a promoted observed's definition.
