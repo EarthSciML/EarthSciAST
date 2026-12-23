@@ -2,7 +2,7 @@
 //! component over index sets", *Evaluation per cell*).
 //!
 //! The default load writes the lift into the mounted component's equations
-//! ([`crate::lift_over`]). [`crate::LoadOptions::record_lifts`] keeps a
+//! ([`crate::lift_over`]). [`crate::load_document_recording_lifts`] keeps a
 //! top-level model mounted with `lift_over` as its author wrote it instead,
 //! and records the axes it is lifted over
 //! ([`crate::EsmFile::lifted_mounts`]). Flattening such a document
@@ -116,11 +116,14 @@ pub(crate) fn edges(document: &Value) -> Vec<LiftedMount> {
 /// one component, so it would leave the read on the subscripts of one column,
 /// which name no element of the lifted variable.
 pub(crate) fn refuse_sibling_reads(
-    document: &Value,
+    models: Option<&Value>,
     lifts: &[LiftedMount],
 ) -> Result<(), DiagnosticError> {
+    let Some(models) = models.filter(|_| lifts.len() > 1) else {
+        return Ok(());
+    };
     for lift in lifts {
-        let read = components_read(&document["models"][&lift.component]);
+        let read = components_read(&models[&lift.component]);
         if let Some(other) = lifts
             .iter()
             .find(|o| o.component != lift.component && read.contains(&o.component))
@@ -130,7 +133,7 @@ pub(crate) fn refuse_sibling_reads(
                 format!(
                     "'{}', lifted over {:?}, reads a variable of '{}', lifted over {:?}, by name, \
                      which the lifted equations do not express; load with \
-                     `LoadOptions::record_lifts` to evaluate the components per cell, or map the \
+                     `load_document_recording_lifts` to evaluate the components per cell, or map the \
                      variable to a parameter with a `variable_map` (esm-spec §4.7)",
                     lift.component, lift.over, other.component, other.over
                 ),
@@ -204,7 +207,7 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
     let index_sets = index_sets_value(file).map_err(render)?;
     let env = BTreeMap::new();
     let whole = crate::serialize::document_value(&plain).map_err(render)?;
-    refuse_sibling_reads(&whole, &file.lifted_mounts)?;
+    refuse_sibling_reads(whole.get("models"), &file.lifted_mounts)?;
     for lift in &file.lifted_mounts {
         let mut component = whole["models"][&lift.component].clone();
         let axes: Map<String, Value> = [(
@@ -379,11 +382,94 @@ fn scoped_owners(v: &Value, out: &mut BTreeSet<String>) {
 /// The top-level components a system reads by name: its own subsystems come
 /// before a component of the same name.
 fn components_read(system: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    scoped_owners(system, &mut out);
-    if let Some(own) = system.get("subsystems").and_then(Value::as_object) {
-        out.retain(|c| !own.contains_key(c));
+    fn walk(
+        system: &Value,
+        registry: &crate::operator_refs::OperatorRegistry,
+        out: &mut BTreeSet<String>,
+    ) {
+        let subsystems = system["subsystems"].as_object();
+        let mut read = |site: &Value| {
+            if let Ok(expr) = serde_json::from_value::<Expr>(site.clone()) {
+                crate::operator_refs::for_each_site_read(&expr, registry, &mut |name| {
+                    if let Some((head, _)) = name.split_once('.')
+                        && !subsystems.is_some_and(|own| own.contains_key(head))
+                    {
+                        out.insert(head.to_string());
+                    }
+                });
+                // Join keys and envelopes are variable names in scalar fields.
+                crate::binders::for_each_distinct_expr(&expr, &mut |expr| {
+                    if let Expr::Operator(node) = expr {
+                        for join in node.join.iter().flatten() {
+                            let keys = join.on.iter().flatten().chain(
+                                join.overlap
+                                    .iter()
+                                    .flat_map(|gate| gate.src_env.iter().chain(&gate.tgt_env)),
+                            );
+                            for key in keys {
+                                if let Some((head, _)) = key.split_once('.')
+                                    && !subsystems.is_some_and(|own| own.contains_key(head))
+                                {
+                                    out.insert(head.to_string());
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        };
+        for block in [
+            "equations",
+            "initialization_equations",
+            "constraint_equations",
+        ] {
+            for eq in system[block].as_array().into_iter().flatten() {
+                read(&eq["lhs"]);
+                read(&eq["rhs"]);
+            }
+        }
+        for guess in system["guesses"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::values)
+        {
+            read(guess);
+        }
+        for reaction in system["reactions"].as_array().into_iter().flatten() {
+            read(&reaction["rate"]);
+        }
+        for block in ["variables", "parameters"] {
+            for var in system[block].as_object().into_iter().flat_map(Map::values) {
+                read(&var["lb"]);
+                read(&var["ub"]);
+                let update = &var["update"];
+                for rule in update
+                    .as_array()
+                    .map_or(std::slice::from_ref(update), Vec::as_slice)
+                {
+                    read(&rule["when"]);
+                    read(&rule["expression"]);
+                    for field in ["read_vars", "read_params"] {
+                        for name in rule["handler"][field].as_array().into_iter().flatten() {
+                            read(name);
+                        }
+                    }
+                    let conversion = &rule["from"]["unit_conversion"];
+                    if conversion.is_object() {
+                        read(conversion);
+                    }
+                }
+            }
+        }
+        for sub in subsystems.into_iter().flat_map(Map::values) {
+            walk(sub, registry, out);
+        }
     }
+    let registry = crate::operator_refs::OperatorRegistry::from_json(
+        system["operators"].as_object().into_iter().flatten(),
+    );
+    let mut out = BTreeSet::new();
+    walk(system, &registry, &mut out);
     out
 }
 
@@ -415,12 +501,11 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     let mut plain = file.clone();
     plain.lifted_mounts.clear();
     let whole = crate::serialize::document_value(&plain).map_err(render)?;
-    let index_sets = index_sets_value(file).map_err(render)?;
     let models = file.models.clone().unwrap_or_default();
 
     // Each variable's shape, by scoped name: a lifted component's as authored
     // (`own`), and every one as the host reads it (`seen`).
-    let own = crate::lift_over::document_shapes(&whole, &index_sets, &HashMap::new())?;
+    let own = crate::lift_over::document_shapes(&whole, &HashMap::new());
     let lifted_shapes: HashMap<String, Vec<String>> = own
         .iter()
         .filter_map(|(name, shape)| {
@@ -428,7 +513,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
             Some((name.clone(), [*axes, shape.as_slice()].concat()))
         })
         .collect();
-    let seen = crate::lift_over::document_shapes(&whole, &index_sets, &lifted_shapes)?;
+    let seen = crate::lift_over::document_shapes(&whole, &lifted_shapes);
 
     // The cells: the lifted components, by their axes.
     let mut groups: Vec<(Vec<String>, Vec<String>)> = Vec::new();
@@ -671,8 +756,15 @@ fn flatten_cell(
 
     // Keep of the components outside only what the members read.
     let mut used = std::collections::HashSet::new();
-    for e in &system.equations {
+    for e in system
+        .equations
+        .iter()
+        .chain(&system.initialization_equations)
+    {
         crate::lift_over::names_in(&serde_json::to_value(e).map_err(render)?, &mut used);
+    }
+    for (_, rhs) in &system.field_ics {
+        crate::lift_over::names_in(&serde_json::to_value(rhs).map_err(render)?, &mut used);
     }
     for v in system
         .observed_variables

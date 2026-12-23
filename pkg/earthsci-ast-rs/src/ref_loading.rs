@@ -549,6 +549,7 @@ fn walk_top_level(
     visited: &mut HashSet<PathBuf>,
     defer: bool,
 ) -> Result<Map<String, Value>, DiagnosticError> {
+    let lifted = crate::lift_record::edges(value);
     // esm-spec §4.7 "Working precision crosses a mount": THIS document's
     // effective precision is its own `domain.element_type`, else the one it
     // inherits from the document mounting it (`"Float64"` at a root). Every
@@ -669,6 +670,7 @@ fn walk_top_level(
         }
     }
 
+    crate::lift_record::refuse_sibling_reads(obj.get("models"), &lifted)?;
     hoist_subsystem_data_sources(obj)?;
 
     // Write the merged registry back so the merged axes are visible post-load

@@ -398,3 +398,8 @@ include("testutils.jl")
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
     end
 end
+
+@testset "dotted location on a lifted sibling" begin
+    directory = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "lift_over")
+    @test load_path(joinpath(directory, "siblings-location-host.esm")) isa EsmFile
+end

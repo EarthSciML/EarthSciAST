@@ -697,39 +697,94 @@ func refuseLiftedSiblingReads(component map[string]any, name string, lifted map[
 	if !lifted[name] || len(lifted) < 2 {
 		return nil
 	}
-	own, _ := component["subsystems"].(map[string]any)
-	var walk func(any) error
-	walk = func(raw any) error {
-		switch value := raw.(type) {
-		case string:
-			other, _, scoped := strings.Cut(value, ".")
-			if !scoped || strings.ContainsFunc(value, unicode.IsSpace) || other == name || !lifted[other] {
-				return nil
+	fields := sortedKeys(rawExprFields)
+	var visit func(map[string]any) error
+	visit = func(system map[string]any) error {
+		own, _ := system["subsystems"].(map[string]any)
+		var walk func(any) error
+		walk = func(raw any) error {
+			switch value := raw.(type) {
+			case string:
+				other, _, scoped := strings.Cut(value, ".")
+				if _, local := own[other]; scoped && !local && other != name && lifted[other] && !strings.ContainsFunc(value, unicode.IsSpace) {
+					return newETErr(CodeLiftOverUnsupported, fmt.Sprintf(
+						"model %q: `lift_over` cannot read a variable of %q, which is lifted too, by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, other))
+				}
+			case []any:
+				for _, item := range value {
+					if err := walk(item); err != nil {
+						return err
+					}
+				}
+			case map[string]any:
+				for _, field := range fields {
+					if field == "bindings" {
+						bindings, _ := value[field].(map[string]any)
+						for _, key := range sortedKeys(bindings) {
+							if err := walk(bindings[key]); err != nil {
+								return err
+							}
+						}
+					} else if err := walk(value[field]); err != nil {
+						return err
+					}
+				}
+				joins, _ := value["join"].([]any)
+				for _, item := range joins {
+					join, _ := item.(map[string]any)
+					gate, _ := join["overlap"].(map[string]any)
+					if err := walk([]any{join["on"], gate["src_env"], gate["tgt_env"]}); err != nil {
+						return err
+					}
+				}
 			}
-			if _, subsystem := own[other]; subsystem {
-				return nil
-			}
-			return newETErr(CodeLiftOverUnsupported, fmt.Sprintf(
-				"model %q: `lift_over` cannot read a variable of %q, which is lifted too, by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, other))
-		case []any:
-			for _, item := range value {
-				if err := walk(item); err != nil {
+			return nil
+		}
+		for _, field := range []string{"equations", "initialization_equations", "constraint_equations", "reactions"} {
+			items, _ := system[field].([]any)
+			for _, item := range items {
+				eq, _ := item.(map[string]any)
+				if err := walk([]any{eq["lhs"], eq["rhs"], eq["rate"]}); err != nil {
 					return err
 				}
 			}
-		case map[string]any:
-			for _, key := range sortedKeys(value) {
-				if key == "description" {
-					continue
+		}
+		guesses, _ := system["guesses"].(map[string]any)
+		for _, key := range sortedKeys(guesses) {
+			if err := walk(guesses[key]); err != nil {
+				return err
+			}
+		}
+		variables, _ := system["variables"].(map[string]any)
+		for _, key := range sortedKeys(variables) {
+			v, _ := variables[key].(map[string]any)
+			if err := walk([]any{v["lb"], v["ub"]}); err != nil {
+				return err
+			}
+			rules, ok := v["update"].([]any)
+			if !ok {
+				rules = []any{v["update"]}
+			}
+			for _, item := range rules {
+				rule, _ := item.(map[string]any)
+				binding, _ := rule["from"].(map[string]any)
+				conversion, _ := binding["unit_conversion"].(map[string]any)
+				handler, _ := rule["handler"].(map[string]any)
+				if err := walk([]any{rule["when"], rule["expression"], conversion, handler["read_vars"], handler["read_params"]}); err != nil {
+					return err
 				}
-				if err := walk(value[key]); err != nil {
+			}
+		}
+		for _, key := range sortedKeys(own) {
+			if child, ok := own[key].(map[string]any); ok {
+				if err := visit(child); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	return walk(component)
+	return visit(component)
 }
 
 func (c mountLiftCell) readsComponent(raw any, bound map[string]bool) bool {

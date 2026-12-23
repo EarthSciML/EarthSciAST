@@ -1810,13 +1810,9 @@ fn refuse_events(
 /// definition spans ([`infer_shapes`]).
 pub(crate) fn document_shapes(
     document: &Value,
-    index_sets: &Map<String, Value>,
     known: &HashMap<String, Vec<String>>,
-) -> Result<HashMap<String, Vec<String>>, DiagnosticError> {
-    let mut models = json!({"models": document.get("models").cloned().unwrap_or(json!({}))});
-    crate::lower_expression_templates::expand(&mut models)?;
-    crate::lower_expression_templates::strip_template_origins(&mut models);
-    let root = json!({"subsystems": models["models"].take()});
+) -> HashMap<String, Vec<String>> {
+    let root = json!({"subsystems": document.get("models")});
     let mut vars = HashMap::new();
     collect_vars(&root, &mut Vec::new(), &mut vars);
     let mut shapes: HashMap<String, Vec<String>> = vars
@@ -1827,14 +1823,14 @@ pub(crate) fn document_shapes(
     let mut table = Table {
         shapes,
         vars,
-        index_sets,
+        index_sets: &Map::new(),
     };
     infer_shapes(&root, &mut table);
     let names: Vec<String> = table.vars.keys().cloned().collect();
     for k in names {
         table.shapes.entry(k).or_default();
     }
-    Ok(table.shapes)
+    table.shapes
 }
 
 /// Infer the shape of each variable declared without one from its defining
@@ -1855,76 +1851,60 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
             }
         }
     }
-    // The axes an elementwise expression spans; `None` when an operand's shape
-    // is not known yet.
-    fn span(e: &Value, path: &[String], t: &Table<'_>, acc: &mut Vec<String>) -> Option<()> {
-        match e {
-            Value::String(n) => {
-                if let Some(k) = t.resolve(path, n) {
-                    let s = t.shapes.get(&k)?;
-                    for a in s {
-                        if !acc.contains(a) {
-                            acc.push(a.clone());
-                        }
-                    }
-                }
-                Some(())
-            }
-            Value::Object(o) => match o.get("op").and_then(Value::as_str) {
-                Some("faq") => {
-                    for sym in output_idx(o) {
-                        let a = range_from(o, &sym)?;
-                        if !acc.contains(&a) {
-                            acc.push(a);
-                        }
-                    }
-                    Some(())
-                }
-                Some(op) if crate::op_registry::is_scalar_operator(op) || op == "broadcast" => {
-                    for a in o
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        span(a, path, t, acc)?;
-                    }
-                    Some(())
-                }
-                _ => Some(()),
-            },
-            _ => Some(()),
-        }
-    }
     let mut all = Vec::new();
     eqs(component, &mut Vec::new(), &mut all);
-    let defined: HashSet<String> = all
+    let sites: Vec<_> = all
         .iter()
         .filter_map(|(path, eq)| {
-            let (target, _) = lhs_target(eq.get("lhs")?, eq.get("rhs")?)?;
-            table.resolve(path, &target)
+            let lhs = eq.get("lhs")?;
+            let rhs = eq.get("rhs")?;
+            let registry = path
+                .first()
+                .and_then(|top| component["subsystems"][top].get("operators")?.as_object());
+            // An indexed LHS defines a field when its indices are exactly
+            // the RHS FAQ's outputs, including through a reference.
+            let target = lhs_target(lhs, rhs).map(|(target, _)| target).or_else(|| {
+                if op_of(lhs) != Some("index") || op_of(rhs) != Some("apply_operator") {
+                    return None;
+                }
+                let args = lhs["args"].as_array()?;
+                let result = ShapeQuery {
+                    path,
+                    table,
+                    registry,
+                    memo: Default::default(),
+                }
+                .read(rhs, &HashMap::new());
+                let outputs = result.outputs?;
+                (args.len() > 1
+                    && args[1..]
+                        .iter()
+                        .map(Value::as_str)
+                        .eq(outputs.iter().map(|s| Some(s.as_str()))))
+                .then(|| args[0].as_str().map(str::to_string))
+                .flatten()
+            })?;
+            Some((path, rhs, registry, table.resolve(path, &target)?))
         })
         .collect();
-    for name in table.vars.keys().filter(|name| !defined.contains(*name)) {
+    let defined: HashSet<_> = sites.iter().map(|(_, _, _, key)| key).collect();
+    for name in table.vars.keys().filter(|name| !defined.contains(name)) {
         table.shapes.entry(name.clone()).or_default();
     }
     loop {
         let mut changed = false;
-        for (path, eq) in &all {
-            let Some((target, _)) = lhs_target(&eq["lhs"], &eq["rhs"]) else {
-                continue;
-            };
-            let Some(key) = table.resolve(path, &target) else {
-                continue;
-            };
-            if table.shapes.contains_key(&key) {
+        for (path, rhs, registry, key) in &sites {
+            if table.shapes.contains_key(key) {
                 continue;
             }
-            let mut acc = Vec::new();
-            if let Some(rhs) = eq.get("rhs")
-                && span(rhs, path, table, &mut acc).is_some()
-            {
-                table.shapes.insert(key, acc);
+            let query = ShapeQuery {
+                path,
+                table,
+                registry: *registry,
+                memo: Default::default(),
+            };
+            if let Some(axes) = query.read(rhs, &HashMap::new()).axes {
+                table.shapes.insert(key.clone(), axes);
                 changed = true;
             }
         }
@@ -1932,6 +1912,107 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
             break;
         }
     }
+}
+
+/// What shape inference needs from a substituted binding. The name is also
+/// needed when a definition uses that parameter as a FAQ index or range axis.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeValue {
+    axes: Option<Vec<String>>,
+    name: Option<String>,
+    outputs: Option<Vec<String>>,
+}
+
+struct ShapeQuery<'a> {
+    path: &'a [String],
+    table: &'a Table<'a>,
+    registry: Option<&'a Map<String, Value>>,
+    memo: crate::operator_refs::InstanceMemo<Vec<(String, ShapeValue)>, ShapeValue>,
+}
+
+impl ShapeQuery<'_> {
+    fn read(&self, expr: &Value, params: &HashMap<String, ShapeValue>) -> ShapeValue {
+        let mut value = ShapeValue {
+            axes: Some(Vec::new()),
+            name: None,
+            outputs: None,
+        };
+        if let Some(name) = expr.as_str() {
+            if let Some(arg) = params.get(name) {
+                return arg.clone();
+            }
+            if let Some(key) = self.table.resolve(self.path, name) {
+                value.axes = self.table.shapes.get(&key).cloned();
+            }
+            value.name = Some(name.to_string());
+            return value;
+        }
+        let op = op_of(expr).and_then(|name| match params.get(name) {
+            Some(arg) => arg.name.as_deref(),
+            None => Some(name),
+        });
+        match op {
+            Some("apply_operator") => {
+                if let Some((name, def)) = expr["name"]
+                    .as_str()
+                    .and_then(|name| Some((name, self.registry?.get(name)?)))
+                {
+                    let bindings: Vec<_> = expr["bindings"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, arg)| (name.clone(), self.read(arg, params)))
+                        .collect();
+                    return (*self.memo.get_or_compute(name, &bindings, || {
+                        self.read(&def["body"], &bindings.iter().cloned().collect())
+                    }))
+                    .clone();
+                }
+            }
+            Some("faq") => {
+                let obj = expr.as_object().expect("operator object");
+                let outputs: Vec<_> = output_idx(obj)
+                    .into_iter()
+                    .filter_map(|sym| match params.get(&sym) {
+                        Some(arg) => arg.name.clone(),
+                        None => Some(sym),
+                    })
+                    .collect();
+                value.axes = union_shape_axes(outputs.iter().map(|sym| {
+                    let axis = range_from(obj, sym)?;
+                    let axis = match params.get(&axis) {
+                        Some(arg) => arg.name.clone()?,
+                        None => axis,
+                    };
+                    Some(vec![axis])
+                }));
+                value.outputs = Some(outputs);
+            }
+            Some(op) if crate::op_registry::is_scalar_operator(op) || op == "broadcast" => {
+                value.axes = union_shape_axes(
+                    expr["args"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|arg| self.read(arg, params).axes),
+                );
+            }
+            _ => {}
+        }
+        value
+    }
+}
+
+fn union_shape_axes(shapes: impl IntoIterator<Item = Option<Vec<String>>>) -> Option<Vec<String>> {
+    let mut axes = Vec::new();
+    for shape in shapes {
+        for axis in shape? {
+            if !axes.contains(&axis) {
+                axes.push(axis);
+            }
+        }
+    }
+    Some(axes)
 }
 
 fn lift_system(

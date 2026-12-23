@@ -665,3 +665,7 @@ describe('mount-edge lift_over', () => {
     })
   })
 })
+
+it('allows a dotted location on a lifted sibling', () => {
+  loadPath(`${fixture}/siblings-location-host.esm`, { onUnitWarning: () => {} })
+})

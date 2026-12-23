@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use earthsci_ast::{
     Compiler, EsmFile, Expr, LiftedCell, LoadOptions, Model, ModelVariable, ProblemOptions,
-    Subsystem, esm_problem, flatten, load_document_with_options, load_path, rhs_program, to_json,
-    write_lifts,
+    Subsystem, esm_problem, flatten, load_document_recording_lifts, load_document_with_options,
+    load_path, rhs_program, to_json, write_lifts,
 };
 use ndarray::{ArrayD, Axis};
 use serde_json::{Value, json};
@@ -24,10 +24,10 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 fn recording(document: &Value) -> Result<EsmFile, earthsci_ast::EsmError> {
     let options = LoadOptions {
-        record_lifts: true,
-        ..Default::default()
+        base_path: None,
+        metaparameters: Default::default(),
     };
-    load_document_with_options(document, &options)
+    load_document_recording_lifts(document, &options)
 }
 
 fn document(name: &str) -> Value {
@@ -631,4 +631,105 @@ fn a_term_from_outside_is_refused_by_its_entry() {
     ] {
         assert!(refusal.contains(part), "{refusal}");
     }
+}
+
+#[test]
+fn a_cell_builds_with_a_shared_input_used_only_for_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = dir.path().join("reader.esm");
+    std::fs::write(
+        &reader,
+        json!({
+            "esm": "2.7.0",
+            "metadata": {"name": "reader", "description": "Read a shared initial value."},
+            "models": {"Reader": {
+                "variables": {"y": {"type": "unknown", "units": "1"}},
+                "equations": [
+                    {"lhs": {"op": "ic", "args": ["y"]}, "rhs": "Shared.c"},
+                    {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0}
+                ]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut host = document("siblings-unlifted-host.esm");
+    host["esm"] = json!("2.7.0");
+    host["models"]["Reader"]["ref"] = json!(reader);
+    host.as_object_mut().unwrap().remove("coupling");
+    let file = recording(&host).unwrap();
+    let flat = flatten(&file).unwrap();
+    let cell = &flat.lifted[0];
+    assert!(!cell.inputs["Shared.c"].per_cell);
+    assert!(cell.system.parameters.contains_key("Shared.c"));
+    let prob = problem(&cell_document(&file, cell, &[0]), Compiler::Interpreter).unwrap();
+    assert_eq!(
+        earthsci_ast::initial_state(&prob).unwrap().as_slice(),
+        &[0.5]
+    );
+}
+
+#[test]
+fn a_selected_model_cannot_read_a_lifted_sibling_in_its_assembly() {
+    let root = json!({
+        "esm": "2.4.0",
+        "metadata": {"name": "root", "description": "Mount a model from an assembly."},
+        "models": {"Mounted": {"ref": "assembly.esm", "model": "Reader"}}
+    });
+    let mut sources = earthsci_ast::Sources::new();
+    for (path, source) in [
+        ("/assembly.esm", "siblings-host.esm"),
+        ("/siblings-source.esm", "siblings-source.esm"),
+        ("/siblings-reader.esm", "siblings-reader.esm"),
+    ] {
+        sources.insert_file(path, std::fs::read_to_string(fixture(source)).unwrap());
+    }
+    let err = earthsci_ast::resolve_refs(
+        &root.to_string(),
+        "/root.esm",
+        &sources,
+        &Default::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("lift_over_unsupported") && err.contains("Reader") && err.contains("Source"),
+        "{err}"
+    );
+}
+
+#[test]
+fn recorded_shapes_follow_a_doubling_operator_chain() {
+    let mut host = document("siblings-unlifted-host.esm");
+    let apply =
+        |name| json!({"op": "apply_operator", "name": name, "args": [], "bindings": {"p": "p"}});
+    let mut operators = serde_json::Map::new();
+    operators.insert("step0".to_string(), json!({"params": ["p"], "body": "p"}));
+    for i in 1..=30 {
+        let call = apply(format!("step{}", i - 1));
+        operators.insert(
+            format!("step{i}"),
+            json!({
+                "params": ["p"], "body": {"op": "+", "args": [call, call]}
+            }),
+        );
+    }
+    let mut rhs = apply("step30".to_string());
+    rhs["bindings"]["p"] = json!("F");
+    host["models"]["Host"]["operators"] = json!(operators);
+    host["models"]["Host"]["variables"]["forcing"] = json!({"type": "unknown", "units": "1"});
+    host["models"]["Host"]["equations"] = json!([{"lhs": "forcing", "rhs": rhs}]);
+    host["coupling"][0]["from"] = json!("Host.forcing");
+    let flat = flatten(&recording(&host).unwrap()).unwrap();
+    assert!(flat.lifted[0].inputs["Reader.a"].per_cell);
+}
+
+#[test]
+fn a_dotted_location_is_not_a_sibling_read() {
+    let name = "siblings-location-host.esm";
+    load_path(fixture(name)).unwrap();
+    let file = record(name);
+    let flat = flatten(&file).unwrap();
+    assert!(flat.lifted[0].inputs.is_empty());
+    write_lifts(&file).unwrap().unwrap();
 }

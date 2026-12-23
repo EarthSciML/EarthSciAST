@@ -9,7 +9,7 @@ from typing import Any
 
 from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
 from .index_ranges import is_empty_region, region_value_axes
-from .json_walk import _walk_json
+from .json_walk import _walk_json, iter_child_values
 from .lower_expression_templates import _tpl_binders
 from .op_registry import scalar_fn_names
 
@@ -147,27 +147,48 @@ def refuse_sibling_reads(component: Any, name: str, lifted: set[str], where: str
     §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
     read on the subscripts of one column, which name no element of the lifted
     variable."""
-    own = component.get("subsystems") or {}
+    from .structural_checks import _model_tree_reference_sites, _update_rules_with_paths
 
-    def owners(node: Any) -> Iterator[str]:
-        if isinstance(node, str):
-            if "." in node and not any(c.isspace() for c in node):
-                yield node.split(".", 1)[0]
-        elif isinstance(node, list):
-            for child in node:
-                yield from owners(child)
-        elif isinstance(node, dict):
-            for key, child in node.items():
-                if key != "description":
-                    yield from owners(child)
+    for _, system, sites, _ in _model_tree_reference_sites(component, name, name, ()):
+        own = system.get("subsystems") or {}
 
-    for other in owners(component):
-        if other in lifted and other != name and other not in own:
-            raise _unsupported(
-                where,
-                f"cannot read a variable of {other!r}, which is lifted too, by name; map it "
-                "to a parameter with a `variable_map`",
-            )
+        def walk(node: Any) -> None:
+            if isinstance(node, str):
+                other, dot, _ = node.partition(".")
+                if (
+                    dot
+                    and other in lifted
+                    and other != name
+                    and other not in own
+                    and not any(c.isspace() for c in node)
+                ):
+                    raise _unsupported(
+                        where,
+                        f"cannot read a variable of {other!r}, which is lifted too, by name; "
+                        "map it to a parameter with a `variable_map`",
+                    )
+            elif isinstance(node, dict) and "op" in node:
+                for _, child in iter_child_values(node):
+                    walk(child)
+                for join in node.get("join") or []:
+                    for pair in join.get("on") or []:
+                        for key in pair:
+                            walk(key)
+                    gate = join.get("overlap") or {}
+                    for key in [*(gate.get("src_env") or []), *(gate.get("tgt_env") or [])]:
+                        walk(key)
+
+        for path, expr, *_ in sites:
+            if "/tests[" not in path:
+                walk(expr)
+        for variable in (system.get("variables") or {}).values():
+            walk(variable.get("lb"))
+            walk(variable.get("ub"))
+            for _, rule in _update_rules_with_paths(variable.get("update")):
+                handler = rule.get("handler") or {}
+                for field in ("read_vars", "read_params"):
+                    for ref in handler.get(field) or []:
+                        walk(ref)
 
 
 def _value_fields(node: dict[str, Any], index_sets: dict[str, Any]) -> Iterator[str]:

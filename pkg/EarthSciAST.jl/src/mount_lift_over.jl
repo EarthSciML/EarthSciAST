@@ -360,26 +360,65 @@ _lifted_models(models) = Set{String}(
 # "Sibling reads"). The rewrite sees one component, so it would leave the read on
 # the subscripts of one column, which name no element of the lifted variable.
 function _refuse_sibling_reads(component, name, lifted, where)
-    subsystems = get(component, "subsystems", nothing)
-    own = subsystems isa AbstractDict ? Set(String(k) for k in keys(subsystems)) : Set{String}()
-    function walk(e)
-        if e isa AbstractString
-            (occursin('.', e) && !any(isspace, e)) || return
-            other = String(first(eachsplit(e, '.')))
-            other != name && other in lifted && !(other in own) && _mount_lift_fail(
+    length(lifted) < 2 && return
+    definitions = get(component, "operators", Dict())
+    templates = _TplTable(definitions)
+    function visit(model)
+        own = model.subsystems
+        visited = Set{String}()
+        function check(ref)
+            (occursin('.', ref) && !any(isspace, ref)) || return
+            other = first(eachsplit(ref, '.'))
+            other != name && other in lifted && !haskey(own, other) && _mount_lift_fail(
                 where, "cannot read a variable of '$other', which is lifted too, by name; " *
                     "map it to a parameter with a `variable_map`"
             )
-        elseif e isa AbstractVector
-            foreach(walk, e)
-        elseif e isa AbstractDict
-            for (k, v) in e
-                k == "description" || walk(v)
+            return
+        end
+        function walk(e)
+            if e isa VarExpr
+                check(e.name)
+            elseif e isa OpExpr
+                if _tpl_is_call(e)
+                    foreach(walk, e.args)
+                    for (key, binding) in pairs(something(e.bindings, Dict()))
+                        _tpl_reads_binding(templates, e, key) && walk(binding)
+                    end
+                else
+                    foreach_child(walk, e)
+                end
+                for clause in something(e.join, [])
+                    if clause isa _OverlapJoinSpec
+                        foreach(check, clause.src_env)
+                        foreach(check, clause.tgt_env)
+                    else
+                        for (left, right) in clause
+                            check(left)
+                            check(right)
+                        end
+                    end
+                end
+                if _tpl_is_call(e) && haskey(definitions, e.name) && !(e.name in visited)
+                    push!(visited, e.name)
+                    walk(expression_from_json(definitions[e.name]["body"]))
+                end
             end
+            return
+        end
+        foreach_expression(model; subsystems = false) do expr, path, _
+            startswith(path, "/tests/") || walk(expr)
+        end
+        for variable in values(model.variables), rule in something(variable.update, [])
+            rule.handler === nothing && continue
+            foreach(check, something(rule.handler.read_vars, []))
+            foreach(check, something(rule.handler.read_params, []))
+        end
+        for sub in values(own)
+            sub isa Model && visit(sub)
         end
         return
     end
-    walk(component)
+    visit(coerce_model(component))
     return
 end
 

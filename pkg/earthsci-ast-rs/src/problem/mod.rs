@@ -1338,7 +1338,6 @@ fn strip_and_build(
             &crate::parse::LoadOptions {
                 base_path: base,
                 metaparameters: opts.metaparameters.clone(),
-                ..Default::default()
             },
         )
         .map_err(|e| {
@@ -1835,7 +1834,6 @@ fn build_problem(
             let load_opts = crate::parse::LoadOptions {
                 base_path: opts.base_path.clone(),
                 metaparameters: opts.metaparameters.clone(),
-                ..Default::default()
             };
             let loaded = if json_from_text && source_text.is_some() {
                 // The Problem keeps the file's text, so the loader may consume
@@ -2249,7 +2247,6 @@ fn refuse_insufficient_keys(
             let load_opts = crate::parse::LoadOptions {
                 base_path: opts.base_path.clone(),
                 metaparameters: opts.metaparameters.clone(),
-                ..Default::default()
             };
             match crate::parse::load_document_with_options(raw, &load_opts) {
                 Ok(f) => {

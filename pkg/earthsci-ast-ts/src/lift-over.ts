@@ -2,7 +2,8 @@
 
 import { ERROR_CODES } from './errors.js'
 import { boundLoopSymbols, forEachChild, mapChildren } from './expression.js'
-import type { Expr, ExpressionNode } from './types.js'
+import { forEachExpressionScope } from './traverse.js'
+import type { Expr, ExpressionNode, Model } from './types.js'
 import { EsmMachineryError, expandDocument } from './lower-expression-templates.js'
 import { deepClone, isObject, setOwn } from './object-utils.js'
 import { isElementwiseNode, isScalarOperator } from './op-registry.js'
@@ -98,25 +99,51 @@ export function refuseSiblingReads(
 ): void {
   if (!lifted.has(name) || lifted.size < 2) return
   const component = record(record(models)[name])
-  const own = record(component.subsystems)
-  const walk = (value: unknown): void => {
-    if (typeof value === 'string') {
-      const dot = value.indexOf('.')
-      if (dot < 0 || /\s/.test(value)) return
-      const other = value.slice(0, dot)
-      if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
-        throw new EsmMachineryError(
-          ERROR_CODES.LIFT_OVER_UNSUPPORTED,
-          `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
-        )
+  const visit = (system: JsonObject): void => {
+    const own = record(system.subsystems)
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string') {
+        const dot = value.indexOf('.')
+        if (dot < 0 || /\s/.test(value)) return
+        const other = value.slice(0, dot)
+        if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
+          throw new EsmMachineryError(
+            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+            `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
+          )
+        }
+      } else if (isObject(value) && typeof value.op === 'string') {
+        forEachChild(value as unknown as ExpressionNode, walk)
+        for (const join of array(value.join).map(record)) {
+          for (const pair of array(join.on)) array(pair).forEach(walk)
+          const gate = record(join.overlap)
+          array(gate.src_env).forEach(walk)
+          array(gate.tgt_env).forEach(walk)
+        }
       }
-    } else if (Array.isArray(value)) {
-      value.forEach(walk)
-    } else if (isObject(value)) {
-      for (const [key, item] of Object.entries(value)) if (key !== 'description') walk(item)
     }
+    forEachExpressionScope(system as unknown as Model, '', (scope) => {
+      for (const { expr, path } of scope) if (!path.startsWith('/tests/')) walk(expr)
+    })
+    for (const raw of Object.values(record(system.variables))) {
+      const variable = record(raw)
+      walk(variable.lb)
+      walk(variable.ub)
+      for (const update of Array.isArray(variable.update) ? variable.update : [variable.update]) {
+        const rule = record(update)
+        walk(rule.when)
+        walk(rule.expression)
+        const handler = record(rule.handler)
+        array(handler.read_vars).forEach(walk)
+        array(handler.read_params).forEach(walk)
+        const conversion = record(rule.from).unit_conversion
+        if (isObject(conversion)) walk(conversion)
+      }
+    }
+    for (const reaction of array(system.reactions).map(record)) walk(reaction.rate)
+    for (const child of Object.values(own)) visit(record(child))
   }
-  walk(component)
+  visit(component)
 }
 
 function isConstArray(value: unknown): boolean {
