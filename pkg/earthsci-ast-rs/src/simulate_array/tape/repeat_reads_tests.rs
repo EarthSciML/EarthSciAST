@@ -5,7 +5,7 @@
 //! looks like a repeat is not taken for one.
 
 use super::ir::*;
-use super::test_support::{ab_check, d_eq_over, faq, ix, op, plus};
+use super::test_support::{ab_check, ab_check_at_times, d_eq_over, faq, ix, op, plus};
 use serde_json::{Value, json};
 
 const NI: i64 = 12;
@@ -90,6 +90,31 @@ fn a_repeating_read_keeps_the_oracle_bits() {
         assert!(nj == 4 || reads.contains(&(None, 0)), "{reads:?}");
         assert!(reads.iter().all(|&(p, r)| r == 0 || p == Some(r)));
     }
+}
+
+#[test]
+fn micro_ops_share_a_repeating_read_across_chunk_offsets() {
+    let prog = ab_check_at_times(doc(59, 4), 0.1, 2.0, &[0.0]);
+    // The same 59-element input feeds several micro-ops. Its start within
+    // the preloaded period changes as the executor advances through the box.
+    assert!(prog.fused.iter().any(|fs| {
+        fs.inputs.iter().enumerate().any(|(i, inp)| {
+            inp.gather.as_deref().is_some_and(|g| g.repeat == 59)
+                && fs
+                    .micro
+                    .iter()
+                    .filter(|op| {
+                        let mut op = (*op).clone();
+                        let mut reads_input = false;
+                        super::fuse::for_each_operand_mut(&mut op, |r| {
+                            reads_input |= *r == MRef::In(i as GroupIx);
+                        });
+                        reads_input
+                    })
+                    .count()
+                    > 1
+        })
+    }));
 }
 
 /// A period longer than a chunk is not laid out, nor one in a box too short
