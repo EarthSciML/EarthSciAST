@@ -815,11 +815,16 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
         # an array laid out as one column-major block) reads the same slot as
         # base + address, without the table load and the ghost test; a table
         # with no ghost entry skips the ghost test. Which of the three a table
-        # is can depend on the grid size (a boundary slab one cell wide), so
-        # the choice is run-time data (`_cg_conn_mode`) and the emitted code is
-        # the same at every N; the branches are loop-invariant.
-        cb = _cg_geo!(ctx, _cg_conn_mode(a.conn), _cg_gkey(key, :tblbase))
+        # is depends on the cells it covers, so a build that shares its code
+        # with other tiles (`_range_shared_code`) emits all three, picked by
+        # run-time data (`_cg_conn_mode`) in branches that are loop-invariant.
+        # Any other build emits the one its table takes: the others never run,
+        # and are most of the code Julia and LLVM would compile for the read.
+        mode = _cg_conn_mode(a.conn)
+        shared = _range_shared_code(_range_spec_now())
         side = _cg_side(ctx, kc, a)
+        cb = shared || mode >= 0 ? _cg_geo!(ctx, mode, _cg_gkey(key, :tblbase)) : mode
+        mode >= 0 && !shared && return _cg_uread(side, :($cb + $addr))
         if cb isa Symbol
             # The version of the loop that runs only when every table it reads
             # is a run (`_cg_tbl_versions`).
@@ -828,14 +833,18 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
         end
         tb = _cg_tabh!(ctx, _cg_run_tbl(a.conn, _cg_affine_conn(a.conn)))
         ctx.nest.tblread = true
+        mode == -2 && !shared && return _cg_uread(side, :($tb[$addr]))
         ctx.nest.tblcall && return :(_cg_slot_read($(_cg_uvec(side)), $tb, $cb, $addr))
         # Exactly `_fetch`'s ghost test: slot 0 ⇒ the ghost literal 0.0.
+        ghost = :(
+            let $s = $tb[$addr]
+                $s == 0 ? 0.0 : $(_cg_uread(side, s))
+            end
+        )
+        shared || return ghost
         return :(
             $cb == -2 ? $(_cg_uread(side, :($tb[$addr]))) :
-                $cb >= 0 ? $(_cg_uread(side, :($cb + $addr))) :
-                let $s = $tb[$addr]
-                    $s == 0 ? 0.0 : $(_cg_uread(side, s))
-            end
+                $cb >= 0 ? $(_cg_uread(side, :($cb + $addr))) : $ghost
         )
     elseif k === _AK_ARR_TBL_BOX
         addr = _cg_boxaddr(ctx, kc, a.s1, a.s2, a.s3, a.off, a.sx, key)
@@ -1599,21 +1608,25 @@ function _cg_emit_kernel!(ctx::_CGFunction, K::_AccKernel)
     return Expr(:block, geo..., nest)
 end
 
-# A nest that reads the state through slot tables (`_AK_STATE_TBL_BOX`) is
-# emitted twice: once with each read in its general form (a run, a table with
-# no ghost, or one with ghosts, chosen per table by run-time data), and once
-# with every read as its run form, `u[base + address]`, behind a test that
-# every table of the nest is a run. A stencil whose tables are runs at this
-# grid size runs a loop with no table in it, which the compiler can vectorize,
-# whatever the general form's branches; and the general form's loop, which
-# gathers, stays scalar (`_cg_tblread!`). Both forms read the same slot of `u`
-# for every cell, so the values are the same.
+# In a build that shares its code with other tiles, a nest that reads the state
+# through slot tables (`_AK_STATE_TBL_BOX`) is emitted twice: once with each
+# read in its general form (a run, a table with no ghost, or one with ghosts,
+# chosen per table by run-time data), and once with every read as its run form,
+# `u[base + address]`, behind a test that every table of the nest is a run. A
+# stencil whose tables are runs at this grid size runs a loop with no table in
+# it, which the compiler can vectorize, whatever the general form's branches;
+# and the general form's loop, which gathers, stays scalar (`_cg_tblread!`).
+# Both forms read the same slot of `u` for every cell, so the values are the
+# same. Any other build knows its tables, and each read is emitted in the one
+# form its table takes (`_cg_fetch`), so there is no guard to test and one nest
+# to compile.
 function _cg_tbl_versions(emit, ctx::_CGFunction)
     cbs0 = ctx.nest.tblcbs
     ctx.nest.tblcbs = Symbol[]
     try
         nestG = emit()
         isempty(ctx.nest.tblcbs) && return nestG
+        _tally_cascade!(:cg_nest_two_versions)
         cond = _cg_runs_guard(ctx, unique(ctx.nest.tblcbs))
         ctx.nest.tblaffine = true
         nestA = try
@@ -2916,16 +2929,16 @@ const _CG_FNS = :_cgfns
 #     constructed, and nothing is boxed. The tuple is the last argument of every
 #     sub-function, so nesting works to any depth.
 #
-# Which one a build takes (`_cg_carry_by_value`):
-#   - Julia < 1.12: by value, always (the inner definition boxes there).
-#   - `ESS_CODEGEN_SPLIT_TRANSPORT=value` / `=definition` forces one; that is
-#     the override, and what makes either path testable on any body.
-#   - Otherwise by size: by value when the generated function, inner
-#     definitions included, exceeds `_CG_BY_VALUE_MIN_NODES` emitted expression
-#     nodes (`_cg_expr_size`). Separate generated functions are inferred and
-#     optimised one at a time, so first-call compile memory and time follow the
-#     largest piece rather than the whole body; under the threshold the single
-#     generated function is kept, as it always was.
+# A build takes the by-value transport (`_cg_carry_by_value`). Inner definitions
+# are resolved statically only while Julia's optimizer still elides their
+# closures, which it stops doing at a size nothing here can predict: reseact's
+# transport forcing product, a body of 35,000 nodes, called its helpers through
+# untyped closures, 1.5 million boxed values and 25 times the time per call. By
+# value, a sub-function is a concrete callee at every size, and each is
+# inferred and optimised on its own, so first-call time and memory follow the
+# largest piece rather than the whole body.
+# `ESS_CODEGEN_SPLIT_TRANSPORT=definition` keeps the inner definitions on a
+# Julia that supports them (1.12 on), which is what tests that path.
 #
 # The by-value transport is also what lets `compiler=:native` split a body on
 # EVERY supported Julia. `native` is the tier that has to be universally
@@ -2934,53 +2947,9 @@ const _CG_FNS = :_cgfns
 # compiler is a refusal. Both transports run the SAME partitioned expression, so
 # a build is value-identical either way.
 
-# Emitted-node size of a generated function (inner definitions included) above
-# which its sub-functions are carried by value. A count of expression nodes, so
-# a build's transport is a function of the document alone. Chosen from first-call
-# measurements: every split section of the test suite sits well under it, and
-# the reseact transport section sits well over it. A `Ref`, read into each
-# build's `_Tuning`, so a test can lower it to reach the size-based choice on a
-# small body.
-const _CG_BY_VALUE_MIN_NODES = Ref(100_000)
-
-_cg_split_transport_override() = _tuning_now().split_transport
-
-# The transport the Julia version or the override fixes regardless of size:
-# `true` (by value), `false` (inner definitions), or `nothing` (decide by size).
-function _cg_fixed_transport()
-    _cg_split_supported() || return true
-    o = _cg_split_transport_override()
-    o == "value" && return true
-    o == "definition" && return false
-    return nothing
-end
-
-# Whether a generated function of `nodes` emitted nodes carries its
-# sub-functions by value (see the TRANSPORT note above).
-function _cg_carry_by_value(nodes::Integer)
-    fixed = _cg_fixed_transport()
-    return fixed === nothing ? nodes > _tuning_now().by_value_min_nodes : fixed
-end
-
-# The same choice for the generated function `ex`. Its size is counted only
-# when nothing else decides, and only until it passes the threshold.
-function _cg_carry_by_value(ex::Expr)
-    fixed = _cg_fixed_transport()
-    fixed === nothing || return fixed
-    lim = _tuning_now().by_value_min_nodes
-    return _cg_expr_size_upto(ex, lim) > lim
-end
-
-# `_cg_expr_size(ex)`, or any count above `lim` once the walk passes it.
-function _cg_expr_size_upto(ex, lim::Int, n::Int = 0)
-    n += 1
-    ex isa Expr || return n
-    for a in ex.args
-        n > lim && return n
-        n = _cg_expr_size_upto(a, lim, n)
-    end
-    return n
-end
+# Whether a generated function carries its sub-functions by value (see the
+# TRANSPORT note above).
+_cg_carry_by_value() = !_cg_split_supported() || _tuning_now().split_transport != "definition"
 
 # `(name, params, body)` of an emitted inner definition — `@noinline function
 # name(params…) … end`, every parameter a plain name — or `nothing`.
@@ -3071,7 +3040,7 @@ function _cg_split_transport(ex::Expr, ngrp::Int; by_value::Union{Nothing, Bool}
     # inner definition is a closure of the generated function, which
     # RuntimeGeneratedFunctions cannot run while the package precompiles, and
     # a call target is meant to be one static function.
-    something(by_value, _cg_carry_by_value(ex) || any(d -> _cg_is_call_fn(d[1]), defs)) ||
+    something(by_value, _cg_carry_by_value() || any(d -> _cg_is_call_fn(d[1]), defs)) ||
         return (ex, nothing)
     heights = _cg_call_heights(defs)
     embed = all(iszero, heights) ? nothing : _cg_embed_call_fns(defs, idx, heights)
@@ -3226,6 +3195,111 @@ function _cg_call_heights(defs)
         _cg_is_call_fn(defs[k][1]) && height(k)
     end
     return h
+end
+
+# ---- Loop nests shared by content --------------------------------------------
+# The documents of one operator (its right-hand side, its Jacobian, each of its
+# products) compute many of the same observeds, so their sections hold many of
+# the same loop nests, and a nest written into its section's function is
+# compiled again in each. A nest is made a call function instead
+# (`_cg_call_fn!`'s kind: called as an embedded instance whose type is a digest
+# of its definition), with everything that says which section it sits in taken
+# out of its text: its locals are numbered in order of appearance, the tabs and
+# invariants it reads are arguments, and its geometry integers are read at their
+# distance from its first one. Two nests that run the same code on different
+# tables are then one function, which Julia compiles once per process.
+#
+# A nest under `_CG_SHARE_MIN_NODES` stays in its section: its call and a method
+# of its own would cost as much as it does. So does one that calls a split
+# helper (its text names the section's helper), assigns a local its section
+# declares, or would take more than `_CG_SHARE_MAX_ARGS` arguments.
+const _CG_SHARE_MIN_NODES = 100
+const _CG_SHARE_MAX_ARGS = 64
+
+# The nest `lx` as `(params, body, args)`: `body` its section-independent text,
+# `params` the names it takes and `args` what the section passes for each;
+# `nothing` when it stays in its section.
+function _cg_nest_function(ctx::_CGFunction, lx)
+    _cg_expr_size(lx) >= _CG_SHARE_MIN_NODES || return nothing
+    bound = _cg_collect_bound!(Set{Symbol}(), lx)
+    declared = _cg_collect_declared!(Set{Symbol}(), lx)
+    names = Dict{Any, Symbol}()
+    params, args = Symbol[], Any[]
+    name!(key) = get!(() -> Symbol("_cgn", length(names) + 1), names, key)
+    function param!(key, arg)
+        haskey(names, key) || (push!(params, name!(key)); push!(args, arg))
+        return names[key]
+    end
+    tab(e) = e isa Expr && e.head === :ref && length(e.args) == 2 && e.args[2] isa Int &&
+        e.args[1] isa Symbol && startswith(String(e.args[1]), "_cggrp")
+    geo = _cg_tab!(ctx, ctx.geo)
+    geo0 = Ref(0)
+    ok = Ref(true)
+    function walk(e)
+        if e isa Symbol
+            _cg_is_split_helper(e) && (ok[] = false)
+            _cg_is_passable(e) || return e
+            return e in bound ? name!(e) : param!(e, e)
+        end
+        e isa Expr || return e
+        if (e.head === :(=) || (e.head !== :(==) && endswith(String(e.head), "="))) && e.args[1] isa Symbol
+            e.args[1] in declared || (ok[] = false)
+        end
+        tab(e) && return param!(e, e)
+        if e.head === :ref && length(e.args) == 2 && e.args[2] isa Int && e.args[1] == geo
+            v = param!(geo, geo)
+            geo0[] == 0 && (geo0[] = e.args[2])
+            return :($v[$(param!(:geo0, geo0[])) + $(e.args[2] - geo0[])])
+        end
+        return Expr(e.head, Any[walk(a) for a in e.args]...)
+    end
+    body = walk(lx)
+    (ok[] && length(params) <= _CG_SHARE_MAX_ARGS) || return nothing
+    return params, body, args
+end
+# The names `ex` declares: its `local`s, `let` bindings and loop variables.
+function _cg_collect_declared!(acc::Set{Symbol}, ex)
+    ex isa Expr || return acc
+    target(e) = e isa Expr && e.head === :(=) ? e.args[1] : e
+    bind!(e) = (v = target(e); v isa Symbol && push!(acc, v))
+    if ex.head === :local
+        foreach(bind!, ex.args)
+    elseif ex.head === :let || ex.head === :for
+        b = ex.args[1]
+        foreach(bind!, b isa Expr && b.head === :block ? b.args : Any[b])
+    end
+    foreach(a -> _cg_collect_declared!(acc, a), ex.args)
+    return acc
+end
+_cg_is_split_helper(s::Symbol) = (n = String(s); startswith(n, "_cgh") && !startswith(n, "_cghtc"))
+
+# Replace each nest of `kloops` that `_cg_nest_function` takes by a call of its
+# function, whose definition joins `ctx.helpers`. A nest the section holds twice
+# is defined once.
+function _cg_share_nests!(ctx::_CGFunction, kloops::Vector{Tuple{Any, Int}})
+    seen = Dict{_CGBodyKey, Symbol}()
+    ln = LineNumberNode(0, Symbol("ess-shared-nest"))
+    for (k, (lx, _)) in enumerate(kloops)
+        nf = _cg_nest_function(ctx, lx)
+        nf === nothing && continue
+        params, body, args = nf
+        fbody = Expr(
+            :block,
+            :(local _cgT = _rhs_value_type(u, p, t)),
+            Expr(:macrocall, Symbol("@inbounds"), ln, body),
+            :(return nothing)
+        )
+        def = Expr(:tuple, params..., fbody)
+        fname = get!(seen, _CGBodyKey(def)) do
+            f = _cg_name(ctx, "htcn")
+            fdef = Expr(:function, Expr(:call, f, :du, :u, :p, :t, params...), fbody)
+            push!(ctx.helpers, Expr(:macrocall, Symbol("@noinline"), ln, fdef))
+            f
+        end
+        _tally_cascade!(:cg_shared_nest)
+        kloops[k] = (Expr(:call, fname, :du, :u, :p, :t, args...), length(args))
+    end
+    return kloops
 end
 
 # The registered definition of `id`, or `nothing`. Lock-free (see `_CGSubFn`).
@@ -3503,14 +3577,16 @@ end
 # binding with it, and the call site does not have that name in scope.
 function _cg_collect_bound!(acc::Set{Symbol}, ex)
     ex isa Expr || return acc
-    if ex.head === :(=) || ex.head === :local || ex.head === :global
+    if ex.head === :(=)
+        # The target only: the value of `x = y` is a read of `y`.
+        ex.args[1] isa Symbol && push!(acc, ex.args[1])
+    elseif ex.head === :local || ex.head === :global
         for a in ex.args
-            if a isa Symbol
-                push!(acc, a)
-            elseif a isa Expr && a.head === :(=) && a.args[1] isa Symbol
-                push!(acc, a.args[1])
-            end
+            a isa Symbol && push!(acc, a)
         end
+    elseif ex.head === :try
+        # `catch err` binds its name (`false` when there is none).
+        ex.args[2] isa Symbol && push!(acc, ex.args[2])
     elseif ex.head === :for || ex.head === :while
         # `for v in range` / a `while`'s loop spec binds its target(s).
         spec = ex.args[1]
@@ -3709,9 +3785,8 @@ function _cg_bound_body!(ctx::_CGFunction, ex)
     cap = _codegen_fn_node_cap()
     cap <= 0 && return ex
     _cg_expr_size(ex) <= cap && return ex
-    # Oversized: partition it. Which TRANSPORT carries the pieces depends on the
-    # Julia and the body's size (`_cg_carry_by_value`), but every supported Julia has one, so an
-    # oversized body is compiled rather than declined to the per-cell
+    # Oversized: partition it. Every supported Julia can
+    # carry the pieces (`_cg_carry_by_value`), so an oversized body is compiled rather than declined to the per-cell
     # interpreter — which under a strict compiler is a refusal, and would make
     # `native` unavailable on Julia < 1.12 for exactly the largest kernels.
     return _cg_partition!(ctx, ex, cap)[1]
@@ -3818,6 +3893,7 @@ function _build_codegen_rhs(
         end
     end
     any(covered) || return nothing
+    _cg_carry_by_value() && _cg_share_nests!(ctx, kloops)
     ln = LineNumberNode(0, Symbol("ess-codegen"))
 
     # Outer locals a chunk may need as arguments: the table locals and every
