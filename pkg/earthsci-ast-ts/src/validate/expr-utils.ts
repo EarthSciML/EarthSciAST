@@ -412,6 +412,22 @@ export function scopedNameFrom(
 }
 
 /**
+ * A reference written in `enclosing` (whose scoped name is `scope`) as a message
+ * writes it (CONFORMANCE_SPEC §7.2). A bare name, or one whose first segment is
+ * a local subsystem, is prefixed; any other dotted reference is read from the
+ * top of the document, so it is already a full path whether or not it resolves.
+ */
+export function qualifiedReference(
+  reference: string,
+  scope: string,
+  enclosing: Model | ReactionSystem,
+): string {
+  const [head] = splitScopedRef(reference)
+  const isLocal = head === reference || Object.hasOwn(enclosing.subsystems ?? {}, head)
+  return isLocal && scope !== '' && reference !== '' ? `${scope}.${reference}` : reference
+}
+
+/**
  * Split a scoped reference like `"System.var"` or `"System.Sub.var"` into its
  * head system segment and the ENTIRE remaining dotted path.
  *

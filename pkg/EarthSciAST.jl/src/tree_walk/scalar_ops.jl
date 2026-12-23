@@ -109,21 +109,21 @@ end
 @inline _subscript_rounded_quotient(op::Symbol, a::Int, b::Int) =
     op === :floor ? fld(a, b) : cld(a, b)
 
-# Simplification can move a minus sign outside the quotient. Apply rounding
-# to the signed quotient before requiring an integer operand.
-function _subscript_quotient_parts(x, op_args)
-    neg = op_args(x, :-, 1)
-    neg === nothing && (neg = op_args(x, :neg, 1))
-    if neg !== nothing
-        q = op_args(only(neg), :/, 2)
-        return q === nothing ? nothing : (q, true)
+# Simplification can move a minus sign outside a quotient. Preserve the
+# enclosing rounding rather than evaluating the unsigned quotient as exact.
+function _subscript_quotient_parts(x, operator)
+    negated = false
+    while true
+        form = operator(x)
+        form === nothing && return nothing
+        op, args = form
+        op === :/ && length(args) == 2 && return (args, negated)
+        (op in (:-, :neg) && length(args) == 1) || return nothing
+        negated = !negated
+        x = only(args)
     end
-    q = op_args(x, :/, 2)
-    return q === nothing ? nothing : (q, false)
+    return
 end
-
-_subscript_node_args(x::_Node, op, arity) =
-    (x.kind === _NK_OP && x.op === op && length(x.children) == arity) ? x.children : nothing
 
 @inline function _subscript_rounded_quotient(op::Symbol, a::Int, b::Int, negated::Bool)
     negated || return _subscript_rounded_quotient(op, a, b)
@@ -132,24 +132,26 @@ end
 
 const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, v) in _SUBSCRIPT_OPS)
 
+_subscript_operator(x::_Node) = x.kind === _NK_OP ? (x.op, x.children) : nothing
+
 """
-    _subscript_eval_op(op::Symbol, c, ev, op_args) -> Union{Int,Nothing}
+    _subscript_eval_op(op::Symbol, c, ev, operator) -> Union{Int,Nothing}
 
 Evaluate the subscript operator `op` over the operand list `c`, the one
 definition the integer evaluators share: `ev(x)::Int` evaluates an operand, and
-`op_args(x, op, arity)` returns the operands of `x` if its operator and arity
-match, else `nothing`. `ifelse` evaluates only the taken branch,
+`operator(x)` returns the operator and operands of `x`, or `nothing` for a
+leaf. `ifelse` evaluates only the taken branch,
 and `and`/`or` stop at the first operand that decides them.
 `nothing` when `op` is not a subscript operator.
 """
-function _subscript_eval_op(op::Symbol, c, ev::E, op_args::Q) where {E, Q}
+function _subscript_eval_op(op::Symbol, c, ev::E, operator::F) where {E, F}
     ar = get(_SUBSCRIPT_OP_ARITY, op, nothing)
     ar === nothing && return nothing
     length(c) in ar || _throw_op_arity(op, length(c))
     if op === :ifelse
         return ev(c[1]) != 0 ? ev(c[2]) : ev(c[3])
     elseif op === :floor || op === :ceil
-        parts = _subscript_quotient_parts(c[1], op_args)
+        parts = _subscript_quotient_parts(c[1], operator)
         parts === nothing && return ev(c[1])
         q, negated = parts
         return _subscript_rounded_quotient(op, ev(q[1]), ev(q[2]), negated)
@@ -197,8 +199,7 @@ function _index_int(n::_Node, counter = getindex)::Int
         return _runtime_sub(@inbounds cg.flat[off])
     elseif k === _NK_OP
         v = _subscript_eval_op(
-            n.op, n.children, x -> _index_int(x, counter),
-            _subscript_node_args
+            n.op, n.children, x -> _index_int(x, counter), _subscript_operator
         )
         v === nothing || return v
     end

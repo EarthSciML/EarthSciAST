@@ -33,7 +33,7 @@ func dims(axes ...string) *[]string {
 func arrayShapeFindings(t *testing.T, model *Model) []StructuralError {
 	t.Helper()
 	s := &structuralScan{}
-	s.validateArrayBroadcastShapes(model, "/models/M")
+	s.validateArrayBroadcastShapes("M", model, "/models/M")
 	return s.errors
 }
 

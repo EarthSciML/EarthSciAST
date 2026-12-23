@@ -154,15 +154,6 @@ struct _OopScalarBatches
 end
 const _OOP_NO_BATCH = _OopScalarBatches(_OopScalarBatch[], Tuple{Int, _Node}[], 0)
 
-# The batched const-gather leaf resolves addresses on the host. Reads with
-# runtime subscripts, or reads that a lazy guard may skip, need the scalar walk.
-function _oop_host_subscript(n::_Node)::Bool
-    k = n.kind
-    return k === _NK_LITERAL || k === _NK_LOOPVAR ||
-        ((k === _NK_CONST_GATHER || (k === _NK_OP && n.op in _SHAPED_OP_SYMS)) &&
-            all(_oop_host_subscript, n.children))
-end
-
 # Canonical structural signature: two entries share one iff `_oop_batch_lower`
 # can lane-batch them together. Writes into `io`; returns `false` for a node
 # kind the batch walker does not model (the entry then stays single). What is
@@ -189,7 +180,9 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = fals
     elseif k === _NK_PARAM_GATHER
         print(io, "pg", objectid(n.payload))
     elseif k === _NK_CONST_GATHER
-        (!guarded && all(_oop_host_subscript, n.children)) || return false
+        # The emitter handles computed selectors, but a read that a lazy
+        # guard may skip needs the scalar walk.
+        guarded && return false
         print(io, "cg")
     elseif k === _NK_STATE_GATHER
         print(io, "sg")

@@ -293,7 +293,7 @@ function _fragment_index_node(nd::_E._Node, inputs, L, valid::Ref)
         return ifelse.(c, a, b)
     elseif op === :floor || op === :ceil
         a = only(args)
-        parts = _E._subscript_quotient_parts(a, _E._subscript_node_args)
+        parts = _E._subscript_quotient_parts(a, _E._subscript_operator)
         if parts !== nothing
             operands, negated = parts
             x, y = ev(operands[1]), ev(operands[2])

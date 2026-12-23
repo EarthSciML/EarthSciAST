@@ -895,6 +895,22 @@
       "note": "Harness rule: compare (code, path) pairs, not just 'some error'."
     },
     {
+      "id": "conf.7.1.2.names-pinned",
+      "section": "7.1.2",
+      "quote": "the qualified names (§7.2) its `message` MUST contain",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Pin contract: `names` lists the qualified names an emitted structural message must contain."
+    },
+    {
+      "id": "conf.7.1.2.harness-checks-names",
+      "section": "7.1.2",
+      "quote": "It MUST also check that the message of a structural finding whose pin has `names` contains each as a complete name.",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Harness rule: the one comparison of message text, for qualified names only."
+    },
+    {
       "id": "conf.7.1.unresolved-order-not-unbound",
       "section": "7.1",
       "quote": "A binding whose evaluator cannot tell whether the missing name is declared MUST NOT report `E_TREEWALK_UNBOUND_NAME` for it",
@@ -903,6 +919,14 @@
       "area": "diagnostics",
       "note": "A reference to a declared name that has no value yet at evaluation is reported as E_TREEWALK_UNRESOLVED_ORDER (or a weaker diagnosis), never as E_TREEWALK_UNBOUND_NAME, which is reserved for names no scope binds.",
       "concern": "Placement resolved 2026-10-26 (Q-18 part): the row is back in the §7.1 table. Still open: what 'claim the stronger one' lets a binding report instead. Fixed editorially 2026-12-16 (Q-18)."
+    },
+    {
+      "id": "conf.7.2.message-names-qualified",
+      "section": "7.2",
+      "quote": "it MUST write the component path, a `.`, and the name",
+      "class": "out_of_scope",
+      "area": "conformance_harness",
+      "note": "Wording of a binding's diagnostic: a component's variable is named by its qualified name. The model emits codes and paths, not messages. Ruled 2026-12-22."
     },
     {
       "id": "conf.5.60.expanded-goldens-unchanged",

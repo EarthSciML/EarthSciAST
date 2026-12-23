@@ -40,7 +40,7 @@ function _eval_const_int(
     # (`_subscript_eval_op`, scalar_ops.jl).
     v = _subscript_eval_op(
         Symbol(op), c, a -> _eval_const_int(a, idx_env, const_arrays),
-        (x, op, arity) -> (x isa OpExpr && x.op == String(op) && length(x.args) == arity) ? x.args : nothing
+        x -> x isa OpExpr ? (Symbol(x.op), x.args) : nothing
     )
     v === nothing || return v
     if op == "const"

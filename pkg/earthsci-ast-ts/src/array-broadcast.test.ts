@@ -241,8 +241,8 @@ describe('array_shape_mismatch (esm-spec §4.3.4 "Broadcast compatibility")', ()
     expect(found).toHaveLength(1)
     expect(found[0].path).toBe('/models/OperandIndexSetNotInResult/equations/0/rhs')
     expect(found[0].message).toBe(
-      "Operand 'z1' of the array-level expression for 'dp' is declared over index set " +
-        "'lev', which 'dp' is not shaped over",
+      "Operand 'OperandIndexSetNotInResult.z1' of the array-level expression for 'OperandIndexSetNotInResult.dp' " +
+        "is declared over index set 'lev', which 'OperandIndexSetNotInResult.dp' is not shaped over",
     )
     expect(found[0].details).toEqual({
       variable: 'dp',

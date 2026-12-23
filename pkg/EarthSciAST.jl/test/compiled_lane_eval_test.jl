@@ -58,6 +58,14 @@ const ESM = EarthSciAST
             @test ESM._eval_const_int(e, Dict("i" => i, "k" => 0), const_arrays) == ref(i - 2, 3)
         end
     end
+    const_arrays["lookup"] = [10.0, 20.0]
+    for (rnd, index, value) in (("floor", 1, 10), ("ceil", 2, 20))
+        e = _op("+", _i(3), _op(rnd, _op("-", _op("/", _v("i"), _i(2)))))
+        @test ESM._eval_const_int(e, Dict("i" => 3), const_arrays) == index
+        @test ESM._ix_eval(ESM._ix_compile(e, idx_names, const_arrays), [3, 0]) == (index, true)
+        lookup = _idx("lookup", e)
+        @test ESM._ix_eval(ESM._ix_compile(lookup, idx_names, const_arrays), [3, 0]) == (value, true)
+    end
     for e in [
             _v("j"), _n(1.5), _op("+"), _op("sin", _v("i")), _idx("nope", _v("i")),
             _idx("nbr", _v("i")),
