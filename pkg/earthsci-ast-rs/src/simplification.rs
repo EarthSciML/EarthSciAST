@@ -131,7 +131,7 @@ fn elementwise(op: &str) -> bool {
 
 /// The function [`Tree::map_operands`] applies to each child: the child, its
 /// field and its position in that field.
-type OperandFn<'a, E> = dyn FnMut(&E, &str, usize) -> E + 'a;
+type OperandMapper<'a, E> = dyn FnMut(&E, &str, usize) -> E + 'a;
 
 /// Where an operand sits, for the rules whose result depends on its parent.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,7 +149,7 @@ enum Site {
 
 /// A walk's memo key: the node, whether it is on the value path, its site,
 /// and its scope.
-type WalkKey = (usize, bool, Site, usize);
+type MemoKey = (usize, bool, Site, usize);
 
 /// How the rules read and build the nodes of one representation.
 trait Tree {
@@ -165,7 +165,7 @@ trait Tree {
     /// A key under which a walk of `e` is memoized (shared sub-trees).
     fn memo_key(e: &Self::E) -> Option<usize>;
     /// `e` with `f(child, field, position)` applied to every child expression.
-    fn map_operands(e: &Self::E, f: &mut OperandFn<'_, Self::E>) -> Self::E;
+    fn map_operands(e: &Self::E, f: &mut OperandMapper<'_, Self::E>) -> Self::E;
     /// The name `e` is, when it is a bare name.
     fn name(e: &Self::E) -> Option<&str>;
     /// The names node `e` binds for its subtree: a `faq` or `makearray` loop
@@ -178,7 +178,7 @@ struct Simplifier<T: Tree> {
     fired: usize,
     /// Per node and value-path flag: the node (kept alive so its address is
     /// not reused) and its result.
-    memo: HashMap<WalkKey, (T::E, T::E)>,
+    memo: HashMap<MemoKey, (T::E, T::E)>,
     ids: HashMap<usize, (T::E, bool)>,
     faults: HashMap<usize, (T::E, bool)>,
     /// The loop symbols and integration variables enclosing nodes bind around
@@ -810,7 +810,7 @@ impl Tree for Typed {
         }
     }
 
-    fn map_operands(e: &Expr, f: &mut OperandFn<'_, Expr>) -> Expr {
+    fn map_operands(e: &Expr, f: &mut OperandMapper<'_, Expr>) -> Expr {
         let Expr::Operator(node) = e else {
             return e.clone();
         };
@@ -990,7 +990,7 @@ impl Tree for Json {
         out
     }
 
-    fn map_operands(e: &Value, f: &mut OperandFn<'_, Value>) -> Value {
+    fn map_operands(e: &Value, f: &mut OperandMapper<'_, Value>) -> Value {
         let Some(map) = e.as_object() else {
             return e.clone();
         };
