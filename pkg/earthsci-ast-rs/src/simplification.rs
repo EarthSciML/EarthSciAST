@@ -289,7 +289,9 @@ impl<T: Tree> Simplifier<T> {
     /// A binary64 fold must preserve the original literal operands' precision
     /// here because a subscript can evaluate them as exact integers.
     fn rounded_fold(e: &T::E, r: &T::E) -> bool {
-        const I64_RANGE: std::ops::Range<f64> = -9_223_372_036_854_776e18..9_223_372_036_854_776e18;
+        // [-2^63, 2^63): the signed 64-bit integers, both ends exact in binary64.
+        const I64_RANGE: std::ops::Range<f64> =
+            -9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0;
         T::literal(r).is_some_and(|r| I64_RANGE.contains(&r.value()) && r.value().fract() == 0.0)
             && T::args(e).iter().all(|arg| match T::literal(arg) {
                 Some(Lit::Int(i)) => (i as f64) as i128 == i as i128,

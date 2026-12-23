@@ -30,7 +30,9 @@ literal and kept when one is a name that could be an array, a quotient under
 `floor` in a gather's subscript that keeps its negation (an integer subscript
 reads `floor(a / b)` as one rounded division), and an operator
 call whose definition body is simplified while its binding retains its
-computed form. `keeps.esm` holds rewrites the pass
+computed form. `rounded_range.esm` holds quotients under `floor` at the
+edges of the signed 64-bit range: a fold applies only when its literal operands
+and its result lie in [-2^63, 2^63). `keeps.esm` holds rewrites the pass
 does not make because they would change a value at some input (`x + 0`,
 `x * 0`, `x - x`, a negation moved out of a sum), regroup a fold, or need a
 shape.

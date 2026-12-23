@@ -9,6 +9,13 @@
       "golden": "conformance/simplification/fixtures/pending_mount.esm",
       "fired": 0,
       "tags": ["simplification", "operator_call_by_name", "mount"]
+    },
+    {
+      "id": "simplification/rounded_range",
+      "input": "conformance/simplification/fixtures/rounded_range.esm",
+      "golden": "conformance/simplification/golden/rounded_range.simplified.json",
+      "fired": 2,
+      "tags": ["simplification", "rounded_quotient", "integer_range"]
     }
   ],
   "fixtures": [
