@@ -307,7 +307,7 @@ function _de_cg_linear(subs, dims, strides, wraps)
         end
         lin = lin .+ (s .- 1) .* strides[d]
     end
-    return lin isa TracedRArray ? lin : Reactant.Ops.constant(lin isa Int ? [lin] : lin)
+    return lin isa Int ? Reactant.Ops.constant([lin]) : lin
 end
 
 _de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, Vector{Int}, TracedRArray{Float64, 1}}...) =
