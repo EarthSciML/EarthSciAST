@@ -1430,16 +1430,18 @@ end
 
     @testset "batched table selectors share one knot lookup" begin
         # A counted loop, then the same count unrolled at build.
-        for loop_min in (8, 1024)
+        for loop_min in (8, 1024), naxes in (1, 2)
             compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
             ops = Dict{String, Int}[]
             for (n, queries) in ((64, 8), (128, 8), (128, 16))
-                knots = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
+                # Alternate between two shifted uniform axes of the same table.
+                sub = naxes == 1 ? "k" : _de_o("+", "k", _de_o("mod", "i", 2))
+                knots = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:(n + 1)))
                 table = Dict("op" => "const", "args" => Any[], "value" => collect(0.0:n))
                 rank = Dict(
                     "op" => "faq", "args" => Any[], "output_idx" => Any[],
                     "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
-                    "expr" => _de_o("ifelse", _de_o("<", _de_ix(knots, "k"), _de_ix("x", "i")), 1, 0)
+                    "expr" => _de_o("ifelse", _de_o("<", _de_ix(knots, sub), _de_ix("x", "i")), 1, 0)
                 )
                 eq = Dict(
                     "lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))),
@@ -1454,10 +1456,13 @@ end
                 fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false, loop_min)
                 @test fo.rhs.rhs_batches.n_batched == queries
                 d, counts, _ = _de_compare(
-                    "batched knot count, n = $n, queries = $queries, loop_min = $loop_min",
+                    "batched knot count, axes = $naxes, n = $n, queries = $queries, loop_min = $loop_min",
                     fo, fi!, p, [(u0, 0.0)]; census = true
                 )
-                @test get(d.stats, :count_fold, 0) == 1
+                @test get(d.stats, :count_fold, 0) == naxes
+                if loop_min == 8
+                    @test d.stats[:count_plan_steps] == queries + naxes * n
+                end
                 push!(ops, counts)
             end
             # The affine lookup: the same operations however many knots or lanes.

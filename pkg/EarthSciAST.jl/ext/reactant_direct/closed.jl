@@ -300,11 +300,11 @@ end
 
 const _DE_COUNT_MIRROR = Dict{Symbol, Symbol}(:<= => :>=, :< => :>, :>= => :<=, :> => :<)
 
-# One recognised count: the keys (host values, one per term, in term order),
+# One recognised count: the keys (host values or batched key nodes),
 # the relation with the key on the left (`key REL x`), whether the branches are
 # swapped (count where the comparison FAILS), and the query subtree.
-struct _DECount{N}
-    keys::Vector{Float64}
+struct _DECount{N, K}
+    keys::Vector{K}
     rel::Symbol
     neg::Bool
     query::N
@@ -360,7 +360,8 @@ function _de_count_unrolled(nd, keyval::F, same::G, resolve::H = identity) where
     first_t = _de_count_term(resolve(kids[1]), keyval, resolve)
     first_t === nothing && return nothing
     _, rel, neg, q = first_t
-    keys = Float64[first_t[1]]
+    K = nd isa _E._OopBatchNode ? _E._OopBatchNode : Float64
+    keys = K[first_t[1]]
     for t in @view kids[2:end]
         m = _de_count_term(resolve(t), keyval, resolve)
         m === nothing && return nothing
@@ -382,9 +383,8 @@ _de_reads_counter(b::_E._OopBatchNode, refs) =
     any(splat(_E._reads_counter), zip(b.nodes, refs)) ||
     any(ch -> _de_reads_counter(ch, refs), b.children)
 
-# A counted loop: the query must not read the counter, and `hostkey` must give
-# the key side's host value at every counter value.
-function _de_count_loop(ctx::_DECtx, nd, hostkey::F) where {F}
+# Match once, before evaluating the counter-dependent side.
+function _de_loop_term(nd)
     (nd.kind === _E._NK_CONTRACTION_LOOP && nd.op === :+ && nd.literal === 0.0) ||
         return nothing
     rng, refs = _de_loop_range(nd), _de_loop_refs(nd)
@@ -398,16 +398,19 @@ function _de_count_loop(ctx::_DECtx, nd, hostkey::F) where {F}
     lk, rk = _de_reads_counter(l, refs), _de_reads_counter(r, refs)
     lk == rk && return nothing
     a = lk ? l : r
-    keyval(x) = x === a ? hostkey(a) : nothing
+    return _de_count_term(body, x -> x === a ? a : nothing)
+end
+
+function _de_count_loop(ctx::_DECtx, nd::_E._Node, hostkey::F) where {F}
+    term = _de_loop_term(nd)
+    term === nothing && return nothing
+    a, rel, neg, q = term
     keys = Float64[]
-    rel = :none; neg = false; q = nothing
-    for kk in rng
-        for ref in refs
-            _de_set_counter!(ctx, ref, kk)
-        end
-        m = _de_count_term(body, keyval)
-        m === nothing && return nothing
-        push!(keys, m[1]); rel = m[2]; neg = m[3]; q = m[4]
+    for kk in _de_loop_range(nd)
+        _de_set_counter!(ctx, only(_de_loop_refs(nd)), kk)
+        v = hostkey(a)
+        v === nothing && return nothing
+        push!(keys, v)
     end
     return _DECount(keys, rel, neg, q)
 end

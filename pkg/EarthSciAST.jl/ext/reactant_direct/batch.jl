@@ -396,22 +396,69 @@ end
 
 # ---- the count over lanes ----------------------------------------------------
 #
-# The comparison count (closed.jl) of a whole group: every lane counts over the
-# same keys, each with its own query, so the group is one count at a lane vector
-# of queries. Lanes whose keys differ lower as a generic fold.
-
-function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int)
-    ctx.opts.count_fold && ctx.precision === Float64 || return nothing
-    keyval(x) = _de_lane_keyval(ctx, x, L)
-    b.kind === _E._NK_CONTRACTION_LOOP && return _de_count_loop(ctx, b, keyval)
-    return _de_count_unrolled(b, keyval, _de_same_node)
+# Identify a lane's key expression modulo the counted variable. Gather
+# subscripts are scalar trees, so include their structure and table identity.
+function _de_axis_key(nd::_E._Node, ref)
+    nd.kind === _E._NK_LOOPVAR && nd.payload === ref && return :counter
+    return (nd.kind, nd.op, nd.sym, nd.literal, nd.payload,
+        Tuple(_de_axis_key(ch, ref) for ch in nd.children))
 end
 
-# The host value every lane agrees on, or `nothing`.
-function _de_lane_keyval(ctx::_DECtx, b::_E._OopBatchNode, L::Int)
-    _de_bstatic(ctx, b) || return nothing
-    v = _de_bhostval(ctx, b, 1)
-    return all(l -> isequal(_de_bhostval(ctx, b, l), v), 2:L) ? v : nothing
+function _de_axis_key(b::_E._OopBatchNode, l, ref)
+    isempty(b.nodes) || return _de_axis_key(b.nodes[l], ref)
+    isempty(b.lanes_f) || return b.lanes_f[l]
+    if b.kind === _E._NK_LOOPVAR
+        return b.refs[l] === ref ? :counter : b.refs[l]
+    end
+    return Tuple(_de_axis_key(ch, l, ref) for ch in b.children)
+end
+
+function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache)
+    ctx.opts.count_fold && ctx.precision === Float64 || return nothing
+    loop = b.kind === _E._NK_CONTRACTION_LOOP
+    if loop
+        term = _de_loop_term(b)
+        term === nothing && return nothing
+        key, rel, neg, query = term
+        _de_bstatic(ctx, key) || return nothing
+        axes = (_de_axis_key(key, l, b.refs[l]) for l in 1:L)
+    else
+        c = _de_count_unrolled(b, x -> _de_bstatic(ctx, x) ? x : nothing, _de_same_node)
+        c === nothing && return nothing
+        rel, neg, query = c.rel, c.neg, c.query
+        axes = (Float64[_de_bhostval(ctx, x, l) for x in c.keys] for l in 1:L)
+    end
+
+    # Keep first-occurrence order and evaluate each loop axis in just its
+    # representative lane. Only the query needs to be sliced across lanes.
+    groups = Pair{Any, Vector{Int}}[]
+    by_axis = Dict{Any, Vector{Int}}()
+    for (l, axis) in enumerate(axes)
+        loop && _de_tally!(ctx, :count_plan_steps)
+        group = get!(by_axis, axis) do
+            sel = Int[]
+            push!(groups, axis => sel)
+            return sel
+        end
+        push!(group, l)
+    end
+    parts = Tuple{Vector{Int}, _DEVal}[]
+    for (axis, sel) in groups
+        l = first(sel)
+        keys = if loop
+            map(_de_loop_range(b)) do kk
+                _de_tally!(ctx, :count_plan_steps)
+                _de_set_counter!(ctx, b.refs[l], kk)
+                _de_bhostval(ctx, key, l)
+            end
+        else
+            axis
+        end
+        q = length(sel) == L ? query : _E._oop_batch_lanes(query, sel)
+        value = _de_emit_count(ctx, _DECount(keys, rel, neg, q), _de_batch(ctx, q, length(sel), cache))
+        push!(parts, (sel, value))
+    end
+    return _de_merge_lanes(ctx, parts)
 end
 
 # ---- the walk over lanes -----------------------------------------------------
@@ -426,8 +473,8 @@ function _de_batch(
     )::_DEVal
     folded = _de_btry_fold(ctx, b, L)
     folded === nothing || return folded
-    cnt = _de_batch_count(ctx, b, L)
-    cnt === nothing || return _de_emit_count(ctx, cnt, _de_batch(ctx, cnt.query, L, cache))
+    cnt = _de_batch_count(ctx, b, L, cache)
+    cnt === nothing || return cnt
     k = b.kind
     if k === _E._NK_LITERAL
         return isempty(b.lanes_f) ? _de_const(ctx, b.literal) :
