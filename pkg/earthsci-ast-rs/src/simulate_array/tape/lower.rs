@@ -4477,7 +4477,7 @@ fn baked_join_key_params(compiled: &ArrayCompiled) -> FxHashMap<String, f64> {
     let roots = rule_roots
         .into_iter()
         .chain(instances.iter().map(|i| &i.body));
-    let extra = compiled.rhs_rules.iter().flat_map(RhsRule::overlap_factors);
+    let extra = compiled.rhs_rules.iter().flat_map(RhsRule::join_key_names);
     let cone = crate::join::join_key_cone(roots, extra, |n| bodies.get(n).copied());
     compiled
         .param_names

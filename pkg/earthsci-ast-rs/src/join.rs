@@ -1324,7 +1324,7 @@ fn code_lookup(positions: &[i64], codes: &[i64], sym: &str) -> Expr {
 /// match set, which is built once, so the build bakes it and a later
 /// substitution of it is refused rather than served stale. (A cell ring
 /// computed from a grid's origin and spacing parameters is the overlap case.)
-/// `extra_factors` are envelope names from already separated derivative gates.
+/// `extra_factors` are envelope and key column names from separated derivative gates.
 /// `definition` gives an observed's defining expression; a name with none is
 /// a leaf.
 pub(crate) fn join_key_cone<'e>(

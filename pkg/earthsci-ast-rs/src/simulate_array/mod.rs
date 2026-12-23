@@ -375,7 +375,7 @@ enum RhsRule {
 }
 
 impl RhsRule {
-    fn overlap_factors(&self) -> impl Iterator<Item = &String> {
+    fn join_key_names(&self) -> impl Iterator<Item = &String> {
         let overlap = match self {
             RhsRule::ArrayLoop { overlap, .. } => overlap.as_slice(),
             _ => &[],
@@ -384,6 +384,12 @@ impl RhsRule {
             .iter()
             .filter_map(|c| c.overlap.as_ref())
             .flat_map(|ov| ov.src_env.iter().chain(&ov.tgt_env))
+            .chain(
+                overlap
+                    .iter()
+                    .filter_map(|c| c.on_gate.as_ref())
+                    .flat_map(|g| g.data_column_names()),
+            )
     }
 
     /// The state variable the rule writes the derivative of.
