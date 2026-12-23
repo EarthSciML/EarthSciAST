@@ -8,9 +8,18 @@ from itertools import product
 import pytest
 from conftest import CONFORMANCE_DIR, load_fixture
 
-from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, mount_lift, to_json
+from earthsci_ast import (
+    evaluate_rhs,
+    load_document,
+    load_path,
+    load_string,
+    mount_lift,
+    resolve_model_refs,
+    resolve_subsystem_refs,
+    to_json,
+)
 from earthsci_ast.inline_tests import run_inline_tests
-from earthsci_ast.parse import SubsystemRefError
+from earthsci_ast.parse import SubsystemRefError, _parse_esm_data
 
 FIXTURES = CONFORMANCE_DIR / "lift_over"
 
@@ -521,6 +530,16 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
 def test_a_lifted_sibling_read_is_refused(host):
     with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
         load_path(FIXTURES / host)
+    assert refused.value.code == "lift_over_unsupported"
+
+
+def test_public_resolvers_refuse_a_lifted_subsystem_reading_a_lifted_sibling():
+    doc = _parse_esm_data(load_fixture(FIXTURES / "siblings-subsystem-host.esm"))
+    base_path = str(FIXTURES)
+    resolve_model_refs(doc, base_path)
+
+    with pytest.raises(SubsystemRefError, match="lifted sibling") as refused:
+        resolve_subsystem_refs(doc, base_path)
     assert refused.value.code == "lift_over_unsupported"
 
 

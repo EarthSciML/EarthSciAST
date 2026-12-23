@@ -1452,6 +1452,11 @@ class EsmFile:
     # directory when the location is asked for. Loader-only and non-compared,
     # like ``coupling_import_base``.
     document_base: str | None = field(default=None, repr=False, compare=False)
+    # Top-level lift edges already replaced by concrete components during
+    # reference resolution. The subsystem resolver still needs their names.
+    _lifted_mount_names: frozenset[str] = field(
+        default=frozenset(), init=False, repr=False, compare=False
+    )
 
     @property
     def esm(self) -> str:
