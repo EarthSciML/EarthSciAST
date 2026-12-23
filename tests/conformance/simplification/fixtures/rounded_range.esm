@@ -111,8 +111,8 @@
             "args": [
               {
                 "args": [
-                  9223372036854775807,
-                  1
+                  4611686018427387907,
+                  2
                 ],
                 "op": "/"
               }
@@ -133,7 +133,7 @@
           "units": "1"
         },
         "int_not_binary64_kept": {
-          "description": "floor(9223372036854775807 / 1) is kept: the integer operand is not exactly a binary64 value.",
+          "description": "floor((2^62 + 3) / 2) is kept: binary64 division would give the in-range result 2^61, but the exact rounded quotient is 2^61 + 1.",
           "type": "unknown",
           "units": "1"
         },
