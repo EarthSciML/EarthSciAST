@@ -201,7 +201,7 @@ pub(super) fn in_test_pool() -> bool {
 }
 
 #[cfg(test)]
-pub(in crate::simulate_array::tape) fn with_test_pool<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn with_test_pool<T>(f: impl FnOnce() -> T) -> T {
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     USE_TEST_POOL.set(true);

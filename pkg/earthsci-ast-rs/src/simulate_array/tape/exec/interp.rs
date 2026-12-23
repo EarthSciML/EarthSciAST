@@ -19,96 +19,6 @@ use super::*;
 use crate::simulate_array::eval::{latch_gather_fault, latch_ordered_fault};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Continuous contexts use direct indexing. A priming sweep only allocates
-/// entries for the functions it calls. Between sweeps a priming pass keeps
-/// its two most recent contexts when their slabs fit the budget.
-pub(super) enum FrameCache {
-    Dense(Vec<Option<Box<FuncFrames>>>),
-    Sweep(FxHashMap<usize, Box<FuncFrames>>),
-    Priming([Option<(usize, Box<FuncFrames>)>; 2]),
-}
-
-// Keep the most recent context even if its slab exceeds the budget, so
-// consecutive calls can reuse an oversized table.
-const PRIMING_SLAB_BYTES: usize = 64 << 20;
-
-fn priming_pair_fits(frames: &FuncFrames, other_elems: usize) -> bool {
-    frames.ctx.exec.slab.capacity().saturating_add(other_elems)
-        <= PRIMING_SLAB_BYTES / size_of::<f64>()
-}
-
-impl Default for FrameCache {
-    fn default() -> Self {
-        Self::Dense(Vec::new())
-    }
-}
-
-impl FrameCache {
-    pub(super) fn priming() -> Self {
-        Self::Priming([None, None])
-    }
-
-    pub(super) fn sweep() -> Self {
-        Self::Sweep(FxHashMap::default())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn empty_row_share(&self) -> Self {
-        match self {
-            Self::Dense(_) => Self::default(),
-            Self::Sweep(_) => Self::sweep(),
-            Self::Priming(_) => unreachable!("rows use dense or sweep frames"),
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        match self {
-            Self::Dense(cache) => cache.clear(),
-            // A large sweep must not leave a large table for later sweeps to clear.
-            Self::Sweep(cache) => *cache = FxHashMap::default(),
-            Self::Priming(cache) => *cache = [None, None],
-        }
-    }
-
-    pub(super) fn put(&mut self, f: usize, frames: Box<FuncFrames>) {
-        match self {
-            Self::Dense(cache) => cache[f] = Some(frames),
-            Self::Sweep(cache) => {
-                cache.insert(f, frames);
-            }
-            Self::Priming([recent, older]) => {
-                // Use actual capacity here because a batch can grow the slab.
-                *older = recent
-                    .take()
-                    .filter(|(_, prev)| priming_pair_fits(prev, frames.ctx.exec.slab.capacity()));
-                *recent = Some((f, frames));
-            }
-        }
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        self.note_capacity();
-    }
-
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(super) fn note_capacity(&self) {
-        let capacity = match self {
-            Self::Dense(cache) => cache.capacity(),
-            Self::Sweep(cache) => cache.capacity(),
-            Self::Priming(cache) => cache.len(),
-        };
-        FRAME_CACHE_CAPACITY.with(|peak| peak.set(peak.get().max(capacity)));
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-thread_local! {
-    static FRAME_CACHE_CAPACITY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(in crate::simulate_array::tape) fn take_frame_cache_capacity() -> usize {
-    FRAME_CACHE_CAPACITY.with(|peak| peak.replace(0))
-}
-
 /// Write a recurrence sweep's current (0-based) cell into its coordinate
 /// slots, 1-based, as the interpreter binds the frame symbols.
 ///
@@ -132,16 +42,6 @@ pub(super) fn run_range(
     range: std::ops::Range<usize>,
     exec: &mut TapeExec,
     dy: &mut [f64],
-) {
-    run_range_with_frames(env, range, exec, dy, &mut FrameCache::priming());
-}
-
-pub(super) fn run_range_with_frames(
-    env: &Env,
-    range: std::ops::Range<usize>,
-    exec: &mut TapeExec,
-    dy: &mut [f64],
-    priming_funcs: &mut FrameCache,
 ) {
     // The call's split width (see `par`), for the copies and lanes below.
     let call_split = call_ways(exec);
@@ -185,9 +85,6 @@ pub(super) fn run_range_with_frames(
     // The open recurrence sweep, if any: the `Sweep` instruction's position
     // and the 0-based frame cell its body is evaluating.
     let mut sweep: Option<(usize, SmallVec<[usize; 4]>)> = None;
-    // Priming calls can repeat at every cell in a sweep. Keep their frames
-    // until the sweep ends, separate from the continuous section's cache.
-    let mut sweep_funcs = FrameCache::sweep();
     // The open sweep runs scalar for one recurrence step, a row having
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
@@ -240,11 +137,7 @@ pub(super) fn run_range_with_frames(
                                 env,
                                 slab,
                                 cell[sw.axis as usize],
-                                if keeps_frames(prog, *spc) {
-                                    &mut scratch.funcs
-                                } else {
-                                    &mut sweep_funcs
-                                },
+                                &mut scratch.funcs,
                                 row_threads,
                             )
                         };
@@ -271,14 +164,7 @@ pub(super) fn run_range_with_frames(
             }
         }
         if sweep_done {
-            let (spc, _) = sweep.take().unwrap();
-            if !keeps_frames(prog, spc) {
-                sweep_funcs.clear();
-                let Instr::Sweep { spec } = &prog.instrs[spc] else {
-                    unreachable!("an open sweep starts at a Sweep")
-                };
-                rows.release_call_frames(*spec as usize);
-            }
+            sweep = None;
             rows_resume = false;
         }
         if pc >= range.end {
@@ -374,9 +260,6 @@ pub(super) fn run_range_with_frames(
                 }
             }
         }
-        if matches!(prog.instrs[pc], Instr::Sweep { .. }) && !keeps_frames(prog, pc) {
-            priming_funcs.clear();
-        }
         // A recurrence sweep runs row by row where its body allows (see
         // `rows`), decoded under the call's precision as the scalar code is.
         let mut first_step = 0;
@@ -384,7 +267,6 @@ pub(super) fn run_range_with_frames(
             && rows::enabled()
             && prog.tables.sweeps[*spec as usize].n_cells() > 0
         {
-            let keep = keeps_frames(prog, pc);
             // SAFETY: every instruction before the sweep has run, and this
             // thread alone runs the loop.
             match unsafe {
@@ -395,19 +277,11 @@ pub(super) fn run_range_with_frames(
                     env,
                     slab,
                     0,
-                    if keep {
-                        &mut scratch.funcs
-                    } else {
-                        &mut sweep_funcs
-                    },
+                    &mut scratch.funcs,
                     row_threads,
                 )
             } {
                 rows::Outcome::Done => {
-                    if !keep {
-                        sweep_funcs.clear();
-                        rows.release_call_frames(*spec as usize);
-                    }
                     pc += 1 + prog.tables.sweeps[*spec as usize].body_len as usize;
                     continue;
                 }
@@ -518,14 +392,7 @@ pub(super) fn run_range_with_frames(
                 // alone runs the calls now.
                 let n = calls_at(prog, pc).min(range.end - pc);
                 let keep = keeps_frames(prog, pc);
-                let funcs = if keep {
-                    &mut scratch.funcs
-                } else if sweep.is_some() {
-                    &mut sweep_funcs
-                } else {
-                    &mut *priming_funcs
-                };
-                unsafe { exec_calls(env, slab, pc, n, funcs, call_split) };
+                unsafe { exec_calls(env, slab, pc, n, &mut scratch.funcs, call_split, keep) };
                 pc += n;
                 continue;
             }
@@ -1443,13 +1310,13 @@ pub(super) unsafe fn exec_calls(
     slab: Slab,
     pc: usize,
     n: usize,
-    funcs: &mut FrameCache,
+    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
     ways: usize,
+    keep: bool,
 ) {
     let prog = env.prog;
     let calls = &prog.instrs[pc..pc + n];
     let mut ff = take_frames(prog, pc, funcs);
-    let new_priming_context = matches!(funcs, FrameCache::Priming(_)) && !ff.primed;
     ff.args.clear();
     for ins in calls {
         let target = slab.slot(out_of(ins));
@@ -1466,10 +1333,8 @@ pub(super) unsafe fn exec_calls(
             unsafe { std::ptr::copy_nonoverlapping(ff.result(k), slab.slot(out), len) };
         }
     }
-    // Preserve fault reporting for straight-line priming calls. A context
-    // whose initial priming may have faulted must prime again on reuse.
-    if !new_priming_context || !crate::simulate_array::eval::fault_pending() {
-        funcs.put(func_of(prog, pc), ff);
+    if keep {
+        funcs[func_of(prog, pc)] = Some(ff);
     }
 }
 
@@ -1479,8 +1344,7 @@ pub(super) unsafe fn exec_calls(
 /// the contexts of the calls inside it) for the next run. A call in the
 /// CONST or SEGMENT section runs again only when the parameters or the
 /// forcing set change, and once it returns its result is in the caller's
-/// slot. Its context can be reused in the same sweep or by nearby
-/// calls during this priming pass.
+/// slot, so its context is dropped as it returns or as its sweep ends.
 /// Kept, every function a priming run calls would hold its whole slab,
 /// times the frames of its batch, for as long as the caller's context
 /// lives: a build-time regridding over a fine source grid kept gigabytes of
@@ -1513,37 +1377,15 @@ pub(super) fn func_of(prog: &TapeProgram, pc: usize) -> usize {
 pub(super) fn take_frames(
     prog: &TapeProgram,
     pc: usize,
-    funcs: &mut FrameCache,
+    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
 ) -> Box<super::FuncFrames> {
     let f = func_of(prog, pc);
-    let cached = match funcs {
-        FrameCache::Dense(cache) => {
-            if cache.len() <= f {
-                cache.resize_with(prog.funcs.len(), || None);
-            }
-            cache[f].take()
-        }
-        FrameCache::Sweep(cache) => cache.remove(&f),
-        FrameCache::Priming([recent, older]) => {
-            // Leave the most recent idle context in the first slot.
-            let hit = if let Some(hit) = recent.take_if(|(id, _)| *id == f) {
-                *recent = older.take();
-                Some(hit)
-            } else if let Some(hit) = older.take_if(|(id, _)| *id == f) {
-                Some(hit)
-            } else {
-                *older = None;
-                if recent.as_ref().is_some_and(|(_, prev)| {
-                    !priming_pair_fits(prev, prog.funcs[f].slab.total_elems)
-                }) {
-                    *recent = None;
-                }
-                None
-            };
-            hit.map(|(_, frames)| frames)
-        }
-    };
-    cached.unwrap_or_else(|| Box::new(super::FuncFrames::new(&prog.funcs[f])))
+    if funcs.len() <= f {
+        funcs.resize_with(prog.funcs.len().max(f + 1), || None);
+    }
+    funcs[f]
+        .take()
+        .unwrap_or_else(|| Box::new(super::FuncFrames::new(&prog.funcs[f])))
 }
 
 impl super::FrameArgs {
@@ -1931,7 +1773,7 @@ unsafe fn exec_calls_frames(
     len: usize,
     envs: &FrameEnvs,
     mut frames: Frames,
-    funcs: &mut FrameCache,
+    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
     replay_faults: bool,
     ways: usize,
 ) {
@@ -1958,7 +1800,7 @@ unsafe fn exec_calls_frames(
             ways,
         )
     } {
-        funcs.put(func_of(prog, pc), ff);
+        funcs[func_of(prog, pc)] = Some(ff);
         return;
     }
     let n = envs.n;
@@ -1972,7 +1814,7 @@ unsafe fn exec_calls_frames(
             };
         }
     }
-    funcs.put(func_of(prog, pc), ff);
+    funcs[func_of(prog, pc)] = Some(ff);
 }
 
 /// Execute one straight-line instruction (see [`Instr::may_run_on_worker`]) with this

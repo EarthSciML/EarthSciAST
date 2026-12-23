@@ -61,8 +61,6 @@ use std::sync::Arc;
 mod chain;
 mod fused;
 mod interp;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) use interp::take_frame_cache_capacity;
 mod kernels;
 pub(super) use kernels::COUNT_SCAN_MAX;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -81,8 +79,6 @@ pub(super) use par::{force_split, split_ways as fused_split_ways};
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) use pool::with_test_pool;
 mod probe;
 pub(crate) use probe::SelectProbe;
 mod regfile;
@@ -316,7 +312,7 @@ pub(super) struct Scratch {
     asm_parts: Vec<par::AsmPart>,
     /// This thread's execution contexts of each function the program calls
     /// ([`TapeProgram::funcs`]), made by its first call on this thread.
-    funcs: interp::FrameCache,
+    pub(super) funcs: Vec<Option<Box<FuncFrames>>>,
 }
 
 /// One thread's execution context of one function ([`TapeProgram::funcs`]),
@@ -616,7 +612,7 @@ impl TapeExec {
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),
-                funcs: Default::default(),
+                funcs: Vec::new(),
             },
             frame_off: 0,
             idx_tables,
@@ -1153,11 +1149,9 @@ fn run_reached(
         let n: usize = ranges.iter().map(|r| r.len()).sum();
         c.set((c.get().0 + 1, c.get().1 + n as u64));
     });
-    let mut frames = interp::FrameCache::priming();
     for r in ranges {
-        interp::run_range_with_frames(env, r.clone(), exec, dy, &mut frames);
+        run_range(env, r.clone(), exec, dy);
     }
-    drop(frames);
     refill_primed(env.prog, exec, PrimedRefresh::Replay(&replay.refresh));
     exec.reach = cache;
 }
