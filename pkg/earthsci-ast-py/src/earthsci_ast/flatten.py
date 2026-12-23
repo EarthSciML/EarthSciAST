@@ -433,16 +433,9 @@ def _check_subsystem_bare_names(esm_file: EsmFile) -> None:
     entry names are skipped, since coupling may supply their names. Top-level
     models are left to validate, which resolves their bare names more loosely.
     """
-    from .structural_checks import _BUILTIN_SYMBOLS, coupling_named_components
+    from .structural_checks import coupling_named_components, implicit_names
 
-    domain = esm_file.domain
-    independent = getattr(domain, "independent_variable", None) or "t"
-    document_names = {
-        *_BUILTIN_SYMBOLS,
-        *(esm_file.index_sets or {}),
-        independent,
-        "_var",
-    }
+    document_names = {*implicit_names(esm_file), "_var"}
     coupled = coupling_named_components(esm_file)
 
     def check(model: Model, owner: str, pointer: str) -> None:

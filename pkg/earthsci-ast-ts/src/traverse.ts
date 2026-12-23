@@ -253,7 +253,7 @@ export type ExpressionScope = ExpressionSite[]
  *
  * A reaction system's `constraint_equations` are yielded by the same
  * `forEachEquation` policy; its `reactions[].rate` is not an `{lhs, rhs}`
- * equation and is checked by `validateReactionConsistency`.
+ * equation and is walked by `validateReactionReferenceIntegrity`.
  *
  * Enumerating positions here — rather than hand-rolling a second walk per
  * checker — is what makes "every expression in the document" a property of ONE

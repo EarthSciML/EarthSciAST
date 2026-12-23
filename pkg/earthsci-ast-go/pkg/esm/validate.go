@@ -3203,14 +3203,11 @@ func countDerivatives(expr Expression) map[string]int {
 	return derivatives
 }
 
-// validateReactionSystem checks reaction system-specific structural rules.
-func (s *structuralScan) validateReactionSystem(systemName string, system *ReactionSystem) {
-	basePath := fmt.Sprintf("/reaction_systems/%s", systemName)
-
-	allSpecies := make(map[string]bool)
-	for speciesName := range system.Species {
-		allSpecies[speciesName] = true
-	}
+// reactionScope is what an expression of a reaction system, at any depth, may
+// name bare: its own species and parameters, plus the document-scoped names a
+// model's scope also has (see validateModelReferences). systemName is the
+// system's scoped name.
+func (s *structuralScan) reactionScope(systemName string, system *ReactionSystem) referenceScope {
 	// Combined names available to rate expressions (species + parameters, plus
 	// the document-scoped `index_sets` names — see validateModel).
 	allVars := make(map[string]bool)
@@ -3223,8 +3220,50 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 	s.creditIndexSetNames(allVars)
 	s.creditIndependentVariable(allVars)
 	s.creditCoordinateNames(allVars)
-	s.creditCallbackVariables(allVars, systemName)
-	scope := referenceScope{names: allVars}
+	root, _, _ := strings.Cut(systemName, ".")
+	s.creditCallbackVariables(allVars, root)
+	return referenceScope{names: allVars}
+}
+
+// validateReactionReferences checks the references in a reaction system's rates
+// and constraint equations, read in the scope of the system (esm-spec §4.6,
+// §4.9.5). Flatten runs the same walk (unresolvedReferenceError), so the two
+// refuse the same names.
+//
+// A rate may name a species or parameter of the system, or reach another
+// component by a scoped reference; a bare name it does not declare is
+// `undefined_parameter`. A constraint equation is the same site as a model's
+// equation, so there it is `undefined_variable`.
+func (s *structuralScan) validateReactionReferences(systemName string, system *ReactionSystem, basePath string) {
+	scope := s.reactionScope(systemName, system)
+	for i, reaction := range system.Reactions {
+		s.withUndefinedCode(ErrorUndefinedParameter, func() {
+			s.validateExpressionVariables(reaction.Rate, scope, fmt.Sprintf("%s/reactions/%d/rate", basePath, i), systemName)
+		})
+	}
+	for i, eq := range system.ConstraintEquations {
+		s.validateEquationRefs(eq, scope, fmt.Sprintf("%s/constraint_equations/%d", basePath, i), systemName)
+	}
+}
+
+// forEachReactionSubsystem calls visit for each inline subsystem of a reaction
+// system, with its scoped name and JSON pointer, in key order.
+func forEachReactionSubsystem(systemName string, system *ReactionSystem, basePath string, visit func(name string, sub *ReactionSystem, path string)) {
+	for _, key := range sortedKeys(system.Subsystems) {
+		if sub, ok := decodeSubsystemAs[ReactionSystem](system.Subsystems[key]); ok {
+			visit(systemName+"."+key, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(key))
+		}
+	}
+}
+
+// validateReactionSystem checks the structural rules of a reaction system, whose
+// scoped name is systemName, and of its inline subsystems.
+func (s *structuralScan) validateReactionSystem(systemName string, system *ReactionSystem, basePath string) {
+	allSpecies := make(map[string]bool)
+	for speciesName := range system.Species {
+		allSpecies[speciesName] = true
+	}
+	scope := s.reactionScope(systemName, system)
 
 	// esm-spec §4.9.1.1, the same rule as for a model's `variables`: a species
 	// and a reaction parameter become symbols of the derived ODE system exactly
@@ -3287,29 +3326,12 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 				})
 			}
 		}
-
-		// A RATE EXPRESSION may name anything a species/parameter of this system,
-		// a document-scoped index set, the independent variable, a spatial
-		// coordinate — or a SCOPED REFERENCE into another system
-		// (`Meteorology.Temperature.surface_temp`, an Arrhenius rate reading a
-		// coupled model's temperature). validateExpressionVariables resolves the
-		// dotted forms through resolveScopedReference, which walks the subsystem
-		// chain to ARBITRARY DEPTH; an undeclared BARE name in a rate is reported
-		// as `undefined_parameter`, the code the shared corpus pins for it
-		// (tests/invalid/undefined_parameter*.esm).
-		s.withUndefinedCode(ErrorUndefinedParameter, func() {
-			s.validateExpressionVariables(reaction.Rate, scope, fmt.Sprintf("%s/rate", reactionPath), systemName)
-		})
 	}
 
-	// A reaction system's CONSTRAINT EQUATIONS, EVENTS and inline TESTS are
-	// reference sites over its species + parameters. Each is the same site on a
-	// reaction system as on a model, so an undeclared bare name in one is an
-	// `undefined_variable`, as it is in a model; only a reaction `rate` keeps
-	// `undefined_parameter` (see the rate check).
-	for i, eq := range system.ConstraintEquations {
-		s.validateEquationRefs(eq, scope, fmt.Sprintf("%s/constraint_equations/%d", basePath, i), systemName)
-	}
+	s.validateReactionReferences(systemName, system, basePath)
+
+	// A reaction system's EVENTS and inline TESTS are reference sites over its
+	// species + parameters, the same sites as a model's.
 	// A reaction system has no `variables` map, so there is no parameter for an
 	// affect to write and `event_affects_parameter` cannot arise here; the nil
 	// model turns that check off while leaving reference integrity on.
@@ -3344,7 +3366,7 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 			}
 		}
 		s.addErr(StructuralError{
-			Path: fmt.Sprintf("/reaction_systems/%s/constraint_equations/%d", systemName, i),
+			Path: fmt.Sprintf("%s/constraint_equations/%d", basePath, i),
 			Code: ErrorICInReactionSystem,
 			Message: "ic equation not allowed in a reaction system; a reaction system has no equations " +
 				"field and hosts no ic equations (ICs are model-hosted: species.default, or a " +
@@ -3356,6 +3378,7 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 			},
 		})
 	}
+	forEachReactionSubsystem(systemName, system, basePath, s.validateReactionSystem)
 }
 
 // reportDuplicateSpecies records a warning-level StructuralError for each

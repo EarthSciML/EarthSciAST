@@ -1287,7 +1287,7 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref, supplied_names)
     for e in vcat(
             _duplicate_component_key_errors(file.models, file.reaction_systems),
             _dotted_independent_variable_errors(_indep_var(file)),
-            _local_scoped_ref_errors(file; absolute = true),
+            _local_scoped_ref_errors(file),
             _undefined_reference_errors(file),
         )
         _caller_supplies_reference(e, supplied_names) && continue

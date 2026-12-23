@@ -3362,22 +3362,33 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 }
 
 // unresolvedReferenceError refuses the first reference that resolves nowhere
-// in a model's equations, variable `update` expressions or bounds, at any
-// depth (esm-spec §4.6, §6.3.2): namespacing would otherwise emit it as a
-// dangling name. It is validate's own reference walk (validateModelReferences,
-// validateVariableBounds), so validate and flatten refuse the same names with
-// the same codes, `undefined_variable` for a bare name or a bound and
-// `unresolved_scoped_ref` for a dotted name in an expression; a model a
-// coupling entry names keeps validate's leniency for bare names.
+// in a model's equations, variable `update` expressions or bounds, or in a
+// reaction system's rates or constraint equations, at any depth (esm-spec §4.6,
+// §4.9.5, §6.3.2): namespacing would otherwise emit it as a dangling name. It is
+// validate's own reference walk (validateModelReferences,
+// validateReactionReferences, validateVariableBounds), so validate and flatten
+// refuse the same names with the same codes: `undefined_variable` for a bare
+// name or a bound, `undefined_parameter` for a bare name in a rate and
+// `unresolved_scoped_ref` for a dotted name in an expression; a model a coupling
+// entry names keeps validate's leniency for bare names.
 func unresolvedReferenceError(file *ESMFile) error {
 	s := newStructuralScan(file)
 	for _, name := range sortedKeys(file.Models) {
 		model := file.Models[name]
-		s.validateModelReferences(name, &model, "/models/"+name)
+		s.validateModelReferences(name, &model, "/models/"+escapeJSONPointerSegment(name))
+	}
+	var visitSystem func(name string, system *ReactionSystem, path string)
+	visitSystem = func(name string, system *ReactionSystem, path string) {
+		s.validateReactionReferences(name, system, path)
+		forEachReactionSubsystem(name, system, path, visitSystem)
+	}
+	for _, name := range sortedKeys(file.ReactionSystems) {
+		system := file.ReactionSystems[name]
+		visitSystem(name, &system, "/reaction_systems/"+escapeJSONPointerSegment(name))
 	}
 	s.validateVariableBounds(true)
 	for _, e := range s.errors {
-		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUnresolvedScopedRef {
+		if e.Code == ErrorUndefinedVariable || e.Code == ErrorUndefinedParameter || e.Code == ErrorUnresolvedScopedRef {
 			return withETPath(newETErr(e.Code, fmt.Sprintf(
 				"flatten: %s; a reference names a variable of the component that carries it, or reaches another by a scoped name (esm-spec §4.6)",
 				e.Message)), e.Path)

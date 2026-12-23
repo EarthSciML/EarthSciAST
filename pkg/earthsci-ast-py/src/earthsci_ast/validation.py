@@ -993,6 +993,20 @@ def _validate_stoich(
             )
 
 
+def _reaction_components(esm_file: EsmFile):
+    """``(scoped name, JSON pointer, system)`` for every reaction system and
+    its inline subsystems at every depth. A mount not yet resolved is skipped."""
+
+    def walk(name: str, pointer: str, rs: ReactionSystem):
+        yield name, pointer, rs
+        for key, sub in (rs.subsystems or {}).items():
+            if isinstance(sub, ReactionSystem):
+                yield from walk(f"{name}.{key}", f"{pointer}/subsystems/{pointer_token(key)}", sub)
+
+    for name, rs in esm_file.reaction_systems.items():
+        yield from walk(name, f"/reaction_systems/{pointer_token(name)}", rs)
+
+
 def _validate_reaction_consistency(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
@@ -1005,13 +1019,12 @@ def _validate_reaction_consistency(
     - No reaction has both substrates: null and products: null
     - Rate expressions only reference declared parameters/species
 
-    This is the single owner of the undeclared-reaction-species rule; the
-    raw-dict layer's twin in
-    ``earthsci_ast.structural_checks._check_reaction_systems`` was dropped.
+    This is the single owner of the undeclared-reaction-species rule.
     """
-    from .structural_checks import resolve_in_component
+    from .structural_checks import implicit_names, resolve_in_component
 
-    for rs_name, rs in esm_file.reaction_systems.items():
+    implicit = implicit_names(esm_file)
+    for rs_name, rs_path, rs in _reaction_components(esm_file):
         qualify = partial(resolve_in_component, rs_name, rs)
 
         # Build set of declared species and parameters
@@ -1066,6 +1079,7 @@ def _validate_reaction_consistency(
                     reaction.rate_constant,
                     param_names,
                     species_names,
+                    implicit,
                     rs.name,
                     qualify,
                     reaction_path,
@@ -1087,7 +1101,7 @@ def _validate_reaction_system_ics(
     Equation and ``ic`` is a legal op, so nothing in JSON Schema forbids it) but
     MUST be rejected structurally with code ``ic_in_reaction_system``.
     """
-    for rs_name, rs in esm_file.reaction_systems.items():
+    for rs_name, rs_path, rs in _reaction_components(esm_file):
         for ce_idx, eq in enumerate(rs.constraint_equations):
             lhs = getattr(eq, "lhs", None)
             if getattr(lhs, "op", None) != "ic":
@@ -1096,7 +1110,7 @@ def _validate_reaction_system_ics(
             species = args[0] if args and isinstance(args[0], str) else None
             structural_errors.append(
                 ValidationError(
-                    path=f"/reaction_systems/{rs_name}/constraint_equations/{ce_idx}",
+                    path=f"{rs_path}/constraint_equations/{ce_idx}",
                     message=(
                         "ic equation not allowed in a reaction system; a reaction "
                         "system has no equations field and hosts no ic equations "
@@ -1117,6 +1131,7 @@ def _validate_rate_expression(
     rate_expr,
     param_names: set[str],
     species_names: set[str],
+    implicit: set[str],
     reaction_system_name: str,
     qualify: Callable[[str], str],
     reaction_path: str,
@@ -1129,6 +1144,7 @@ def _validate_rate_expression(
         rate_expr: The rate expression (string, number, or ExprNode)
         param_names: Set of declared parameter names in the reaction system
         species_names: Set of declared species names in the reaction system
+        implicit: The names the document declares for every component
         reaction_system_name: Name of the reaction system for error messages
         qualify: Gives the qualified name a message writes for a variable
         reaction_path: Path to the reaction for error reporting
@@ -1142,7 +1158,7 @@ def _validate_rate_expression(
         # matching note in the expression branch below.
         if "." in rate_expr:
             return
-        if rate_expr not in param_names:
+        if rate_expr not in param_names | species_names | implicit:
             structural_errors.append(
                 ValidationError(
                     path=f"{reaction_path}/rate_constant",
@@ -1176,7 +1192,7 @@ def _validate_rate_expression(
                 # `undeclared_rate_variable` findings.
                 if "." in var:
                     continue
-                if var not in param_names and var not in species_names:
+                if var not in param_names | species_names | implicit:
                     # Variable is not declared in this reaction system
                     structural_errors.append(
                         ValidationError(

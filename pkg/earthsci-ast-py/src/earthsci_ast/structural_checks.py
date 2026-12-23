@@ -183,6 +183,14 @@ _BUILTIN_SYMBOLS = frozenset(
 )
 
 
+def implicit_names(esm_file: Any) -> set[str]:
+    """The bare names every component of a parsed document may use without
+    declaring them: the built-in symbols, its index sets and its independent
+    variable."""
+    independent = getattr(esm_file.domain, "independent_variable", None) or "t"
+    return {*_BUILTIN_SYMBOLS, *(esm_file.index_sets or {}), independent}
+
+
 def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     """Symbols a document declares IMPLICITLY, and which are therefore always in
     scope in its expressions (esm-spec §5.3, §11.1).
@@ -925,16 +933,10 @@ def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
                 for location, expr, *_ in _model_expression_sites(component, name):
                     check(expr, top, location, var_shapes, qualify)
             else:
-                for location, expr, *_ in _reaction_system_expression_sites(component, name):
+                for location, expr, *_ in _reaction_system_expression_sites(
+                    component, name, include_rates=True
+                ):
                     check(expr, top, location, var_shapes, qualify)
-                for i, reaction in enumerate(component.get("reactions") or []):
-                    check(
-                        reaction.get("rate"),
-                        top,
-                        f"reaction_systems/{name}/reactions[{i}]/rate",
-                        var_shapes,
-                        qualify,
-                    )
                 for pname, param in (component.get("parameters") or {}).items():
                     for suffix, rule in _update_rules_with_paths(param.get("update")):
                         location = f"reaction_systems/{name}/parameters/{pointer_token(pname)}/update{suffix}"
@@ -2228,8 +2230,13 @@ def _check_variable_references(
                     # what the document declares implicitly.
                     if ref not in own_symbols and ref not in tables["document_symbols"]:
                         errors.append(
-                            f"{location}: reference '{ref}' — variable '{var}' not found "
-                            f"in system '{system}'"
+                            (
+                                "undefined_parameter",
+                                _pointer(location),
+                                f'Variable "{resolve_in_component(owner, m, ref)}" in rate '
+                                f"expression is not declared as species or parameter",
+                                {"variable": ref, **extra},
+                            )
                         )
                 elif check_bare and ref not in own_symbols and ref not in shared_scope:
                     # Report against the field that actually CARRIES the defect, in
@@ -2762,20 +2769,29 @@ def _event_expression_sites(component: dict[str, Any], location: str):
                 )
 
 
-def _reaction_system_expression_sites(
-    rs: dict[str, Any], rsname: str, *, include_rates: bool = False
-):
-    """A reaction system's constraint equations, events and inline-test references.
+#: The phrase of a reaction-rate site. A bare name a rate does not declare is
+#: ``undefined_parameter``, where every other site reports ``undefined_variable``
+#: (esm-spec §4.9.5).
+RATE_PHRASE = "rate expression"
 
-    Reference validation checks reaction rates separately to report
-    ``undefined_parameter`` (:func:`_check_reaction_systems`). Other callers can
-    include rates in the same expression walk.
-    """
-    location = f"reaction_systems/{rsname}"
+
+def _reaction_system_expression_sites(
+    rs: dict[str, Any], location: str, *, include_rates: bool = False
+):
+    """The constraint equations, events and inline-test references of the
+    reaction system at ``location``, after its reaction rates when
+    ``include_rates``."""
+    location = f"reaction_systems/{location}"
     if include_rates:
         for i, reaction in enumerate(rs.get("reactions") or []):
             if isinstance(reaction, dict) and "rate" in reaction:
-                yield f"{location}/reactions[{i}]/rate", reaction["rate"], True, None, {}
+                yield (
+                    f"{location}/reactions[{i}]/rate",
+                    reaction["rate"],
+                    True,
+                    RATE_PHRASE,
+                    {"reaction_id": reaction.get("id")},
+                )
     for i, eq in enumerate(rs.get("constraint_equations", []) or []):
         if not isinstance(eq, dict):
             continue
@@ -2818,19 +2834,22 @@ def _test_reference_sites(component: dict[str, Any], location: str):
 def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
     """Yield ``(name, component, sites, ancestors)`` for every component whose
     expressions the reference-integrity check walks: each model's full site
-    list (with its inline model subsystems' at every depth when ``nested``,
-    ``ancestors`` being the models that enclose one, outermost first), and
-    each reaction system's sites outside its reaction rates."""
+    list and each reaction system's, reaction rates included (with its inline
+    subsystems' at every depth when ``nested``, ``ancestors`` being the
+    models that enclose one, outermost first, or a reaction subsystem's
+    top-level system)."""
     for mname, m in (data.get("models") or {}).items():
         if not isinstance(m, dict):
             continue
         if nested:
             yield from _model_tree_reference_sites(m, mname, pointer_token(mname), ())
         else:
-            yield mname, m, _model_expression_sites(m, mname), ()
-    for rsname, rs in (data.get("reaction_systems") or {}).items():
-        if isinstance(rs, dict):
-            yield rsname, rs, _reaction_system_expression_sites(rs, rsname), ()
+            yield mname, m, _model_expression_sites(m, pointer_token(mname)), ()
+    for location, rs, top in _components_and_subsystems(data, "reaction_systems"):
+        if rs is top or nested:
+            sites = _reaction_system_expression_sites(rs, location, include_rates=True)
+            owner = _owner_name(location)
+            yield owner, rs, sites, () if rs is top else (top,)
 
 
 def _model_tree_reference_sites(
@@ -4310,67 +4329,21 @@ def _json_pointer_from_message(msg: str) -> str:
     return "/" + head.strip("/")
 
 
-def _check_reaction_systems(data: dict[str, Any], errors: list[str]) -> None:
-    """Validate reaction system rate references (raw-dict, load-time).
-
-    Undeclared-species detection (substrates/products referencing a species not
-    in the ``species`` map) is OWNED by the dataclass/coded layer —
-    :func:`earthsci_ast.validation._validate_reaction_consistency` via
-    ``_validate_stoich`` (code ``undeclared_species``). It formerly had a
-    string-blob twin here; that duplicate was removed so the rule has one owner
-    (finding: duplicated-rule dedup). The null-null and rate-reference checks
-    below have coded twins there too, but are kept here as the raw-dict
-    load-time gate.
-    """
-    for rsname, rs in data.get("reaction_systems", {}).items():
-        species = set(rs.get("species", {}).keys())
-        params = set(rs.get("parameters", {}).keys())
-        valid_rate_syms = species | params | _BUILTIN_SYMBOLS
-        for ri, reaction in enumerate(rs.get("reactions", [])):
-            reaction_id = reaction.get("id")
-            reaction_pointer = f"/reaction_systems/{rsname}/reactions/{ri}"
-            substrates = reaction.get("substrates")
-            products = reaction.get("products")
-            # A reaction with both substrates and products explicitly null is a
-            # `null_reaction` (§7.1), carried by the reaction node itself.
-            if (
-                "substrates" in reaction
-                and "products" in reaction
-                and substrates is None
-                and products is None
-            ):
-                errors.append(
-                    (
-                        "null_reaction",
-                        reaction_pointer,
-                        f'Reaction "{reaction_id}" has both substrates: null and products: null',
-                        {"reaction_id": reaction_id},
-                    )
-                )
+def _check_null_reactions(data: dict[str, Any], errors: list[str]) -> None:
+    """A reaction with both substrates and products explicitly null is a
+    ``null_reaction`` (§7.1), carried by the reaction node itself."""
+    for location, rs, _top in _components_and_subsystems(data, "reaction_systems"):
+        for ri, reaction in enumerate(rs.get("reactions") or []):
+            if any(reaction.get(side, ()) is not None for side in ("substrates", "products")):
                 continue
-            # A rate expression symbol that names neither a declared species nor
-            # a declared parameter is an `undefined_parameter`, carried by the
-            # reaction's `rate` field (§7.1; TypeScript reference).
-            rate = reaction.get("rate")
-            if rate is not None:
-                refs = []
-                if isinstance(rate, str):
-                    refs = [rate]
-                elif isinstance(rate, dict):
-                    refs = _walk_expression_strings(rate)
-                for ref in refs:
-                    if "." in ref:
-                        continue  # Scoped refs handled elsewhere
-                    if ref not in valid_rate_syms:
-                        errors.append(
-                            (
-                                "undefined_parameter",
-                                f"{reaction_pointer}/rate",
-                                f'Variable "{resolve_in_component(rsname, rs, ref)}" in rate '
-                                f"expression is not declared as species or parameter",
-                                {"variable": ref, "reaction_id": reaction_id},
-                            )
-                        )
+            reaction_id = reaction.get("id")
+            errors.append(
+                (
+                    _pointer(f"reaction_systems/{location}/reactions[{ri}]"),
+                    f'Reaction "{reaction_id}" has both substrates: null and products: null',
+                    {"reaction_id": reaction_id},
+                )
+            )
 
 
 def _check_event_references(
@@ -4680,7 +4653,7 @@ def _validate_structural(
     # dedup). The former operator-state coverage check read the pre-0.3.0
     # runtime-operator registry; a top-level `operators` block is now an operator
     # library's definitions (esm-spec §9.6.12), so that check is gone.
-    collect("reaction_consistency", lambda sub: _check_reaction_systems(data, sub))
+    collect("null_reaction", lambda sub: _check_null_reactions(data, sub))
     collect(
         "missing_registered_function",
         lambda sub: _check_registered_function_calls(data, sub),

@@ -35,11 +35,9 @@ function validate_reference_integrity(
         end
     end
 
-    # A dotted reference whose head is a local subsystem (esm-spec §4.6).
+    # A model's dotted references (esm-spec §4.6).
     append!(errors, _local_scoped_ref_errors(file))
 
-    # A reaction system's constraint equations, parameter update rules, events
-    # and inline tests (`_reaction_system_references`).
     if file.reaction_systems !== nothing
         for (rs_name, rs) in file.reaction_systems
             append!(errors, _reaction_system_references(file, rs_name, rs, names))
@@ -68,35 +66,47 @@ function validate_reference_integrity(
     return errors
 end
 
-# A reaction system's constraint equations, parameter update rules, events and
-# inline tests are the same sites as a model's, and report `undefined_variable`
-# as the model's do (only a reaction `rate` keeps `undefined_parameter`). Each
-# is checked against the system's species and parameters plus the document's
-# implicit names, widened to the document scope when the system is coupled,
-# exactly as `validate_model_references` scopes a model.
+# The references of a reaction system and its subsystems at every depth, each
+# read in the component that carries it (esm-spec §4.6): the constraint
+# equations, parameter update rules, events and inline tests are the same sites
+# as a model's and report `undefined_variable` for a bare name nothing declares
+# (`validate_reaction_consistency` reports one in a `rate`, as
+# `undefined_parameter`); a dotted name that resolves nowhere, in any of them or
+# in a `rate`, is `unresolved_scoped_ref`. A bare name is checked against the
+# component's species and parameters plus the document's implicit names, widened
+# to the document scope when the system is coupled, exactly as
+# `validate_model_references` scopes a model.
 function _reaction_system_references(file::EsmFile, rs_name::AbstractString, rs::ReactionSystem, names)
     errors = StructuralError[]
-    isempty(rs.tests) && isempty(rs.constraint_equations) &&
-        isempty(rs.discrete_events) && isempty(rs.continuous_events) &&
-        all(p -> p.update === nothing, rs.parameters) && return errors
     is_coupled = rs_name ∈ names.coupled
-    scope = is_coupled ? copy(names.declared) :
-        Set{String}(vcat([sp.name for sp in rs.species], [p.name for p in rs.parameters]))
-    is_coupled && push!(scope, _OPERATOR_PLACEHOLDER_VAR)
-    union!(scope, keys(file.index_sets))
-    push!(scope, _indep_var(file))
-    union!(scope, names.coordinates)
-    union!(scope, names.injected)
-    reference_scope = nothing
-    foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
-        kind in _REFERENCE_CHECKED_SITES || return nothing
-        if kind === :test_reference
-            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
-            append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
-        else
-            append!(errors, validate_expression_references(file, e, at; scope))
+    shared = is_coupled ? copy(names.declared) : Set{String}()
+    is_coupled && push!(shared, _OPERATOR_PLACEHOLDER_VAR)
+    union!(shared, keys(file.index_sets))
+    push!(shared, _indep_var(file))
+    union!(shared, names.coordinates)
+    union!(shared, names.injected)
+    index = _scoped_index(file)
+    suffixes = nothing
+    _foreach_component(rs, _pointer("", "reaction_systems", rs_name); scope = rs_name, sorted = true) do c, p, _, owner
+        scope = union(shared, String[sp.name for sp in c.species], String[q.name for q in c.parameters])
+        foreach_expression(c, p; subsystems = false) do e, at, kind
+            kind === :rate || kind in _REFERENCE_CHECKED_SITES || return nothing
+            site_scope = scope
+            if kind === :test_reference
+                suffixes === nothing && (suffixes = _declared_parameter_suffixes(file))
+                site_scope = union(scope, suffixes)
+            end
+            kind === :rate || append!(errors, validate_expression_references(file, e, at; scope = site_scope))
+            index.complete || return nothing
+            for ref in sort!(collect(_dotted_free_reads(e)))
+                (ref in site_scope || _resolve_declaration(index, owner, ref) !== nothing) && continue
+                _report!(
+                    errors, ERROR_CODES.UNRESOLVED_SCOPED_REF, at,
+                    "Scoped reference '$ref' cannot be resolved", Dict{String, Any}("variable" => ref)
+                )
+            end
+            return nothing
         end
-        return nothing
     end
     return errors
 end
@@ -798,18 +808,16 @@ A bound is not among them: [`validate_variable_bounds`](@ref) reads it by the
 same rule and reports it as `undefined_variable` (§6.3.2 rule 1). Each name is
 reported once per site in sorted order. A path through a mount still held as an
 unresolved [`SubsystemRef`](@ref) cannot be judged and is skipped. Any other
-dotted reference walks from the top level. Flatten passes `absolute = true`
-to check those references in equations and updates as well.
+dotted reference walks from the top level, and is checked in equations and
+updates.
 """
-function _local_scoped_ref_errors(file::EsmFile; absolute = false)::Vector{StructuralError}
+function _local_scoped_ref_errors(file::EsmFile)::Vector{StructuralError}
     errors = StructuralError[]
-    resolve = if absolute
-        index = _scoped_index(file)
-        (scope, ref) -> haskey(file.index_sets, ref) || _resolve_declaration(index, scope, ref) !== nothing
-    end
+    index = _scoped_index(file)
+    resolve = (scope, ref) -> !index.complete || haskey(file.index_sets, ref) ||
+        _resolve_declaration(index, scope, ref) !== nothing
     for (name, model) in _sorted_models(file)
         _foreach_component(model, _pointer("", "models", name); scope = name, sorted = true) do c, p, _, scope
-            !absolute && isempty(c.subsystems) && return
             for (i, eq) in enumerate(c.equations), (side, e) in (("lhs", eq.lhs), ("rhs", eq.rhs))
                 _report_local_scoped_refs!(
                     errors, c, scope, e, _pointer(p, "equations", i, side),
@@ -945,16 +953,18 @@ end
 """
     _undefined_reference_errors(file::EsmFile) -> Vector{StructuralError}
 
-`undefined_variable` for every reference, at any depth, in an equation (a
-component's `equations`, a reaction system's `constraint_equations`), an
+Every reference, at any depth, in an equation (a component's `equations`, a
+reaction system's `constraint_equations`), a reaction's `rate`, an
 `update` rule's `when` / `expression` / `from.unit_conversion`, or a bound
 (`lb` / `ub`, either form) that resolves nowhere (esm-spec §4.6, §6.3.2). A bare
 name is read in the component that carries it, a dotted name by its first
-segment. Namespacing would emit such a name dangling, so flatten refuses it.
+segment. The code is `undefined_variable`, or in a reaction system
+`undefined_parameter` for a bare name in a rate and `unresolved_scoped_ref` for a
+dotted one (a model's are [`_local_scoped_ref_errors`](@ref)). Namespacing would emit such a name dangling, so flatten refuses it.
 These are exactly the findings `validate` reports at those sites, by the same
 walks and scopes: [`validate_model_references`](@ref) (a coupled component's
 scope widened to the document's names, as there),
-`_reaction_system_references`, `_check_update_unit_conversions!` and
+[`validate_reaction_consistency`](@ref), `_reaction_system_references`, `_check_update_unit_conversions!` and
 [`validate_variable_bounds`](@ref).
 """
 function _undefined_reference_errors(file::EsmFile)::Vector{StructuralError}
@@ -972,24 +982,33 @@ function _undefined_reference_errors(file::EsmFile)::Vector{StructuralError}
     end
     if file.reaction_systems !== nothing
         for rs_name in sort!(collect(keys(file.reaction_systems)))
-            append!(found, _reaction_system_references(file, rs_name, file.reaction_systems[rs_name], names))
+            rs = file.reaction_systems[rs_name]
+            append!(
+                found, validate_reaction_consistency(
+                    rs, _pointer("", "reaction_systems", rs_name); indep = _indep_var(file)
+                )
+            )
+            append!(found, _reaction_system_references(file, rs_name, rs, names))
         end
     end
     append!(found, validate_variable_bounds(file; resolution_only = true))
     return filter(
-        e -> e.error_type == ERROR_CODES.UNDEFINED_VARIABLE && occursin(_UNDEFINED_REFUSED_SITE, e.path),
+        e -> e.error_type in _UNDEFINED_REFERENCE_CODES && occursin(_UNDEFINED_REFUSED_SITE, e.path),
         found
     )
 end
 
+const _UNDEFINED_REFERENCE_CODES =
+    (ERROR_CODES.UNDEFINED_VARIABLE, ERROR_CODES.UNDEFINED_PARAMETER, ERROR_CODES.UNRESOLVED_SCOPED_REF)
+
 # The pointers of the sites `_undefined_reference_errors` refuses at: an
-# equation side, an update rule's field, a bound.
+# equation side, a reaction rate, an update rule's field, a bound.
 const _UNDEFINED_REFUSED_SITE =
-    r"/(equations|constraint_equations)/\d+/(lhs|rhs)$|/update(/\d+)?/(when|expression|from/unit_conversion)$|/(lb|ub)$"
+    r"/reactions/\d+/rate$|/(equations|constraint_equations)/\d+/(lhs|rhs)$|/update(/\d+)?/(when|expression|from/unit_conversion)$|/(lb|ub)$"
 
 # A caller's array or provider key may bind a bare name for a build.
 function _caller_supplies_reference(e::StructuralError, supplied_names)
-    e.error_type == ERROR_CODES.UNDEFINED_VARIABLE || return false
+    e.error_type in (ERROR_CODES.UNDEFINED_VARIABLE, ERROR_CODES.UNDEFINED_PARAMETER) || return false
     # Bounds require a declaration so that their shape can be checked.
     haskey(e.details, "bound") && return false
     name = get(e.details, "variable", nothing)

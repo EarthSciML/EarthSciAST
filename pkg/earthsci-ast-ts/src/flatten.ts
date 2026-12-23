@@ -106,8 +106,10 @@ import {
   coupledTopLevelSystems,
   declarationKeyFindings,
   referenceScopeIndex,
+  systemImplicitNames,
   validateReferenceIntegrity,
 } from './validate/model-checks.js'
+import { validateReactionReferenceIntegrity } from './validate/reaction-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
@@ -1357,7 +1359,8 @@ function flattenedVariableOf(
 
 /**
  * Refuse a reference that resolves nowhere, at any depth of inline subsystems,
- * in a component's equations, its variables' `update` rules (`when`,
+ * in a component's equations, a reaction system's rates and constraint
+ * equations, a model's variables' `update` rules (`when`,
  * `expression`, `from.unit_conversion`) or its variables' bounds (`lb`/`ub`, a
  * reference or an expression) (esm-spec §4.6 "References inside a component",
  * §6.3.2): namespacing would otherwise turn it into a name nothing declares
@@ -1403,6 +1406,20 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (!('ref' in model)) visit(model, name, `/models/${pointerToken(name)}`, coupled.has(name))
   }
+  const visitSystem = (
+    system: ReactionSystem,
+    path: string,
+    implicit: ReadonlySet<string>,
+  ): void => {
+    findings.push(...validateReactionReferenceIntegrity(system, path, file, implicit, true))
+    for (const [subName, sub] of Object.entries(system.subsystems ?? {})) {
+      if (!('ref' in sub)) visitSystem(sub, `${path}/subsystems/${pointerToken(subName)}`, implicit)
+    }
+  }
+  for (const [name, system] of Object.entries(file.reaction_systems ?? {})) {
+    if ('ref' in system) continue
+    visitSystem(system, `/reaction_systems/${pointerToken(name)}`, systemImplicitNames(file, name))
+  }
   for (const e of [
     ...validateDataSourceExpressions(file),
     ...validateVariableBounds(file, { resolutionOnly: true }),
@@ -1438,6 +1455,7 @@ function checkUndefinedReferences(file: EsmFile, couplingEntries: readonly unkno
 /** The `validate` codes of a reference that resolves nowhere. */
 const UNRESOLVED: ReadonlySet<string> = new Set([
   ERROR_CODES.UNDEFINED_VARIABLE,
+  ERROR_CODES.UNDEFINED_PARAMETER,
   ERROR_CODES.UNRESOLVED_SCOPED_REF,
 ])
 

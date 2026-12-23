@@ -219,6 +219,38 @@ export function implicitNames(esmFile: EsmFile): Set<string> {
   return new Set<string>([independentVariableName(esmFile), ...SPATIAL_COORDINATE_NAMES])
 }
 
+/** The names each `callback` coupling entry injects, by its `target_system`. */
+function callbackInjectedNames(esmFile: EsmFile): Map<string, Set<string>> {
+  const callbacks = new Map<string, Set<string>>()
+  for (const entry of esmFile.coupling ?? []) {
+    const { config } = entry as {
+      config?: { target_system?: string; callback_variables?: { name?: unknown }[] }
+    }
+    const target = config?.target_system
+    if (config === undefined || target === undefined) continue
+    for (const variable of config.callback_variables ?? []) {
+      if (typeof variable.name !== 'string') continue
+      let names = callbacks.get(target)
+      if (names === undefined) callbacks.set(target, (names = new Set()))
+      names.add(variable.name)
+    }
+  }
+  return callbacks
+}
+
+/**
+ * The names the document declares for every expression of the top-level system
+ * `systemName` and its subsystems without a declaration of their own: the
+ * implicit names and those a `callback` coupling entry injects into it.
+ */
+export function systemImplicitNames(esmFile: EsmFile, systemName: string): Set<string> {
+  const names = implicitNames(esmFile)
+  for (const [target, injected] of callbackInjectedNames(esmFile)) {
+    if (target.split('.')[0] === systemName) for (const name of injected) names.add(name)
+  }
+  return names
+}
+
 /** Why a name is reserved, for the `reserved_variable_name` details payload. */
 type ReservedReason = 'independent_variable' | 'operator_placeholder'
 
@@ -613,20 +645,7 @@ export function referenceScopeIndex(esmFile: EsmFile) {
 
   // Coupled models share the document-wide declaration scope.
   let coupledNames: Set<string> | undefined
-  const callbacks = new Map<string, Set<string>>()
-  for (const entry of esmFile.coupling ?? []) {
-    const { config } = entry as {
-      config?: { target_system?: string; callback_variables?: { name?: unknown }[] }
-    }
-    const target = config?.target_system
-    if (config === undefined || target === undefined) continue
-    for (const variable of config.callback_variables ?? []) {
-      if (typeof variable.name !== 'string') continue
-      let names = callbacks.get(target)
-      if (names === undefined) callbacks.set(target, (names = new Set()))
-      names.add(variable.name)
-    }
-  }
+  const callbacks = callbackInjectedNames(esmFile)
   return (model: Model, modelName: string, isCoupled: boolean) => {
     const shared = isCoupled ? (coupledNames ??= documentDeclaredNames(esmFile)) : undefined
     const injected = callbacks.get(modelName)
@@ -664,7 +683,7 @@ export function validateReferenceIntegrity(
   model: Model,
   modelPath: string,
   esmFile: EsmFile,
-  modelName = modelPath.split('/').pop() ?? '',
+  modelName: string,
   isCoupled = false,
   {
     scopeIndex = referenceScopeIndex(esmFile),
@@ -726,7 +745,7 @@ export function validateReferenceIntegrity(
             code: ERROR_CODES.UNRESOLVED_SCOPED_REF,
             message: local
               ? `Scoped reference '${varRef}' cannot be resolved: '${head}' is a subsystem of ` +
-                `'${modelName}', which declares no '${varRef.slice(head.length + 1)}'`
+                `'${componentOf(sitePath)}', which declares no '${varRef.slice(head.length + 1)}'`
               : `Scoped reference "${varRef}" cannot be resolved`,
             details: { variable: varRef, ...at },
           })

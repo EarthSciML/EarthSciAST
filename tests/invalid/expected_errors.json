@@ -5377,6 +5377,58 @@
     "is_valid": false,
     "notes": "CONFORMANCE_SPEC \u00a77.1.2: the pointer names the declaration that carries the defect, `/species/<name>` or `/parameters/<name>`, in an inline subsystem as at the top level."
   },
+  "undefined_names_in_reaction_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+        "code": "undefined_parameter",
+        "message": "'Chem.Slow.k_top' in rate expression is not declared as species or parameter",
+        "details": {
+          "variable": "k_top"
+        },
+        "names": [
+          "Chem.Slow.k_top"
+        ]
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/constraint_equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'Chem.Slow.b_total' referenced in equation is not declared",
+        "details": {
+          "variable": "b_total"
+        },
+        "names": [
+          "Chem.Slow.b_total"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.9.5: every Expression in the document is checked, an inline reaction subsystem's included; \u00a74.6: a bare name is read in the component that carries it, so the enclosing system's `k_top` does not answer for it. Flatten refuses the document with the same codes."
+  },
+  "unresolved_scoped_ref_in_reaction_rate.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/reactions/0/rate",
+        "code": "unresolved_scoped_ref",
+        "message": "Scoped reference 'Slow.k_missing' cannot be resolved",
+        "details": {
+          "variable": "Slow.k_missing"
+        }
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0/rate",
+        "code": "unresolved_scoped_ref",
+        "message": "Scoped reference 'Elsewhere.factor' cannot be resolved",
+        "details": {
+          "variable": "Elsewhere.factor"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.6, \u00a74.9.3: a rate may reach another component by a scoped reference, read by its first segment as in a model; one that resolves nowhere is `unresolved_scoped_ref`, at every depth. Flatten refuses the document with the same code."
+  },
   "pointer_escaped_names.esm": {
     "schema_errors": [],
     "structural_errors": [

@@ -423,8 +423,8 @@ const (
 	ErrorEquationCountMismatch = "equation_count_mismatch"
 	ErrorUndefinedVariable     = "undefined_variable"
 	ErrorUndefinedSpecies      = "undefined_species"
-	// ErrorUndefinedParameter is reserved for a future undeclared-parameter
-	// diagnostic; no check emits it yet (kept for cross-binding code parity).
+	// ErrorUndefinedParameter: a bare name in a reaction rate that the system
+	// does not declare.
 	ErrorUndefinedParameter  = "undefined_parameter"
 	ErrorUndefinedSystem     = "undefined_system"
 	ErrorUndefinedOperator   = "undefined_operator"

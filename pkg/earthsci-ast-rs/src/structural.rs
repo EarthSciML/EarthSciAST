@@ -5149,12 +5149,132 @@ pub(crate) fn is_operator_model(model: &crate::Model) -> bool {
     })
 }
 
+/// What the expressions of one reaction system, top-level or a subsystem, may
+/// name (esm-spec §4.6, §4.9.5): its own species and parameters, the document's
+/// implicit symbols, and by a dotted name a member of its own subsystems or of
+/// another component.
+struct ReactionScope<'a> {
+    pointer: &'a str,
+    system_refs: &'a HashMap<String, SystemInfo>,
+    /// The bare names a rate may use.
+    rate_names: HashSet<String>,
+    /// The bare names every other site may use: a system a coupling entry names
+    /// also reads the document's declared names, as [`ModelCtx::node`] scopes a
+    /// model.
+    names: HashSet<String>,
+    local: LocalScope,
+}
+
+impl<'a> ReactionScope<'a> {
+    /// The scope of the system `path` (`Chem`, or a subsystem `Chem.Sub`) of the
+    /// top-level reaction system `top`, at the JSON pointer `pointer`.
+    fn new(
+        top: &str,
+        path: &str,
+        pointer: &'a str,
+        rs: &crate::ReactionSystem,
+        system_refs: &'a HashMap<String, SystemInfo>,
+        document: &DocumentReferenceNames,
+    ) -> Self {
+        let rate_names: HashSet<String> = rs
+            .species
+            .keys()
+            .chain(rs.parameters.keys())
+            .chain(&document.implicit)
+            .cloned()
+            .collect();
+        let mut names = rate_names.clone();
+        if document.coupled.contains(top) {
+            names.extend(document.shared.iter().cloned());
+        }
+        ReactionScope {
+            pointer,
+            system_refs,
+            rate_names,
+            names,
+            local: LocalScope::of(path, rs),
+        }
+    }
+
+    /// Check the references of `expr`, the site at `path`, against `names`
+    /// and the symbols the expression binds.
+    fn check(
+        &self,
+        expr: &crate::Expr,
+        names: &HashSet<String>,
+        path: &str,
+        index: usize,
+        errors: &mut Vec<StructuralError>,
+    ) {
+        let mut scope = names.clone();
+        collect_bound_symbols(expr, &mut scope);
+        validate_expression_references_with_systems(
+            expr,
+            &scope,
+            self.system_refs,
+            &self.local,
+            path,
+            index,
+            errors,
+        );
+    }
+
+    /// The references of the system's rates and constraint equations, the
+    /// expressions flattening carries into the flattened equations. A bare name
+    /// a rate does not declare is `undefined_parameter`; anywhere else it is
+    /// `undefined_variable`, as in a model.
+    fn check_equation_refs(&self, rs: &crate::ReactionSystem, errors: &mut Vec<StructuralError>) {
+        for (i, reaction) in rs.reactions.iter().enumerate() {
+            let mut found = Vec::new();
+            let path = format!("{}/reactions/{i}/rate", self.pointer);
+            self.check(&reaction.rate, &self.rate_names, &path, i, &mut found);
+            for mut e in found {
+                let name = e.details["variable"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                e.details = serde_json::json!({
+                    "variable": name,
+                    "reaction_id": reaction_label(reaction),
+                });
+                if matches!(e.code, StructuralErrorCode::UndefinedVariable) {
+                    e.code = StructuralErrorCode::UndefinedParameter;
+                    e.message = format!(
+                        "Parameter '{}' referenced in rate expression is not declared",
+                        scoped_reading(Some(&self.local.heads), &self.local.owner, &name)
+                    );
+                    e.details["expected_in"] = "parameters".into();
+                }
+                errors.push(e);
+            }
+        }
+        for (i, eq) in rs.constraint_equations.iter().flatten().enumerate() {
+            for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
+                let path = format!("{}/constraint_equations/{i}/{side}", self.pointer);
+                self.check(expr, &self.names, &path, i, errors);
+            }
+        }
+    }
+}
+
+/// How a finding names `reaction`: its id, else its name.
+fn reaction_label(reaction: &crate::Reaction) -> &str {
+    reaction
+        .id
+        .as_deref()
+        .or(reaction.name.as_deref())
+        .unwrap_or("unnamed")
+}
+
+/// Check the top-level reaction system `rs_name` and its inline subsystems at
+/// every depth, each in its own scope.
 pub(crate) fn validate_reaction_system(
     esm_file: &EsmFile,
     rs_name: &str,
     rs: &crate::ReactionSystem,
     system_refs: &HashMap<String, SystemInfo>,
     document_units: &HashMap<String, Unit>,
+    names: &DocumentReferenceNames,
     errors: &mut Vec<StructuralError>,
 ) {
     let root = format!("/reaction_systems/{}", pointer_token(rs_name));
@@ -5218,20 +5338,10 @@ fn validate_reaction_component(
         errors,
     );
 
-    let rate_scope: HashSet<String> = defined_parameters
-        .union(&defined_species)
-        .cloned()
-        .chain(implicitly_declared_symbols(esm_file))
-        .collect();
-
     // Check that all reaction references are defined
     for (rxn_idx, reaction) in rs.reactions.iter().enumerate() {
         let rxn_path = format!("{rs_path}/reactions/{rxn_idx}");
-        let reaction_label = reaction
-            .id
-            .as_deref()
-            .or(reaction.name.as_deref())
-            .unwrap_or("unnamed");
+        let reaction_label = reaction_label(reaction);
 
         // Check for null reaction (both substrates and products are null/empty)
         let substrates_empty = reaction.substrates.as_ref().is_none_or(|v| v.is_empty());
@@ -5253,7 +5363,7 @@ fn validate_reaction_component(
         // — not the enclosing reaction, so the finding names the exact leaf that
         // carries the undeclared name.
         for (sub_idx, substrate) in reaction.substrates.iter().flatten().enumerate() {
-            if !defined_species.contains(&substrate.species) {
+            if !rs.species.contains_key(&substrate.species) {
                 errors.push(StructuralError {
                     path: format!("{rxn_path}/substrates/{sub_idx}/species"),
                     code: StructuralErrorCode::UndefinedSpecies,
@@ -5273,7 +5383,7 @@ fn validate_reaction_component(
 
         // Check product references (pointer is the entry's own `species` field).
         for (prod_idx, product) in reaction.products.iter().flatten().enumerate() {
-            if !defined_species.contains(&product.species) {
+            if !rs.species.contains_key(&product.species) {
                 errors.push(StructuralError {
                     path: format!("{rxn_path}/products/{prod_idx}/species"),
                     code: StructuralErrorCode::UndefinedSpecies,
@@ -5290,38 +5400,8 @@ fn validate_reaction_component(
                 });
             }
         }
-
-        // Validate rate expression references. The carrying field is the
-        // reaction's `rate` (§7.1.2), so the pointer is `.../reactions/<i>/rate`.
-        // A rate law reads species concentrations as well as parameters (a
-        // non-mass-action `k*A*B`, a water-vapour factor `H2O`), and the
-        // implicit symbols (§4.9.1) are in scope as everywhere else, so none
-        // of those is an undeclared parameter.
-        validate_rate_expression(
-            &reaction.rate,
-            &rate_scope,
-            system_refs,
-            &format!("{rxn_path}/rate"),
-            reaction_label,
-            &named,
-            errors,
-        );
     }
-
-    // The names a reaction system's constraint equations, events and inline-test
-    // references resolve against: its species and parameters plus the implicit
-    // symbols (§4.9.1), widened to the document scope when the system is coupled,
-    // as `ModelCtx::new` scopes a model.
-    let mut rs_scope: HashSet<String> = defined_species
-        .union(&defined_parameters)
-        .cloned()
-        .collect();
-    rs_scope.extend(implicitly_declared_symbols(esm_file));
-    if coupled_system_names(esm_file).contains(rs_name) {
-        rs_scope.extend(document_declared_names(esm_file));
-    }
-
-    let no_members = LocalScope::with_members(rs_name, HashSet::new());
+    scope.check_equation_refs(rs, errors);
 
     // v0.8.0 §11.4.1: an `ic`-op equation MUST NOT appear inside a reaction
     // system's `constraint_equations`. A reaction system has no `equations`
@@ -5349,24 +5429,6 @@ fn validate_reaction_component(
                     }),
                 });
             }
-
-            // Reference integrity applies to a constraint equation too — it is an
-            // expression over the system's species and parameters — reported at
-            // the side that carries the defect, as a model equation is.
-            let ce_path = format!("{rs_path}/constraint_equations/{ce_idx}");
-            for (side, expr) in [("lhs", &eq.lhs), ("rhs", &eq.rhs)] {
-                let mut ref_scope = rs_scope.clone();
-                collect_bound_symbols(expr, &mut ref_scope);
-                validate_expression_references_with_systems(
-                    expr,
-                    &ref_scope,
-                    system_refs,
-                    &no_members,
-                    &format!("{ce_path}/{side}"),
-                    ce_idx,
-                    errors,
-                );
-            }
         }
     }
 
@@ -5378,8 +5440,8 @@ fn validate_reaction_component(
         validate_discrete_event(
             event,
             event_idx,
-            &rs_path,
-            &rs_scope,
+            rs_path,
+            &scope.names,
             &no_variables,
             &named,
             errors,
@@ -5389,8 +5451,8 @@ fn validate_reaction_component(
         validate_continuous_event(
             event,
             event_idx,
-            &rs_path,
-            &rs_scope,
+            rs_path,
+            &scope.names,
             &no_variables,
             &named,
             errors,
@@ -5402,38 +5464,23 @@ fn validate_reaction_component(
     let mut reference_names = None;
     for (t_idx, test) in rs.tests.iter().flatten().enumerate() {
         for (a_idx, assertion) in test.assertions.iter().enumerate() {
+            let at = format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}");
             if let Some(expression) = &assertion.expression {
-                validate_expression_references_with_systems(
-                    expression,
-                    &rs_scope,
-                    system_refs,
-                    &no_members,
-                    &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/expression"),
-                    0,
-                    errors,
-                );
+                let path = format!("{at}/expression");
+                scope.check(expression, &scope.names, &path, 0, errors);
             }
-            let Some(crate::types::AssertionReference::Expression(reference)) =
+            if let Some(crate::types::AssertionReference::Expression(reference)) =
                 &assertion.reference
-            else {
-                continue;
-            };
-            let mut ref_scope = rs_scope.clone();
-            collect_bound_symbols(reference, &mut ref_scope);
-            validate_expression_references_with_systems(
-                reference,
-                &ref_scope,
-                system_refs,
-                reference_names.get_or_insert_with(|| {
-                    LocalScope::with_members(
-                        rs_name,
-                        crate::reference_aliases::declared_parameter_suffixes(esm_file),
-                    )
-                }),
-                &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
-                0,
-                errors,
-            );
+            {
+                let names = reference_names.get_or_insert_with(|| {
+                    let mut names = scope.names.clone();
+                    names.extend(crate::reference_aliases::declared_parameter_suffixes(
+                        esm_file,
+                    ));
+                    names
+                });
+                scope.check(reference, names, &format!("{at}/reference"), 0, errors);
+            }
         }
     }
 }
@@ -5781,96 +5828,6 @@ pub(crate) fn resolve_scoped_ref<'a>(
     }
 }
 
-fn validate_rate_expression(
-    rate: &crate::Expr,
-    defined_parameters: &HashSet<String>,
-    system_refs: &HashMap<String, SystemInfo>,
-    reaction_path: &str,
-    reaction_id: &str,
-    named: &dyn Fn(&str) -> String,
-    errors: &mut Vec<StructuralError>,
-) {
-    match rate {
-        crate::Expr::Variable(var_name) => {
-            // esm-spec §4.9.3: a reaction RATE MAY contain SCOPED REFERENCES. A
-            // rate that depends on a coupled system's temperature or photolysis
-            // rate (`MeteorologicalSystem.solar_intensity`) is ordinary
-            // atmospheric chemistry. Resolving a rate's free symbols against the
-            // LOCAL reaction system's parameters only — and reporting
-            // `undefined_parameter` for anything dotted — is wrong.
-            if var_name.contains('.') {
-                // Arbitrary depth (§4.9.2): the NAME is the last segment. A rate
-                // ref only cares WHETHER it resolves, not which half is missing.
-                if resolve_scoped_ref(var_name, system_refs).is_err() {
-                    errors.push(StructuralError {
-                        path: reaction_path.to_string(),
-                        code: StructuralErrorCode::UnresolvedScopedRef,
-                        message: format!("Scoped reference '{var_name}' cannot be resolved"),
-                        details: serde_json::json!({
-                            "reference": var_name,
-                            "reaction_id": reaction_id,
-                        }),
-                    });
-                }
-                return;
-            }
-
-            if !defined_parameters.contains(var_name) {
-                errors.push(StructuralError {
-                    path: reaction_path.to_string(),
-                    code: StructuralErrorCode::UndefinedParameter,
-                    message: format!(
-                        "Parameter '{}' referenced in rate expression is not declared",
-                        named(var_name)
-                    ),
-                    details: serde_json::json!({
-                        "parameter": var_name,
-                        "reaction_id": reaction_id,
-                        "expected_in": "parameters"
-                    }),
-                });
-            }
-        }
-        crate::Expr::Operator(op_node) => {
-            // Descend every expression-bearing child (not just `args`), adding
-            // any index symbols the node BINDS to the in-scope parameter set so
-            // a bound loop index inside the body is not mistaken for an
-            // undeclared parameter.
-            let bound = op_node.binders(Binders::ALL);
-            if bound.is_empty() {
-                op_node.for_each_child(&mut |arg| {
-                    validate_rate_expression(
-                        arg,
-                        defined_parameters,
-                        system_refs,
-                        reaction_path,
-                        reaction_id,
-                        named,
-                        errors,
-                    )
-                });
-            } else {
-                let mut scope = defined_parameters.clone();
-                scope.extend(bound.into_iter().map(str::to_string));
-                op_node.for_each_child(&mut |arg| {
-                    validate_rate_expression(
-                        arg,
-                        &scope,
-                        system_refs,
-                        reaction_path,
-                        reaction_id,
-                        named,
-                        errors,
-                    )
-                });
-            }
-        }
-        crate::Expr::Number(_) | crate::Expr::Integer(_) => {
-            // Numbers are always valid
-        }
-    }
-}
-
 /// What a component's own expressions read relative to the component
 /// (esm-spec §4.6 "References inside a component"): a dotted reference whose
 /// first segment is a key of the component's own `subsystems` map walks from
@@ -5901,13 +5858,12 @@ impl LocalScope {
         }
     }
 
-    /// The scope of component `owner` with no subsystems, which also reads
-    /// `members` as declared (a reaction system's constraint equations and test
-    /// references).
-    fn with_members(owner: &str, members: HashSet<String>) -> Self {
+    /// A scope with no component around it.
+    #[cfg(test)]
+    fn document() -> Self {
         LocalScope {
-            owner: owner.to_string(),
-            members,
+            owner: String::new(),
+            members: HashSet::new(),
             heads: HashSet::new(),
         }
     }
@@ -5996,15 +5952,19 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
 /// reference, so the flatten refuses it
 /// ([`crate::flatten::check_component_keys`]). A coupled component's names are
 /// widened to the document's, as `validate` widens them.
-pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<StructuralError> {
-    let models = esm_file.models.as_ref()?;
+pub(crate) fn unresolved_reference(esm_file: &EsmFile) -> Option<StructuralError> {
     let system_refs = crate::validate::build_system_reference_map(esm_file);
     // The reference walks read no units.
     let document_units = HashMap::new();
     let names = DocumentReferenceNames::new(esm_file);
     let mut errors = Vec::new();
-    for (name, model) in models {
-        for node in component_tree(model, name, &format!("/models/{name}"), TreeOrder::Declared) {
+    for (name, model) in esm_file.models.iter().flatten() {
+        for node in component_tree(
+            model,
+            name,
+            &format!("/models/{}", pointer_token(name)),
+            TreeOrder::Declared,
+        ) {
             let ctx = ModelCtx::node(
                 esm_file,
                 name,
@@ -6019,10 +5979,29 @@ pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<Structural
             ctx.check_update_expression_refs(&mut errors);
         }
     }
+    for (name, rs) in esm_file.reaction_systems.iter().flatten() {
+        let root = format!("/reaction_systems/{}", pointer_token(name));
+        for node in component_tree(rs, name, &root, TreeOrder::Declared) {
+            let scope = ReactionScope::new(
+                name,
+                &node.path,
+                &node.pointer,
+                node.component,
+                &system_refs,
+                &names,
+            );
+            scope.check_equation_refs(node.component, &mut errors);
+        }
+    }
     crate::variable_bounds::validate_variable_bounds(esm_file, &system_refs, true, &mut errors);
-    errors
-        .into_iter()
-        .find(|e| matches!(e.code, StructuralErrorCode::UndefinedVariable))
+    errors.into_iter().find(|e| {
+        matches!(
+            e.code,
+            StructuralErrorCode::UndefinedVariable
+                | StructuralErrorCode::UndefinedParameter
+                | StructuralErrorCode::UnresolvedScopedRef
+        )
+    })
 }
 
 /// `<System>.<member>` → declared unit string for every member of the
@@ -6319,7 +6298,7 @@ fn check_expression_references(
                         code: StructuralErrorCode::UnresolvedScopedRef,
                         message: format!("Scoped reference '{var_name}' cannot be resolved"),
                         details: serde_json::json!({
-                            "reference": var_name,
+                            "variable": var_name,
                             "equation_index": equation_index,
                             "missing_component": missing_component
                         }),
@@ -7311,7 +7290,7 @@ mod dependency_order_tests {
             &rhs,
             &HashSet::new(),
             &HashMap::new(),
-            &LocalScope::with_members("", HashSet::new()),
+            &LocalScope::document(),
             "/rhs",
             0,
             &mut errors,
@@ -7342,7 +7321,7 @@ mod dependency_order_tests {
             &rhs,
             &HashSet::new(),
             &HashMap::new(),
-            &LocalScope::with_members("", HashSet::new()),
+            &LocalScope::document(),
             "/rhs",
             0,
             &mut errors,

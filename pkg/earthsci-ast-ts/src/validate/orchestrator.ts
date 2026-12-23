@@ -35,7 +35,7 @@ import {
   validateUnits,
 } from '../units.js'
 import { forEachComponent } from '../traverse.js'
-import type { EsmFile } from '../types.js'
+import type { EsmFile, Model, ReactionSystem } from '../types.js'
 import type {
   ValidationError,
   ValidationResult,
@@ -47,7 +47,6 @@ import { unreadOperatorParams } from './operator-param-checks.js'
 import { isInlineModel } from './expr-utils.js'
 import {
   coupledTopLevelSystems,
-  implicitNames,
   validateEquationBalance,
   referenceScopeIndex,
   validateReferenceIntegrity,
@@ -66,6 +65,7 @@ import {
   validateDuplicateComponentKeys,
   validateArrayDefaults,
   validateLhsRules,
+  systemImplicitNames,
 } from './model-checks.js'
 import {
   validateBroadcastFns,
@@ -336,13 +336,15 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   if (esmFile.reaction_systems) {
     // The document-wide part of every rate check's scoped-reference environment.
     const scopedTopLevel = topLevelScopedUnits(esmFile)
-    for (const [systemName, reactionSystem] of Object.entries(esmFile.reaction_systems)) {
-      if ('ref' in reactionSystem) continue
-      const systemPath = `/reaction_systems/${pointerToken(systemName)}`
-
-      // `esmFile` lets a rate expression's SCOPED references (a cross-system
-      // Arrhenius rate reading another model's temperature) resolve against the
-      // whole document instead of being reported undefined.
+    // The checks of a reaction system and of its inline subsystems, at any
+    // depth. An unresolved SubsystemRef carries no species or reactions to
+    // check; validateSubsystemRefs reports it.
+    const validateReactionSystemTree = (
+      systemName: string,
+      reactionSystem: ReactionSystem,
+      systemPath: string,
+      implicit: ReadonlySet<string>,
+    ): void => {
       // esm-spec §4.9.1.1, the same rule as for a model's `variables`: a
       // species and a reaction parameter become symbols of the derived ODE
       // system exactly as a `variables` entry does (§7.4), so all three
@@ -364,16 +366,9 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
         ),
       )
 
-      errors.push(...validateReactionConsistency(reactionSystem, systemPath, esmFile))
-      // (h) A reaction system's constraint_equations and events are expression
-      // positions too, and were never reference-checked.
+      errors.push(...validateReactionConsistency(reactionSystem, systemPath))
       errors.push(
-        ...validateReactionReferenceIntegrity(
-          reactionSystem,
-          systemPath,
-          esmFile,
-          implicitNames(esmFile),
-        ),
+        ...validateReactionReferenceIntegrity(reactionSystem, systemPath, esmFile, implicit),
       )
       errors.push(...validateReactionRateUnits(reactionSystem, systemPath, esmFile, scopedTopLevel))
       errors.push(...validateReactionSystemICs(reactionSystem, systemName, systemPath))
@@ -392,6 +387,15 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
           implicit,
         )
       }
+    }
+    for (const [systemName, reactionSystem] of Object.entries(esmFile.reaction_systems)) {
+      if ('ref' in reactionSystem) continue
+      validateReactionSystemTree(
+        systemName,
+        reactionSystem,
+        `/reaction_systems/${pointerToken(systemName)}`,
+        systemImplicitNames(esmFile, systemName),
+      )
     }
   }
 
