@@ -1040,6 +1040,427 @@
             "name": "twice_neg",
             "op": "apply_operator"
           }
+        },
+        {
+          "lhs": "scalar_subscript",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [],
+                          "op": "true"
+                        },
+                        "i",
+                        1
+                      ],
+                      "op": "ifelse"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "scalar_subscript_same_branches",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            "i",
+                            0
+                          ],
+                          "op": ">"
+                        },
+                        "i",
+                        "i"
+                      ],
+                      "op": "ifelse"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "scalar_subscript_unbound_kept",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [],
+                          "op": "true"
+                        },
+                        "i",
+                        "c"
+                      ],
+                      "op": "ifelse"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "scalar_root",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  2,
+                  1
+                ],
+                "op": "<"
+              },
+              3,
+              4
+            ],
+            "op": "ifelse"
+          }
+        },
+        {
+          "lhs": "rounded_quotient_kept",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        2,
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "args": [
+                                    "i"
+                                  ],
+                                  "op": "-"
+                                },
+                                2
+                              ],
+                              "op": "/"
+                            }
+                          ],
+                          "op": "floor"
+                        }
+                      ],
+                      "op": "+"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "rounded_quotient_negations",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                "i"
+                              ],
+                              "op": "-"
+                            },
+                            {
+                              "args": [
+                                "i"
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "/"
+                        }
+                      ],
+                      "op": "floor"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "rounded_unit_divisor_floor",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "args": [
+                                    "i",
+                                    0
+                                  ],
+                                  "op": ">"
+                                },
+                                "i",
+                                1
+                              ],
+                              "op": "ifelse"
+                            },
+                            1
+                          ],
+                          "op": "/"
+                        }
+                      ],
+                      "op": "floor"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "rounded_unit_divisor_ceil",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "args": [
+                                    "i",
+                                    0
+                                  ],
+                                  "op": ">"
+                                },
+                                "i",
+                                1
+                              ],
+                              "op": "ifelse"
+                            },
+                            1
+                          ],
+                          "op": "/"
+                        }
+                      ],
+                      "op": "ceil"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
         }
       ],
       "operators": {
@@ -1276,6 +1697,26 @@
           "type": "unknown",
           "units": "1"
         },
+        "rounded_quotient_kept": {
+          "description": "In a gather's subscript, floor(-(i) / 2) is kept: an integer subscript reads floor(a / b) as one rounded division, and moving the negation out would leave the inexact bare quotient i / 2 under the floor.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_quotient_negations": {
+          "description": "In a gather's subscript, floor(-(i) / -(i)) is floor(i / i): the rewrite keeps a quotient under the floor.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_unit_divisor_ceil": {
+          "description": "In a gather's subscript, ceil(ifelse(i > 0, i, 1) / 1) is ceil(ifelse(i > 0, i, 1)): dividing by one is exact.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_unit_divisor_floor": {
+          "description": "In a gather's subscript, floor(ifelse(i > 0, i, 1) / 1) is floor(ifelse(i > 0, i, 1)): dividing by one is exact.",
+          "type": "unknown",
+          "units": "1"
+        },
         "runs": {
           "description": "a + (-b) + (-c) + a: (a - b - c) + a.",
           "type": "unknown",
@@ -1297,6 +1738,26 @@
         },
         "same_branches_fault_kept": {
           "description": "The condition reads an array, which can fault: kept.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "scalar_root": {
+          "description": "On the value path, ifelse(2 < 1, 3, 4) is 4: every operand is a literal.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "scalar_subscript": {
+          "description": "In a gather's subscript, ifelse(true, i, 1) is i: the loop symbol i and the literal are one number each, so dropping a branch cannot change a shape.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "scalar_subscript_same_branches": {
+          "description": "In a gather's subscript, ifelse(i > 0, i, i) is i.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "scalar_subscript_unbound_kept": {
+          "description": "In a gather's subscript, ifelse(true, i, c) is kept: c is not a loop symbol and could be an array.",
           "type": "unknown",
           "units": "1"
         },
