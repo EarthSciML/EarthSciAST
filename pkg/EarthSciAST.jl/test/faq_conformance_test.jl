@@ -542,6 +542,23 @@ end
         @test err !== nothing && occursin("faq_bare_array_operand", sprint(showerror, err))
     end
 
+    @testset "faq_bare_array_operand: an equation's check costs its own size" begin
+        # The build checks every equation against the shapes of the whole model,
+        # so what one check allocates must not grow with the model's variables.
+        E = EarthSciAST
+        body = E.OpExpr("*", E.ASTExpr[E.VarExpr("w"), E.VarExpr("y")])
+        rhs = E.OpExpr("faq", E.ASTExpr[]; output_idx = Any["i"], ranges = Dict{String, Any}("i" => E.IndexSetRef("cells")), expr_body = body)
+        function allocated(n)
+            shapes = Dict("a$k" => ["cells"] for k in 1:n)
+            shapes["w"], shapes["y"], shapes["s"] = ["cells"], ["cells"], String[]
+            check() = E.faq_bare_array_operands(rhs, shapes; exclude = Set(["y"]))
+            @test check() == [("expr", "w", ["cells"])]
+            return @allocated check()
+        end
+        allocated(1)
+        @test allocated(20_000) <= allocated(10) + 1_000
+    end
+
     @testset "faq_bare_array_operand: a shape inferred from the definition" begin
         # `a_val` declares no shape; a faq on its definition's value path, at
         # the top or nested under `k * …`, makes it an array over `a_rows`.
