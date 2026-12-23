@@ -103,8 +103,11 @@ function _remap_op_shape(o::OpExpr, rc::_ResolveCtx)::_RemapShape
         shapes = [_remap_operand_shape(a, rc) for a in o.args]
         any(s -> s === nothing, shapes) && return nothing
         # Scalar fields and one-cell arrays alone: the result has the arrays' rank.
-        all(s -> isempty(s[2]), shapes) &&
-            (shapes = [_remap_operand_shape(a, rc; whole = true) for a in o.args])
+        if all(s -> isempty(s[2]), shapes)
+            for (i, a) in enumerate(o.args)
+                a isa VarExpr && (shapes[i] = _remap_operand_shape(a, rc; whole = true))
+            end
+        end
         ext = _positional_broadcast_extent([s[2] for s in shapes], o)
         return (ones(Int, length(ext)), ext)
     end

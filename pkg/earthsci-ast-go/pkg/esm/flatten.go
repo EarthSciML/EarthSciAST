@@ -2724,7 +2724,7 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 			if v, ok := owner.stateVars.m[ceq.To]; ok {
 				v.Role = "observed"
 				owner.observed.set(v)
-				owner.stateVars.remove(ceq.To)
+				delete(owner.stateVars.m, ceq.To)
 				promoted[owner] = true
 			}
 			if def, ok := definitions[ceq.To]; ok {
@@ -2769,6 +2769,8 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 	}
 	// Document order (§4.7.5 step 4): a new observed takes its declared place.
 	for comp := range promoted {
+		states := comp.stateVars
+		states.keys = slices.DeleteFunc(states.keys, func(name string) bool { return !states.has(name) })
 		comp.observed.keys = orderedKeys(comp.observed.m, comp.declaredUnknowns)
 	}
 	return nil

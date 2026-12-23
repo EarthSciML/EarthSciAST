@@ -6,6 +6,7 @@
 
 import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { ERROR_CODES } from '../errors.js'
+import { forEachUnboundName } from '../expression.js'
 import { icNodes } from '../initialization.js'
 import { componentOf, qualifiedName } from '../json-pointer.js'
 import {
@@ -24,6 +25,7 @@ import type { StructuralError } from './types.js'
 import {
   collectIndexSymbols,
   extractVariableReferences,
+  indexSymbolsAt,
   qualifiedReference,
   resolveScopedReference,
 } from './expr-utils.js'
@@ -296,7 +298,7 @@ export function validateReactionReferenceIntegrity(
   const report = (
     varRef: string,
     path: string,
-    bound: ReadonlySet<string>,
+    bound?: ReadonlySet<string>,
     rateOf?: string,
   ): void => {
     const details = {
@@ -311,7 +313,7 @@ export function validateReactionReferenceIntegrity(
         message: `Scoped reference "${varRef}" cannot be resolved`,
         details,
       })
-    } else if (!declared.has(varRef) && !bound.has(varRef)) {
+    } else if (!declared.has(varRef) && !bound?.has(varRef)) {
       const name = qualifiedName(path, varRef)
       errors.push({
         path,
@@ -330,9 +332,15 @@ export function validateReactionReferenceIntegrity(
   }
 
   ;(reactionSystem.reactions ?? []).forEach((reaction, i) => {
-    const bound = new Set(collectIndexSymbols(reaction.rate))
-    for (const varRef of extractVariableReferences(reaction.rate)) {
-      report(varRef, `${systemPath}/reactions/${i}/rate`, bound, reaction.id)
+    const references = new Set<string>()
+    forEachUnboundName(
+      reaction.rate,
+      (name) => references.add(name),
+      // Qualified names always require resolution, even in index positions.
+      (node) => indexSymbolsAt(node).filter((name) => !name.includes('.')),
+    )
+    for (const varRef of references) {
+      report(varRef, `${systemPath}/reactions/${i}/rate`, undefined, reaction.id)
     }
   })
 
