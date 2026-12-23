@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from .classification import in_left_hand_frame
 from .esm_types import EsmFile, ExprNode, Model, ModelVariable, ReactionSystem
 from .expr_walk import iter_children
 from .solver import _declared_minor
@@ -50,8 +51,9 @@ def unspecified_keys(document: EsmFile) -> list[tuple[str, str]]:
 
     def equations(scope: str, pointer: str, block: str, eqs) -> None:
         for i, eq in enumerate(eqs or []):
-            for side in ("lhs", "rhs"):
-                expressions.append((scope, f"{pointer}/{block}/{i}/{side}", getattr(eq, side)))
+            at = f"{pointer}/{block}/{i}"
+            expressions.append((scope, f"{at}/lhs", eq.lhs))
+            expressions.append((scope, f"{at}/rhs", in_left_hand_frame(eq.lhs, eq.rhs)))
 
     def model(scope: str, pointer: str, m: Model) -> None:
         for name, var in m.variables.items():

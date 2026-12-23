@@ -204,7 +204,8 @@ end
 """
     observed_definitions(model::Model) -> Dict{String,ASTExpr}
 
-Each observed unknown mapped to its DEFINING EQUATION's right-hand side.
+Each observed unknown mapped to its DEFINING EQUATION's right-hand side, as
+[`in_left_hand_frame`](@ref) gives it.
 
 An observed's definition lives in the model's `equations` array, as the
 bare-variable-LHS equation whose LHS names it; this is the way to read it.
@@ -222,7 +223,7 @@ function observed_definitions(model::Model)::Dict{String, ASTExpr}
         name in states && continue
         v = get(model.variables, name, nothing)
         (v !== nothing && v.type == UnknownVariable) || continue
-        haskey(defs, name) || (defs[name] = eq.rhs)
+        haskey(defs, name) || (defs[name] = in_left_hand_frame(eq.lhs, eq.rhs))
     end
     return defs
 end

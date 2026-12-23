@@ -1123,7 +1123,7 @@ with a pending question among its own clauses.
 - What the bindings do: Rust and Python read the loop, so the flattened equation keeps `k`. Julia, TypeScript, Go and Lean read the variable, and write `M.k`. When no variable `k` is declared, all of them keep `k` (the shared case `indexed_definition_loop_symbols`). No shared case declares one.
 - Readings: (a) the left-hand frame binds its symbols over the whole equation and shadows a declaration there too; (b) it binds only names the component does not declare.
 - Recommendation: (a), so that declaring an unrelated variable never changes what an equation means, and `faq{k}(index(w, k))` means the same `k` on both sides. It needs a sentence in §4.3.
-- Ruling:
+- Ruling: Reading (a) (2026-12-23). DONE: §4.3 binds the left-hand `faq`'s output symbols over the whole equation, and they shadow a declaration there. The form with a `faq` on the left-hand side only is valid with the symbol read anywhere a number may stand (`2*k`, `k*u[k]`), in validation, flattening and evaluation; §6.3.1 no longer reads as requiring a `faq` on both sides. Flatten writes the right-hand side out as `faq{k}(…)` when it reads such a symbol (esm-libraries-spec §4.7.5 step 2). Pinned by `tests/conformance/array_expression_forms` (`left_hand_loop_symbols*`) and the flatten corpus.
 
 ## Q-165 esm-spec.md §9.6.11: is an elementwise application in a differential equation's right-hand side lifted?
 - Phase: 5

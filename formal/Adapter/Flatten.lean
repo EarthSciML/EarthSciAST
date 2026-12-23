@@ -467,20 +467,19 @@ private def documentCoordinates (document : Json) (time : String) : List String 
 private def Equation.mentionsIc (equation : Equation) : Bool :=
   mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs
 
-/-- §6.3.1, the definition written per cell, `faq{k}(index(V, k)) ~ …`: the output
-symbols of the left-hand side, which the right-hand side reads. -/
-private def frameSymbols (lhs : Json) : List String :=
-  if opName lhs == some "faq" then ((get lhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
-  else []
+/-- §4.3: the loop symbols of an indexed left-hand side, `faq{k}(index(V, k)) ~ …`,
+are bound over the right-hand side too, whatever the component declares. -/
+private def frameSymbols : Json → List String
+  | lhs@(.obj fields) => if opName lhs == some "faq" then Esm.Rewrite.loopNames fields else []
+  | _ => []
 
-/-- Map every name of an equation. `frame` holds the left-hand side's loop symbols
-in scope over the right-hand side. -/
-private def Equation.mapNames (f : NameMap) (equation : Equation) (frame : List String := []) :
-    Except Failure Equation := do
+/-- Map every name of an equation. -/
+private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failure Equation := do
+  let frame := frameSymbols equation.lhs
   if equation.mentionsIc then
     let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
       if opName expr == some "ic" then mapEquationSide f isLhs expr
-      else mapExpr f .initialization expr
+      else mapExpr f .initialization expr (if isLhs then [] else frame)
     let terms ← equation.contributions.mapM fun (expr, origins) => return (← side false expr, origins)
     return ({ equation with lhs := ← side true equation.lhs }).withTerms terms
   let bound := if opName equation.rhs == some "faq" then
@@ -692,6 +691,19 @@ private def loaderFields (document : Json) (var : Variable) : Except Failure (Li
       ("cadence", .str cadence), ("records_per_sample", int records)]
     return .obj (fields ++ ((get binding "unit_conversion").map ("unit_conversion", ·)).toList)
 
+/-- A right-hand side as an expression that stands by itself (esm-libraries-spec
+§4.7.5 step 2): one that reads an output symbol of an indexed left-hand side is
+written out over that side's loops. -/
+private def inFrame (lhs rhs : Json) : Json :=
+  let outputs := if opName lhs == some "faq" then
+      ((get lhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
+    else []
+  let read := referenceNames [] rhs
+  if !outputs.any read.contains then rhs else
+    let ranges := (entries lhs "ranges").filter fun (name, _) => outputs.contains name
+    .obj [("op", .str "faq"), ("args", .arr []), ("output_idx", .arr (outputs.map .str)),
+      ("expr", rhs), ("ranges", .obj ranges)]
+
 /-- Read a component's equations in its scope. §4.9.1 clause (iii) (Q-128, Q-130):
 an equation that mentions `ic`, on either side, also reads the conventional
 coordinate names. -/
@@ -711,9 +723,8 @@ private def readEquations (names : Esm.Flatten.Registry) (component : Component)
           ((get rhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
         else []
       checkSubscripts (fun name => name.contains '.' || locals.contains name) owner outputs lhs
-    -- A name the component declares stays its variable here (Q-164).
-    let frame := (frameSymbols lhs).filter (!locals.contains ·)
-    Equation.mapNames (qualify (if equation.mentionsIc then initial else names) component.path) equation frame
+    let equation ← equation.mapNames (qualify (if equation.mentionsIc then initial else names) component.path)
+    return equation.withTerms (equation.contributions.map fun (expr, origins) => (inFrame equation.lhs expr, origins))
 
 private def replaceNames (replacements : Entries) : NameMap := .replacing fun name => replacements.lookup name
 

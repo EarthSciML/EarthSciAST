@@ -239,7 +239,7 @@ func odeStateSet(model *Model) map[string]bool {
 }
 
 // observedDefinitions maps each unknown an equation DEFINES to that equation's
-// RHS. The first such equation wins, so the map is stable under a (malformed)
+// RHS, as inLeftHandFrame gives it. The first such equation wins, so the map is stable under a (malformed)
 // duplicate definition.
 //
 // An equation defines the unknown its LHS names, read through the LHS's BASE
@@ -261,7 +261,7 @@ func observedDefinitions(model *Model) map[string]Expression {
 			continue
 		}
 		if _, seen := defs[name]; !seen {
-			defs[name] = eq.RHS
+			defs[name] = inLeftHandFrame(eq.LHS, eq.RHS)
 		}
 	}
 	return defs

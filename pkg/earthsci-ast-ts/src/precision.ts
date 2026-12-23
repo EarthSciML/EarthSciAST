@@ -1,4 +1,4 @@
-import { forEachChild, isExprNode } from './expression.js'
+import { forEachChild, inLeftHandFrame, isExprNode } from './expression.js'
 import type { Equation, EsmFile, Model, ModelVariable, ReactionSystem } from './types.js'
 
 /**
@@ -49,7 +49,7 @@ export function unspecifiedKeys(file: EsmFile): KeySite[] {
   const equations = (scope: string, pointer: string, block: string, eqs?: Equation[]): void => {
     ;(eqs ?? []).forEach((eq, i) => {
       expressions.push([scope, `${pointer}/${block}/${i}/lhs`, eq.lhs])
-      expressions.push([scope, `${pointer}/${block}/${i}/rhs`, eq.rhs])
+      expressions.push([scope, `${pointer}/${block}/${i}/rhs`, inLeftHandFrame(eq.lhs, eq.rhs)])
     })
   }
   const isInline = (c: unknown): boolean => typeof c === 'object' && c !== null && !('ref' in c)

@@ -97,7 +97,9 @@ from .classification import (
     brownian_parameters,
     constant_parameters,
     discrete_parameters,
+    in_left_hand_frame,
     inlined_unknowns,
+    loop_symbols,
     observed_definitions,
     sampled_parameters,
 )
@@ -186,6 +188,7 @@ def _classification(model: Mapping[str, Any]) -> dict[str, Any]:
     disagree about which nodes fold, and a disagreement here is a different hot
     loop, not different formatting.
     """
+    model = _unshadowed(model)
     cached = model.get("_classification")
     if cached is not None:
         return cached
@@ -202,6 +205,20 @@ def _classification(model: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(model, dict):
         model["_classification"] = derived
     return derived
+
+
+def _shadowing(model: Mapping[str, Any], symbols: frozenset[str]) -> Mapping[str, Any]:
+    """``model`` as read where ``symbols`` are bound as loop indices: a variable
+    of the same name is hidden there (esm-spec §4.3)."""
+    variables = model.get("variables") or {}
+    if symbols.isdisjoint(variables):
+        return model
+    visible = {name: var for name, var in variables.items() if name not in symbols}
+    return {**model, "variables": visible, "_unshadowed": _unshadowed(model)}
+
+
+def _unshadowed(model: Mapping[str, Any]) -> Mapping[str, Any]:
+    return model.get("_unshadowed", model)
 
 
 def _recurrence_group_of(model: Mapping[str, Any]) -> dict[str, frozenset[str]]:
@@ -274,7 +291,9 @@ def seed_leaf(leaf: Any, model: Mapping[str, Any], _resolving: tuple = ()) -> st
                     return cadence_join(
                         "const",
                         *(
-                            classify(definitions[m], model, _resolving=(*_resolving, m))
+                            classify(
+                                definitions[m], _unshadowed(model), _resolving=(*_resolving, m)
+                            )
                             for m in sorted(group)
                             if m in definitions
                         ),
@@ -316,7 +335,9 @@ def seed_leaf(leaf: Any, model: Mapping[str, Any], _resolving: tuple = ()) -> st
                         f"observed definition cycle through {leaf!r}: "
                         + " -> ".join((*_resolving, leaf))
                     )
-                return classify(definitions[leaf], model, _resolving=(*_resolving, leaf))
+                return classify(
+                    definitions[leaf], _unshadowed(model), _resolving=(*_resolving, leaf)
+                )
             # An ODE state or an algebraic unknown: CONTINUOUS.
             return "continuous"
         if kind == "parameter":
@@ -365,6 +386,17 @@ def child_exprs(node: Mapping[str, Any]) -> Iterator[Any]:
             yield from bindings.values()
 
 
+def _children_in_scope(
+    node: Mapping[str, Any], model: Mapping[str, Any], cache: dict[int, str]
+) -> Iterator[tuple[Any, Mapping[str, Any], dict[int, str]]]:
+    """Each child of ``node`` with the model as the child reads it (a ``faq``'s
+    loop symbols hide the variables of their names) and the memo of that scope."""
+    scope = _shadowing(model, loop_symbols(node))
+    memo = cache if scope is model else {}
+    for child in child_exprs(node):
+        yield child, scope, memo
+
+
 def classify(
     node: Any,
     model: Mapping[str, Any],
@@ -392,7 +424,10 @@ def classify(
     cached = _cache.get(key)
     if cached is not None:
         return cached
-    child_classes = [classify(c, model, _cache, _resolving) for c in child_exprs(node)]
+    child_classes = [
+        classify(c, scope, memo, _resolving)
+        for c, scope, memo in _children_in_scope(node, model, _cache)
+    ]
     result = cadence_join(*child_classes)
     # Only a resolution-stack-free classification is cacheable: a node reached
     # WHILE resolving an observed definition is classified under the same model
@@ -421,8 +456,8 @@ def check_expect_cadence(
                 f"expect_cadence mismatch on op={node.get('op')!r}: "
                 f"declared {want!r} but derived {derived!r}"
             )
-    for c in child_exprs(node):
-        check_expect_cadence(c, model, problems, _cache)
+    for c, scope, memo in _children_in_scope(node, model, _cache):
+        check_expect_cadence(c, scope, problems, memo)
 
 
 def tally_classes(
@@ -440,8 +475,8 @@ def tally_classes(
     if "expect_cadence" in node:
         cls = classify(node, model, _cache)
         counts[cls] = counts.get(cls, 0) + 1
-    for c in child_exprs(node):
-        tally_classes(c, model, counts, _cache)
+    for c, scope, memo in _children_in_scope(node, model, _cache):
+        tally_classes(c, scope, counts, memo)
 
 
 # === The frontier cut and materialization points ===========================
@@ -492,16 +527,16 @@ def materialization_frontier(
     if _cache is None:
         _cache = {}
     parent = classify(node, model, _cache)
-    for c in child_exprs(node):
+    for c, scope, memo in _children_in_scope(node, model, _cache):
         if not isinstance(c, Mapping):
             continue
-        cc = classify(c, model, _cache)
+        cc = classify(c, scope, memo)
         if _CLASS_RANK[cc] < _CLASS_RANK[parent]:
             out.append(
                 MaterializationPoint(threshold=f"{cc}->{parent}", kind="expr_edge", op=c.get("op"))
             )
         else:
-            materialization_frontier(c, model, out, _cache)
+            materialization_frontier(c, scope, out, memo)
 
 
 def has_continuous(
@@ -514,7 +549,10 @@ def has_continuous(
             _cache = {}
         if classify(node, model, _cache) == "continuous":
             return True
-        return any(has_continuous(c, model, _cache) for c in child_exprs(node))
+        return any(
+            has_continuous(c, scope, memo)
+            for c, scope, memo in _children_in_scope(node, model, _cache)
+        )
     return seed_leaf(node, model) == "continuous"
 
 
@@ -539,8 +577,8 @@ def assert_no_continuous_relational(
             "it may not run on the hot path (§5.7 guard 2). A state-dependent "
             "distinct/join is out of scope for v1."
         )
-    for c in child_exprs(node):
-        assert_no_continuous_relational(c, model, _cache)
+    for c, scope, memo in _children_in_scope(node, model, _cache):
+        assert_no_continuous_relational(c, scope, memo)
 
 
 def assert_acyclic_index_sets(model: Mapping[str, Any]) -> None:
@@ -747,7 +785,7 @@ def model_rhs_nodes(model: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
     """Yield every equation-RHS root expression of a model (the computations the
     partition classifies; the LHS is the output target)."""
     for eq in model.get("equations", []) or []:
-        rhs = eq.get("rhs")
+        rhs = in_left_hand_frame(eq.get("lhs"), eq.get("rhs"))
         if isinstance(rhs, Mapping):
             yield rhs
 
@@ -838,7 +876,7 @@ def partition(model: Mapping[str, Any]) -> Partition:
     inlined = set(inlined_unknowns(model))
 
     for eq in model.get("equations", []) or []:
-        rhs = eq.get("rhs")
+        rhs = in_left_hand_frame(eq.get("lhs"), eq.get("rhs"))
         if not isinstance(rhs, Mapping):
             continue
 

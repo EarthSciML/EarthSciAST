@@ -17,6 +17,7 @@
 //! implementation (`EarthSciAST.jl/src/units.jl::
 //! get_expression_dimensions`).
 
+use crate::binders::Binders;
 use crate::inline_test_checks::pointer_token;
 use crate::types::{Equation, Expr, ExpressionNode, HasSubsystems};
 use num_bigint::BigInt;
@@ -2163,6 +2164,14 @@ fn propagate_array_dim(
 ) -> Dim {
     match op.op.as_str() {
         "faq" => {
+            // A loop symbol hides a variable of the same name (§4.3) and has
+            // no declared unit.
+            let loops = op.binders(Binders::LOOP);
+            let hidden = loops
+                .iter()
+                .any(|s| env.contains(s) || env.parameter(s).is_some());
+            let scope = InLoops { outer: env, loops };
+            let env = if hidden { &scope as &dyn UnitEnv } else { env };
             // The `filter` is a boolean over the node's ranges. Its value never
             // reaches the element unit, but it is an expression like any other,
             // so a comparison in it is checked by the §4.8.3 rules exactly as
@@ -2414,6 +2423,39 @@ pub(crate) trait UnitEnv {
     /// nested in it, are read there.
     fn site(&self) -> Option<&dyn UnitEnv> {
         None
+    }
+}
+
+/// The environment inside a `faq` binding `loops`: a loop symbol hides what
+/// `outer` declares under its name, and has no declared unit.
+struct InLoops<'e> {
+    outer: &'e dyn UnitEnv,
+    loops: Vec<&'e str>,
+}
+
+impl UnitEnv for InLoops<'_> {
+    fn unit_of(&self, name: &str) -> Option<&Unit> {
+        (!self.loops.contains(&name))
+            .then(|| self.outer.unit_of(name))
+            .flatten()
+    }
+
+    fn dimensionless_literals(&self) -> bool {
+        self.outer.dimensionless_literals()
+    }
+
+    fn operators(&self) -> Option<&OperatorUnits> {
+        self.outer.operators()
+    }
+
+    fn parameter(&self, name: &str) -> Option<&BoundParam> {
+        (!self.loops.contains(&name))
+            .then(|| self.outer.parameter(name))
+            .flatten()
+    }
+
+    fn site(&self) -> Option<&dyn UnitEnv> {
+        self.outer.site()
     }
 }
 
@@ -2685,7 +2727,11 @@ impl UnitEnv for MapWithOperators<'_> {
 pub(crate) fn equation_findings(eq: &Equation, env: &dyn UnitEnv) -> Vec<UnitFinding> {
     let mut findings = Vec::new();
     let lhs = propagate_dim(&eq.lhs, env, &mut findings);
-    let rhs = propagate_dim(&eq.rhs, env, &mut findings);
+    let rhs = propagate_dim(
+        &crate::binders::in_left_hand_frame(&eq.lhs, &eq.rhs),
+        env,
+        &mut findings,
+    );
 
     // `D(x)/dt` with an undeclared `t` is indeterminate, so the plain LHS-vs-RHS
     // comparison below cannot see it. Apply the weaker time-ratio rule instead.

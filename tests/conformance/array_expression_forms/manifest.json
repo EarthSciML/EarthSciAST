@@ -2,7 +2,7 @@
  "category": "array_expression_forms",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+ "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -458,6 +458,133 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "left_hand_loop_symbols",
+   "path": "fixtures/left_hand_loop_symbols.esm",
+   "model": "M",
+   "golden": "golden/left_hand_loop_symbols.json",
+   "tags": [
+    "static",
+    "loop-symbols",
+    "esm-spec-4.3",
+    "esm-spec-6.3.1"
+   ],
+   "note": "A `faq` on the left-hand side only binds its loop over the right-hand side, which may read it as a number, also when the component declares a variable of that name.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "left_hand_loop_symbol_unknown",
+   "path": "fixtures/left_hand_loop_symbol_unknown.esm",
+   "model": "M",
+   "golden": "golden/left_hand_loop_symbol_unknown.json",
+   "tags": [
+    "static",
+    "loop-symbols",
+    "esm-spec-4.3"
+   ],
+   "note": "The loop shadows an unknown of its name, so the definition does not depend on that unknown and there is no cycle.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "left_hand_loop_symbols_derivative",
+   "path": "fixtures/left_hand_loop_symbols_derivative.esm",
+   "model": "M",
+   "golden": "golden/left_hand_loop_symbols_derivative.json",
+   "tags": [
+    "loop-symbols",
+    "derivative",
+    "esm-spec-4.3"
+   ],
+   "note": "The same on `faq{k}(D(index(w, k)))`.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the definition form in left_hand_loop_symbols."
+    }
+   ]
+  },
+  {
+   "id": "derivative_elementwise_application",
+   "path": "fixtures/derivative_elementwise_application.esm",
+   "model": "M",
+   "golden": "golden/derivative_elementwise_application.json",
+   "tags": [
+    "elementwise-application",
+    "derivative",
+    "esm-spec-9.6.11"
+   ],
+   "note": "A definition written for scalars, applied to an array in `D(u) ~ rhs`, is evaluated once per element: an interpolation table and plain arithmetic.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The Lean inline-test runner evaluates no operator applications and no integrated state. Lean scores the lifted equations in the flatten corpus."
+    }
+   ]
   }
  ]
 }

@@ -4393,9 +4393,14 @@ impl<'a> Namespacer<'a> {
             if crate::initialization::is_initialization_equation(eq) {
                 self.root = self.extend_scope(0, conventional.clone());
             }
+            // A right-hand side that reads the loops of an indexed left-hand
+            // side is written out in them (esm-libraries-spec §4.7.5 step 2),
+            // so that a later step may move it to another equation.
+            let lhs = self.lhs(&eq.lhs, &eq.rhs);
+            let rhs = self.rhs(&eq.lhs, &eq.rhs);
             out.push(Equation {
-                lhs: self.lhs(&eq.lhs, &eq.rhs),
-                rhs: self.rhs(&eq.lhs, &eq.rhs),
+                rhs: crate::binders::in_left_hand_frame(&lhs, &rhs).into_owned(),
+                lhs,
                 comment: eq.comment.clone(),
             });
             self.root = 0;

@@ -504,9 +504,19 @@ function _check_component_references!(
     shared = is_coupled ? _RefScope(names.declared, nothing, String[]) : nothing
     local_scope = _RefScope(scope, shared, String[])
     reference_scope = nothing
+    # The loop symbols each equation's left-hand side binds over its right-hand
+    # side, by that side's pointer (esm-spec §4.3).
+    frames = Dict{String, Vector{String}}(
+        _pointer(path, "equations", i, "rhs") => left_hand_loop_symbols(eq.lhs)
+            for (i, eq) in enumerate(model.equations)
+    )
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
-        if kind === :test_reference
+        loops = get(frames, at, nothing)
+        if loops !== nothing && !isempty(loops)
+            in_frame = _RefScope(local_scope.base, local_scope, loops)
+            append!(errors, validate_expression_references(file, e, at; scope = in_frame, templates))
+        elseif kind === :test_reference
             reference_scope === nothing &&
                 (reference_scope = _RefScope(_declared_parameter_suffixes(file), local_scope, String[]))
             append!(errors, validate_expression_references(file, e, at; scope = reference_scope, templates))

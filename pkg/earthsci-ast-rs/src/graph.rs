@@ -865,7 +865,10 @@ fn process_equation(
     };
     let lhs_var = b.add_node(&target_name, VariableKind::State, None, system_id);
 
-    for rhs_var in extract_variables_from_expr(&equation.rhs, &b.operators) {
+    for rhs_var in extract_variables_from_expr(
+        &crate::binders::in_left_hand_frame(&equation.lhs, &equation.rhs),
+        &b.operators,
+    ) {
         let source = b.add_node(&rhs_var, VariableKind::Parameter, None, system_id);
         b.add_dependency(
             source,

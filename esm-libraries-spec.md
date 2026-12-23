@@ -1746,6 +1746,14 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
      occurrence turns `faq(output_idx: [j], expr: index(u, j))` into a read of `u` at the
      constant subscript `Component.j`, a different model with no diagnostic. Pinned by
      `tests/scoping/index_symbol_shadows_variable.esm` in the flatten conformance corpus.
+   - A `faq` on an equation's left-hand side binds its `output_idx` symbols over the
+     right-hand side too (esm-spec §4.3). When the right-hand side reads one of them
+     freely, `faq{k}(y[k]) ~ 2*u[k] + k`, flatten writes the right-hand side out in that
+     frame, `faq{k}(2*u[k] + k)`: `output_idx` is the left-hand side's, and `ranges` its
+     entries for those symbols. Every later step, and every consumer of the flattened
+     system, then reads a right-hand side that stands by itself. A right-hand side that
+     reads none of the symbols is left as written. Pinned by
+     `tests/conformance/flatten/fixtures/indexed_definition_loop_symbols.esm`.
 
    **Between steps 2 and 3 — Expand coupling imports (esm-spec §10.10).** Before applying coupling
    rules, replace each `coupling_import` entry in the coupling sequence with the concrete edges its

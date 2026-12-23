@@ -16,7 +16,7 @@ import type {
   ExpressionNode,
   Reference,
 } from './types.js'
-import { forEachChild, isExprNode } from './expression.js'
+import { boundLoopSymbols, forEachChild, inLeftHandFrame, isExprNode } from './expression.js'
 import { isNumericLiteral } from './numeric-literal.js'
 import {
   forEachComponent,
@@ -610,29 +610,6 @@ export function graphVariableReferences(expr: Expr): Set<string> {
   return out
 }
 
-/**
- * Index symbols BOUND by this node for its own body: a `faq` /
- * `faq`'s `ranges` keys and `output_idx` entries, and an `integral`'s `var`.
- *
- * Narrower than the validator's `collectIndexSymbols`, which also treats every
- * bare name in an `index(A, i, j)` position as bound. Those positions are
- * exactly where an aggregate's binders appear, and subtracting them HERE rather
- * than at the binding node would hide a real reference to a declared variable
- * used as an index. The binder itself is caught at its `faq`.
- */
-function boundIndexSymbols(node: ExpressionNode): string[] {
-  const bound: string[] = []
-  const ranges = (node as { ranges?: Record<string, unknown> }).ranges
-  if (ranges && typeof ranges === 'object') bound.push(...Object.keys(ranges))
-  const outputIdx = (node as { output_idx?: unknown[] }).output_idx
-  if (Array.isArray(outputIdx)) {
-    for (const idx of outputIdx) if (typeof idx === 'string') bound.push(idx)
-  }
-  const intVar = (node as { var?: unknown }).var
-  if (typeof intVar === 'string') bound.push(intVar)
-  return bound
-}
-
 function collectGraphVariableReferences(expr: Expr, out: Set<string>): void {
   if (typeof expr === 'string') {
     out.add(expr)
@@ -645,7 +622,10 @@ function collectGraphVariableReferences(expr: Expr, out: Set<string>): void {
   // node binds, and only then promote what is left to the caller.
   const local = new Set<string>()
   forEachChild(expr, (child) => collectGraphVariableReferences(child, local))
-  for (const symbol of boundIndexSymbols(expr)) local.delete(symbol)
+  // The validator's `collectIndexSymbols` also treats every bare name in an
+  // `index(A, i, j)` position as bound. Subtracting those here would hide a real
+  // reference to a declared variable used as an index.
+  for (const symbol of boundLoopSymbols(expr)) local.delete(symbol)
   for (const name of local) out.add(name)
 }
 
@@ -727,7 +707,7 @@ function processEquation(
   const lhsVar = b.addNode(targetName, 'state', undefined, systemId)
 
   // Create dependencies from all RHS variables to the LHS variable.
-  for (const rhsVar of graphVariableReferences(equation.rhs)) {
+  for (const rhsVar of graphVariableReferences(inLeftHandFrame(equation.lhs, equation.rhs))) {
     const sourceVar = b.addNode(rhsVar, 'parameter', undefined, systemId)
     b.addDependency(sourceVar, lhsVar, EDGE_PROVENANCE.equation, equationIndex, equation.rhs)
   }

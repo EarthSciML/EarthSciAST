@@ -165,7 +165,9 @@ All implementations MUST implement `substitute` with the following behavior:
    anywhere in the node's Expression-valued children (`args`, `expr`,
    `filter`, `key`, range bounds, `lower`, `upper`, nested nodes). The same
    binding still applies outside the node, and a nested node shadows only the
-   names it binds itself. Only a bare name is shadowed: a dotted key such as
+   names it binds itself. A `faq` that is an equation's left-hand side binds its
+   `output_idx` symbols in the right-hand side as well, so substituting in an
+   equation leaves them there too. Only a bare name is shadowed: a dotted key such as
    `j.x` is substituted inside a node that binds `j`. The binder names themselves (`output_idx` entries, `ranges`
    keys, `var`) are never rewritten (rule 3).
 

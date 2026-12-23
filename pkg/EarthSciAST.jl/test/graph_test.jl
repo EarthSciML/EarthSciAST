@@ -182,4 +182,25 @@ _graph_rsys() = ReactionSystem(
         # The graph worked on a copy: the caller's file still carries the refs.
         @test file.component_templates !== nothing
     end
+
+    # The loop of a left-hand `faq` hides a declared `k` on the right-hand side
+    # (esm-spec §4.3): no dependency, no unit and no substitution reaches it.
+    @testset "a left-hand loop symbol is not the declared variable" begin
+        file = ESSG.load_path(
+            joinpath(
+                @__DIR__, "..", "..", "..", "tests", "conformance",
+                "array_expression_forms", "fixtures", "left_hand_loop_symbols.esm"
+            )
+        )
+        g = expression_graph(file)
+        @test [e.target.name for e in g.edges if e.source.name == "M.k"] == ["M.outside"]
+        result = validate(file)
+        @test result.is_valid
+        @test isempty(result.unit_warnings)
+
+        model = file.models["M"]
+        after = substitute_in_equations(model, Dict("k" => IntExpr(5))).equations
+        @test all(isequal(a.rhs, b.rhs) for (a, b) in zip(after[1:(end - 1)], model.equations[1:(end - 1)]))
+        @test isequal(last(after).rhs.args, ASTExpr[IntExpr(3), IntExpr(5)])
+    end
 end

@@ -48,6 +48,7 @@ from .classification import (
     brownian_parameters,
     constant_parameters,
     discrete_parameters,
+    in_left_hand_frame,
     observed_unknowns,
     ode_states,
     sampled_parameters,
@@ -595,7 +596,7 @@ def _process_equation(
     if target is None:
         return
     target_key = builder.add_node(target, "state", None, system_id)
-    for name in _sorted_free_variables(equation.rhs):
+    for name in _sorted_free_variables(in_left_hand_frame(equation.lhs, equation.rhs)):
         source_key = builder.add_node(name, "parameter", None, system_id)
         builder.add_dependency(source_key, target_key, "additive", equation_index, equation.rhs)
 

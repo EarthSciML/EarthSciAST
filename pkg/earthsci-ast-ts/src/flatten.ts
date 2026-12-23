@@ -67,7 +67,13 @@ import type {
 import type { Distribution, ParameterUpdateSpec } from './types.js'
 import { numericValue } from './numeric-literal.js'
 import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
-import { mapChildren, unboundNames } from './expression.js'
+import {
+  boundLoopSymbols,
+  inLeftHandFrame,
+  leftHandLoopSymbols,
+  mapChildren,
+  unboundNames,
+} from './expression.js'
 import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
 import { forEachComponent } from './traverse.js'
 import {
@@ -641,18 +647,6 @@ function walkNodes(expr: Expression | undefined, visit: (node: ExpressionNode) =
   })
 }
 
-/** The loop symbols a `faq` node binds: its `output_idx` plus its `ranges` keys. */
-function binderSymbols(node: ExpressionNode): string[] {
-  const out: string[] = []
-  const outputIdx = (node as { output_idx?: unknown }).output_idx
-  if (Array.isArray(outputIdx)) {
-    for (const sym of outputIdx) if (typeof sym === 'string') out.push(sym)
-  }
-  const ranges = (node as { ranges?: unknown }).ranges
-  if (ranges !== null && typeof ranges === 'object') out.push(...Object.keys(ranges))
-  return out
-}
-
 /**
  * Prefix the plain-string references a `join` clause carries
  * (CONFORMANCE_SPEC §5.5.6).
@@ -781,9 +775,7 @@ function namespaceExpr(
     // `integral`'s `var`, whatever its `op` — are local to its children and
     // must not be namespaced. They are binder NAMES, not child expressions, so
     // the only handling needed is adding them to `bound` for the children.
-    const syms = binderSymbols(expr)
-    const intVar = (expr as { var?: unknown }).var
-    if (typeof intVar === 'string') syms.push(intVar)
+    const syms = boundLoopSymbols(expr)
     if (locals !== undefined) syms.push(...implicitSymbols(expr, locals))
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
@@ -803,7 +795,7 @@ function namespaceExpr(
       // nodes'): a join column resolves against this node's own `ranges`.
       out = {
         ...out,
-        join: namespaceJoin(join, new Set(binderSymbols(expr)), prefix, locals),
+        join: namespaceJoin(join, new Set(boundLoopSymbols(expr)), prefix, locals),
       } as ExpressionNode
     }
     return out
@@ -1304,13 +1296,13 @@ function namespaceEquations(
     const leaveAlone = isInitializationEquation(eq) ? initialization : ordinary
     const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
       namespaceExpr(expr, prefix, leaveAlone, subsystemKeys, locals, bound)
-    // An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
-    // right-hand side too (esm-spec §6.3.1). A name the component declares is
-    // that variable there.
-    const frame = isNode(eq.lhs) && eq.lhs.op === 'faq' ? binderSymbols(eq.lhs) : []
-    const rhs = namespace(eq.rhs, new Set(frame.filter((name) => locals?.has(name) !== true)))
+    // A right-hand side that reads the loops of an indexed left-hand side
+    // `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5 step 2),
+    // so that a later step may move it to another equation.
+    const lhs = namespaceLhs(eq.lhs, eq.rhs, namespace)
+    const rhs = inLeftHandFrame(lhs, namespace(eq.rhs, new Set(leftHandLoopSymbols(eq.lhs))))
     component.equations.push({
-      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
+      lhs,
       rhs,
       sourceSystem: prefix,
       // §4.7.5 steps 1-2: one contribution, authored by this component (a

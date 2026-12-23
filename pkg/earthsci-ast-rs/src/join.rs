@@ -1383,7 +1383,9 @@ pub(crate) fn join_key_parameters(
                 .get(v)
                 .is_some_and(|x| x.var_type == crate::types::VariableType::Unknown)
             {
-                own.entry(v.to_string()).or_insert_with(|| eq.rhs.clone());
+                own.entry(v.to_string()).or_insert_with(|| {
+                    crate::binders::in_left_hand_frame(&eq.lhs, &eq.rhs).into_owned()
+                });
             }
         }
     }

@@ -29,8 +29,10 @@
 //! point, so the answer never depends on `HashMap` iteration order (the
 //! conformance goldens compare order-independently for exactly that reason).
 
-use crate::types::{Equation, Expr, Model, ModelVariable, VariableType};
+use crate::binders::in_left_hand_frame;
+use crate::types::{Equation, Expr, HasSubsystems, Model, ModelVariable, VariableType};
 use indexmap::IndexMap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The `wrt` value naming the independent (time) variable.
@@ -397,7 +399,9 @@ pub fn system_kind(model: &Model) -> SystemKind {
 /// Each observed unknown's defining RHS, keyed by name.
 ///
 /// An observed's definition lives in the model's `equations` (esm-spec
-/// §6.3.1): the equation whose left-hand side is the bare variable.
+/// §6.3.1): the equation whose left-hand side is the bare variable. A
+/// right-hand side that reads the loop symbols of an indexed left-hand side
+/// stands in them here, so that it can be read without its equation.
 pub fn observed_definitions(model: &Model) -> BTreeMap<String, Expr> {
     observed_definitions_of_parts(&model.variables, &model.equations)
 }
@@ -674,7 +678,7 @@ struct UnknownPartition<'a> {
     ode_states: Vec<&'a str>,
     observed: BTreeSet<&'a str>,
     inlined: BTreeSet<&'a str>,
-    observed_definitions: BTreeMap<&'a str, &'a Expr>,
+    observed_definitions: BTreeMap<&'a str, Cow<'a, Expr>>,
 }
 
 impl<'a> UnknownPartition<'a> {
@@ -705,7 +709,7 @@ impl<'a> UnknownPartition<'a> {
                 LhsFormRef::Bare(name) => {
                     if is_unknown(name) {
                         if !observed.contains(name) {
-                            observed_definitions.insert(name, &eq.rhs);
+                            observed_definitions.insert(name, in_left_hand_frame(&eq.lhs, &eq.rhs));
                         }
                         if matches!(eq.lhs, Expr::Variable(_)) {
                             inlined.insert(name);
@@ -837,9 +841,9 @@ fn defines_by_name(equations: &[Equation]) -> bool {
         .any(|eq| matches!(lhs_form_ref(&eq.lhs), LhsFormRef::Bare(_)))
 }
 
-fn owned_definitions(defs: BTreeMap<&str, &Expr>) -> BTreeMap<String, Expr> {
+fn owned_definitions(defs: BTreeMap<&str, Cow<'_, Expr>>) -> BTreeMap<String, Expr> {
     defs.into_iter()
-        .map(|(name, rhs)| (name.to_string(), rhs.clone()))
+        .map(|(name, rhs)| (name.to_string(), rhs.into_owned()))
         .collect()
 }
 

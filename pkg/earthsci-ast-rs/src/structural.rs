@@ -2958,7 +2958,7 @@ fn validate_aggregate_constraints(
         if faq_equations.is_none_or(|faq| faq.get(eq_idx).copied().unwrap_or(true)) {
             faq_bare_array_operand_errors(
                 &equation.lhs,
-                &equation.rhs,
+                &crate::binders::in_left_hand_frame(&equation.lhs, &equation.rhs),
                 &format!("{model_path}/equations/{eq_idx}/rhs"),
                 &var_shapes,
                 &named,

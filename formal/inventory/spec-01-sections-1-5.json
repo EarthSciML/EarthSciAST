@@ -358,6 +358,15 @@
       "note": "No loader refuses a document for declaring major version 1."
     },
     {
+      "id": "spec.4.3.left-hand-loop-symbol-binds-equation",
+      "section": "4.3",
+      "quote": "the binder MUST shadow a declaration of the same name there as it does inside a node",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "Q-164 ruling 2026-12-23: a left-hand side `faq` binds its output symbols over the whole equation, so a bare `k` on the right-hand side is the loop even when the component declares a `k`, and `2*k` is valid there."
+    },
+    {
       "id": "spec.4.3.loop-symbol-shadows-declaration",
       "section": "4.3",
       "quote": "Every transform that resolves names against a component's declarations MUST honor this, flattening's dot-namespacing (esm-libraries-spec §4.7.5 step 2) in particular",

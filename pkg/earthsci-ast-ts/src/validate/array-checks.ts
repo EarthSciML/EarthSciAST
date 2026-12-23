@@ -22,7 +22,7 @@
  * them.
  */
 
-import { isExprNode, forEachChild } from '../expression.js'
+import { isExprNode, forEachChild, inLeftHandFrame } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { qualifiedName } from '../json-pointer.js'
 import { checkBroadcastFn, isElementwiseNode } from '../op-registry.js'
@@ -357,7 +357,7 @@ export function validateFaqBareArrayOperands(
     const lhs = equation.lhs
     const defined = holdsDerivative(lhs) ? new Set<string>() : stringLeaves(lhs)
     axesOf = new Map([...declared].filter(([name]) => !defined.has(name)))
-    walk(rhs as Expr, new Set(), `${modelPath}/equations/${index}/rhs`)
+    walk(inLeftHandFrame(lhs, rhs as Expr), new Set(), `${modelPath}/equations/${index}/rhs`)
   }
   return errors
 }

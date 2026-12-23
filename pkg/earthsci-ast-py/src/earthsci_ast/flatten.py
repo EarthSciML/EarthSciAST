@@ -27,11 +27,13 @@ from .classification import (
     _op,
     cells_set,
     explicit_initial_condition,
+    in_left_hand_frame,
     index_set_extent,
     indexed_observed_extent_mismatch,
     inlined_unknowns,
     is_initial_condition,
     lhs_targets,
+    loop_symbols,
     observed_unknowns,
     ode_states,
 )
@@ -1745,14 +1747,13 @@ def _namespace_equations(
             subsystem_keys=subsystem_keys,
             locals_=locals_,
         )
-        # An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
-        # right-hand side too (esm-spec §6.3.1).
-        frame = eq.lhs if isinstance(eq.lhs, ExprNode) and is_aggregate_op(eq.lhs.op) else None
-        symbols = [*(frame.output_idx or ()), *(frame.ranges or ())] if frame else ()
-        rhs = namespace(eq.rhs, bound=frozenset(s for s in symbols if isinstance(s, str)))
+        lhs = _namespace_lhs(eq.lhs, eq.rhs, namespace)
+        # Written out in its loops (esm-libraries-spec §4.7.5 step 2), so that a
+        # later step may move it to another equation.
+        rhs = in_left_hand_frame(lhs, namespace(eq.rhs, bound=loop_symbols(eq.lhs)))
         component.equations.append(
             FlattenedEquation(
-                lhs=_namespace_lhs(eq.lhs, eq.rhs, namespace),
+                lhs=lhs,
                 rhs=rhs,
                 source_system=prefix,
                 # §4.7.5 steps 1-2: one contribution, authored by this component

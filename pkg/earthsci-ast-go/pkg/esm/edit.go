@@ -980,7 +980,7 @@ func RemoveSpecies(system ReactionSystem, name string) (ReactionSystem, error) {
 		}
 	}
 	for i, eq := range system.ConstraintEquations {
-		if referencesVariable(eq.LHS, name) || referencesVariable(eq.RHS, name) {
+		if referencesVariable(eq.LHS, name) || referencesVariable(inLeftHandFrame(eq.LHS, eq.RHS), name) {
 			add(fmt.Sprintf("constraint_equation %d", i))
 		}
 	}

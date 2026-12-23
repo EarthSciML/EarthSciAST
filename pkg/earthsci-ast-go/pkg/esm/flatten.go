@@ -1473,17 +1473,13 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 		if isInitializationEquation(eq.LHS, eq.RHS) {
 			leaveAlone = initialization
 		}
-		// An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over
-		// the right-hand side too (esm-spec §6.3.1). A name the component
-		// declares is that variable there.
-		var frame map[string]bool
-		if lhs, ok := asExprNode(eq.LHS); ok && lhs.Op == "faq" {
-			frame = expressionBoundNames(lhs, nil)
-			maps.DeleteFunc(frame, func(name string, _ bool) bool { return locals[name] })
-		}
-		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, frame)
+		// A right-hand side that reads the loops of an indexed left-hand side
+		// `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5 step
+		// 2), so that a later step may move it to another equation.
+		lhs := namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
+		rhs := inLeftHandFrame(lhs, namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, leftHandLoopSymbols(eq.LHS)))
 		c.equations = append(c.equations, FlattenedEquation{
-			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
+			LHS:          lhs,
 			RHS:          rhs,
 			SourceSystem: prefix,
 			// §4.7.5 steps 1-2: one contribution, authored by this component (a

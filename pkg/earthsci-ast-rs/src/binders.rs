@@ -13,6 +13,7 @@
 //!   head. Only a BARE name counts; a subscript expression (`i + 1`) is a use
 //!   of a symbol bound elsewhere.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 
@@ -204,6 +205,49 @@ pub(crate) fn free_names(expr: &Expr, kinds: Binders) -> HashSet<String> {
         }
     });
     out
+}
+
+/// The loop symbols an equation's left-hand side binds over the whole equation:
+/// those of a `faq` (`faq{k}(y[k]) ~ …`, or its `D` form). A bare `k` on the
+/// right-hand side is then the loop index, even when the component declares a
+/// `k` (esm-spec §4.3).
+pub(crate) fn left_hand_loop_symbols(lhs: &Expr) -> Vec<&str> {
+    match lhs {
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => node.binders(Binders::SCOPE),
+        _ => Vec::new(),
+    }
+}
+
+/// The right-hand side `rhs` as an expression that stands by itself. In
+/// `faq{k}(y[k]) ~ 2*k` the left-hand side binds the `k` of `2*k`
+/// ([`left_hand_loop_symbols`]), so apart from its equation the right-hand
+/// side reads `faq{k}(2*k)`. One that reads no output symbol of the left-hand
+/// side is returned as it is.
+pub(crate) fn in_left_hand_frame<'a>(lhs: &Expr, rhs: &'a Expr) -> Cow<'a, Expr> {
+    let Expr::Operator(node) = lhs else {
+        return Cow::Borrowed(rhs);
+    };
+    let Some(output) = (node.output_idx.as_ref()).filter(|_| crate::faq::is_faq_op(&node.op))
+    else {
+        return Cow::Borrowed(rhs);
+    };
+    let read = free_names(rhs, Binders::SCOPE);
+    if !output.iter().any(|s| read.contains(s)) {
+        return Cow::Borrowed(rhs);
+    }
+    Cow::Owned(Expr::operator(ExpressionNode {
+        op: node.op.clone(),
+        output_idx: Some(output.clone()),
+        ranges: node.ranges.as_ref().map(|ranges| {
+            ranges
+                .iter()
+                .filter(|(name, _)| output.contains(name))
+                .map(|(name, range)| (name.clone(), range.clone()))
+                .collect()
+        }),
+        expr: Some(Box::new(rhs.clone())),
+        ..Default::default()
+    }))
 }
 
 /// Rename every free variable reference of `expr` in ONE pass: a reference

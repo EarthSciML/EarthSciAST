@@ -69,6 +69,7 @@ from itertools import product
 from typing import Any
 
 from .esm_types import EXPR_WIRE_SPEC, ExprNode
+from .expr_walk import iter_free_names
 
 __all__ = [
     "SYSTEM_KINDS",
@@ -332,6 +333,46 @@ def _lhs(equation: Any) -> Any:
 
 def _rhs(equation: Any) -> Any:
     return _field(equation, "rhs")
+
+
+def loop_symbols(node: Any) -> frozenset[str]:
+    """The loop symbols a ``faq`` binds: its ``output_idx`` names and ``ranges``
+    keys. Empty for any other node.
+
+    On an equation's left-hand side (``faq{k}(y[k]) ~ …``, or its ``D`` form) they
+    are bound over the whole equation: a bare ``k`` on the right-hand side is the
+    loop index, even when the component declares a ``k`` (esm-spec §4.3)."""
+    if _op(node) != "faq":
+        return frozenset()
+    symbols = [
+        *(_slot(node, "output_idx", "output_idx") or ()),
+        *(_slot(node, "ranges", "ranges") or ()),
+    ]
+    return frozenset(s for s in symbols if isinstance(s, str))
+
+
+def in_left_hand_frame(lhs: Any, rhs: Any) -> Any:
+    """The right-hand side ``rhs`` as an expression that stands by itself.
+
+    In ``faq{k}(y[k]) ~ 2*k`` the left-hand side binds the ``k`` of ``2*k``
+    (:func:`loop_symbols`), so apart from its equation the right-hand side reads
+    ``faq{k}(2*k)``. One that reads no output symbol of the left-hand side is
+    returned as it is. Accepts the dict and :class:`ExprNode` spellings."""
+    if _op(lhs) != "faq":
+        return rhs
+    output_idx = _slot(lhs, "output_idx", "output_idx") or []
+    symbols = {s for s in output_idx if isinstance(s, str)}
+    if not symbols or symbols.isdisjoint(iter_free_names(rhs)):
+        return rhs
+    ranges = _slot(lhs, "ranges", "ranges") or {}
+    frame = {
+        "output_idx": list(output_idx),
+        "ranges": {s: r for s, r in ranges.items() if s in symbols},
+        "expr": rhs,
+    }
+    if isinstance(lhs, Mapping):
+        return {"op": "faq", "args": [], **frame}
+    return ExprNode(op="faq", args=[], **frame)
 
 
 def mentions_ic(expr: Any) -> bool:
@@ -663,7 +704,8 @@ def is_ode_state(model: Any, name: str) -> bool:
 
 
 def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
-    """Map each observed unknown to its DEFINING equation's RHS.
+    """Map each observed unknown to its DEFINING equation's RHS, as
+    :func:`in_left_hand_frame` gives it.
 
     An observed unknown is one an equation defines with a bare-variable LHS;
     its definition lives in the model's ``equations`` (esm-spec §6.3.1), and
@@ -689,7 +731,7 @@ def observed_definitions(model: Any, bare_only: bool = False) -> dict[str, Any]:
         name = _base_name(lhs)
         if name is None or name not in declared or name in states:
             continue
-        definitions.setdefault(name, _rhs(equation))
+        definitions.setdefault(name, in_left_hand_frame(lhs, _rhs(equation)))
     return definitions
 
 

@@ -65,6 +65,8 @@ from .classification import (
     is_initial_condition,
     load_time_extent,
     model_nodes,
+    in_left_hand_frame,
+    loop_symbols,
     observed_definitions,
     ode_states,
     system_kind,
@@ -754,7 +756,8 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             lhs = eq.get("lhs")
             defined = faq_bare_exempt_names(lhs, _bare_string_leaves(lhs))
             axes_here = {n: a for n, a in bare_axes.items() if n not in defined}
-            for field_name, name, axes in faq_bare_array_operands(rhs, axes_here):
+            framed = in_left_hand_frame(lhs, rhs)
+            for field_name, name, axes in faq_bare_array_operands(framed, axes_here):
                 emit(
                     FAQ_BARE_ARRAY_OPERAND,
                     _pointer(f"models/{mname}/equations[{i}]/rhs"),
@@ -2105,6 +2108,7 @@ def _check_variable_references(
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
+        frames = _left_hand_frames(m)
         for location, expr, check_bare, phrase, extra in sites:
             if phrase == "assertion reference expression":
                 # The assertion runner binds standalone aliases in the resolved
@@ -2121,7 +2125,7 @@ def _check_variable_references(
                 expr = template_sites(expr, m, location)
             bound_symbols = _expression_bound_symbols(
                 expr, set() if template_sites is not None else None
-            )
+            ) | frames.get("/".join(location.rsplit("/", 2)[-2:]), frozenset())
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
             refs = (
@@ -2784,6 +2788,17 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                         else "assertion expression",
                         {},
                     )
+
+
+def _left_hand_frames(component: dict[str, Any]) -> dict[str, frozenset[str]]:
+    """The loop symbols each equation's left-hand side binds over its right-hand
+    side, keyed by the end of that side's site location (esm-spec §4.3)."""
+    return {
+        f"{field}[{i}]/rhs": symbols
+        for field in ("equations", "initialization_equations", "constraint_equations")
+        for i, eq in enumerate(component.get(field) or [])
+        if isinstance(eq, dict) and (symbols := loop_symbols(eq.get("lhs")))
+    }
 
 
 def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):

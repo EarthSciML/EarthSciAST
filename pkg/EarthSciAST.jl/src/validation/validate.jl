@@ -403,7 +403,7 @@ function _unspecified_keys(file::EsmFile)
     function equations!(scope, pointer, block, eqs)
         for (i, eq) in enumerate(eqs)
             push!(exprs, (scope, "$(pointer)/$(block)/$(i - 1)/lhs", eq.lhs))
-            push!(exprs, (scope, "$(pointer)/$(block)/$(i - 1)/rhs", eq.rhs))
+            push!(exprs, (scope, "$(pointer)/$(block)/$(i - 1)/rhs", in_left_hand_frame(eq.lhs, eq.rhs)))
         end
         return nothing
     end

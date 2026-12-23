@@ -418,7 +418,11 @@ function _collect_model!(
     # equation names the subsystem, not its parent.
     for eq in model.equations
         lhs = _namespace_lhs(_ns, eq.lhs, eq.rhs, tpl_captures)
-        rhs = _ns(eq.rhs)
+        # A right-hand side that reads the loops of an indexed left-hand side
+        # `faq{k}(y[k])` is written out in them (esm-libraries-spec §4.7.5
+        # step 2), so that a later step may move it to another equation.
+        loops = Set{String}(filter(in(local_names), left_hand_loop_symbols(eq.lhs)))
+        rhs = in_left_hand_frame(lhs, _ns(eq.rhs, loops))
         push!(
             st.equations, _FlatEq(
                 Equation(lhs, rhs; _comment = eq._comment),

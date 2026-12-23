@@ -5362,5 +5362,36 @@
     ],
     "is_valid": false,
     "notes": "esm-libraries-spec \u00a74.7.5: a species is exempt only when ONE `operator_compose` entry names both the component holding the equation and the species' reaction system. Here one entry names `Loss` and another names `Chem`, which exempts nothing."
+  },
+  "undefined_variable_beside_left_hand_loop.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'M.j' referenced in equation is not declared",
+        "details": {
+          "variable": "j",
+          "equation_index": 0,
+          "expected_in": "variables"
+        },
+        "names": [
+          "M.j"
+        ]
+      }
+    ],
+    "is_valid": false,
+    "notes": "Structural invalid (esm-spec §4.3 \"Shadowing\"). The left-hand `faq` binds `k` over the whole equation, so `k` is not reported; `j` is bound by nothing and declared nowhere."
+  },
+  "bare_array_operand_beside_left_hand_loop.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "faq_bare_array_operand"
+      }
+    ],
+    "is_valid": false,
+    "notes": "Structural invalid (esm-spec §4.3, §4.3.1). The right-hand side reads the left-hand side's loop `k`, so it is the body of that `faq`, where the array `u` is read through `index(u, k)`."
   }
 }

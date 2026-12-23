@@ -21,7 +21,15 @@
  * The cross-language oracle is `tests/conformance/classification/`.
  */
 
-import type { Equation, Expression, ExpressionNode, Model, ModelVariable } from './types.js'
+import { inLeftHandFrame } from './expression.js'
+import type {
+  Equation,
+  Expression,
+  ExpressionNode,
+  Model,
+  ModelVariable,
+  SubsystemRef,
+} from './types.js'
 import type { ParameterUpdate, ParameterUpdateSpec } from './types.js'
 
 /** The four derived parameter categories (esm-spec §6.3.1). */
@@ -205,7 +213,8 @@ export function observedUnknowns(model: Model): string[] {
 
 /**
  * The DEFINING EXPRESSION of every observed unknown: the RHS of the equation
- * whose LHS names it, bare (`y ~ f(…)`) or indexed (`y[i] ~ f(…)`).
+ * whose LHS names it, bare (`y ~ f(…)`) or indexed (`y[i] ~ f(…)`), as
+ * {@link inLeftHandFrame} gives it.
  *
  * An observed unknown's definition lives in the model's `equations` array, not
  * on its variable declaration; every pass that needs the definition reads it
@@ -229,7 +238,7 @@ export function observedDefinitions(
     const name = baseVariableName(eq.lhs)
     if (name === undefined) continue
     if (!observed.has(name) || defs.has(name)) continue
-    defs.set(name, eq.rhs)
+    defs.set(name, inLeftHandFrame(eq.lhs, eq.rhs))
   }
   return defs
 }
