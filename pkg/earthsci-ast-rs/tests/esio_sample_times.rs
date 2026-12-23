@@ -187,6 +187,17 @@ fn check(
 }
 
 #[test]
+fn missing_successor_file_holds_before_source_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = hourly_doc(dir.path(), "2016-01-03T00:30:00Z");
+    std::fs::remove_file(dir.path().join("h_20160102.ncf")).unwrap();
+    assert_eq!(
+        check(&d, dir.path(), (W0, W1), "Emis.pair", hour(23), hour),
+        [hour(23), hour(23)]
+    );
+}
+
+#[test]
 fn a_two_record_hourly_source_at_half_past() {
     let dir = tempfile::tempdir().unwrap();
     let d = hourly_doc(dir.path(), "2016-01-03T00:30:00Z");

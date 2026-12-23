@@ -107,6 +107,18 @@ function _pst_check(p, t, anchor)
     return times
 end
 
+@testset "provider_sample_times — missing successor file before source end" begin
+    mktempdir() do dir
+        doc = _pst_hourly(dir, "2016-01-03T00:30:00Z")
+        rm(joinpath(dir, "h_20160102.ncf"))
+        provs = providers_from_document(
+            doc; cache_root = joinpath(dir, "cache"), window = (_PST_W0, _PST_W1)
+        )
+        h = _pst_hour
+        @test _pst_check(provs["Emis.pair"], h(23), h) == [h(23), h(23)]
+    end
+end
+
 @testset "provider_sample_times — two records from an hourly source at :30" begin
     mktempdir() do dir
         doc = _pst_hourly(dir, "2016-01-03T00:30:00Z")

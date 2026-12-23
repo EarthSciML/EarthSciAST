@@ -920,13 +920,10 @@ impl EsioProvider {
     /// its table's record anchor (the one its shared decode is keyed by), any
     /// other source by the cadence anchor at or before `origin + t`, EarthSciIO's
     /// [`SourceTemporal::record_anchor`](earthsciio::SourceTemporal::record_anchor)
-    /// on the calendar (a `P1M` source's months exactly). For two records per
-    /// sample the second is EarthSciIO's bracket successor, the next anchor,
-    /// unless that is at or past the source's `end`, where the bracket holds
-    /// the last record twice. The bracket also holds when the successor's file
-    /// cannot be read or does not hold it; that is only known by reading, so
-    /// it is not reflected here. The anchors are on EarthSciIO's own clock, so
-    /// one that [`Self::model_refresh_times`] lists is the same `f64`.
+    /// on the calendar (a `P1M` source's months exactly).
+    /// For two records, read the resolved bracket because a missing successor
+    /// can cause a hold even before the declared end. The anchors use the same clock as
+    /// [`Self::model_refresh_times`].
     ///
     /// Refused for a `t` before the source's start, where no record is.
     pub fn sample_times_at(&self, t: f64) -> Result<Vec<f64>, ProviderError> {
@@ -947,10 +944,20 @@ impl EsioProvider {
             None => temporal.record_anchor(at),
         };
         let mut anchors = vec![anchor];
-        if self.record_dim.is_some() {
-            let next = temporal.next_record_anchor(anchor);
-            let held = temporal.end.is_some_and(|end| next >= end);
-            anchors.push(if held { anchor } else { next });
+        if let Some(dim) = &self.record_dim {
+            let sample = self
+                .inner
+                .sample_at(at)
+                .map_err(|e| err(format!("EarthSciIO sample failed: {e}")))?;
+            let Some(ArrayData::F64(times)) = sample.coords.get(dim).map(|c| &c.field.data) else {
+                return Err(err(format!("missing EarthSciIO bracket times for {dim}")));
+            };
+            // Compare on the loader's clock, then report on the model clock.
+            anchors.push(if times[0] == times[1] {
+                anchor
+            } else {
+                temporal.next_record_anchor(anchor)
+            });
         }
         Ok(anchors
             .into_iter()

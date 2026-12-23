@@ -58,20 +58,15 @@ provider_refresh_times(p::EarthSciIO.Provider) = EarthSciIO.refresh_times(p)
 # The anchors of the records `EarthSciIO.sample_at(p, t)` holds, in record
 # order, on `p`'s own clock (seconds from its time origin, Unix seconds without
 # one): the record at or before `t`, then for two records per sample its
-# successor. Empty for a CONST provider. EarthSciIO's own `_sample_url_times`
-# answers it: the anchor its sampler snaps `t` to (by the calendar for a
-# `temporal` provider, so a `P1M` source's months exactly) and the successor
-# its bracket reads, which is absent where the bracket holds its last record
-# (the successor at or past the source's `stop`, or the last tick of a `times`
-# grid); the held record is then listed twice, as the sample holds it. A
-# successor whose file cannot be read or does not hold it also makes the
-# bracket hold, which only a read shows and this does not reflect. A `t`
-# before the first record raises what `sample_at` raises.
+# successor. Empty for a CONST provider.
+# Only the resolved bracket tells us whether a missing successor made the
+# sampler hold the floor record twice.
 function _record_anchors(p::EarthSciIO.Provider, t::Float64)
     EarthSciIO.is_const(p) && return Float64[]
-    anchors = collect(Float64, EarthSciIO._sample_url_times(p, t))
-    p.records_per_sample == 2 && length(anchors) == 1 && push!(anchors, anchors[1])
-    return anchors
+    if p.records_per_sample == 2
+        return EarthSciIO.sample_at(p, t).coords[p.time_dim].data
+    end
+    return Float64[EarthSciIO._sample_anchor(p, t)]
 end
 
 provider_sample_times(p::EarthSciIO.Provider, t::Real) = _record_anchors(p, Float64(t))
@@ -279,10 +274,10 @@ RecordTable(loader, provider, columns, require_finite; extent_only = false) =
     RecordTable(loader, provider, columns, require_finite, extent_only, nothing, nothing)
 
 # The record anchor (Unix seconds) the source is in at instant `u`: the
-# anchor at or before it that the sampler reads (`_record_anchors`), whether or
+# anchor at or before it that the sampler reads, whether or
 # not it is inside the run window, `nothing` for a const source.
 _record_anchor(p::EarthSciIO.Provider, u::Float64) =
-    EarthSciIO.is_const(p) ? nothing : first(_record_anchors(p, u))
+    EarthSciIO.is_const(p) ? nothing : EarthSciIO._sample_anchor(p, u)
 
 # One numeric EarthSciIO column widened to Float64. A TEXT column with no
 # `codes` map is a modelling mistake, not a silent drop: a model forcing must be
@@ -806,7 +801,7 @@ function provider_sample_times(p::DeclaredProvider, t::Real)
     u = p.origin + Float64(t)
     anchors = p.table === nothing ? _record_anchors(p.inner, u) :
         Float64[_record_anchor(p.table.provider, u)]
-    return Float64[a - p.origin for a in anchors]
+    return anchors .-= p.origin
 end
 
 # The record at model time `t` before the declared select's engine-side part:
