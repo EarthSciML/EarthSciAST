@@ -142,32 +142,71 @@ def lifted_models(models: dict[str, Any]) -> set[str]:
     }
 
 
-def refuse_sibling_reads(component: Any, name: str, lifted: set[str], where: str) -> None:
-    """Refuse a lifted component that reads another lifted one by name (esm-spec
-    §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
-    read on the subscripts of one column, which name no element of the lifted
-    variable."""
-    own = component.get("subsystems") or {}
+def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
+    """Refuse a lifted component that reads another component by name where the
+    lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
+    reads"). The rewrite sees one component, so a read of a lifted one would stay
+    on the subscripts of one column, and a bare array of one that is not lifted
+    would stand whole in an equation for one element."""
+    shapes: dict[str, _Variables] = {}
+    for name in sorted(lifted):
+        component = models[name]
+        own = component.get("subsystems") or {}
 
-    def owners(node: Any) -> Iterator[str]:
-        if isinstance(node, str):
-            if "." in node and not any(c.isspace() for c in node):
-                yield node.split(".", 1)[0]
-        elif isinstance(node, list):
-            for child in node:
-                yield from owners(child)
-        elif isinstance(node, dict):
-            for key, child in node.items():
-                if key != "description":
-                    yield from owners(child)
+        def owner(read: str, own: Any = own, name: str = name) -> str | None:
+            other, dot, _ = read.partition(".")
+            scoped = dot and not any(c.isspace() for c in read)
+            return other if scoped and other != name and other not in own else None
 
-    for other in owners(component):
-        if other in lifted and other != name and other not in own:
-            raise _unsupported(
-                where,
-                f"cannot read a variable of {other!r}, which is lifted too, by name; map it "
-                "to a parameter with a `variable_map`",
-            )
+        names: list[str] = []
+        _walk_json(component, on_str=names.append, skip_keys=frozenset({"description"}), dedup=True)
+        for read in names:
+            if owner(read) in lifted:
+                raise _unsupported(
+                    f"/models/{name}",
+                    f"cannot read {read!r} by name, a variable of a component that is lifted "
+                    "too; map it to a parameter with a `variable_map`",
+                )
+        for _, system in _systems(component):
+            for equation in _equations(system):
+                for read in _bare_reads(equation.get("rhs"), whole=False):
+                    other = owner(read)
+                    if other not in models:
+                        continue
+                    if other not in shapes:
+                        shapes[other] = _variable_shapes(models[other], {})
+                    if shapes[other].shapes.get(read.partition(".")[2]):
+                        raise _unsupported(
+                            f"/models/{name}",
+                            f"cannot read the whole array {read!r} by its bare name; read it "
+                            "through `index`, or map it to a parameter with a `variable_map`",
+                        )
+
+
+def _bare_reads(expr: Any, *, whole: bool) -> Iterator[str]:
+    """The names an equation for one element reads without a subscript. ``whole``
+    says that the operator around ``expr`` reads it as an array."""
+    if isinstance(expr, str):
+        if not whole:
+            yield expr
+        return
+    op = _op(expr)
+    if op is None:
+        return
+    args = expr.get("args", [])
+    if op == "faq":
+        for key in _FAQ_BODY:
+            yield from _bare_reads(expr.get(key), whole=False)
+    elif op == "index":
+        for position, arg in enumerate(args):
+            yield from _bare_reads(arg, whole=position == 0)
+    elif op == "makearray":
+        for value in expr.get("values", []):
+            yield from _bare_reads(value, whole=whole)
+    else:
+        elementwise = op == "broadcast" or op in _SCALAR_OPS
+        for arg in args:
+            yield from _bare_reads(arg, whole=whole or not elementwise)
 
 
 def _value_fields(node: dict[str, Any], index_sets: dict[str, Any]) -> Iterator[str]:

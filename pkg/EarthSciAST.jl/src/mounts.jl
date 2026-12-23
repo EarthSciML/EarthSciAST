@@ -1269,14 +1269,16 @@ any depth, each through [`_resolve_mount_edge`](@ref). Their `index_sets` go to
 `ctx.staged`; their `data_sources` merge into `doc`.
 """
 function _inline_mounts!(doc::AbstractDict{String, Any}, base::_RefBase, ctx::_MountContext)
+    models = get(doc, "models", nothing)
+    lifted = models isa AbstractDict ? _lifted_models(models) : Set{String}()
     for form in _TOPLEVEL_MOUNT_FORMS
         _inline_toplevel_form!(form, doc, base, ctx)
     end
-    models = get(doc, "models", nothing)
     if models isa AbstractDict
         for (mname, model) in collect(models)
             model isa AbstractDict && _inline_model_subsystems!(doc, model, String(mname), base, ctx)
         end
+        _refuse_sibling_reads(models, lifted)
     end
     return doc
 end
@@ -1458,7 +1460,6 @@ function _inline_toplevel_form!(
     )
     components = get(doc, form.block, nothing)
     components isa AbstractDict || return
-    lifted = form.block == "models" ? _lifted_models(components) : Set{String}()
     for (name, entry) in collect(components)
         (
             entry isa AbstractDict && get(entry, "ref", nothing) isa AbstractString &&
@@ -1519,8 +1520,6 @@ function _inline_toplevel_form!(
                 component, edge.lift_over, get(comp, "index_sets", nothing),
                 get(doc, "index_sets", nothing), ctx.env, mount_noun
             )
-            String(name) in lifted &&
-                _refuse_sibling_reads(component, String(name), lifted, mount_noun)
             component isa AbstractDict && delete!(component, "tests")
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)
             _absolutize_nested_refs!(component, target.base)

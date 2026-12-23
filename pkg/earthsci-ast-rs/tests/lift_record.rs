@@ -328,17 +328,19 @@ fn a_component_reads_a_sibling_that_is_not_lifted() {
     let want = [[1.5, 20.5, 300.5], [4.5, 50.5, 700.5]];
     let recorded = record("siblings-unlifted-host.esm");
     let whole = load_path(fixture("siblings-unlifted-host.esm")).unwrap();
-    // The same equation over whole arrays, read by bare name.
-    let mut reader = document("siblings-unlifted-reader.esm");
-    reader["models"]["Reader"]["equations"][0]["rhs"] = json!({"op": "+", "args": [
-        {"op": "*", "args": ["a", "Shared.prof"]}, "Shared.c"]});
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lift_record");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("bare.esm");
-    std::fs::write(&path, reader.to_string()).unwrap();
-    let mut host = document("siblings-unlifted-host.esm");
-    host["models"]["Reader"]["ref"] = json!(path);
-    let bare = recording(&host).unwrap();
+    // The same equation over whole arrays, read by bare name: a cell reads it,
+    // and the lifted equations do not express it.
+    let bare = record("siblings-bare-array-host.esm");
+    for refusal in [
+        load_path(fixture("siblings-bare-array-host.esm"))
+            .unwrap_err()
+            .to_string(),
+        to_json(&bare).unwrap_err().to_string(),
+    ] {
+        for part in ["lift_over_unsupported", "Reader", "Shared.prof"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
+    }
     for compiler in COMPILERS {
         let whole = tendencies(&problem(&whole, compiler).unwrap()).unwrap();
         let cells = per_cell(&recorded, compiler, "Reader.y").unwrap();
@@ -404,6 +406,11 @@ fn siblings_lifted_over_other_axes_are_refused_by_name() {
     }
     for refusal in [
         load_path(fixture("siblings-refused-axes-host.esm"))
+            .unwrap_err()
+            .to_string(),
+        // A mounted document's own lifts are written, and refused, as when it
+        // is loaded by itself.
+        load_path(fixture("siblings-nested-host.esm"))
             .unwrap_err()
             .to_string(),
         flatten(&record("siblings-refused-axes-host.esm"))

@@ -235,6 +235,7 @@ export function resolveSubsystemRefsSync(
   // afterwards the stubs are gone. Only these are re-lowered at the end (see
   // `relowerThroughInlinedMounts`).
   const mountingComponents = componentsWithSubsystemRefs(file)
+  const lifted = liftedModels(file.models)
 
   // esm-spec §4.7 "Working precision crosses a mount": the root's effective
   // precision, which every edge it carries compares its leaf against.
@@ -245,7 +246,6 @@ export function resolveSubsystemRefsSync(
   // mechanism"), not a component with subsystems to walk, so it is inlined
   // here; everything else recurses into its `subsystems`.
   if (file.models) {
-    const lifted = liftedModels(file.models)
     for (const [name, model] of Object.entries(file.models)) {
       const pointer = `/models/${name}`
       if (isTopLevelMountEdge(model)) {
@@ -265,7 +265,6 @@ export function resolveSubsystemRefsSync(
           precision,
           hostIndexSets,
         )
-        refuseSiblingReads(file.models, name, lifted)
       } else {
         resolveModelRefs(
           model,
@@ -329,6 +328,8 @@ export function resolveSubsystemRefsSync(
       )
     }
   }
+
+  refuseSiblingReads(file.models, lifted)
 
   // Attach the registry only if the merge actually contributed axes to a
   // previously index-set-less document (no empty `index_sets: {}` otherwise).
@@ -1894,7 +1895,6 @@ function inlineNestedTopLevelMounts(
   precision: string,
   hostIndexSets: EsmFile['index_sets'],
 ): void {
-  const lifted = liftedModels(leaf.models)
   for (const [name, model] of Object.entries(leaf.models ?? {})) {
     if (!isTopLevelMountEdge(model)) continue
     inlineTopLevelRef(
@@ -1913,7 +1913,6 @@ function inlineNestedTopLevelMounts(
       precision,
       hostIndexSets,
     )
-    refuseSiblingReads(leaf.models, name, lifted)
   }
   for (const [name, rs] of Object.entries(leaf.reaction_systems ?? {})) {
     if (!isTopLevelReactionSystemMountEdge(rs)) continue
@@ -1960,6 +1959,7 @@ function resolveLeafNestedMounts(
   precision: string,
 ): void {
   const hostIndexSets = { ...leaf.index_sets }
+  const lifted = liftedModels(leaf.models)
   inlineNestedTopLevelMounts(
     leaf,
     refBasePath,
@@ -1973,6 +1973,7 @@ function resolveLeafNestedMounts(
     precision,
     hostIndexSets,
   )
+  refuseSiblingReads(leaf.models, lifted)
   for (const model of Object.values(leaf.models ?? {})) {
     resolveModelRefs(
       model as Model,

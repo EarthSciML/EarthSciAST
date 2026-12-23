@@ -137,7 +137,86 @@ pub(crate) fn refuse_sibling_reads(
             ));
         }
     }
-    Ok(())
+    // The rewrite does not know the shape of a variable of a component that is
+    // not lifted, so its bare name would stand for a whole array in an equation
+    // for one element.
+    let bare: Vec<(&LiftedMount, String)> = lifts
+        .iter()
+        .flat_map(|lift| {
+            let component = &document["models"][&lift.component];
+            let own = component.get("subsystems").and_then(Value::as_object);
+            let mut reads = BTreeSet::new();
+            equation_bare_reads(component, &mut reads);
+            reads.retain(|r| {
+                r.contains('.')
+                    && owner(r) != lift.component
+                    && !own.is_some_and(|o| o.contains_key(owner(r)))
+            });
+            reads.into_iter().map(move |r| (lift, r))
+        })
+        .collect();
+    if bare.is_empty() {
+        return Ok(());
+    }
+    let shapes = crate::lift_over::model_shapes(
+        document["models"].clone(),
+        &serde_json::Map::new(),
+        &HashMap::new(),
+    );
+    match bare
+        .iter()
+        .find(|(_, r)| shapes.get(r).is_some_and(|s| !s.is_empty()))
+    {
+        None => Ok(()),
+        Some((lift, read)) => Err(err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!(
+                "'{}', lifted over {:?}, reads the whole array '{read}' by its bare name, which \
+                 the lifted equations do not express; read it through `index`, load with \
+                 `LoadOptions::record_lifts` to evaluate the component per cell, or map it to a \
+                 parameter with a `variable_map` (esm-spec §4.7)",
+                lift.component, lift.over
+            ),
+        )),
+    }
+}
+
+/// The names the equations of a system and of its subsystems read without a
+/// subscript, where the equation computes one element.
+fn equation_bare_reads(system: &Value, out: &mut BTreeSet<String>) {
+    for equation in system["equations"].as_array().into_iter().flatten() {
+        bare_reads(&equation["rhs"], false, out);
+    }
+    for subsystem in system["subsystems"].as_object().into_iter().flatten() {
+        equation_bare_reads(subsystem.1, out);
+    }
+}
+
+/// `whole` says that the operator around `e` reads it as an array.
+fn bare_reads(e: &Value, whole: bool, out: &mut BTreeSet<String>) {
+    let each = |key: &str| e[key].as_array().into_iter().flatten();
+    match e {
+        Value::String(name) if !whole => {
+            out.insert(name.clone());
+        }
+        Value::Object(o) => match o.get("op").and_then(Value::as_str) {
+            Some("faq") => {
+                for key in ["expr", "filter", "key"] {
+                    bare_reads(&e[key], false, out);
+                }
+            }
+            Some("makearray") => each("values").for_each(|v| bare_reads(v, whole, out)),
+            Some("index") => each("args")
+                .enumerate()
+                .for_each(|(i, a)| bare_reads(a, i == 0, out)),
+            Some(op) => {
+                let elementwise = op == "broadcast" || crate::op_registry::is_scalar_operator(op);
+                each("args").for_each(|a| bare_reads(a, whole || !elementwise, out));
+            }
+            None => {}
+        },
+        _ => {}
+    }
 }
 
 /// Take `lift_over` off the document's top-level model edges, before the

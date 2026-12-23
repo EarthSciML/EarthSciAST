@@ -86,37 +86,79 @@ export function liftedModels(models: unknown): Set<string> {
 }
 
 /**
- * Refuse a lifted component that reads another lifted one by name (esm-spec
- * §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
- * read on the subscripts of one column, which name no element of the lifted
- * variable.
+ * Refuse a lifted component that reads another component by name where the
+ * lifted equations cannot say what one cell reads (esm-spec §4.7 "Sibling
+ * reads"). The rewrite sees one component, so a read of a lifted one would stay
+ * on the subscripts of one column, and a bare array of one that is not lifted
+ * would stand whole in an equation for one element.
  */
-export function refuseSiblingReads(
-  models: unknown,
-  name: string,
-  lifted: ReadonlySet<string>,
-): void {
-  if (!lifted.has(name) || lifted.size < 2) return
-  const component = record(record(models)[name])
-  const own = record(component.subsystems)
-  const walk = (value: unknown): void => {
-    if (typeof value === 'string') {
-      const dot = value.indexOf('.')
-      if (dot < 0 || /\s/.test(value)) return
-      const other = value.slice(0, dot)
-      if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
-        throw new EsmMachineryError(
-          ERROR_CODES.LIFT_OVER_UNSUPPORTED,
-          `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
+export function refuseSiblingReads(modelBlock: unknown, lifted: ReadonlySet<string>): void {
+  const models = record(modelBlock)
+  const shapes = new Map<string, ComponentShapes>()
+  for (const name of lifted) {
+    const component = record(models[name])
+    const own = record(component.subsystems)
+    const split = (read: string): [string, string] | undefined => {
+      const dot = read.indexOf('.')
+      const other = read.slice(0, dot)
+      if (dot < 0 || /\s/.test(read) || other === name || Object.hasOwn(own, other))
+        return undefined
+      return [other, read.slice(dot + 1)]
+    }
+    const fail = (message: string): never => {
+      throw new EsmMachineryError(
+        ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+        `models.${name}: lift_over cannot read ${message}`,
+      )
+    }
+    const names = new Set<string>()
+    collectNames({ ...component, description: undefined }, names)
+    for (const read of names) {
+      const other = split(read)?.[0]
+      if (other !== undefined && lifted.has(other)) {
+        fail(
+          `'${read}' by name, a variable of a component that is lifted too; map it to a parameter with a variable_map`,
         )
       }
-    } else if (Array.isArray(value)) {
-      value.forEach(walk)
-    } else if (isObject(value)) {
-      for (const [key, item] of Object.entries(value)) if (key !== 'description') walk(item)
+    }
+    for (const { equation } of new ComponentShapes(component, {}).equations) {
+      for (const read of bareReads(equation.rhs, false)) {
+        const [other, variable] = split(read) ?? []
+        if (other === undefined || variable === undefined || !isObject(models[other])) continue
+        let table = shapes.get(other)
+        if (table === undefined) {
+          table = new ComponentShapes(models[other], {})
+          shapes.set(other, table)
+        }
+        if (table.shapes.get(variable)?.length) {
+          fail(
+            `the whole array '${read}' by its bare name; read it through index, or map it to a parameter with a variable_map`,
+          )
+        }
+      }
     }
   }
-  walk(component)
+}
+
+/**
+ * The names an equation for one element reads without a subscript. `whole` says
+ * that the operator around `value` reads it as an array.
+ */
+function* bareReads(value: unknown, whole: boolean): Generator<string> {
+  if (typeof value === 'string') {
+    if (!whole) yield value
+  } else if (isObject(value) && typeof value.op === 'string') {
+    if (value.op === 'faq') {
+      for (const field of faqBodyFields) yield* bareReads(value[field], false)
+    } else if (value.op === 'makearray') {
+      for (const item of array(value.values)) yield* bareReads(item, whole)
+    } else {
+      const elementwise = value.op === 'broadcast' || isScalarOperator(value.op)
+      for (const [position, arg] of array(value.args).entries()) {
+        yield* bareReads(arg, value.op === 'index' ? position === 0 : whole || !elementwise)
+      }
+    }
+  }
 }
 
 function isConstArray(value: unknown): boolean {

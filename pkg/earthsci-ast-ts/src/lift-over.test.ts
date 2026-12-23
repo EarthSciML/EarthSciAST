@@ -635,15 +635,19 @@ describe('mount-edge lift_over', () => {
     )
   })
 
-  it.each(['per-cell-only', 'const', 'siblings', 'siblings-refused-axes'])(
-    'refuses %s, which the lifted equations cannot express',
-    (name) => {
-      const file = loadPath(`${fixture}/${name}-host.esm`, { onUnitWarning: () => {} })
-      expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
-        expect.objectContaining({ code: 'lift_over_unsupported' }),
-      )
-    },
-  )
+  it.each([
+    'per-cell-only',
+    'const',
+    'siblings',
+    'siblings-refused-axes',
+    'siblings-bare-array',
+    'siblings-nested',
+  ])('refuses %s, which the lifted equations cannot express', (name) => {
+    const file = loadPath(`${fixture}/${name}-host.esm`, { onUnitWarning: () => {} })
+    expect(() => resolveSubsystemRefsSync(file, fixture)).toThrow(
+      expect.objectContaining({ code: 'lift_over_unsupported' }),
+    )
+  })
 
   it('reads a sibling that is not lifted on its own shape', () => {
     const file = loadPath(`${fixture}/siblings-unlifted-host.esm`, { onUnitWarning: () => {} })

@@ -689,47 +689,93 @@ func liftedModels(edges map[string]any) map[string]bool {
 	return lifted
 }
 
-// refuseLiftedSiblingReads refuses a lifted component that reads another lifted
-// one by name (esm-spec §4.7 "Sibling reads"). The rewrite sees one component,
-// so it would leave the read on the subscripts of one column, which name no
-// element of the lifted variable.
-func refuseLiftedSiblingReads(component map[string]any, name string, lifted map[string]bool) error {
-	if !lifted[name] || len(lifted) < 2 {
-		return nil
-	}
-	own, _ := component["subsystems"].(map[string]any)
-	var walk func(any) error
-	walk = func(raw any) error {
-		switch value := raw.(type) {
-		case string:
-			other, _, scoped := strings.Cut(value, ".")
-			if !scoped || strings.ContainsFunc(value, unicode.IsSpace) || other == name || !lifted[other] {
-				return nil
+// refuseLiftedSiblingReads refuses a lifted component that reads another
+// component by name where the lifted equations cannot say what one cell reads
+// (esm-spec §4.7 "Sibling reads"). The rewrite sees one component, so a read of
+// a lifted one would stay on the subscripts of one column, and a bare array of
+// one that is not lifted would stand whole in an equation for one element.
+func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) error {
+	siblings := map[string]mountLiftVariables{}
+	for _, name := range sortedKeys(lifted) {
+		component, _ := models[name].(map[string]any)
+		own, _ := component["subsystems"].(map[string]any)
+		split := func(read string) (other, variable string, ok bool) {
+			other, variable, scoped := strings.Cut(read, ".")
+			_, subsystem := own[other]
+			return other, variable, scoped && !subsystem && other != name && !strings.ContainsFunc(read, unicode.IsSpace)
+		}
+		refuse := func(format string, args ...any) error {
+			return withETPath(newETErr(CodeLiftOverUnsupported, fmt.Sprintf("model %q: `lift_over` cannot read ", name)+
+				fmt.Sprintf(format, args...)+" (esm-spec §4.7)"), "/models/"+name)
+		}
+		described := maps.Clone(component)
+		delete(described, "description")
+		names := map[string]bool{}
+		liftNames(described, names)
+		for _, read := range sortedKeys(names) {
+			if other, _, ok := split(read); ok && lifted[other] {
+				return refuse("%q by name, a variable of a component that is lifted too; map it to a parameter with a `variable_map`", read)
 			}
-			if _, subsystem := own[other]; subsystem {
-				return nil
-			}
-			return newETErr(CodeLiftOverUnsupported, fmt.Sprintf(
-				"model %q: `lift_over` cannot read a variable of %q, which is lifted too, by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, other))
-		case []any:
-			for _, item := range value {
-				if err := walk(item); err != nil {
-					return err
-				}
-			}
-		case map[string]any:
-			for _, key := range sortedKeys(value) {
-				if key == "description" {
+		}
+		var equations []mountLiftEquation
+		collectMountLift(component, "", mountLiftVariables{}, &equations)
+		for _, eq := range equations {
+			for _, read := range liftBareReads(eq.raw["rhs"], false) {
+				other, variable, ok := split(read)
+				sibling, found := models[other].(map[string]any)
+				if !ok || !found {
 					continue
 				}
-				if err := walk(value[key]); err != nil {
-					return err
+				if siblings[other] == nil {
+					lift := mountLift{shapes: mountLiftVariables{}}
+					var defined []mountLiftEquation
+					collectMountLift(sibling, "", lift.shapes, &defined)
+					lift.inferShapes(defined)
+					siblings[other] = lift.shapes
+				}
+				if len(siblings[other][variable]) != 0 {
+					return refuse("the whole array %q by its bare name; read it through `index`, or map it to a parameter with a `variable_map`", read)
 				}
 			}
 		}
-		return nil
 	}
-	return walk(component)
+	return nil
+}
+
+// liftBareReads lists the names an equation for one element reads without a
+// subscript. `whole` says that the operator around raw reads it as an array.
+func liftBareReads(raw any, whole bool) []string {
+	if name, ok := raw.(string); ok {
+		if whole {
+			return nil
+		}
+		return []string{name}
+	}
+	node, _ := raw.(map[string]any)
+	op, _ := node["op"].(string)
+	var out []string
+	switch op {
+	case "":
+	case "faq":
+		for _, field := range liftFAQBodyFields {
+			out = append(out, liftBareReads(node[field], false)...)
+		}
+	case "makearray":
+		values, _ := node["values"].([]any)
+		for _, value := range values {
+			out = append(out, liftBareReads(value, whole)...)
+		}
+	default:
+		args, _ := node["args"].([]any)
+		for i, arg := range args {
+			array := whole || op != "broadcast" && !isScalarOperator(op)
+			if op == "index" {
+				array = i == 0
+			}
+			out = append(out, liftBareReads(arg, array)...)
+		}
+	}
+	return out
 }
 
 func (c mountLiftCell) readsComponent(raw any, bound map[string]bool) bool {

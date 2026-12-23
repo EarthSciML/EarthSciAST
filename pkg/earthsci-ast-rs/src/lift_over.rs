@@ -1816,7 +1816,17 @@ pub(crate) fn document_shapes(
     let mut models = json!({"models": document.get("models").cloned().unwrap_or(json!({}))});
     crate::lower_expression_templates::expand(&mut models)?;
     crate::lower_expression_templates::strip_template_origins(&mut models);
-    let root = json!({"subsystems": models["models"].take()});
+    Ok(model_shapes(models["models"].take(), index_sets, known))
+}
+
+/// [`document_shapes`] of a `models` block as it stands: a variable declared
+/// without a shape and defined by an operator reference counts as a scalar.
+pub(crate) fn model_shapes(
+    models: Value,
+    index_sets: &Map<String, Value>,
+    known: &HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    let root = json!({"subsystems": models});
     let mut vars = HashMap::new();
     collect_vars(&root, &mut Vec::new(), &mut vars);
     let mut shapes: HashMap<String, Vec<String>> = vars
@@ -1834,7 +1844,7 @@ pub(crate) fn document_shapes(
     for k in names {
         table.shapes.entry(k).or_default();
     }
-    Ok(table.shapes)
+    table.shapes
 }
 
 /// Infer the shape of each variable declared without one from its defining

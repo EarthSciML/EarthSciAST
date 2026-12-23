@@ -950,6 +950,7 @@ fn resolve_loaded_leaf(
     // has not closed yet. They land in `apply_staged_index_sets` after the
     // close below.
     let leaf_env = root_metaparameter_env(comp, &bindings);
+    let lifted = crate::lift_record::edges(comp);
     let staged_nested = walk_top_level(
         comp,
         &DocScope {
@@ -963,6 +964,7 @@ fn resolve_loaded_leaf(
         visited,
         true,
     )?;
+    crate::lift_record::refuse_sibling_reads(comp, &lifted)?;
 
     // §9.7.10 form A: the edge's `expression_template_imports` inject a
     // discretization into the leaf's own scope BEFORE resolution, so the

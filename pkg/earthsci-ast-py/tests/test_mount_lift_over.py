@@ -518,7 +518,15 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
 
 
 @pytest.mark.parametrize(
-    "document", ["per-cell-only", "const", "siblings", "siblings-refused-axes"]
+    "document",
+    [
+        "per-cell-only",
+        "const",
+        "siblings",
+        "siblings-refused-axes",
+        "siblings-bare-array",
+        "siblings-nested",
+    ],
 )
 def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
     with pytest.raises(SubsystemRefError) as refused:

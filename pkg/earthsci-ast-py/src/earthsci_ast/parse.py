@@ -2778,6 +2778,7 @@ def _resolve_model_subsystems(
         leaf_index_sets = dict(parsed.index_sets)
         leaf_precision = _declared_element_type(parsed)
         leaf_effective = leaf_precision or precision
+        lifted = lifted_models(parsed.models)
         resolve_model_refs(
             parsed,
             new_base,
@@ -2787,6 +2788,7 @@ def _resolve_model_subsystems(
             _enclosing_precision=precision,
             _forwarded=forward,
         )
+        _refuse_sibling_reads(parsed, lifted)
 
         # Extract the single top-level model. A data source is NOT a component
         # from 1.0.0, so a referenced file carrying only `data_sources` no longer
@@ -3002,6 +3004,19 @@ def resolve_subsystem_refs(
         )
 
 
+def _refuse_sibling_reads(esm_file: EsmFile, lifted: set[str]) -> None:
+    """:func:`refuse_sibling_reads` on a document whose mounts have resolved."""
+    if not lifted:
+        return
+    from .serialize import _serialize_subsystem
+
+    models = {name: _serialize_subsystem(model) for name, model in esm_file.models.items()}
+    try:
+        refuse_sibling_reads(models, lifted)
+    except MountLiftError as exc:
+        raise SubsystemRefError(str(exc), code=exc.code) from exc
+
+
 def resolve_model_refs(
     esm_file: EsmFile,
     base_path: str,
@@ -3078,7 +3093,6 @@ def resolve_model_refs(
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
     mounted = False
-    lifted = lifted_models(esm_file.models)
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
         for name, value in getattr(esm_file, form.block).items():
@@ -3103,16 +3117,6 @@ def resolve_model_refs(
                 forwarded=_forwarded,
             )
             mounted = True
-            if form is _MODEL_MOUNT and name in lifted and len(lifted) > 1:
-                from .serialize import _serialize_subsystem
-
-                pointer = f"/{form.block}/{name}"
-                try:
-                    refuse_sibling_reads(
-                        _serialize_subsystem(resolved[name]), name, lifted, pointer
-                    )
-                except MountLiftError as exc:
-                    raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
         setattr(esm_file, form.block, resolved)
     if mounted:
         _reaggregate_component_events(esm_file)
@@ -3287,6 +3291,7 @@ def _resolve_toplevel_mount(
     # dict and the next line raises `AttributeError: 'dict' object has no
     # attribute 'name'` — a raw language-level error where a diagnostic belongs.
     child_env = _child_fold_env(parent_metaparameters, leaf_env)
+    lifted = lifted_models(parsed.models)
     resolve_model_refs(
         parsed,
         new_base,
@@ -3296,6 +3301,7 @@ def _resolve_toplevel_mount(
         _enclosing_precision=precision,
         _forwarded=forward,
     )
+    _refuse_sibling_reads(parsed, lifted)
 
     # A top-level ref must resolve to exactly one component of its form's kind
     # (or the one its selector names). Unlike a subsystem ref, a component of
@@ -3878,6 +3884,7 @@ def _load_data(
         esm_file.index_sets = _raw_index_sets
 
     host_index_sets = dict(esm_file.index_sets)
+    lifted = lifted_models(esm_file.models)
     # Resolve top-level model references first so every entry in
     # esm_file.models is a concrete Model (rather than a `{ref: ...}` dict)
     # before resolve_subsystem_refs — which assumes `model.subsystems` exists
@@ -3908,6 +3915,7 @@ def _load_data(
         parent_metaparameters=root_meta_env,
         _host_index_sets=host_index_sets,
     )
+    _refuse_sibling_reads(esm_file, lifted)
     # esm-spec §9.6.4 rule 1: a mounted leaf keeps its references and its
     # definitions join the registry of the top-level component it is mounted
     # under. This binding resolves mounts on the typed tree, after the
