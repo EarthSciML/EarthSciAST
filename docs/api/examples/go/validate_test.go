@@ -35,5 +35,5 @@ func Example_validate() {
 	// true
 	// false
 	// undefined_variable /models/Broken/equations/0/rhs
-	// Undefined variable 'k'
+	// Undefined variable 'Broken.k'
 }

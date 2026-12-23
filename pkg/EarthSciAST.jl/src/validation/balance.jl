@@ -158,9 +158,7 @@ function validate_model_balance(model::Model, path::String, scope::String)::Vect
     _foreach_component(model, path; scope) do m, _, _, s
         rel = s == scope ? "" : s[(ncodeunits(scope) + 2):end]
         heads = _subsystem_keys(m)
-        # A bare or subsystem-headed name is below `m`; any other dotted name
-        # is a top-level path (esm-spec §4.6).
-        scoped(n) = !occursin('.', n) || _reads_local_subsystem(heads, n) ? "$s.$n" : n
+        scoped(n) = _scoped_name(s, n, heads)
         for u in unknowns(m)
             push!(unknown_list, isempty(rel) ? u : "$rel.$u")
             _is_array_shape(m.variables[u].shape) && push!(arrayed, "$s.$u")
@@ -201,7 +199,7 @@ function validate_model_balance(model::Model, path::String, scope::String)::Vect
         # declare.
         _report!(
             errors, ERROR_CODES.EQUATION_COUNT_MISMATCH, path,
-            "Model declares unknown '$(first(missing_for))' but has no defining " *
+            "Model declares unknown '$scope.$(first(missing_for))' but has no defining " *
                 "equation for it",
             details
         )

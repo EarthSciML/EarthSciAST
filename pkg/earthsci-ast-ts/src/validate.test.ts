@@ -11,6 +11,76 @@ import type { ValidationResult } from './validate.js'
 import { loadFixture, readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it.each([
+    ['A/B', 'A~1B'],
+    ['A~1B', 'A~01B'],
+  ])('preserves the component name %s in diagnostics', (name, token) => {
+    const component = {
+      variables: { x: { type: 'unknown' } },
+      equations: [{ lhs: 'x', rhs: 'missing' }],
+    }
+    const result = validate({
+      esm: '2.7.0',
+      metadata: { name: 'Pointer tokens' },
+      models: { [name]: { ...component, subsystems: { [name]: component } } },
+    })
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'undefined_variable',
+          path: `/models/${token}/equations/0/rhs`,
+          message: `Variable "${name}.missing" referenced in equation is not declared`,
+        }),
+        expect.objectContaining({
+          code: 'undefined_variable',
+          path: `/models/${token}/subsystems/${token}/equations/0/rhs`,
+          message: `Variable "${name}.${name}.missing" referenced in equation is not declared`,
+        }),
+      ]),
+    )
+  })
+
+  it('qualifies a reference to a subsystem that shares its parent name', () => {
+    const result = validate({
+      esm: '2.7.0',
+      metadata: { name: 'Local subsystem head' },
+      models: {
+        M: {
+          variables: {},
+          equations: [],
+          subsystems: { M: { variables: {}, equations: [] } },
+          discrete_events: [
+            {
+              name: 'update',
+              trigger: { type: 'preset_times', times: [1] },
+              affects: [{ lhs: 'M.missing', rhs: 0 }],
+            },
+          ],
+        },
+      },
+    })
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors).toContainEqual(
+      expect.objectContaining({
+        code: 'event_var_undeclared',
+        message: 'Variable "M.M.missing" in event affects is not declared',
+        details: { variable: 'M.missing' },
+      }),
+    )
+  })
+
+  it('names the authored override key and its resolved target in shape findings', () => {
+    const result = validateText(readFixture('invalid', 'inline_array_shape_mismatch_override.esm'))
+    expect(result.structural_errors).toContainEqual(
+      expect.objectContaining({
+        path: '/models/TestModel/tests/0/parameter_overrides/k',
+        code: 'inline_array_shape_mismatch',
+        message: expect.stringContaining("Override 'k' for variable 'TestModel.k'"),
+      }),
+    )
+  })
+
   it('keeps a transform loop variable inside its FAQ', () => {
     const doc = JSON.parse(readFixture('invalid', 'variable_map_transform_unscoped_reference.esm'))
     doc.esm = '2.4.0'
@@ -1010,21 +1080,25 @@ describe('spec-sanctioned constructs the checker used to reject', () => {
     })
   })
 
-  it('promotes an unparseable unit to unit_parse_error at the variable', () => {
+  it.each([
+    ['TestModel', 'c', '/models/TestModel/variables/c'],
+    ['A/B', 'c~1', '/models/A~1B/variables/c~01'],
+  ])('reports one unit_parse_error at the variable in model %s', (model, variable, path) => {
     const result = validate({
       esm: '1.0.0',
       metadata: { name: 'bad-unit' },
       models: {
-        TestModel: {
-          variables: { c: { type: 'unknown', units: 'not_a_unit' } },
-          equations: [{ lhs: { op: 'D', args: ['c'], wrt: 't' }, rhs: 0 }],
+        [model]: {
+          variables: { [variable]: { type: 'unknown', units: 'not_a_unit' } },
+          equations: [{ lhs: { op: 'D', args: [variable], wrt: 't' }, rhs: 0 }],
         },
       },
     })
+    expect(result.schema_errors).toEqual([])
     const parseErrors = result.structural_errors.filter((e) => e.code === 'unit_parse_error')
     expect(parseErrors).toHaveLength(1)
-    expect(parseErrors[0].path).toBe('/models/TestModel/variables/c')
-    expect(parseErrors[0].details).toMatchObject({ variable: 'c', units: 'not_a_unit' })
+    expect(parseErrors[0].path).toBe(path)
+    expect(parseErrors[0].details).toMatchObject({ variable, units: 'not_a_unit' })
   })
 })
 

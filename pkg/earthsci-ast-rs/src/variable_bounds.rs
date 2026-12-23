@@ -11,7 +11,7 @@ use crate::EsmFile;
 use crate::inline_test_checks::pointer_token;
 use crate::structural::{
     ObservedScope, document_observeds, for_each_model_node, implicitly_declared_symbols,
-    referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading,
+    referenced_names, resolve_observed_ref, resolve_scoped_ref, scoped_reading, subsystem_heads,
 };
 use crate::types::{HasSubsystems, VariableBound};
 use crate::validate::{StructuralError, StructuralErrorCode, SystemInfo};
@@ -107,12 +107,8 @@ fn reaction_parameter_shape(file: &EsmFile, system: &str, member: &str) -> Optio
 
 /// What a bound reference resolved to.
 enum Target {
-    /// A variable of a model node, by full scoped name, with its declared
-    /// shape.
-    Variable {
-        full: String,
-        shape: Option<Vec<String>>,
-    },
+    /// A variable of a model node, with its declared shape.
+    Variable { shape: Option<Vec<String>> },
     /// A reaction-system species or parameter, at any nesting depth. Species
     /// are scalar; `shape` is the parameter's declared shape, `None` where it
     /// is scalar.
@@ -171,12 +167,7 @@ pub(crate) fn validate_variable_bounds(
             path.to_string(),
             Node {
                 pointer: pointer.to_string(),
-                heads: model
-                    .subsystems
-                    .iter()
-                    .flatten()
-                    .map(|(k, _)| k.clone())
-                    .collect(),
+                heads: subsystem_heads(model),
                 shapes: variables
                     .iter()
                     .map(|(name, v)| (name.clone(), v.shape.clone()))
@@ -246,7 +237,10 @@ pub(crate) fn validate_variable_bounds(
                 errors.push(StructuralError {
                     path: var_pointer,
                     code: StructuralErrorCode::VariableBoundsInverted,
-                    message: format!("'{name}' has lb {l} greater than ub {u}"),
+                    message: format!(
+                        "'{}' has lb {l} greater than ub {u}",
+                        scoped_reading(Some(&node.heads), path, name)
+                    ),
                     details: serde_json::json!({ "variable": name, "lb": l, "ub": u }),
                 });
             }
@@ -277,13 +271,16 @@ impl Ctx<'_> {
         pointer: &str,
         errors: &mut Vec<StructuralError>,
     ) {
+        let heads = self.nodes.get(from).map(|n| &n.heads);
+        let referenced = scoped_reading(heads, from, reference);
         // Rule 1: the reference resolves.
-        let Some(target) = self.resolve(from, reference) else {
+        let Some(target) = self.resolve(&referenced, reference) else {
+            let bounded = scoped_reading(heads, from, name);
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::UndefinedVariable,
                 message: format!(
-                    "Variable \"{reference}\" referenced as the {which} of '{name}' but not \
+                    "Variable \"{referenced}\" referenced as the {which} of '{bounded}' but not \
                      declared"
                 ),
                 details: serde_json::json!({ "variable": reference, "bound": which }),
@@ -293,11 +290,15 @@ impl Ctx<'_> {
         let Some(observed) = self.observed else {
             return;
         };
-        let details = serde_json::json!({
-            "variable": name,
-            "bound": which,
-            "reference": reference,
-        });
+        // The same scoped names serve the dependency walk and the findings.
+        let bounded = scoped_reading(heads, from, name);
+        let details = || {
+            serde_json::json!({
+                "variable": name,
+                "bound": which,
+                "reference": reference,
+            })
+        };
 
         // Rule 2: the referenced shape is scalar or the bounded variable's.
         let target_shape = match &target {
@@ -311,66 +312,55 @@ impl Ctx<'_> {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundShapeMismatch,
                 message: format!(
-                    "The {which} of '{name}' references '{reference}', shaped {}; a bound must \
+                    "The {which} of '{bounded}' references '{referenced}', shaped {}; a bound must \
                      be scalar or the bounded variable's shape {}",
                     shape_label(target_shape),
                     shape_label(own_shape)
                 ),
-                details: details.clone(),
+                details: details(),
             });
         }
 
         // Rule 3: the reference is not the variable itself, nor an observed
         // whose definition reaches it.
-        let Target::Variable { full, .. } = &target else {
+        let Target::Variable { .. } = target else {
             return;
         };
-        let bounded = format!("{from}.{name}");
-        if *full == bounded {
+        if referenced == bounded {
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundCircular,
-                message: format!("The {which} of '{name}' refers to '{reference}' itself"),
-                details,
+                message: format!("The {which} of '{bounded}' refers to '{referenced}' itself"),
+                details: details(),
             });
             return;
         }
-        if let Some(chain) = self.observed_chain_to(observed, full, &bounded) {
-            let local = |n: &String| {
-                n.strip_prefix(from)
-                    .and_then(|r| r.strip_prefix('.'))
-                    .unwrap_or(n)
-                    .to_string()
-            };
-            let rendered: Vec<String> = chain.iter().map(local).collect();
+        if let Some(chain) = self.observed_chain_to(observed, &referenced, &bounded) {
             errors.push(StructuralError {
                 path: pointer.to_string(),
                 code: StructuralErrorCode::VariableBoundCircular,
                 message: format!(
-                    "The {which} of '{name}' refers to '{reference}', whose definition depends \
-                     on '{name}' ({})",
-                    rendered.join(" -> ")
+                    "The {which} of '{bounded}' refers to '{referenced}', whose definition \
+                     depends on '{bounded}' ({})",
+                    chain.join(" -> ")
                 ),
-                details,
+                details: details(),
             });
         }
     }
 
-    /// Resolve `reference`, read in the model node `from`, as a free variable
-    /// reference in that node's expressions resolves (esm-spec §4.6).
-    fn resolve(&self, from: &str, reference: &str) -> Option<Target> {
-        let full = scoped_reading(self.nodes.get(from).map(|n| &n.heads), from, reference);
+    /// Resolve the full name already read in the declaring model's scope.
+    fn resolve(&self, full: &str, reference: &str) -> Option<Target> {
         let (system, member) = full.rsplit_once('.')?;
         if let Some(shape) = self.nodes.get(system).and_then(|n| n.shapes.get(member)) {
             return Some(Target::Variable {
                 shape: shape.clone(),
-                full,
             });
         }
         if !reference.contains('.') {
             return None;
         }
-        resolve_scoped_ref(&full, self.system_refs).ok()?;
+        resolve_scoped_ref(full, self.system_refs).ok()?;
         let shape = self
             .observed
             .and_then(|_| reaction_parameter_shape(self.esm_file, system, member));

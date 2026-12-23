@@ -16,12 +16,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_var' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_var' referenced in equation is not declared",
         "details": {
           "variable": "undefined_var",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_var"
+        ]
       }
     ],
     "is_valid": false
@@ -54,12 +57,15 @@
       {
         "path": "/reaction_systems/TestReactions/reactions/0/products/0/species",
         "code": "undefined_species",
-        "message": "Species 'NO2' referenced in reaction is not declared",
+        "message": "Species 'TestReactions.NO2' referenced in reaction is not declared",
         "details": {
           "species": "NO2",
           "reaction_id": "R1",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "TestReactions.NO2"
+        ]
       }
     ],
     "is_valid": false
@@ -70,12 +76,15 @@
       {
         "path": "/reaction_systems/TestReactions/reactions/0/rate",
         "code": "undefined_parameter",
-        "message": "Parameter 'undefined_k' referenced in rate expression is not declared",
+        "message": "Parameter 'TestReactions.undefined_k' referenced in rate expression is not declared",
         "details": {
           "parameter": "undefined_k",
           "reaction_id": "R1",
           "expected_in": "parameters"
-        }
+        },
+        "names": [
+          "TestReactions.undefined_k"
+        ]
       }
     ],
     "is_valid": false
@@ -231,13 +240,16 @@
       {
         "path": "/models/TestModel/continuous_events/0/affects/0/lhs",
         "code": "event_var_undeclared",
-        "message": "Variable 'undefined_velocity' in event affects is not declared",
+        "message": "Variable 'TestModel.undefined_velocity' in event affects is not declared",
         "details": {
           "variable": "undefined_velocity",
           "event_name": "ground_bounce",
           "event_type": "continuous",
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_velocity"
+        ]
       }
     ],
     "is_valid": false
@@ -248,14 +260,17 @@
       {
         "path": "/models/TestModel/discrete_events/0/affects/0",
         "code": "event_affects_parameter",
-        "message": "Event 'parameter_update' affects 'valid_param', which is a parameter; an event may affect unknowns only",
+        "message": "Event 'parameter_update' affects 'TestModel.valid_param', which is a parameter; an event may affect unknowns only",
         "details": {
           "variable": "valid_param",
           "variable_type": "parameter",
           "event_name": "parameter_update",
           "event_type": "discrete",
           "remedy": "declare the change as the parameter's own update (esm-spec 5.4)"
-        }
+        },
+        "names": [
+          "TestModel.valid_param"
+        ]
       }
     ],
     "is_valid": false,
@@ -321,12 +336,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_concentration' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_concentration' referenced in equation is not declared",
         "details": {
           "variable": "undefined_concentration",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_concentration"
+        ]
       }
     ],
     "is_valid": false
@@ -337,12 +355,15 @@
       {
         "path": "/models/UnboundConstGatherOperand/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'missingFactor' referenced in equation is not declared",
+        "message": "Variable 'UnboundConstGatherOperand.missingFactor' referenced in equation is not declared",
         "details": {
           "variable": "missingFactor",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "UnboundConstGatherOperand.missingFactor"
+        ]
       }
     ],
     "is_valid": false
@@ -353,12 +374,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_energy' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_energy' referenced in equation is not declared",
         "details": {
           "variable": "undefined_energy",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_energy"
+        ]
       }
     ],
     "is_valid": false
@@ -369,12 +393,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -386,12 +413,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -403,12 +433,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -419,7 +452,10 @@
     "structural_errors": [
       {
         "path": "/models/M/equations/0/rhs",
-        "code": "undefined_variable"
+        "code": "undefined_variable",
+        "names": [
+          "M.missing"
+        ]
       }
     ],
     "is_valid": false,
@@ -431,12 +467,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -448,12 +487,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -465,12 +507,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -482,24 +527,30 @@
       {
         "path": "/reaction_systems/ChemSystem/reactions/0/substrates/1/species",
         "code": "undefined_species",
-        "message": "Species 'undefined_species' referenced in reaction substrates is not declared",
+        "message": "Species 'ChemSystem.undefined_species' referenced in reaction substrates is not declared",
         "details": {
           "species": "undefined_species",
           "reaction_id": "R1",
           "location": "substrates",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "ChemSystem.undefined_species"
+        ]
       },
       {
         "path": "/reaction_systems/ChemSystem/reactions/0/products/0/species",
         "code": "undefined_species",
-        "message": "Species 'NO2' referenced in reaction products is not declared",
+        "message": "Species 'ChemSystem.NO2' referenced in reaction products is not declared",
         "details": {
           "species": "NO2",
           "reaction_id": "R1",
           "location": "products",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "ChemSystem.NO2"
+        ]
       }
     ],
     "is_valid": false,
@@ -511,13 +562,16 @@
       {
         "path": "/reaction_systems/ChemSystem/reactions/0/products/1/species",
         "code": "undefined_species",
-        "message": "Species 'undefined_radical' referenced in reaction products is not declared",
+        "message": "Species 'ChemSystem.undefined_radical' referenced in reaction products is not declared",
         "details": {
           "species": "undefined_radical",
           "reaction_id": "R1",
           "location": "products",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "ChemSystem.undefined_radical"
+        ]
       }
     ],
     "is_valid": false,
@@ -529,12 +583,15 @@
       {
         "path": "/reaction_systems/ChemSystem/reactions/0/rate",
         "code": "undefined_parameter",
-        "message": "Parameter 'undefined_photolysis_rate' referenced in rate expression is not declared",
+        "message": "Parameter 'ChemSystem.undefined_photolysis_rate' referenced in rate expression is not declared",
         "details": {
           "parameter": "undefined_photolysis_rate",
           "reaction_id": "photolysis",
           "expected_in": "parameters"
-        }
+        },
+        "names": [
+          "ChemSystem.undefined_photolysis_rate"
+        ]
       }
     ],
     "is_valid": false,
@@ -546,12 +603,15 @@
       {
         "path": "/reaction_systems/ChemSystem/reactions/0/rate",
         "code": "undefined_parameter",
-        "message": "Parameter 'undefined_activation_energy' referenced in rate expression is not declared",
+        "message": "Parameter 'ChemSystem.undefined_activation_energy' referenced in rate expression is not declared",
         "details": {
           "parameter": "undefined_activation_energy",
           "reaction_id": "arrhenius",
           "expected_in": "parameters"
-        }
+        },
+        "names": [
+          "ChemSystem.undefined_activation_energy"
+        ]
       }
     ],
     "is_valid": false,
@@ -651,14 +711,17 @@
       {
         "path": "/models/TestModel/discrete_events/0/affects/0/lhs",
         "code": "event_var_undeclared",
-        "message": "Variable 'undefined_parameter' in event affects is not declared",
+        "message": "Variable 'TestModel.undefined_parameter' in event affects is not declared",
         "details": {
           "variable": "undefined_parameter",
           "event_name": "parameter_update",
           "event_type": "discrete",
           "location": "affects",
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.undefined_parameter"
+        ]
       }
     ],
     "is_valid": false
@@ -669,7 +732,7 @@
       {
         "path": "/models/TestModel/discrete_events/0/affects/0",
         "code": "event_affects_parameter",
-        "message": "Event 'invalid_discrete_update' affects 'k', which is a parameter; an event may affect unknowns only",
+        "message": "Event 'invalid_discrete_update' affects 'TestModel.k', which is a parameter; an event may affect unknowns only",
         "details": {
           "variable": "k",
           "variable_type": "parameter",
@@ -677,7 +740,10 @@
           "event_type": "discrete",
           "trigger_type": "periodic",
           "remedy": "declare the change as update: {kind: \"schedule\", interval: 60.0} on 'k' (esm-spec 5.4)"
-        }
+        },
+        "names": [
+          "TestModel.k"
+        ]
       }
     ],
     "is_valid": false,
@@ -1068,7 +1134,11 @@
             "ModelB.b",
             "ModelA.a"
           ]
-        }
+        },
+        "names": [
+          "ModelA.a",
+          "ModelB.b"
+        ]
       }
     ],
     "is_valid": false
@@ -1086,7 +1156,11 @@
             "ModelN.a",
             "ModelN.Sub.c"
           ]
-        }
+        },
+        "names": [
+          "ModelN.Sub.c",
+          "ModelN.a"
+        ]
       }
     ],
     "is_valid": false
@@ -1322,24 +1396,30 @@
       {
         "path": "/reaction_systems/TestRxns/reactions/0/substrates/1/species",
         "code": "undefined_species",
-        "message": "Species 'UndefinedSpecies' referenced in reaction substrates is not declared",
+        "message": "Species 'TestRxns.UndefinedSpecies' referenced in reaction substrates is not declared",
         "details": {
           "species": "UndefinedSpecies",
           "reaction_id": "R1",
           "location": "substrates",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "TestRxns.UndefinedSpecies"
+        ]
       },
       {
         "path": "/reaction_systems/TestRxns/reactions/0/products/0/species",
         "code": "undefined_species",
-        "message": "Species 'NO2' referenced in reaction products is not declared",
+        "message": "Species 'TestRxns.NO2' referenced in reaction products is not declared",
         "details": {
           "species": "NO2",
           "reaction_id": "R1",
           "location": "products",
           "expected_in": "species"
-        }
+        },
+        "names": [
+          "TestRxns.NO2"
+        ]
       }
     ],
     "is_valid": false
@@ -2722,10 +2802,13 @@
       {
         "path": "/models/TestModel/equations/1/rhs",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in observed variable expression but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in observed variable expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false,
@@ -2737,10 +2820,13 @@
       {
         "path": "/models/TestModel/guesses/y",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in guesses expression but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in guesses expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2751,10 +2837,13 @@
       {
         "path": "/models/TestModel/equations/1/rhs",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in initialization equation but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in initialization equation but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2765,10 +2854,13 @@
       {
         "path": "/models/TestModel/continuous_events/0/conditions/0",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in continuous event condition but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in continuous event condition but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2779,10 +2871,13 @@
       {
         "path": "/models/TestModel/continuous_events/0/affects/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in continuous event affect RHS but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in continuous event affect RHS but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2793,10 +2888,13 @@
       {
         "path": "/reaction_systems/TestReactions/continuous_events/0/conditions/0",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in continuous event condition but not declared",
+        "message": "Variable \"TestReactions.undefined_xyz\" referenced in continuous event condition but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestReactions.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2807,10 +2905,13 @@
       {
         "path": "/models/TestModel/discrete_events/0/trigger/expression",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in discrete event trigger expression but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in discrete event trigger expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2821,10 +2922,13 @@
       {
         "path": "/models/TestModel/discrete_events/0/affects/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in discrete event affect RHS but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in discrete event affect RHS but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2835,10 +2939,13 @@
       {
         "path": "/models/TestModel/tests/0/assertions/0/reference",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in assertion reference expression but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in assertion reference expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2849,12 +2956,15 @@
       {
         "path": "/reaction_systems/TestReactions/constraint_equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+        "message": "Variable 'TestReactions.undefined_xyz' referenced in equation is not declared",
         "details": {
           "variable": "undefined_xyz",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestReactions.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2865,10 +2975,13 @@
       {
         "path": "/reaction_systems/TestReactions/discrete_events/0/trigger/expression",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in discrete event trigger expression but not declared",
+        "message": "Variable \"TestReactions.undefined_xyz\" referenced in discrete event trigger expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestReactions.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2879,10 +2992,13 @@
       {
         "path": "/models/TestModel/tests/0/assertions/0/variable",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in assertion variable but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in assertion variable but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -2962,13 +3078,16 @@
       {
         "path": "/models/TestModel/tests/0/assertions/0",
         "code": "assertion_rank_mismatch",
-        "message": "Assertion on shaped variable \"u\" selects no scalar (give coords, reduce, or an element name)",
+        "message": "Assertion on shaped variable \"TestModel.u\" selects no scalar (give coords, reduce, or an element name)",
         "details": {
           "variable": "u",
           "shape": [
             "x"
           ]
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false
@@ -2979,11 +3098,14 @@
       {
         "path": "/models/TestModel/tests/0/assertions/0",
         "code": "assertion_rank_mismatch",
-        "message": "Assertion on scalar variable \"y\" carries coords or reduce",
+        "message": "Assertion on scalar variable \"TestModel.y\" carries coords or reduce",
         "details": {
           "variable": "y",
           "shape": []
-        }
+        },
+        "names": [
+          "TestModel.y"
+        ]
       }
     ],
     "is_valid": false
@@ -3022,10 +3144,13 @@
       {
         "path": "/reaction_systems/TestReactions/tests/0/assertions/0/reference",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in assertion reference expression but not declared",
+        "message": "Variable \"TestReactions.undefined_xyz\" referenced in assertion reference expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestReactions.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -3036,10 +3161,13 @@
       {
         "path": "/models/TestModel/variables/v/update/from/unit_conversion",
         "code": "undefined_variable",
-        "message": "Variable \"undefined_xyz\" referenced in unit_conversion expression but not declared",
+        "message": "Variable \"TestModel.undefined_xyz\" referenced in unit_conversion expression but not declared",
         "details": {
           "variable": "undefined_xyz"
-        }
+        },
+        "names": [
+          "TestModel.undefined_xyz"
+        ]
       }
     ],
     "is_valid": false
@@ -3330,7 +3458,7 @@
       {
         "path": "/models/OperandIndexSetNotInResult/equations/0/rhs",
         "code": "array_shape_mismatch",
-        "message": "Operand 'z1' of the array-level expression for 'dp' is declared over index set 'lev', which 'dp' is not shaped over",
+        "message": "Operand 'OperandIndexSetNotInResult.z1' of the array-level expression for 'OperandIndexSetNotInResult.dp' is declared over index set 'lev', which 'OperandIndexSetNotInResult.dp' is not shaped over",
         "details": {
           "variable": "dp",
           "operand": "z1",
@@ -3342,7 +3470,11 @@
             "lat"
           ],
           "missing_index_set": "lev"
-        }
+        },
+        "names": [
+          "OperandIndexSetNotInResult.dp",
+          "OperandIndexSetNotInResult.z1"
+        ]
       }
     ],
     "is_valid": false,
@@ -3846,20 +3978,26 @@
       {
         "path": "/models/Decay/subsystems/Inner/variables/x/default",
         "code": "array_default_without_shape",
-        "message": "Model 'Inner' variable 'x' has inline array data as its default but declares no shape; inline array data is a shaped variable's value (esm-spec \u00a76.3)",
+        "message": "Variable 'Decay.Inner.x' has inline array data as its default but declares no shape; inline array data is a shaped variable's value (esm-spec \u00a76.3)",
         "details": {
           "variable": "x",
           "variable_type": "unknown"
-        }
+        },
+        "names": [
+          "Decay.Inner.x"
+        ]
       },
       {
         "path": "/models/Decay/variables/k/default",
         "code": "array_default_without_shape",
-        "message": "Model 'Decay' variable 'k' has inline array data as its default but declares no shape; inline array data is a shaped variable's value (esm-spec \u00a76.3)",
+        "message": "Variable 'Decay.k' has inline array data as its default but declares no shape; inline array data is a shaped variable's value (esm-spec \u00a76.3)",
         "details": {
           "variable": "k",
           "variable_type": "parameter"
-        }
+        },
+        "names": [
+          "Decay.k"
+        ]
       }
     ],
     "is_valid": false,
@@ -3874,15 +4012,21 @@
         "message": "Equation 0 defines 'Top.sub.L', which is a parameter; an equation defines unknowns only",
         "details": {
           "variable": "Top.sub.L"
-        }
+        },
+        "names": [
+          "Top.sub.L"
+        ]
       },
       {
         "path": "/models/Top/equations/1/lhs",
         "code": "equation_defines_parameter",
-        "message": "Equation 1 defines 'k', which is a parameter; an equation defines unknowns only",
+        "message": "Equation 1 defines 'Top.k', which is a parameter; an equation defines unknowns only",
         "details": {
           "variable": "k"
-        }
+        },
+        "names": [
+          "Top.k"
+        ]
       }
     ],
     "is_valid": false,
@@ -3909,18 +4053,24 @@
       {
         "path": "/models/M/equations/0/lhs",
         "code": "equation_defines_parameter",
-        "message": "Equation 0 defines 'k', which is a parameter; an equation defines unknowns only",
+        "message": "Equation 0 defines 'M.k', which is a parameter; an equation defines unknowns only",
         "details": {
           "variable": "k"
-        }
+        },
+        "names": [
+          "M.k"
+        ]
       },
       {
         "path": "/models/M/equations/1/lhs",
         "code": "equation_defines_parameter",
-        "message": "Equation 1 defines 'w', which is a parameter; an equation defines unknowns only",
+        "message": "Equation 1 defines 'M.w', which is a parameter; an equation defines unknowns only",
         "details": {
           "variable": "w"
-        }
+        },
+        "names": [
+          "M.w"
+        ]
       }
     ],
     "is_valid": false,
@@ -4446,11 +4596,15 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "undefined_variable",
-        "message": "Variable \"x_cap\" referenced as the ub of 'x' but not declared",
+        "message": "Variable \"M.x_cap\" referenced as the ub of 'M.x' but not declared",
         "details": {
           "variable": "x_cap",
           "bound": "ub"
-        }
+        },
+        "names": [
+          "M.x_cap",
+          "M.x"
+        ]
       }
     ],
     "is_valid": false,
@@ -4462,12 +4616,16 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "variable_bound_shape_mismatch",
-        "message": "The ub of 'x' references 'cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
+        "message": "The ub of 'M.x' references 'M.cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
         "details": {
           "variable": "x",
           "bound": "ub",
           "reference": "cap"
-        }
+        },
+        "names": [
+          "M.x",
+          "M.cap"
+        ]
       }
     ],
     "is_valid": false,
@@ -4479,12 +4637,16 @@
       {
         "path": "/models/M/variables/Q/lb",
         "code": "variable_bound_shape_mismatch",
-        "message": "The lb of 'Q' references 'Q_min', shaped [ion]; a bound must be scalar or the bounded variable's shape [salt]",
+        "message": "The lb of 'M.Q' references 'M.Q_min', shaped [ion]; a bound must be scalar or the bounded variable's shape [salt]",
         "details": {
           "variable": "Q",
           "bound": "lb",
           "reference": "Q_min"
-        }
+        },
+        "names": [
+          "M.Q",
+          "M.Q_min"
+        ]
       }
     ],
     "is_valid": false,
@@ -4496,12 +4658,16 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "variable_bound_shape_mismatch",
-        "message": "The ub of 'x' references 'Chem.Pool.cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
+        "message": "The ub of 'M.x' references 'Chem.Pool.cap', shaped [salt]; a bound must be scalar or the bounded variable's shape (scalar)",
         "details": {
           "variable": "x",
           "bound": "ub",
           "reference": "Chem.Pool.cap"
-        }
+        },
+        "names": [
+          "M.x",
+          "Chem.Pool.cap"
+        ]
       }
     ],
     "is_valid": false,
@@ -4513,12 +4679,15 @@
       {
         "path": "/models/M/variables/x/lb",
         "code": "variable_bound_circular",
-        "message": "The lb of 'x' refers to 'x' itself",
+        "message": "The lb of 'M.x' refers to 'M.x' itself",
         "details": {
           "variable": "x",
           "bound": "lb",
           "reference": "x"
-        }
+        },
+        "names": [
+          "M.x"
+        ]
       }
     ],
     "is_valid": false,
@@ -4530,12 +4699,17 @@
       {
         "path": "/models/M/variables/x/ub",
         "code": "variable_bound_circular",
-        "message": "The ub of 'x' refers to 'a', whose definition depends on 'x' (a -> b -> x)",
+        "message": "The ub of 'M.x' refers to 'M.a', whose definition depends on 'M.x' (M.a -> M.b -> M.x)",
         "details": {
           "variable": "x",
           "bound": "ub",
           "reference": "a"
-        }
+        },
+        "names": [
+          "M.x",
+          "M.a",
+          "M.b"
+        ]
       }
     ],
     "is_valid": false,
@@ -4547,12 +4721,15 @@
       {
         "path": "/models/M/variables/x",
         "code": "variable_bounds_inverted",
-        "message": "'x' has lb 2 greater than ub 1",
+        "message": "'M.x' has lb 2 greater than ub 1",
         "details": {
           "variable": "x",
           "lb": 2,
           "ub": 1
-        }
+        },
+        "names": [
+          "M.x"
+        ]
       }
     ],
     "is_valid": false,
@@ -4601,12 +4778,15 @@
       {
         "path": "/models/TestModel/equations/0/rhs",
         "code": "undefined_variable",
-        "message": "Variable 'gamma' referenced in equation is not declared",
+        "message": "Variable 'TestModel.gamma' referenced in equation is not declared",
         "details": {
           "variable": "gamma",
           "equation_index": 0,
           "expected_in": "variables"
-        }
+        },
+        "names": [
+          "TestModel.gamma"
+        ]
       }
     ],
     "is_valid": false,
@@ -4689,7 +4869,7 @@
       {
         "path": "/models/TestModel/variables/flat/default",
         "code": "inline_array_shape_mismatch",
-        "message": "Variable 'flat': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.3)",
+        "message": "Variable 'TestModel.flat': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.3)",
         "details": {
           "variable": "flat",
           "shape": [
@@ -4700,12 +4880,15 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.flat"
+        ]
       },
       {
         "path": "/models/TestModel/variables/ragged/default",
         "code": "inline_array_shape_mismatch",
-        "message": "Variable 'ragged': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.3)",
+        "message": "Variable 'TestModel.ragged': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.3)",
         "details": {
           "variable": "ragged",
           "shape": [
@@ -4716,12 +4899,15 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.ragged"
+        ]
       },
       {
         "path": "/models/TestModel/variables/short/default",
         "code": "inline_array_shape_mismatch",
-        "message": "Variable 'short': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.3)",
+        "message": "Variable 'TestModel.short': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.3)",
         "details": {
           "variable": "short",
           "shape": [
@@ -4730,7 +4916,10 @@
           "extents": [
             3
           ]
-        }
+        },
+        "names": [
+          "TestModel.short"
+        ]
       }
     ],
     "is_valid": false,
@@ -4742,7 +4931,7 @@
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/k",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'k': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "message": "Override 'k' for variable 'TestModel.k': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "k",
           "shape": [
@@ -4751,12 +4940,15 @@
           "extents": [
             3
           ]
-        }
+        },
+        "names": [
+          "TestModel.k"
+        ]
       },
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/r",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'r': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "message": "Override 'r' for variable 'TestModel.r': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "r",
           "shape": [
@@ -4767,12 +4959,15 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.r"
+        ]
       },
       {
         "path": "/models/TestModel/tests/0/parameter_overrides/w",
         "code": "inline_array_shape_mismatch",
-        "message": "Override 'w': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "message": "Override 'w' for variable 'TestModel.w': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "w",
           "shape": [
@@ -4783,7 +4978,10 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.w"
+        ]
       }
     ],
     "is_valid": false,
@@ -4795,7 +4993,7 @@
       {
         "path": "/models/TestModel/tests/0/initial_conditions/q",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'q': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'q' for variable 'TestModel.q': inline array data is ragged; it does not match the declared shape [x, species] with extents [3, 2] (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "q",
           "shape": [
@@ -4806,12 +5004,15 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.q"
+        ]
       },
       {
         "path": "/models/TestModel/tests/0/initial_conditions/u",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'u': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'u' for variable 'TestModel.u': inline array data has extent 2 on axis 'x' but the declared extent is 3 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "u",
           "shape": [
@@ -4820,12 +5021,15 @@
           "extents": [
             3
           ]
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       },
       {
         "path": "/models/TestModel/tests/0/initial_conditions/v",
         "code": "inline_array_shape_mismatch",
-        "message": "Initial condition 'v': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
+        "message": "Initial condition 'v' for variable 'TestModel.v': inline array data has rank 1 but the declared shape [x, species] has rank 2 (esm-spec \u00a76.6.2)",
         "details": {
           "variable": "v",
           "shape": [
@@ -4836,7 +5040,10 @@
             3,
             2
           ]
-        }
+        },
+        "names": [
+          "TestModel.v"
+        ]
       }
     ],
     "is_valid": false,
@@ -4848,7 +5055,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords key 'z' is not an index set of its shape [x, y] (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords key 'z' is not an index set of its shape [x, y] (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -4856,7 +5063,10 @@
             "y"
           ],
           "axis": "z"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,
@@ -4868,7 +5078,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords x = 3.6 resolves to index 4, outside 1..3 (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords x = 3.6 resolves to index 4, outside 1..3 (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -4876,7 +5086,10 @@
             "y"
           ],
           "axis": "x"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,
@@ -4888,7 +5101,7 @@
       {
         "path": "/models/TestModel/tests/0/assertions/1",
         "code": "assertion_coords_invalid",
-        "message": "Assertion on \"u\": coords leave axis 'x' (extent 3) unpinned (esm-spec \u00a76.6.5)",
+        "message": "Assertion on \"TestModel.u\": coords leave axis 'x' (extent 3) unpinned (esm-spec \u00a76.6.5)",
         "details": {
           "variable": "u",
           "shape": [
@@ -4896,7 +5109,10 @@
             "y"
           ],
           "axis": "x"
-        }
+        },
+        "names": [
+          "TestModel.u"
+        ]
       }
     ],
     "is_valid": false,
@@ -5077,7 +5293,10 @@
         "details": {
           "variable": "zzz",
           "equation_index": 0
-        }
+        },
+        "names": [
+          "A.S.zzz"
+        ]
       }
     ],
     "is_valid": false,
@@ -5100,7 +5319,10 @@
         "details": {
           "variable": "vmax",
           "equation_index": 0
-        }
+        },
+        "names": [
+          "M.Sub.vmax"
+        ]
       }
     ],
     "is_valid": false,

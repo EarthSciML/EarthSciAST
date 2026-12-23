@@ -53,9 +53,8 @@ function _de_bstatic_uncached(ctx::_DECtx, b::_E._OopBatchNode)::Bool
         hasproperty(p, b.sym) || return false
         return getfield(p, b.sym) isa Real
     elseif k === _E._NK_CONST_GATHER
-        # The scalar walk's `_de_static`, asked of every lane's node. A lane
-        # whose subscript reads the state is not host data
-        # (`_de_batch_cgather`).
+        # Fold only if every lane's subscripts are host data, using the same
+        # test as the scalar walk for each original node.
         return all(nd -> all(ch -> _de_static(ctx, ch), nd.children), b.nodes)
     elseif k === _E._NK_CONTRACTION
         return all(c -> _de_bstatic(ctx, c), b.children)
@@ -68,11 +67,9 @@ function _de_bstatic_uncached(ctx::_DECtx, b::_E._OopBatchNode)::Bool
     return false
 end
 
-# Lane `l` of a host-static batch subtree, by the interpreter's own ladder —
-# `_de_hostval` restricted to one lane.
-function _de_bhostval(
-        ctx::_DECtx, b::_E._OopBatchNode, l::Int, ::Type{T} = Float64
-    )::T where {T}
+# Lane `l` of a host-static batch subtree, in Float64, by the interpreter's own
+# ladder — `_de_hostval` restricted to one lane.
+function _de_bhostval(ctx::_DECtx, b::_E._OopBatchNode, l::Int)::Float64
     k = b.kind
     if k === _E._NK_LITERAL
         return isempty(b.lanes_f) ? b.literal : b.lanes_f[l]
@@ -81,21 +78,22 @@ function _de_bhostval(
     elseif k === _E._NK_PARAM
         return Float64(getfield(ctx.p, b.sym)::Real)
     elseif k === _E._NK_CONST_GATHER
-        return _de_hostval(ctx, b.nodes[l], T)
+        return _de_hostval(ctx, b.nodes[l])
     elseif k === _E._NK_CONTRACTION
-        terms = T[_de_bhostval(ctx, c, l, T) for c in b.children]
-        return _de_host_fold(ctx, b.op, T(b.literal), terms)
+        terms = Float64[_de_bhostval(ctx, c, l) for c in b.children]
+        return _de_host_fold(ctx, b.op, b.literal, terms)
     elseif k === _E._NK_CONTRACTION_LOOP
         body = b.children[1]
         r = b.refs[l]
-        terms = T[]
+        terms = Float64[]
         for kk in b.lo:b.step:b.hi
             _de_set_counter!(ctx, r, kk)
-            push!(terms, _de_bhostval(ctx, body, l, T))
+            push!(terms, _de_bhostval(ctx, body, l))
         end
-        return _de_host_fold(ctx, b.op, T(b.literal), terms)
+        return _de_host_fold(ctx, b.op, b.literal, terms)
     end
-    return _de_host_lazy_op(ctx, b.op, b.children, ch -> _de_bhostval(ctx, ch, l, T), T)
+    c = Any[_de_bhostval(ctx, ch, l) for ch in b.children]
+    return _de_host_op(ctx, b.op, c)
 end
 
 function _de_btry_fold(ctx::_DECtx, b::_E._OopBatchNode, L::Int)::Union{Nothing, _DEVal}
@@ -128,45 +126,30 @@ function _de_batch_rectangular(ctx::_DECtx, b::_E._OopBatchNode)::Bool
 end
 
 # Resolve one rectangular column through the same loop bindings as an
-# unroll. Lanes vary fastest, as for the existing seeded reduce. An entry
-# outside `live` is not evaluated and holds zero.
+# unroll. Lanes vary fastest, as for the existing seeded reduce.
 function _de_batch_term_entries(
-        f::F, ::Type{T}, ctx::_DECtx, loop::_E._OopBatchNode, L::Int, terms,
-        live::Union{Nothing, Vector{Bool}} = nothing
+        f::F, ::Type{T}, ctx::_DECtx, loop::_E._OopBatchNode, L::Int, terms
     ) where {F, T}
-    out = zeros(T, L * length(terms))
+    out = Vector{T}(undef, L * length(terms))
     for (j, k) in enumerate(terms)
         for r in loop.refs
             _de_set_counter!(ctx, r, k)
         end
         for l in 1:L
-            q = (j - 1) * L + l
-            (live === nothing || live[q]) && (out[q] = f(l))
+            out[(j - 1) * L + l] = f(l)
         end
     end
     return out
 end
 
-# A discarded entry can contain an out-of-range table read or a host-folded
-# op that raises a domain error. State values can be selected after emission.
-function _de_rectangular_needs_mask(ctx::_DECtx, b::_E._OopBatchNode)::Bool
-    b.kind === _E._NK_CONST_GATHER && return true
-    b.kind === _E._NK_OP || return false
-    return _de_bstatic(ctx, b) || any(child -> _de_rectangular_needs_mask(ctx, child), b.children)
-end
-
-# `live` marks the entries whose value the program uses: a host-static guard
-# discards the others, and the interpreter never evaluates them, so a table read
-# there may be out of range.
 function _de_batch_rectangular_body(
-        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms,
-        live::Union{Nothing, Vector{Bool}} = nothing
+        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms
     )::_E._OopBatchNode
     k = b.kind
     if k === _E._NK_LITERAL && isempty(b.lanes_f)
         return b
     elseif _de_bstatic(ctx, b)
-        values = _de_batch_term_entries(Float64, ctx, loop, L, terms, live) do l
+        values = _de_batch_term_entries(Float64, ctx, loop, L, terms) do l
             _de_bhostval(ctx, b, l)
         end
         return _E._mkbatch(kind = _E._NK_LITERAL, lanes_f = values)
@@ -183,29 +166,8 @@ function _de_batch_rectangular_body(
         isempty(b.slots) && return b
         return _E._mkbatch(kind = k, payload = b.payload, slots = repeat(b.slots, length(terms)))
     elseif k === _E._NK_OP
-        if b.op === :ifelse && length(b.children) == 3
-            cond, yes, no = b.children
-            if _de_bstatic(ctx, cond) &&
-                    (_de_rectangular_needs_mask(ctx, yes) || _de_rectangular_needs_mask(ctx, no))
-                column = _de_batch_rectangular_body(ctx, cond, loop, L, terms, live)
-                taken = if !isempty(column.lanes_f)
-                    map(!iszero, column.lanes_f)
-                elseif live !== nothing && !iszero(column.literal)
-                    live
-                else
-                    fill(!iszero(column.literal), L * length(terms))
-                end
-                other = live === nothing ? map(!, taken) : map((lv, tk) -> lv && !tk, live, taken)
-                children = _E._OopBatchNode[
-                    column,
-                    _de_batch_rectangular_body(ctx, yes, loop, L, terms, taken),
-                    _de_batch_rectangular_body(ctx, no, loop, L, terms, other),
-                ]
-                return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
-            end
-        end
         children = _E._OopBatchNode[
-            _de_batch_rectangular_body(ctx, child, loop, L, terms, live) for child in b.children
+            _de_batch_rectangular_body(ctx, child, loop, L, terms) for child in b.children
         ]
         return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
     end
@@ -253,87 +215,92 @@ function _de_scalar_counted(
     return _de_batch_counted(ctx, loop, 1, cache)
 end
 
-# ---- lanes that take different routes ----------------------------------------
-
-# One lane vector from `parts`, each the value of the lanes it names.
-function _de_merge_lanes(
-        ctx::_DECtx, parts::Vector{Tuple{Vector{Int}, _DEVal}}, L::Int
-    )::_DEVal
-    length(parts) == 1 && return parts[1][2]
-    srcs = Vector{_DESlot}(nothing, L)
-    for (sel, v) in parts, (j, l) in enumerate(sel)
-        srcs[l] = (v, v.len == 1 ? 1 : j)
-    end
-    return _de_emit_runs(ctx, srcs)
+# Keep the scalar walk for selectors with host control flow or specialized
+# folds. The batch walk visits both branches and emits folds generically.
+function _de_batch_selector(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::Bool
+    k = nd.kind
+    k === _E._NK_CONST_GATHER && return _de_static(ctx, nd)
+    k === _E._NK_STATE_GATHER && return true
+    k === _E._NK_OP || return isempty(nd.children)
+    op = nd.op
+    op === :ifelse && (length(nd.children) != 3 || _de_static(ctx, nd.children[1])) && return false
+    op in (:and, :or) && _de_static(ctx, nd) && return false
+    op === :+ && _de_count(ctx, fr, nd) !== nothing && return false
+    return all(ch -> _de_batch_selector(ctx, fr, ch), nd.children)
 end
 
-# `ifelse` on a host-static guard, walking each branch over only the lanes that
-# take it, as the scalar walk does: the interpreter never evaluates the other
-# branch, whose table read may be out of range. `nothing` where the guard is not
-# host data, or where both branches are used and neither reads a table: then one
-# select over whole lanes gives the same values.
-function _de_batch_guarded(
-        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
-    )::Union{Nothing, _DEVal}
-    (b.op === :ifelse && length(b.children) == 3) || return nothing
-    cond, yes, no = b.children
-    _de_bstatic(ctx, cond) || return nothing
-    (ctx.precision === Float64 || _de_host_guard32(cond)) || return nothing
-    taken = Bool[_de_bhostval(ctx, cond, l, ctx.precision) != 0 for l in 1:L]
-    all(taken) && return _de_batch(ctx, yes, L, cache)
-    any(taken) || return _de_batch(ctx, no, L, cache)
-    (_de_batch_reads_table(yes) || _de_batch_reads_table(no)) || return nothing
-    parts = map(((findall(taken), yes), (findall(!, taken), no))) do (sel, branch)
-        (sel, _de_batch(ctx, _E._oop_batch_lanes(branch, sel), length(sel), cache))
+function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
+    first_node = first(lanes)
+    cg = first_node.payload::_E._ConstGatherArray
+    axes = _E._OopBatchNode[]
+    wraps = Symbol[]
+    for d in eachindex(first_node.children)
+        nodes = _E._Node[nd.children[d] for nd in lanes]
+        n, pol = cg.dims[d], cg.boundary[d]
+        wrap = :none
+        for nd in nodes
+            _de_batch_selector(ctx, fr, nd) || return nothing
+            # Prove each original selector before combining lanes. A failed
+            # proof is diagnosed by the scalar walk in its original order.
+            r = _de_subrange(ctx, fr, nd)
+            r === nothing && return nothing
+            if !_de_cg_inside(r, n)
+                _de_cg_wraps(n, pol) || return nothing
+                wrap = pol
+            end
+        end
+        axis = _E._oop_batch_lower(nodes)
+        axis === nothing && return nothing
+        push!(axes, axis)
+        push!(wraps, wrap)
     end
-    return _de_merge_lanes(ctx, collect(parts), L)
+    return (; cg, axes, wraps)
 end
 
-_de_batch_reads_table(b::_E._OopBatchNode)::Bool =
-    b.kind === _E._NK_CONST_GATHER || any(_de_batch_reads_table, b.children)
+function _de_batch_cgather_emit(ctx::_DECtx, plan, L::Int, cache::Vector{_DEVal})::_DEVal
+    subs = _DEVal[
+        _de_un(ctx, _hlo.round_nearest_afz, _de_batch(ctx, axis, L, cache)) for axis in plan.axes
+    ]
+    return _de_cg_emit(ctx, plan.cg, subs, plan.wraps)
+end
 
-# A const gather some lanes of which have computed subscripts. The signature
-# wildcards the array and its subscripts, so the lanes may read different arrays
-# at subscripts of different shapes, and some may be host data. The host lanes
-# are one constant. The others are grouped by array and subscript shape, and
-# each group is one computed-subscript read (`_de_cgather`), under the same
-# range proof as the scalar walk's.
 function _de_batch_cgather(
         ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
-    )::_DEVal
-    parts = Tuple{Vector{Int}, _DEVal}[]
-    host = Int[]
-    order = Any[]
-    groups = Dict{Any, Vector{Int}}()
-    for (l, nd) in enumerate(b.nodes)
-        if _de_static(ctx, nd)
-            push!(host, l)
-            continue
+    )::Union{Nothing, _DEVal}
+    # Float32 has a separate host-integer path for precision-sensitive axes.
+    (L > 1 && ctx.precision === Float64) || return nothing
+    nodes = b.nodes
+
+    # The outer signature hides both the table and its selectors. Group by
+    # payload identity and per-axis selector signatures in first-appearance order.
+    by_table = IdDict{_E._ConstGatherArray, Dict{Tuple, Vector{Int}}}()
+    groups = Vector{Int}[]
+    for (l, nd) in enumerate(nodes)
+        sig = Tuple(_E._oop_batch_sig(ch) for ch in nd.children)
+        any(isnothing, sig) && return nothing
+        by_selector = get!(() -> Dict{Tuple, Vector{Int}}(), by_table, nd.payload::_E._ConstGatherArray)
+        group = get!(by_selector, sig) do
+            push!(groups, Int[])
+            return last(groups)
         end
-        sigs = map(nd.children) do ch
-            _de_exact_subscript(ctx, ch) ? "" : _E._oop_batch_sig(ch)
-        end
-        # A subscript the batch lowering does not model is walked on its own.
-        key = any(isnothing, sigs) ? l : (objectid(nd.payload), sigs)
-        push!(
-            get!(groups, key) do
-                push!(order, key)
-                Int[]
-            end, l
-        )
+        push!(group, l)
     end
-    isempty(host) ||
-        push!(parts, (host, _de_arrconst(ctx, Float64[_de_hostval(ctx, b.nodes[l]) for l in host])))
+
+    # Check all groups before emitting anything so a failed proof falls back
+    # to the scalar walk with the original diagnostic order.
     fr = _DEScalarFrame(cache, nothing)
-    for key in order
-        sel = groups[key]
-        nds = b.nodes[sel]
-        push!(parts, (sel, _de_cgather(ctx, fr, length(nds) == 1 ? nds[1] : nds)))
-    end
-    return _de_merge_lanes(ctx, parts, L)
+    plans = [_de_batch_cgather_plan(ctx, view(nodes, group), fr) for group in groups]
+    any(isnothing, plans) && return nothing
+    length(groups) == 1 && return _de_batch_cgather_emit(ctx, only(plans), L, cache)
+    pieces = _DEVal[
+        _de_bcast(ctx, _de_batch_cgather_emit(ctx, plan, length(group), cache), length(group))
+            for (group, plan) in zip(groups, plans)
+    ]
+    val = _de_concat(ctx, pieces)
+    order = reduce(vcat, groups)
+    return issorted(order) ? val : _de_gather_op(ctx, val, invperm(order))
 end
 
-# ---- the walk over lanes -----------------------------------------------------
 #
 # Returns a length-`L` lane vector, or a length-1 value where the subtree is
 # lane-invariant — `_de_bin` / `_de_fold_terms` broadcast the two together, so
@@ -382,8 +349,9 @@ function _de_batch(
         all(r -> _de_counter(ctx, r) == v1, refs) && return _de_const(ctx, Float64(v1))
         return _de_arrconst(ctx, Float64[Float64(_de_counter(ctx, r)) for r in refs])
     elseif k === _E._NK_CONST_GATHER
-        # `_de_btry_fold` took the reads that are host data in every lane.
-        return _de_batch_cgather(ctx, b, L, cache)
+        gathered = _de_batch_cgather(ctx, b, L, cache)
+        gathered === nothing || return gathered
+        return _de_concat(ctx, _DEVal[_de_scalar(ctx, nd, cache) for nd in b.nodes])
     elseif k === _E._NK_STATE_GATHER
         # Per-lane slot resolution on host, then ONE read of the slot map.
         # A ghost lane is a STRUCTURAL ZERO in the read (`_DEMap`'s `nothing`),
@@ -427,8 +395,6 @@ function _de_batch(
                 return _de_bin(ctx, _hlo.power, base, _de_const(ctx, e.literal))
             end
         end
-        guarded = _de_batch_guarded(ctx, b, L, cache)
-        guarded === nothing || return guarded
         exact = _de_exact_compare(ctx, b)
         exact === nothing || return exact
         c = _DEVal[_de_batch(ctx, ch, L, cache) for ch in b.children]

@@ -159,20 +159,12 @@ function _de_walk(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     return v
 end
 
-# These arithmetic ops use the same Float32 rounding and fold order in
-# `_de_host_op` and in the emitter. Other ops may differ across backends.
-function _de_guard_operand32(nd::Union{_E._Node, _E._OopBatchNode})::Bool
-    # A lane-batched table read keeps its subscripts in `nodes`, not `children`.
-    isempty(nd.children) && return nd.kind !== _E._NK_CONST_GATHER
-    return nd.kind === _E._NK_OP && nd.op in (:+, :-, :neg, :*, :/, :floor, :ceil) &&
-        all(_de_guard_operand32, nd.children)
-end
-
-# Logical combinations of comparison flags are exact.
-function _de_host_guard32(nd::Union{_E._Node, _E._OopBatchNode})::Bool
+# Host comparisons in a Float32 fragment must round their operands just as
+# the emitted comparisons do. Logical combinations of these flags are exact.
+function _de_host_guard32(nd::_E._Node)::Bool
     nd.kind === _E._NK_OP || return false
     if haskey(_DE_COMPARE, nd.op)
-        return all(ch -> _de_guard_operand32(ch) || _de_integral_subscript(ch), nd.children)
+        return all(ch -> isempty(ch.children) || _de_integral_subscript(ch), nd.children)
     end
     return nd.op in (:and, :or, :not) && all(_de_host_guard32, nd.children)
 end

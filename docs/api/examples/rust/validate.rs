@@ -19,7 +19,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for err in &result.structural_errors {
         println!("{}: [{:?}] {}", err.path, err.code, err.message);
     }
-    assert!(result.structural_errors.iter().any(|e| e.message.contains("'k'")));
+    assert!(
+        result
+            .structural_errors
+            .iter()
+            .any(|e| e.message.contains("'Broken.k'"))
+    );
 
     // `validate_text` starts from the JSON text, so a document that does not
     // even load is reported in the same result shape instead of as an error.
