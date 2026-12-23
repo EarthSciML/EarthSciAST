@@ -23,6 +23,14 @@ function _lhs_variable(ix::_ScopedIndex, scope::String, name::String, root_name:
     return d === nothing ? nothing : d.decl
 end
 
+# Whether a left-hand side is a gather `index(V, …)` of a named variable, nested
+# gathers included: the one form whose subscripts the right side's `faq` binds.
+function _is_bare_index(e)::Bool
+    e isa OpExpr && (e::OpExpr).op == "index" && !isempty((e::OpExpr).args) || return false
+    head = (e::OpExpr).args[1]
+    return head isa VarExpr || _is_bare_index(head)
+end
+
 # Free string subscripts of `index` nodes in `e`: not bound by an enclosing faq
 # (or by `bound`), and not in `names` (the declared variables, the
 # metaparameters and the independent variable).
@@ -94,7 +102,8 @@ function _check_equation_lhs_names!(
         end
         rhs = eq.rhs
         rb = Set{String}()
-        if rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op) && (rhs::OpExpr).output_idx !== nothing
+        if rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op) && (rhs::OpExpr).output_idx !== nothing &&
+                _is_bare_index(lhs)
             foreach(x -> x isa AbstractString && push!(rb, String(x)), (rhs::OpExpr).output_idx)
         end
         free = unique!(_free_lhs_index_symbols!(String[], lhs, rb, names))

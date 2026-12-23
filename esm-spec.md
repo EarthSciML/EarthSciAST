@@ -3707,7 +3707,9 @@ document is valid and its build refuses it with
 `indexed_definition_unsupported_form` (below). A free one (`index(D(u), i) ~ …`
 with no `faq` binding `i`) makes the document invalid, with the structural
 diagnostic `unbound_index_symbol`; the pointwise form is written with an
-explicit `faq` on both sides.
+explicit `faq` on both sides. So `D(index(w, k)) ~ faq{k}(…)` and
+`index(D(w), k) ~ faq{k}(…)` are invalid: neither is a bare-index definition, and
+the right-hand `output_idx` binds nothing on their left.
 
 Note that *eliminable* and *inlineable* are not the same thing. A scalar
 observed is eliminated by substituting its definition into every consumer; an

@@ -199,12 +199,25 @@ func lhsFreeSymbols(e Expression, bound map[string]bool, declared func(string) b
 	}
 }
 
-// rhsOutputIdx is the `output_idx` of a right-hand-side `faq`, the binder the
-// bare-index definition takes its subscripts from.
-func rhsOutputIdx(e Expression) map[string]bool {
+// isBareIndex reports whether a left-hand side is a gather `index(V, …)` of a
+// named variable, nested gathers included.
+func isBareIndex(lhs Expression) bool {
+	n, ok := asExprNode(lhs)
+	if !ok || n.Op != "index" || len(n.Args) == 0 {
+		return false
+	}
+	if _, ok := n.Args[0].(string); ok {
+		return true
+	}
+	return isBareIndex(n.Args[0])
+}
+
+// rhsOutputIdx is the `output_idx` of the right-hand-side `faq` when lhs is a
+// bare-index definition, the one form that takes its subscripts from there.
+func rhsOutputIdx(lhs, rhs Expression) map[string]bool {
 	out := map[string]bool{}
-	n, ok := asExprNode(e)
-	if !ok || n.Op != "faq" {
+	n, ok := asExprNode(rhs)
+	if !ok || n.Op != "faq" || !isBareIndex(lhs) {
 		return out
 	}
 	for _, x := range n.OutputIdx {
@@ -254,7 +267,7 @@ func (s *structuralScan) validateLHSRules(component, modelName string, sc lhsSco
 			})
 		}
 		var free []string
-		lhsFreeSymbols(lhs, rhsOutputIdx(sc.rhs[i]), declared, &free)
+		lhsFreeSymbols(lhs, rhsOutputIdx(lhs, sc.rhs[i]), declared, &free)
 		seen := map[string]bool{}
 		for _, sym := range free {
 			if seen[sym] {

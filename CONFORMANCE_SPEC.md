@@ -5855,10 +5855,13 @@ per-binding runners:
   `faq` were the whole of `w_nested`) while Julia refused it with
   `E_TREEWALK_UNSUPPORTED_SHAPE` — a divergence window in the same class this
   section closes.
+* `fixtures/refuse_derivative_bare_subscript.esm` — `D(u[k]) ~ faq{k}(k)`. A
+  derivative is not a bare-index definition, so the right-hand `output_idx`
+  binds nothing on its left: `unbound_index_symbol`.
 
-The three refusal fixtures are listed under the manifest's `refusals` key, with
-the required `diagnostic` and the variable the message must name. All assert
-`5.0`, which an inventing binding could plausibly produce, so only the outcome
+These refusal fixtures are listed under the manifest's `refusals` key, with
+the required `diagnostic` and the variable the message must name. Each asserts
+a value an inventing binding could plausibly produce, so only the outcome
 separates a refusal from a wrong number.
 
 Measured before this section: **Julia** refused all three fixtures, the runnable

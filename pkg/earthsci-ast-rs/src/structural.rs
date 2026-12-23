@@ -2655,11 +2655,12 @@ fn lhs_name_errors_in(
                 details: serde_json::json!({ "variable": name }),
             });
         }
-        // The bare-index definition `index(V, k) ~ faq{k}(…)` takes its
-        // subscripts from the right-hand side's `output_idx`. An integer
-        // entry is written as a number, which names no subscript.
+        // The bare-index definition `index(V, k) ~ faq{k}(…)`, and no other
+        // left-hand side, takes its subscripts from the right-hand side's
+        // `output_idx`. An integer entry is written as a number, which names
+        // no subscript.
         let bound: HashSet<String> = match &eq.rhs {
-            crate::Expr::Operator(n) if n.op == "faq" => n
+            crate::Expr::Operator(n) if n.op == "faq" && is_bare_index(lhs) => n
                 .output_idx
                 .iter()
                 .flatten()
@@ -2756,6 +2757,19 @@ fn lhs_subject_name(lhs: &crate::Expr) -> Option<&str> {
     }
 }
 
+/// Whether a left-hand side is a gather `index(V, …)` of a named variable,
+/// nested gathers included.
+fn is_bare_index(lhs: &crate::Expr) -> bool {
+    match lhs {
+        crate::Expr::Operator(n) if n.op == "index" => match n.args.first() {
+            Some(crate::Expr::Variable(_)) => true,
+            Some(head) => is_bare_index(head),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 /// Whether an `output_idx` entry is a canonical integer, which the typed
 /// node stores as a string and writes back as a number.
 fn is_integer_literal(s: &str) -> bool {
@@ -2765,7 +2779,7 @@ fn is_integer_literal(s: &str) -> bool {
 /// The string subscripts of `index` nodes in a left-hand side that name no
 /// variable or metaparameter in scope and no enclosing `faq` binds, in order,
 /// without repeats.
-fn collect_free_lhs_subscripts(
+pub(crate) fn collect_free_lhs_subscripts(
     e: &crate::Expr,
     bound: &HashSet<String>,
     names: &dyn Fn(&str) -> bool,

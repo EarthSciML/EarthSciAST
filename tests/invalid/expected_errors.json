@@ -5536,5 +5536,28 @@
     "is_valid": false,
     "resolver_error_code": "variable_bounds_version_too_old",
     "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/b/ub` (esm-spec \u00a76.3.2, version gate): `b` is declared before `a`, so its bound is the first such field in document order."
+  },
+  "unbound_index_symbol_derivative.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 0 (defining 'M.u') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        }
+      },
+      {
+        "path": "/models/M/equations/1/lhs",
+        "code": "unbound_index_symbol",
+        "message": "Equation 1 (defining 'M.v') subscripts its left-hand side with 'k', which no faq binds",
+        "details": {
+          "symbol": "k"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a76.3.1: only the bare-index definition `index(V, k) ~ faq{k}(\u2026)` takes its subscripts from the right-hand side's `output_idx`. A subscripted derivative does not, whether the subscript is inside or outside the `D`, so `k` is bound by nothing."
   }
 }

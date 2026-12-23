@@ -1823,11 +1823,22 @@ function lhsFreeSymbols(
   if (n.expr !== undefined) lhsFreeSymbols(n.expr, bound, declared, out)
 }
 
-function rhsOutputIdx(e: unknown): Set<string> {
+/** Whether a left-hand side is a gather `index(V, …)` of a named variable,
+ * nested gathers included. */
+function isBareIndex(lhs: unknown): boolean {
+  if (typeof lhs !== 'object' || lhs === null) return false
+  const n = lhs as { op?: string; args?: unknown[] }
+  const head = n.args?.[0]
+  return n.op === 'index' && (typeof head === 'string' || isBareIndex(head))
+}
+
+/** The `output_idx` of the right-hand `faq` when `lhs` is a bare-index
+ * definition, the one form that takes its subscripts from there. */
+function rhsOutputIdx(lhs: unknown, rhs: unknown): Set<string> {
   const out = new Set<string>()
-  if (typeof e !== 'object' || e === null || !('op' in e)) return out
-  const n = e as { op: string; output_idx?: unknown[] }
-  if (n.op !== 'faq') return out
+  if (typeof rhs !== 'object' || rhs === null || !('op' in rhs)) return out
+  const n = rhs as { op: string; output_idx?: unknown[] }
+  if (n.op !== 'faq' || !isBareIndex(lhs)) return out
   for (const x of n.output_idx ?? []) if (typeof x === 'string') out.add(x)
   return out
 }
@@ -1889,7 +1900,7 @@ export function validateLhsRules(
       })
     }
     const free: string[] = []
-    lhsFreeSymbols(eq.lhs, rhsOutputIdx(eq.rhs), declared, free)
+    lhsFreeSymbols(eq.lhs, rhsOutputIdx(eq.lhs, eq.rhs), declared, free)
     const defined = lhsDefinedName(eq.lhs)
     for (const sym of [...new Set(free)]) {
       errors.push({

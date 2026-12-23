@@ -4183,6 +4183,15 @@ def _lhs_defined_name(lhs: Any):
     return e if isinstance(e, str) else None
 
 
+def _is_bare_index(lhs: Any) -> bool:
+    """Whether an equation LHS is a gather ``index(V, …)`` of a named variable,
+    nested gathers included."""
+    e = lhs
+    while isinstance(e, dict) and e.get("op") == "index" and e.get("args"):
+        e = e["args"][0]
+    return e is not lhs and isinstance(e, str)
+
+
 def _lhs_free_index_symbols(lhs: Any, bound: set, names: set) -> list[str]:
     out: list[str] = []
 
@@ -4247,7 +4256,7 @@ def _check_equation_lhs_names(data: dict[str, Any], errors: list) -> None:
                 )
             rhs = eq.get("rhs")
             bound = set()
-            if isinstance(rhs, dict) and rhs.get("op") == "faq":
+            if isinstance(rhs, dict) and rhs.get("op") == "faq" and _is_bare_index(lhs):
                 bound = {x for x in (rhs.get("output_idx") or []) if isinstance(x, str)}
             free = _lhs_free_index_symbols(lhs, bound, names)
             defining = _lhs_defined_name(lhs) if free else None
