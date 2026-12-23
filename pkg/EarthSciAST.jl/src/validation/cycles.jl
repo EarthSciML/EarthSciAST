@@ -241,7 +241,7 @@ function _check_observed_cycles!(
             _report!(
                 errors, ERROR_CODES.OBSERVED_CYCLE,
                 path,
-                "Observed dependency cycle: " * join(cycle, " -> ") * ". Each of these " *
+                "Observed dependency cycle: " * join((_qualified_name(path, n) for n in cycle), " -> ") * ". Each of these " *
                     "observed variables is defined in terms of the next, so no evaluation " *
                     "order satisfies every definition (esm-spec §4.9.6). Break the cycle by " *
                     "splitting one observed into a pre-value and a post-value.",

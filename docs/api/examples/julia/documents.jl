@@ -26,7 +26,7 @@ bad = validate_path(joinpath(FIXTURES, "invalid.esm"))
 @assert !bad.is_valid
 err = only(bad.structural_errors)
 println(err.path, ": ", err.message)
-@assert err.message == "Variable 'k' referenced in equation is not declared"
+@assert err.message == "Variable 'Broken.k' referenced in equation is not declared"
 @assert err.path == "/models/Broken/equations/0/rhs"
 # endregion
 

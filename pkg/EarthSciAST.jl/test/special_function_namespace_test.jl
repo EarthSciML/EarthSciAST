@@ -37,7 +37,7 @@ end
         @test !res.is_valid
         @test [(e.error_type, e.path) for e in res.structural_errors] ==
             [("undefined_variable", "/models/TestModel/equations/0/rhs")]
-        @test occursin("'gamma'", res.structural_errors[1].message)
+        @test occursin("'TestModel.gamma'", res.structural_errors[1].message)
     end
 
     @testset "on an observed cycle: observed_cycle" begin

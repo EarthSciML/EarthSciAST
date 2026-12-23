@@ -918,7 +918,7 @@ _subsystem_keys(component)::Set{String} =
 
 # Whether the dotted `name`'s first segment is one of `heads`, so it reads
 # below the component and never a top-level path (esm-spec §4.6).
-function _reads_local_subsystem(heads::Set{String}, name::AbstractString)
+function _reads_local_subsystem(heads, name::AbstractString)
     dot = findfirst('.', name)
     return dot !== nothing && SubString(name, 1, prevind(name, dot)) in heads
 end
@@ -2667,7 +2667,7 @@ function _component_unit_findings!(
         errors::Vector{UnitFinding}, warnings::Vector{UnitFinding},
         c::Union{Model, ReactionSystem}, pointer::AbstractString, env
     )
-    _declaration_unit_findings!(errors, c)
+    _declaration_unit_findings!(errors, c, pointer)
     lhs = Ref{Any}(nothing)
     tt = _tpl_unit_table(env)
     foreach_expression(c; subsystems = false) do e, p, kind
@@ -2690,7 +2690,7 @@ function _component_unit_findings!(
     return errors
 end
 
-function _declaration_unit_findings!(out, m::Model)
+function _declaration_unit_findings!(out, m::Model, pointer)
     for name in sort!(collect(keys(m.variables)))
         var = m.variables[name]
         at = _pointer("variables", name)
@@ -2699,7 +2699,7 @@ function _declaration_unit_findings!(out, m::Model)
             push!(
                 out, UnitFinding(
                     at, "Unit string '$str' is not a recognised unit " *
-                        "(variable '$name', field '$field')", UNIT_PARSE_ERROR
+                        "(variable '$(_qualified_name(pointer, name))', field '$field')", UNIT_PARSE_ERROR
                 )
             )
         end
@@ -2711,7 +2711,7 @@ function _declaration_unit_findings!(out, m::Model)
         push!(
             out, UnitFinding(
                 at, "Parameter default value units do not match declared units " *
-                    "(variable '$name', declared_units='$u', default_units='$du')",
+                    "(variable '$(_qualified_name(pointer, name))', declared_units='$u', default_units='$du')",
                 UNIT_DIMENSION_MISMATCH
             )
         )
@@ -2719,7 +2719,7 @@ function _declaration_unit_findings!(out, m::Model)
     return out
 end
 
-function _declaration_unit_findings!(out, rs::ReactionSystem)
+function _declaration_unit_findings!(out, rs::ReactionSystem, pointer)
     for (block, decls) in (("species", rs.species), ("parameters", rs.parameters))
         for decl in decls, (field, str) in (("units", decl.units), ("default_units", decl.default_units))
             (str === nothing || isempty(str) || parse_units(str) !== nothing) && continue
@@ -2727,7 +2727,7 @@ function _declaration_unit_findings!(out, rs::ReactionSystem)
                 out, UnitFinding(
                     _pointer(block, decl.name),
                     "Unit string '$str' is not a recognised unit " *
-                        "($(block == "species" ? "species" : "parameter") '$(decl.name)', field '$field')",
+                        "($(block == "species" ? "species" : "parameter") '$(_qualified_name(pointer, decl.name))', field '$field')",
                     UNIT_PARSE_ERROR
                 )
             )
@@ -2752,7 +2752,7 @@ function _unit_site!(errors, warnings, c, pointer, p, kind, lhs, rhs, env)
             for msg in (isempty(internal) ? comparison : internal)
                 push!(
                     errors, UnitFinding(
-                        _pointer("variables", name), "$msg (variable '$name')",
+                        _pointer("variables", name), "$msg (variable '$(_qualified_name(pointer, name))')",
                         _unit_finding_code(msg)
                     )
                 )
@@ -2760,7 +2760,7 @@ function _unit_site!(errors, warnings, c, pointer, p, kind, lhs, rhs, env)
         elseif kind === :update_when || kind === :update_expression
             field = kind === :update_when ? "when" : "expression"
             for msg in internal
-                push!(errors, UnitFinding(sub, "$msg ($(_update_site_label(c, p)), field '$field')", _unit_finding_code(msg)))
+                push!(errors, UnitFinding(sub, "$msg ($(_update_site_label(pointer, p)), field '$field')", _unit_finding_code(msg)))
             end
         else
             for msg in vcat(internal, comparison)
@@ -2791,18 +2791,17 @@ end
 
 # "variable 'v'" or "parameter 'p'", with ", update rule i" when the rule list
 # has more than one rule: the label of an update site's finding, read off its
-# pointer (`/variables/<v>/update[/<i>]/<field>` or `/parameters/<p>/...`).
-function _update_site_label(c, p::AbstractString)
+# pointer below the component at `pointer` (`/variables/<v>/update[/<i>]/<field>` or `/parameters/<p>/...`).
+function _update_site_label(pointer::AbstractString, p::AbstractString)
     parts = split(p[2:end], '/')
     owner = parts[1] == "variables" ? "variable" : "parameter"
-    name = replace(replace(parts[2], "~1" => "/"), "~0" => "~")
-    label = "$owner '$name'"
+    label = "$owner '$(_qualified_name(pointer, _ptr_unescape(parts[2])))'"
     length(parts) == 5 && (label *= ", update rule $(parts[4])")
     return label
 end
 
 """
-    model_unit_findings(model::Model; file=nothing, toplevel=nothing, indep="t") -> Vector{UnitFinding}
+    model_unit_findings(model::Model; file=nothing, toplevel=nothing, indep="t", pointer="") -> Vector{UnitFinding}
 
 Every unit ERROR in `model`'s own sites (not its subsystems), each with a
 `subpath` relative to the model's JSON pointer: the checker
@@ -2812,16 +2811,18 @@ subsystems always, and to the top-level models and reaction systems of `file`
 when one is given (see [`scoped_reference_units`](@ref)); a caller checking
 many components passes the document-wide map
 `toplevel = _toplevel_scoped_units(file)` once instead. `indep` is the
-document's independent variable.
+document's independent variable. With `pointer`, the model's JSON pointer,
+messages name its variables by their qualified names.
 """
 function model_unit_findings(
-        model::Model; file = nothing, toplevel = nothing, indep::AbstractString = "t"
+        model::Model; file = nothing, toplevel = nothing, indep::AbstractString = "t",
+        pointer::AbstractString = ""
     )::Vector{UnitFinding}
     env = _model_unit_env(
         model, toplevel === nothing ? _toplevel_scoped_units(file) : toplevel; indep
     )
     out = UnitFinding[]
-    _component_unit_findings!(out, UnitFinding[], model, "", env)
+    _component_unit_findings!(out, UnitFinding[], model, pointer, env)
     return out
 end
 

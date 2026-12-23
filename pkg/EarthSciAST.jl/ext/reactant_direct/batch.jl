@@ -53,6 +53,7 @@ function _de_bstatic_uncached(ctx::_DECtx, b::_E._OopBatchNode)::Bool
         hasproperty(p, b.sym) || return false
         return getfield(p, b.sym) isa Real
     elseif k === _E._NK_CONST_GATHER
+        # Use the scalar walk's host-data test for each original gather.
         return all(nd -> _de_static(ctx, nd), b.nodes)
     elseif k === _E._NK_CONTRACTION
         return all(c -> _de_bstatic(ctx, c), b.children)
@@ -109,19 +110,18 @@ end
 
 # ---- the walk ----------------------------------------------------------------
 
-# The scalar walk handles computed table subscripts and can discard a
-# host-guarded branch before resolving its table bounds. The batch walk
-# folds table reads on the host and emits both branches.
-function _de_batch_supported(ctx::_DECtx, b::_E._OopBatchNode, guarded::Bool = false)::Bool
-    b.kind === _E._NK_CONST_GATHER && return !guarded && _de_bstatic(ctx, b)
+# The scalar walk discards inactive host-guarded branches before checking
+# table bounds. The batch walk emits both branches, even for computed reads.
+function _de_batch_preserves_gather_guards(ctx::_DECtx, b::_E._OopBatchNode, guarded::Bool = false)::Bool
+    b.kind === _E._NK_CONST_GATHER && return !guarded
     if b.kind === _E._NK_OP && b.op === :ifelse && length(b.children) == 3
         cond, yes, no = b.children
         guarded_branch = guarded || _de_bstatic(ctx, cond)
-        return _de_batch_supported(ctx, cond, guarded) &&
-            _de_batch_supported(ctx, yes, guarded_branch) &&
-            _de_batch_supported(ctx, no, guarded_branch)
+        return _de_batch_preserves_gather_guards(ctx, cond, guarded) &&
+            _de_batch_preserves_gather_guards(ctx, yes, guarded_branch) &&
+            _de_batch_preserves_gather_guards(ctx, no, guarded_branch)
     end
-    return all(child -> _de_batch_supported(ctx, child, guarded), b.children)
+    return all(child -> _de_batch_preserves_gather_guards(ctx, child, guarded), b.children)
 end
 
 # Counted folds that can be represented as a rectangular term-by-lane box.
@@ -225,9 +225,96 @@ function _de_scalar_counted(
     _de_counted_box_fits(ctx, 1, length(spec.lo:spec.step:spec.hi)) || return nothing
     loop = _E._oop_batch_lower(_E._Node[nd])
     loop === nothing && return nothing
-    _de_batch_supported(ctx, loop) || return nothing
+    _de_batch_preserves_gather_guards(ctx, loop) || return nothing
     return _de_batch_counted(ctx, loop, 1, cache)
 end
+
+# Keep the scalar walk for selectors with host control flow or specialized
+# folds. The batch walk visits both branches and emits folds generically.
+function _de_batch_selector(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::Bool
+    k = nd.kind
+    k === _E._NK_CONST_GATHER && return _de_static(ctx, nd)
+    k === _E._NK_STATE_GATHER && return true
+    k === _E._NK_OP || return isempty(nd.children)
+    op = nd.op
+    op === :ifelse && (length(nd.children) != 3 || _de_static(ctx, nd.children[1])) && return false
+    op in (:and, :or) && _de_static(ctx, nd) && return false
+    op === :+ && _de_count(ctx, fr, nd) !== nothing && return false
+    return all(ch -> _de_batch_selector(ctx, fr, ch), nd.children)
+end
+
+function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
+    first_node = first(lanes)
+    cg = first_node.payload::_E._ConstGatherArray
+    axes = _E._OopBatchNode[]
+    wraps = Symbol[]
+    for d in eachindex(first_node.children)
+        nodes = _E._Node[nd.children[d] for nd in lanes]
+        n, pol = cg.dims[d], cg.boundary[d]
+        wrap = :none
+        for nd in nodes
+            _de_batch_selector(ctx, fr, nd) || return nothing
+            # Prove each original selector before combining lanes. A failed
+            # proof is diagnosed by the scalar walk in its original order.
+            r = _de_subrange(ctx, fr, nd)
+            r === nothing && return nothing
+            if !_de_cg_inside(r, n)
+                _de_cg_wraps(n, pol) || return nothing
+                wrap = pol
+            end
+        end
+        axis = _E._oop_batch_lower(nodes)
+        axis === nothing && return nothing
+        push!(axes, axis)
+        push!(wraps, wrap)
+    end
+    return (; cg, axes, wraps)
+end
+
+function _de_batch_cgather_emit(ctx::_DECtx, plan, L::Int, cache::Vector{_DEVal})::_DEVal
+    subs = _DEVal[
+        _de_un(ctx, _hlo.round_nearest_afz, _de_batch(ctx, axis, L, cache)) for axis in plan.axes
+    ]
+    return _de_cg_emit(ctx, plan.cg, subs, plan.wraps)
+end
+
+function _de_batch_cgather(
+        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
+    )::Union{Nothing, _DEVal}
+    # Float32 has a separate host-integer path for precision-sensitive axes.
+    (L > 1 && ctx.precision === Float64) || return nothing
+    nodes = b.nodes
+
+    # The outer signature hides both the table and its selectors. Group by
+    # payload identity and per-axis selector signatures in first-appearance order.
+    by_table = IdDict{_E._ConstGatherArray, Dict{Tuple, Vector{Int}}}()
+    groups = Vector{Int}[]
+    for (l, nd) in enumerate(nodes)
+        sig = Tuple(_E._oop_batch_sig(ch) for ch in nd.children)
+        any(isnothing, sig) && return nothing
+        by_selector = get!(() -> Dict{Tuple, Vector{Int}}(), by_table, nd.payload::_E._ConstGatherArray)
+        group = get!(by_selector, sig) do
+            push!(groups, Int[])
+            return last(groups)
+        end
+        push!(group, l)
+    end
+
+    # Check all groups before emitting anything so a failed proof falls back
+    # to the scalar walk with the original diagnostic order.
+    fr = _DEScalarFrame(cache, nothing)
+    plans = [_de_batch_cgather_plan(ctx, view(nodes, group), fr) for group in groups]
+    any(isnothing, plans) && return nothing
+    length(groups) == 1 && return _de_batch_cgather_emit(ctx, only(plans), L, cache)
+    pieces = _DEVal[
+        _de_bcast(ctx, _de_batch_cgather_emit(ctx, plan, length(group), cache), length(group))
+            for (group, plan) in zip(groups, plans)
+    ]
+    val = _de_concat(ctx, pieces)
+    order = reduce(vcat, groups)
+    return issorted(order) ? val : _de_gather_op(ctx, val, invperm(order))
+end
+
 #
 # Returns a length-`L` lane vector, or a length-1 value where the subtree is
 # lane-invariant — `_de_bin` / `_de_fold_terms` broadcast the two together, so
@@ -275,6 +362,10 @@ function _de_batch(
         v1 = _de_counter(ctx, refs[1])
         all(r -> _de_counter(ctx, r) == v1, refs) && return _de_const(ctx, Float64(v1))
         return _de_arrconst(ctx, Float64[Float64(_de_counter(ctx, r)) for r in refs])
+    elseif k === _E._NK_CONST_GATHER
+        gathered = _de_batch_cgather(ctx, b, L, cache)
+        gathered === nothing || return gathered
+        return _de_concat(ctx, _DEVal[_de_scalar(ctx, nd, cache) for nd in b.nodes])
     elseif k === _E._NK_STATE_GATHER
         # Per-lane slot resolution on host, then ONE read of the slot map.
         # A ghost lane is a STRUCTURAL ZERO in the read (`_DEMap`'s `nothing`),
@@ -358,7 +449,7 @@ function _de_scalar_surface!(
     end
     for g in sb.groups
         slots = g.slots
-        if !_de_batch_supported(ctx, g.root)
+        if !_de_batch_preserves_gather_guards(ctx, g.root)
             for (slot, nd) in zip(slots, g.nodes)
                 _de_scalar_entry!(ctx, out, slot, nd, cache, what)
             end
