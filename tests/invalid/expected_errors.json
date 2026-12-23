@@ -5583,5 +5583,13 @@
     "resolver_only": true,
     "resolver_error_code": "index_set_size_negative",
     "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The mounted file's own default gives `N - 3 = 0`, which is legal; the mount edge binds `N = 1`, which makes it -2. The refusal comes from resolving the mount."
+  },
+  "index_set_size_undeclared_metaparameter.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "metaparameter_unbound",
+    "notes": "The interval size `G - 3` names no declared metaparameter. A root document cannot leave it open, with or without other import machinery (esm-spec \u00a79.7.6)."
   }
 }

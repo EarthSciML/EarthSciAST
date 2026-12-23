@@ -734,6 +734,14 @@ function foldStructuralSites(x: Json, ctx: string): void {
  */
 type OpenSizePolicy = 'reject' | 'defer'
 
+/** Whether an index-set `size` of the document is not an integer literal. */
+function hasOpenIndexSetSize(doc: unknown): boolean {
+  if (!isObject(doc) || !isObject(doc.index_sets)) return false
+  return Object.values(doc.index_sets).some(
+    (decl) => isObject(decl) && decl.size != null && asInt(decl.size) === undefined,
+  )
+}
+
 /**
  * Fold interval `size` metaparameter expressions in an `index_sets` registry,
  * treating a still-open size per `openPolicy` (see {@link OpenSizePolicy}).
@@ -2314,6 +2322,14 @@ export function resolveTemplateMachinery(
         ERROR_CODES.OPERATOR_IMPORT_UNKNOWN_NAME,
         `loader API binds metaparameter(s) ${unknown.join(', ')} which neither this document nor any document it mounts declares (esm-spec §9.7.6)`,
       )
+    }
+    // A root document has no enclosing scope to close an axis it cannot size, so
+    // a `size` naming a metaparameter nothing declares is refused here too
+    // (§4.7, §9.7.6). A mounted leaf's stays symbolic for its host to close.
+    if (options.mountedLeaf !== true && hasOpenIndexSetSize(rawData)) {
+      const root = deepClone(rawData) as JsonObject
+      foldIndexSetSizes(root.index_sets as JsonObject, DOCUMENT_ORIGIN, 'reject')
+      return root
     }
     return null
   }

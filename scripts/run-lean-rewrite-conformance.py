@@ -321,11 +321,13 @@ def compare_error(adapter, fixture, diagnostic):
 
 
 def check_index_set_sizes(adapter):
-    """A negative index-set size is refused; 0 and a library's open size are not."""
+    """A negative size is refused, and a root's open one; 0 and a library's open size are not."""
     command = ("rewrite-templates", "--expanded", "--document")
     for case in ("literal", "folded", "mounted"):
         fixture = INVALID / f"index_set_size_negative_{case}.esm"
         check_error(run(adapter, *command, fixture), "index_set_size_negative")
+    fixture = INVALID / "index_set_size_undeclared_metaparameter.esm"
+    check_error(run(adapter, *command, fixture), "metaparameter_unbound")
     for case in ("zero_folded", "open_library"):
         fixture = ROOT / "tests/valid" / f"index_set_size_{case}.esm"
         loaded = run(adapter, *command, fixture)

@@ -1000,6 +1000,18 @@ func resolveTemplateMachinery(view map[string]any, orders map[string][]string,
 			return false, newETErr(CodeTemplateImportUnknownName,
 				fmt.Sprintf("loader API binds metaparameter(s) %s which neither this document nor any document it mounts declares (esm-spec §9.7.6)", strings.Join(unknown, ", ")))
 		}
+		// A root document has no enclosing scope to close an axis it cannot size,
+		// so a `size` naming a metaparameter nothing declares is refused here too
+		// (§4.7, §9.7.6). A mounted leaf's stays symbolic for its host to close.
+		if isets, ok := view["index_sets"].(map[string]any); ok && !opts.mountedLeaf {
+			sizes := newOrderedMap()
+			for _, n := range orderedKeysOf(isets, orders["/index_sets"]) {
+				sizes.set(n, isets[n])
+			}
+			if err := foldIndexSetSizes(sizes, "document", true); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
 	}
 	if orders == nil {
