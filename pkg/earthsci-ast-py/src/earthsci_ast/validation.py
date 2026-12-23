@@ -41,7 +41,9 @@ from __future__ import annotations
 
 import math
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -916,6 +918,7 @@ def _validate_stoich(
     species_stoich: dict[str, Any],
     species_names: set[str],
     rs_name: str,
+    qualify: Callable[[str], str],
     reaction_path: str,
     side_key: str,
     label: str,
@@ -930,7 +933,8 @@ def _validate_stoich(
     :func:`_validate_reaction_consistency`. ``side_key`` is the SPEC path segment
     (``"substrates"`` / ``"products"`` — the wire keys, not the ``reactants``
     dataclass alias) and ``label`` is the human-readable side name
-    (``"Substrate"`` / ``"Product"``) used in the error messages.
+    (``"Substrate"`` / ``"Product"``) used in the error messages. ``qualify``
+    gives the qualified name a message writes for a species.
 
     Each side is a name→stoichiometry map that preserves the source list's order,
     so the JSON Pointer names the array POSITION and the field carrying the defect
@@ -944,7 +948,7 @@ def _validate_stoich(
             structural_errors.append(
                 ValidationError(
                     path=f"{entry_path}/species",
-                    message=f'Species "{species_name}" in reaction {side_key} is not declared',
+                    message=f'Species "{qualify(species_name)}" in reaction {side_key} is not declared',
                     code=ErrorCode.UNDEFINED_SPECIES.value,
                     details={
                         "species": species_name,
@@ -1004,7 +1008,10 @@ def _validate_reaction_consistency(
     raw-dict layer's twin in
     ``earthsci_ast.structural_checks._check_reaction_systems`` was dropped.
     """
+    from .structural_checks import resolve_in_component
+
     for rs_name, rs in esm_file.reaction_systems.items():
+        qualify = partial(resolve_in_component, rs_name, rs)
         # Name-keyed JSON pointer, matching the sibling reaction checks
         # (_validate_reaction_system_ics, and the mass-action rate check in
         # units.UnitValidator).
@@ -1037,6 +1044,7 @@ def _validate_reaction_consistency(
                 reaction.reactants,
                 species_names,
                 rs.name,
+                qualify,
                 reaction_path,
                 "substrates",
                 "Substrate",
@@ -1049,6 +1057,7 @@ def _validate_reaction_consistency(
                 reaction.products,
                 species_names,
                 rs.name,
+                qualify,
                 reaction_path,
                 "products",
                 "Product",
@@ -1063,6 +1072,7 @@ def _validate_reaction_consistency(
                     param_names,
                     species_names,
                     rs.name,
+                    qualify,
                     reaction_path,
                     structural_errors,
                 )
@@ -1113,6 +1123,7 @@ def _validate_rate_expression(
     param_names: set[str],
     species_names: set[str],
     reaction_system_name: str,
+    qualify: Callable[[str], str],
     reaction_path: str,
     structural_errors: list[ValidationError],
 ) -> None:
@@ -1124,6 +1135,7 @@ def _validate_rate_expression(
         param_names: Set of declared parameter names in the reaction system
         species_names: Set of declared species names in the reaction system
         reaction_system_name: Name of the reaction system for error messages
+        qualify: Gives the qualified name a message writes for a variable
         reaction_path: Path to the reaction for error reporting
         structural_errors: List to append validation errors to
     """
@@ -1139,7 +1151,7 @@ def _validate_rate_expression(
             structural_errors.append(
                 ValidationError(
                     path=f"{reaction_path}/rate_constant",
-                    message=f"Rate constant parameter '{rate_expr}' not declared in reaction system '{reaction_system_name}'",
+                    message=f"Rate constant parameter '{qualify(rate_expr)}' not declared in reaction system '{reaction_system_name}'",
                     code=ErrorCode.UNDECLARED_PARAMETER.value,
                     details={
                         "parameter": rate_expr,
@@ -1174,7 +1186,7 @@ def _validate_rate_expression(
                     structural_errors.append(
                         ValidationError(
                             path=f"{reaction_path}/rate_constant",
-                            message=f"Rate expression references undeclared variable '{var}' in reaction system '{reaction_system_name}'",
+                            message=f"Rate expression references undeclared variable '{qualify(var)}' in reaction system '{reaction_system_name}'",
                             code=ErrorCode.UNDECLARED_RATE_VARIABLE.value,
                             details={
                                 "variable": var,
@@ -1238,6 +1250,8 @@ def _validate_event_consistency(
     The reserved `_var` placeholder is never an undeclared variable — see
     :data:`_OPERATOR_PLACEHOLDER`.
     """
+    from .structural_checks import resolve_in_component
+
     # Build variable lookup for validation
     all_variables = set()
     all_parameters = set()
@@ -1261,8 +1275,17 @@ def _validate_event_consistency(
             all_parameters.add(param.name)
             all_parameters.add(f"{rs.name}.{param.name}")
 
+    qualifiers = {
+        id(event): partial(resolve_in_component, path, component)
+        for components in (esm_file.models, esm_file.reaction_systems)
+        for path, component in components.items()
+        for event in (*component.discrete_events, *component.continuous_events)
+    }
+
     for event_idx, event in enumerate(esm_file.events):
         event_path = f"/events/{event_idx}"
+        # An event no component owns has no path to write its names from.
+        qualify = qualifiers.get(id(event), str)
 
         # Validate affects - check that target variables exist and functional affects are valid
         for affect_idx, affect in enumerate(event.affects):
@@ -1273,7 +1296,7 @@ def _validate_event_consistency(
                     structural_errors.append(
                         ValidationError(
                             path=f"{affect_path}/lhs",
-                            message=f"Variable '{affect.lhs}' in event affects/conditions is not declared",
+                            message=f"Variable '{qualify(affect.lhs)}' in event affects/conditions is not declared",
                             code=ErrorCode.EVENT_VAR_UNDECLARED.value,
                             details={
                                 "variable": affect.lhs,
@@ -1292,7 +1315,7 @@ def _validate_event_consistency(
                         structural_errors.append(
                             ValidationError(
                                 path=f"{affect_path}/lhs",
-                                message=f"Variable '{affect.lhs}' in event affects/conditions is not declared",
+                                message=f"Variable '{qualify(affect.lhs)}' in event affects/conditions is not declared",
                                 code=ErrorCode.EVENT_VAR_UNDECLARED.value,
                                 details={
                                     "variable": affect.lhs,

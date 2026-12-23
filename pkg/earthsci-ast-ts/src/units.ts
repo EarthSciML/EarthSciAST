@@ -34,7 +34,7 @@ import {
 import { forEachComponent, forEachEquation, isReferenceStub } from './traverse.js'
 import { observedDefinitions } from './classification.js'
 import { ERROR_CODES } from './errors.js'
-import { pointerToken } from './json-pointer.js'
+import { pointerToken, qualifiedName } from './json-pointer.js'
 
 export type { CanonicalDims, ParsedUnit } from './unit-conversion.js'
 
@@ -1465,7 +1465,7 @@ function reportUnparseableVariableUnits(
     warnings.push({
       message: `Unit string '${variable.units}' is not a recognised unit`,
       code: ERROR_CODES.UNPARSEABLE_UNIT,
-      location: `${location}/variables/${name}`,
+      location: `${location}/variables/${pointerToken(name)}`,
       variable: name,
       units: variable.units,
     })
@@ -1483,13 +1483,14 @@ function sharedUnitBindings(file: EsmFile, warnings: UnitWarning[]): Map<string,
   if (file.models) {
     for (const [modelName, model] of Object.entries(file.models)) {
       if ('variables' in model && model.variables) {
+        const location = `/models/${pointerToken(modelName)}`
         for (const [varName, variable] of Object.entries(model.variables)) {
           addBinding(
             unitBindings,
             varName,
             variable.units,
             warnings,
-            `/models/${modelName}/variables/${varName}`,
+            `${location}/variables/${pointerToken(varName)}`,
           )
         }
       }
@@ -1723,7 +1724,7 @@ export function validateUnits(file: EsmFile): UnitWarning[] {
                   exprDims !== null &&
                   !sameUnit(exprCompared as ParsedUnit, varCompared as ParsedUnit)
                     ? {
-                        message: `Dimensional mismatch in observed variable ${varName}: declared as ${formatUnit(varDims)}, expression evaluates to ${formatUnit(exprDims)}`,
+                        message: `Dimensional mismatch in observed variable ${qualifiedName(varLocation, varName)}: declared as ${formatUnit(varDims)}, expression evaluates to ${formatUnit(exprDims)}`,
                         code: ERROR_CODES.DIMENSIONAL_MISMATCH,
                         location: varLocation,
                       }
@@ -2020,7 +2021,7 @@ function withOwnDeclarations(
  * the shared corpus pins.
  */
 function componentPointer(kind: string, scopedName: string): string {
-  return `/${kind}/${scopedName.split('.').join('/subsystems/')}`
+  return `/${kind}/${scopedName.split('.').map(pointerToken).join('/subsystems/')}`
 }
 
 /**

@@ -97,13 +97,7 @@ pub(crate) fn validate_model(
     // esm-spec §6.3: inline array data is a shaped variable's value, so on a
     // variable with no `shape` it has nothing to fill, and on a shaped one it
     // must fill the declared shape exactly.
-    check_array_defaults(
-        esm_file,
-        model,
-        &format!("/models/{model_name}"),
-        &format!("Model '{model_name}'"),
-        errors,
-    );
+    check_array_defaults(esm_file, model_name, model, errors);
 
     // esm-spec §6.3.1: what an equation's left-hand side may name — never a
     // parameter, and no index symbol no `faq` binds. Subsystems included.
@@ -123,13 +117,20 @@ pub(crate) fn validate_model(
     // have cannot be aligned at all — decidable from the declared shapes alone,
     // so it is decided here rather than being flattened positionally at run
     // time into plausible, zero-padded garbage.
-    validate_array_broadcast_shapes(model_name, model, errors);
+    validate_array_broadcast_shapes(esm_file, model_name, model, errors);
 
     // An observed defined (transitively) in terms of itself has no evaluation
     // order, and the equations alone decide it — esm-spec §4.9.6. Checked here,
     // beside the other whole-model structural checks, so `esm validate` names
     // the cycle instead of the build naming an innocent bystander (issue #181).
-    check_observed_dependency_cycle(model_name, model, ctx.class(), &ctx.operators, errors);
+    check_observed_dependency_cycle(
+        esm_file,
+        model_name,
+        model,
+        ctx.class(),
+        &ctx.operators,
+        errors,
+    );
 
     ctx.check_default_units_identity(errors);
     ctx.check_observed_definitions(&unit_env, errors, warnings);
@@ -307,6 +308,11 @@ impl<'a> ModelCtx<'a> {
             operators: Some(&self.operators),
             ..RefWalkSeen::default()
         }
+    }
+
+    /// [`message_name`] for a name this model writes.
+    fn message_name(&self, name: &str) -> String {
+        message_name(self.esm_file, self.model_name, name)
     }
 
     fn class(&self) -> &crate::classification::Classification {
@@ -782,6 +788,7 @@ impl<'a> ModelCtx<'a> {
         validate_aggregate_constraints(
             self.esm_file,
             &self.operators,
+            self.model_name,
             &format!("/models/{}", self.model_name),
             self.model,
             &is_state,
@@ -900,6 +907,7 @@ impl<'a> ModelCtx<'a> {
                     &self.model_path,
                     &self.defined_vars,
                     &self.model.variables,
+                    &|name| self.message_name(name),
                     errors,
                 );
             }
@@ -916,6 +924,7 @@ impl<'a> ModelCtx<'a> {
                     &self.model_path,
                     &self.defined_vars,
                     &self.model.variables,
+                    &|name| self.message_name(name),
                     errors,
                 );
             }
@@ -1512,7 +1521,7 @@ impl<'a> RecordPass<'a> {
 
 /// Rules 2 and 3 of esm-spec §8.5.1 and the agreement of a written
 /// (deprecated) `records_per_sample` with the record shape, for ONE `data`
-/// rule of the parameter `var_name` reading `source`, given its record shapes
+/// rule of `parameter` reading `source`, given its record shapes
 /// and their count from [`RecordPass::count`]. A record shape that cannot be
 /// decided is skipped; an empty record shape is judged against a written
 /// value only when nothing could still bring a target (`defer_empty` off, or
@@ -1522,12 +1531,13 @@ fn check_data_rule(
     pass: &RecordPass<'_>,
     found: &RecordShapes,
     counted: &Result<Option<u8>, Vec<String>>,
-    var_name: &str,
+    parameter: &UpdatedVariable<'_>,
     source_name: &str,
     source: &crate::DataSource,
     binding: &crate::types::DataSourceBinding,
 ) -> Vec<RecordFinding> {
     use crate::diagnostic::codes;
+    let (scoped, name) = (parameter.scoped, parameter.name);
     let records = match counted {
         Ok(Some(n)) => *n,
         Ok(None) => return Vec::new(),
@@ -1535,11 +1545,11 @@ fn check_data_rule(
             return vec![RecordFinding {
                 code: codes::RECORD_AXIS_MISPLACED,
                 message: format!(
-                    "Parameter '{var_name}' is fed by data source '{source_name}' and its \
+                    "Parameter '{scoped}' is fed by data source '{source_name}' and its \
                      record shape {shape:?} names a record axis anywhere but first, or its \
                      record shapes disagree about beginning with one (esm-spec §8.5.1)"
                 ),
-                details: serde_json::json!({"variable": var_name, "shape": shape}),
+                details: serde_json::json!({"variable": name, "shape": shape}),
             }];
         }
     };
@@ -1558,11 +1568,11 @@ fn check_data_rule(
         out.push(RecordFinding {
             code: codes::RECORD_AXIS_TIME_INVARIANT_SOURCE,
             message: format!(
-                "Parameter '{var_name}' has a record shape beginning with a record axis, so it \
+                "Parameter '{scoped}' has a record shape beginning with a record axis, so it \
                  receives two records per sample from data source '{source_name}', which \
                  {why}, so it is time-invariant and has no successor record"
             ),
-            details: serde_json::json!({"variable": var_name, "source": source_name}),
+            details: serde_json::json!({"variable": name, "source": source_name}),
         });
     }
     let decided = !found.shapes.is_empty() || (found.unmapped && !pass.defer_empty);
@@ -1573,14 +1583,14 @@ fn check_data_rule(
         out.push(RecordFinding {
             code: codes::RECORDS_PER_SAMPLE_INVALID,
             message: format!(
-                "Parameter '{var_name}' writes the deprecated records_per_sample {written}, \
+                "Parameter '{scoped}' writes the deprecated records_per_sample {written}, \
                  but its record shape {:?} gives it {records} record(s) per sample: two \
                  exactly when the record shape begins with an interval index set carrying \
                  \"records\": true (esm-spec §8.5.1)",
                 found.shapes.first().cloned().unwrap_or_default()
             ),
             details: serde_json::json!({
-                "variable": var_name,
+                "variable": name,
                 "written": written,
                 "records": records,
             }),
@@ -1623,7 +1633,7 @@ fn for_each_record_finding(
                                 "Parameter '{}' sets from.records_per_sample on a \
                                  '{}' rule; only a 'data' rule names a source to read \
                                  records from",
-                                v.name,
+                                v.scoped,
                                 rule.kind()
                             ),
                             details: serde_json::json!({
@@ -1643,7 +1653,7 @@ fn for_each_record_finding(
                 continue;
             };
             let (found, n) = counted.get_or_insert_with(|| pass.count(v.scoped, v.shape));
-            for finding in check_data_rule(pass, found, n, v.name, source_name, source, binding) {
+            for finding in check_data_rule(pass, found, n, &v, source_name, source, binding) {
                 clean = false;
                 f(at.clone(), finding);
             }
@@ -2360,17 +2370,19 @@ pub(crate) fn duplicate_component_key_errors_json(doc: &serde_json::Value) -> Ve
 
 /// One `array_default_without_shape` finding, at the offending `default` field.
 fn array_default_without_shape(
-    model_path: &str,
-    owner: &str,
+    esm_file: &EsmFile,
+    pointer: &str,
+    component: &str,
     name: &str,
     var_type: &str,
 ) -> StructuralError {
     StructuralError {
-        path: format!("{model_path}/variables/{name}/default"),
+        path: format!("{pointer}/variables/{name}/default"),
         code: StructuralErrorCode::ArrayDefaultWithoutShape,
         message: format!(
-            "{owner} variable '{name}' has inline array data as its default but declares no \
-             shape; inline array data is a shaped variable's value (esm-spec §6.3)"
+            "Variable '{}' has inline array data as its default but declares no shape; inline \
+             array data is a shaped variable's value (esm-spec §6.3)",
+            message_name(esm_file, component, name)
         ),
         details: serde_json::json!({ "variable": name, "variable_type": var_type }),
     }
@@ -2391,18 +2403,13 @@ fn array_default_without_shape(
 /// the same code.
 fn check_array_defaults(
     esm_file: &EsmFile,
+    model_name: &str,
     model: &crate::Model,
-    model_path: &str,
-    owner: &str,
     errors: &mut Vec<StructuralError>,
 ) {
     let extents = LoadTimeExtents::of(esm_file);
-    for node in component_tree(model, "", model_path, TreeOrder::Sorted) {
-        let owner = if node.depth == 0 {
-            owner.to_string()
-        } else {
-            format!("Model '{}'", node.key)
-        };
+    let root = format!("/models/{model_name}");
+    for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
         let mut arrays: Vec<(&String, &crate::ModelVariable)> = node
             .component
             .variables
@@ -2418,8 +2425,9 @@ fn check_array_defaults(
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default();
                 errors.push(array_default_without_shape(
+                    esm_file,
                     &node.pointer,
-                    &owner,
+                    &node.path,
                     name,
                     &var_type,
                 ));
@@ -2429,7 +2437,7 @@ fn check_array_defaults(
                     name,
                     shape,
                     format!("{}/variables/{}/default", node.pointer, pointer_token(name)),
-                    &format!("Variable '{name}'"),
+                    &format!("Variable '{}'", message_name(esm_file, &node.path, name)),
                     "§6.3",
                 )
             {
@@ -2553,8 +2561,15 @@ pub(crate) fn lhs_name_errors(
         .unwrap_or_default();
     scope.insert(independent_variable(esm_file));
     let root = format!("/models/{model_name}");
-    for node in component_tree(model, "", &root, TreeOrder::Sorted) {
-        lhs_name_errors_in(esm_file, &node.pointer, node.component, &scope, &mut out);
+    for node in component_tree(model, model_name, &root, TreeOrder::Sorted) {
+        lhs_name_errors_in(
+            esm_file,
+            &node.path,
+            &node.pointer,
+            node.component,
+            &scope,
+            &mut out,
+        );
     }
     out
 }
@@ -2577,6 +2592,7 @@ pub(crate) fn parameter_definition_errors(esm_file: &EsmFile) -> Vec<StructuralE
 /// One model's equations (its subsystems are their own models).
 fn lhs_name_errors_in(
     esm_file: &EsmFile,
+    component: &str,
     path: &str,
     model: &crate::Model,
     doc_scope: &HashSet<String>,
@@ -2596,8 +2612,9 @@ fn lhs_name_errors_in(
                 path: lhs_path(),
                 code: StructuralErrorCode::EquationDefinesParameter,
                 message: format!(
-                    "Equation {k} defines '{name}', which is a parameter; an equation \
-                     defines unknowns only"
+                    "Equation {k} defines '{}', which is a parameter; an equation \
+                     defines unknowns only",
+                    message_name(esm_file, component, name)
                 ),
                 details: serde_json::json!({ "variable": name }),
             });
@@ -2619,7 +2636,9 @@ fn lhs_name_errors_in(
         collect_free_lhs_subscripts(lhs, &bound, &names, &mut free);
         let subject = lhs_subject_name(lhs);
         for symbol in free {
-            let defining = subject.map_or(String::new(), |v| format!(" (defining '{v}')"));
+            let defining = subject.map_or(String::new(), |v| {
+                format!(" (defining '{}')", message_name(esm_file, component, v))
+            });
             out.push(StructuralError {
                 path: lhs_path(),
                 code: StructuralErrorCode::UnboundIndexSymbol,
@@ -2800,12 +2819,14 @@ fn collect_coordinate_symbols(expr: &crate::Expr, out: &mut HashSet<String>) {
 fn validate_aggregate_constraints(
     esm_file: &EsmFile,
     operators: &crate::operator_refs::OperatorRegistry,
+    component: &str,
     model_path: &str,
     model: &crate::Model,
     is_state: &dyn Fn(&str) -> bool,
     faq_equations: Option<&[bool]>,
     errors: &mut Vec<StructuralError>,
 ) {
+    let named = |name: &str| message_name(esm_file, component, name);
     // A join key may name a DATA COLUMN, whose range symbol comes from its
     // declared 1-D shape — so the side checks below need the model's shapes.
     let var_shapes = crate::join::declared_var_shapes(model);
@@ -2827,7 +2848,7 @@ fn validate_aggregate_constraints(
         .index_sets
         .as_ref()
         .filter(|sets| sets.values().any(|entry| entry.kind == "ragged"));
-    let ragged_scope = ragged_sets.map(|_| RaggedReadScope::new(model, model_path));
+    let ragged_scope = ragged_sets.map(|_| RaggedReadScope::new(model, component));
     // The aggregate findings of each definition instance the equations reach,
     // found once (esm-spec §9.6.9) and reported at every field reaching it.
     let mut instance_aggregate_errors: HashMap<
@@ -2843,14 +2864,12 @@ fn validate_aggregate_constraints(
         }
         // An equation the reference check saw no `faq` node in has none to check.
         if faq_equations.is_none_or(|faq| faq.get(eq_idx).copied().unwrap_or(true)) {
-            // As authored: a template application, which load expanded and
-            // marked, is opaque.
             faq_bare_array_operand_errors(
                 &equation.lhs,
                 &equation.rhs,
                 &format!("{model_path}/equations/{eq_idx}/rhs"),
                 &var_shapes,
-                true,
+                &named,
                 errors,
             );
             for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
@@ -2861,6 +2880,7 @@ fn validate_aggregate_constraints(
                     esm_file,
                     is_state,
                     &var_shapes,
+                    &named,
                     errors,
                 );
                 // The `faq` nodes of the definition bodies the field's
@@ -2878,6 +2898,7 @@ fn validate_aggregate_constraints(
                                 esm_file,
                                 is_state,
                                 &var_shapes,
+                                &named,
                                 &mut found,
                             );
                             found
@@ -2900,6 +2921,7 @@ fn validate_aggregate_constraints(
                 &array_shaped,
                 group,
                 &recurrence_ops,
+                &named,
                 errors,
             ) && group.is_some()
             {
@@ -2907,7 +2929,7 @@ fn validate_aggregate_constraints(
             }
         }
     }
-    check_recurrence_group_frames(&groups, &frames, model_path, errors);
+    check_recurrence_group_frames(&groups, &frames, model_path, &named, errors);
     // Each inline subsystem is a model whose equations take the same checks,
     // against its own declarations.
     let mut subsystems: Vec<(&String, &crate::Model)> = model.inline_subsystems().collect();
@@ -2924,6 +2946,7 @@ fn validate_aggregate_constraints(
         validate_aggregate_constraints(
             esm_file,
             operators,
+            &format!("{component}.{name}"),
             &format!("{model_path}/subsystems/{name}"),
             sub,
             &|n: &str| states.contains(n),
@@ -3012,6 +3035,7 @@ fn recurrence_lhs_target(lhs: &crate::Expr) -> Option<(&str, Option<&Vec<String>
 /// Check one equation for a well-founded causal self-reference
 /// (esm-spec §4.3.1.1). Emits nothing when the RHS contains no self-read, which
 /// is every equation in every document that does not use the construct.
+#[allow(clippy::too_many_arguments)]
 fn check_recurrence_equation(
     equation: &crate::types::Equation,
     field_path: &str,
@@ -3019,6 +3043,7 @@ fn check_recurrence_equation(
     array_shaped: &HashSet<&str>,
     group: Option<&std::collections::BTreeSet<String>>,
     ops: &crate::operator_refs::Instances,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) -> Option<RecurrenceFrame> {
     let (var, lhs_idx) = recurrence_lhs_target(&equation.lhs)?;
@@ -3052,19 +3077,21 @@ fn check_recurrence_equation(
             }),
         });
     };
+    let shown = named(var);
     if let Some(name) = bare {
         let whose = if name == var {
             "its own defining equation".to_string()
         } else {
-            format!("the definition of '{var}', a member of its recurrence group")
+            format!("the definition of '{shown}', a member of its recurrence group")
         };
         push(
             errors,
             StructuralErrorCode::RecurrenceNotWellfounded,
             format!(
-                "'{name}' is read bare inside {whose} as well as through `index`. A bare read \
+                "'{}' is read bare inside {whose} as well as through `index`. A bare read \
                  names the whole array, which does not exist while the recurrence sweeps it \
-                 (esm-spec §4.3.1.1, §4.3.1.2)."
+                 (esm-spec §4.3.1.1, §4.3.1.2).",
+                named(name)
             ),
             None,
         );
@@ -3075,7 +3102,7 @@ fn check_recurrence_equation(
             errors,
             StructuralErrorCode::RecurrenceUnsupportedForm,
             format!(
-                "a causal self-read of '{var}' is reached only through a construct that \
+                "a causal self-read of '{shown}' is reached only through a construct that \
                  evaluates its operand whole — a `makearray` region value, or a \
                  `reshape`/`transpose`/`concat`/`broadcast` operand — so no cell-by-cell sweep \
                  can supply it. A `makearray`'s region order fixes which write WINS, not the \
@@ -3097,7 +3124,7 @@ fn check_recurrence_equation(
             errors,
             StructuralErrorCode::RecurrenceUnsupportedForm,
             format!(
-                "the definition of '{var}' reads '{var}' at another position, but the equation \
+                "the definition of '{shown}' reads '{shown}' at another position, but the equation \
                  declares no cell frame to sweep: its RHS is not a `faq` over the \
                  variable's axes and its LHS is not the indexed-`faq` form \
                  `aggregate{{expr: index({var}, k…)}}` (esm-spec §4.3.1.1)."
@@ -3111,7 +3138,7 @@ fn check_recurrence_equation(
             errors,
             StructuralErrorCode::RecurrenceUnsupportedForm,
             format!(
-                "the recurrence definition of '{var}' has no symbolic output index to fold \
+                "the recurrence definition of '{shown}' has no symbolic output index to fold \
                  along ({idx_names:?}); a literal singleton dimension cannot be a recurrence \
                  axis (esm-spec §4.3.1.1)."
             ),
@@ -3135,7 +3162,7 @@ fn check_recurrence_equation(
     let fold = match classify_self_reads(&reads, var, idx_names, &frame_env, None) {
         Ok(fold) => fold,
         Err(defect) => {
-            let (message, axis) = recurrence_defect_message(var, idx_names, defect);
+            let (message, axis) = recurrence_defect_message(var, idx_names, defect, named);
             push(
                 errors,
                 StructuralErrorCode::RecurrenceNotWellfounded,
@@ -3184,19 +3211,21 @@ fn recurrence_defect_message<'a>(
     var: &str,
     idx_names: &'a [String],
     defect: SelfReadDefect,
+    named: &dyn Fn(&str) -> String,
 ) -> (String, Option<&'a str>) {
+    let shown = named(var);
     let sym = |d: usize| idx_names[d].as_str();
     match defect {
         SelfReadDefect::Arity { supplied, axes } => (
             format!(
-                "a causal self-read of '{var}' supplies {supplied} indices but its frame has \
+                "a causal self-read of '{shown}' supplies {supplied} indices but its frame has \
                  {axes} axes; every self-read indexes every axis (esm-spec §4.3.1.1)."
             ),
             None,
         ),
         SelfReadDefect::NotAffine { d } => (
             format!(
-                "index {d} of a causal self-read of '{var}' is not affine in its frame symbol \
+                "index {d} of a causal self-read of '{shown}' is not affine in its frame symbol \
                  '{s}'. A self-read names a position RELATIVE to the cell being written \
                  (`{s} - 1`, `{s} - a`, `{s} - a - 2`), which is what makes the recurrence axis \
                  and its direction decidable (esm-spec §4.3.1.1). {}",
@@ -3207,7 +3236,7 @@ fn recurrence_defect_message<'a>(
         ),
         SelfReadDefect::Coefficient { d, coef } => (
             format!(
-                "index {d} of a causal self-read of '{var}' carries its frame symbol '{}' with \
+                "index {d} of a causal self-read of '{shown}' carries its frame symbol '{}' with \
                  coefficient {coef}, not 1, so it does not name a position relative to the cell \
                  being written (esm-spec §4.3.1.1).",
                 sym(d)
@@ -3216,7 +3245,7 @@ fn recurrence_defect_message<'a>(
         ),
         SelfReadDefect::Forward { d } => (
             format!(
-                "index {d} of a causal self-read of '{var}' names the cell being written, or a \
+                "index {d} of a causal self-read of '{shown}' names the cell being written, or a \
                  later one, on axis '{}'. A causal self-reference reads strictly EARLIER \
                  positions; no sweep order can satisfy a same-cell or forward read (esm-spec \
                  §4.3.1.1).",
@@ -3226,7 +3255,7 @@ fn recurrence_defect_message<'a>(
         ),
         SelfReadDefect::MultiAxis { d } => (
             format!(
-                "a causal self-read of '{var}' is offset on more than one axis. A recurrence \
+                "a causal self-read of '{shown}' is offset on more than one axis. A recurrence \
                  folds along exactly ONE axis; every other index must be the bare frame symbol \
                  (esm-spec §4.3.1.1)."
             ),
@@ -3234,27 +3263,28 @@ fn recurrence_defect_message<'a>(
         ),
         SelfReadDefect::SameCell => (
             format!(
-                "a causal self-read of '{var}' is at the same cell on every axis, so it defines \
-                 '{var}' in terms of itself rather than of an earlier position (esm-spec \
+                "a causal self-read of '{shown}' is at the same cell on every axis, so it defines \
+                 '{shown}' in terms of itself rather than of an earlier position (esm-spec \
                  §4.3.1.1)."
             ),
             None,
         ),
         SelfReadDefect::PeerUnproven { target, d } => (
             format!(
-                "the read of '{target}' in the definition of '{var}' — a peer in its recurrence \
+                "the read of '{}' in the definition of '{shown}' — a peer in its recurrence \
                  group — is not provably strictly earlier on axis '{}'. A read of a PEER must be \
                  strictly earlier for every value of its lag (esm-spec §4.3.1.2): unlike a \
                  self-read, whose same-cell values simply have not been published, a \
                  same-position read of another variable would make the result depend on which \
                  member the sweep evaluates first.",
+                named(&target),
                 sym(d)
             ),
             Some(sym(d)),
         ),
         SelfReadDefect::AxisDisagree { prev, d } => (
             format!(
-                "the causal self-reads of '{var}' disagree on the recurrence axis: one folds \
+                "the causal self-reads of '{shown}' disagree on the recurrence axis: one folds \
                  along '{}' and another along '{}'. A definition folds along exactly one axis \
                  (esm-spec §4.3.1.1).",
                 sym(prev),
@@ -3265,7 +3295,7 @@ fn recurrence_defect_message<'a>(
         // The validator is never handed a member axis.
         SelfReadDefect::MemberSelect { d, hi } => (
             format!(
-                "a read of the stacked recurrence group '{var}' does not select a member with a \
+                "a read of the stacked recurrence group '{shown}' does not select a member with a \
                  constant in 1..{hi} on axis '{}' (esm-spec §4.3.1.2).",
                 sym(d)
             ),
@@ -3284,6 +3314,7 @@ fn check_recurrence_group_frames(
     groups: &[std::collections::BTreeSet<String>],
     frames: &[(usize, &str, RecurrenceFrame)],
     model_path: &str,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     for g in groups {
@@ -3300,6 +3331,7 @@ fn check_recurrence_group_frames(
             .map(|x| (x.0, x.1, &x.2))
             .find(|(_, _, f)| !f.same_frame(first))
         {
+            let (shown, first_shown) = (named(var), named(first_var));
             let what = if frame.idx_names != first.idx_names {
                 format!(
                     "its output indices {:?} differ from {:?}",
@@ -3309,7 +3341,7 @@ fn check_recurrence_group_frames(
                 "its ranges differ".to_string()
             } else {
                 format!(
-                    "it folds along '{}' where '{first_var}' folds along '{}'",
+                    "it folds along '{}' where '{first_shown}' folds along '{}'",
                     frame.idx_names[frame.axis.unwrap_or(0)],
                     first.idx_names[first.axis.unwrap_or(0)]
                 )
@@ -3318,8 +3350,8 @@ fn check_recurrence_group_frames(
                 path: format!("{model_path}/equations/{eq_idx}/rhs"),
                 code: StructuralErrorCode::RecurrenceGroupAxisMismatch,
                 message: format!(
-                    "'{var}' and '{first_var}' read each other as a recurrence group, but \
-                     '{var}' does not sweep the same frame: {what}. Every member of a group \
+                    "'{shown}' and '{first_shown}' read each other as a recurrence group, but \
+                     '{shown}' does not sweep the same frame: {what}. Every member of a group \
                      shares one cell frame — the same `output_idx`, the same ranges — and one \
                      recurrence axis (esm-spec §4.3.1.2)."
                 ),
@@ -3350,7 +3382,11 @@ fn check_recurrence_group_frames(
                      written in a cycle ({}), so no order within the cell satisfies them. Reads \
                      between members at the same position must be acyclic (esm-spec §4.3.1.2 \
                      rule 1); break the cycle with a read at an earlier position.",
-                    cycle.join(" -> ")
+                    cycle
+                        .iter()
+                        .map(|name| named(name))
+                        .collect::<Vec<_>>()
+                        .join(" -> ")
                 ),
                 details: serde_json::json!({ "variable": var, "cycle": cycle }),
             });
@@ -3668,6 +3704,7 @@ fn recurrence_groups_in(
 /// same defect seen from another entry point, and the author fixes them one at
 /// a time anyway.
 fn check_observed_dependency_cycle(
+    esm_file: &EsmFile,
     model_name: &str,
     model: &crate::Model,
     class: &crate::classification::Classification,
@@ -3690,7 +3727,11 @@ fn check_observed_dependency_cycle(
                  in terms of the next, so no evaluation order satisfies every definition \
                  (esm-spec §4.9.6). Break the cycle by splitting one observed into a \
                  pre-value and a post-value.",
-                cycle.join(" -> ")
+                cycle
+                    .iter()
+                    .map(|name| message_name(esm_file, model_name, name))
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
             ),
             details: serde_json::json!({
                 "cycle": cycle,
@@ -3720,6 +3761,7 @@ fn check_observed_dependency_cycle(
 /// `transpose` / `concat` / `makearray` / literal arrays) keep the positional
 /// `broadcast` convention of §4.3.4 and are not checked here.
 fn validate_array_broadcast_shapes(
+    esm_file: &EsmFile,
     model_name: &str,
     model: &crate::Model,
     errors: &mut Vec<StructuralError>,
@@ -3750,6 +3792,7 @@ fn validate_array_broadcast_shapes(
             &equation.rhs,
             target,
             &declared_axes,
+            &|name| message_name(esm_file, model_name, name),
             &format!("{model_path}/equations/{eq_idx}/rhs"),
             errors,
         );
@@ -3781,6 +3824,7 @@ fn check_operand_axes(
     expr: &crate::Expr,
     target: &str,
     declared_axes: &HashMap<&str, &Vec<String>>,
+    named: &dyn Fn(&str) -> String,
     path: &str,
     errors: &mut Vec<StructuralError>,
 ) {
@@ -3802,12 +3846,14 @@ fn check_operand_axes(
             if target_axes.contains(axis) {
                 continue;
             }
+            let shown = named(target);
             errors.push(StructuralError {
                 path: path.to_string(),
                 code: StructuralErrorCode::ArrayShapeMismatch,
                 message: format!(
-                    "Operand '{operand}' of the array-level expression for '{target}' is \
-                     declared over index set '{axis}', which '{target}' is not shaped over"
+                    "Operand '{}' of the array-level expression for '{shown}' is \
+                     declared over index set '{axis}', which '{shown}' is not shaped over",
+                    named(operand)
                 ),
                 details: serde_json::json!({
                     "variable": target,
@@ -3883,10 +3929,9 @@ fn collect_bare_array_operands<'a>(
 ///
 /// An operator reference is opaque to this walk: an array bound to one of
 /// its parameters is not a bare read here (a definition's parameter may be
-/// read whole, esm-spec §9.6.11). That is how `validate` decides the rule, on
-/// the equations as authored. `opaque_applications` (`true` from `validate`,
-/// `false` from the build) no longer changes the walk: the load expands no
-/// reference, so there is no expansion to see through.
+/// read whole, esm-spec §9.6.11). `named` spells a variable
+/// in the message: `validate` qualifies it, and the build's model already
+/// carries the names it reports.
 ///
 /// `expr` is an equation's right-hand side and `lhs` its left-hand side. A
 /// variable an observed or recurrence definition's left-hand side names is
@@ -3901,7 +3946,7 @@ pub(crate) fn faq_bare_array_operand_errors(
     expr: &crate::Expr,
     path: &str,
     var_shapes: &HashMap<String, Vec<String>>,
-    opaque_applications: bool,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let mut defined = HashSet::new();
@@ -3926,10 +3971,10 @@ pub(crate) fn faq_bare_array_operand_errors(
     };
     let mut bound: Vec<String> = Vec::new();
     let mut visited = HashMap::new();
-    let _ = opaque_applications;
     let walk = BareWalk {
         path,
         declared_axes: &declared_axes,
+        named,
     };
     walk.faq_operands(expr, &mut bound, &mut visited, errors);
 }
@@ -3957,6 +4002,8 @@ impl<'a> DeclaredAxes<'a> {
 struct BareWalk<'a> {
     path: &'a str,
     declared_axes: &'a DeclaredAxes<'a>,
+    /// How a message names a variable.
+    named: &'a dyn Fn(&str) -> String,
 }
 
 impl BareWalk<'_> {
@@ -4027,11 +4074,12 @@ impl BareWalk<'_> {
                         path: path.to_string(),
                         code: StructuralErrorCode::FaqBareArrayOperand,
                         message: format!(
-                            "faq `{field}` reads '{operand}', declared over [{}], by bare name. A \
+                            "faq `{field}` reads '{}', declared over [{}], by bare name. A \
                          faq names its axes by its range symbols ({}), and its `{field}` is \
                          evaluated once per index tuple, so a whole array there does not say \
                          which symbol each of its axes is. Read it through `index`, e.g. \
                          index({operand}, <symbol>…) (esm-spec §4.3.1)",
+                            (self.named)(operand),
                             axes.join(", "),
                             if syms.is_empty() {
                                 "none".to_string()
@@ -4318,6 +4366,7 @@ fn check_aggregates_in_expr(
     esm_file: &EsmFile,
     is_state: &dyn Fn(&str) -> bool,
     var_shapes: &HashMap<String, Vec<String>>,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let crate::Expr::Operator(node) = expr else {
@@ -4325,10 +4374,12 @@ fn check_aggregates_in_expr(
     };
     if node.op == "faq" {
         let path = field_path();
-        check_aggregate_node(node, &path, esm_file, is_state, var_shapes, errors);
+        check_aggregate_node(node, &path, esm_file, is_state, var_shapes, named, errors);
     }
     node.for_each_child(&mut |child| {
-        check_aggregates_in_expr(child, field_path, esm_file, is_state, var_shapes, errors);
+        check_aggregates_in_expr(
+            child, field_path, esm_file, is_state, var_shapes, named, errors,
+        );
     });
 }
 
@@ -4341,13 +4392,7 @@ struct RaggedReadScope<'a> {
 }
 
 impl<'a> RaggedReadScope<'a> {
-    fn new(model: &'a crate::Model, path: &str) -> Self {
-        let owner = path
-            .split('/')
-            .skip(2)
-            .step_by(2)
-            .collect::<Vec<_>>()
-            .join(".");
+    fn new(model: &'a crate::Model, component: &str) -> Self {
         let observed = crate::classification::inlined_unknowns(model);
         let mut aliases = HashMap::new();
         for equation in &model.equations {
@@ -4359,7 +4404,7 @@ impl<'a> RaggedReadScope<'a> {
             }
         }
         Self {
-            prefix: format!("{owner}."),
+            prefix: format!("{component}."),
             model,
             aliases,
         }
@@ -4532,6 +4577,7 @@ fn check_join_sides(
     node: &crate::types::ExpressionNode,
     field_path: &str,
     var_shapes: &HashMap<String, Vec<String>>,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let (Some(joins), Some(ranges)) = (node.join.as_ref(), node.ranges.as_ref()) else {
@@ -4600,7 +4646,8 @@ fn check_join_sides(
                     code: StructuralErrorCode::JoinSideAmbiguous,
                     message: if via_column {
                         format!(
-                            "Aggregate join key column '{key}' lives on index set '{set_name}', which {} range symbols of this aggregate draw, so the document does not determine which one the key is read at; name the clause's two sides with `syms`",
+                            "Aggregate join key column '{}' lives on index set '{set_name}', which {} range symbols of this aggregate draw, so the document does not determine which one the key is read at; name the clause's two sides with `syms`",
+                            named(key),
                             cands.len()
                         )
                     } else {
@@ -4702,10 +4749,11 @@ fn check_aggregate_node(
     esm_file: &EsmFile,
     is_state: &dyn Fn(&str) -> bool,
     var_shapes: &HashMap<String, Vec<String>>,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let index_sets = esm_file.index_sets.as_ref();
-    check_join_sides(node, field_path, var_shapes, errors);
+    check_join_sides(node, field_path, var_shapes, named, errors);
     check_join_key_kinds(node, field_path, index_sets, errors);
 
     // (a) undefined_index_set: a `{from: NAME}` range absent from the registry.
@@ -5073,6 +5121,7 @@ pub(crate) fn validate_reaction_system(
     errors: &mut Vec<StructuralError>,
 ) {
     let rs_path = format!("/reaction_systems/{rs_name}");
+    let named = |name: &str| message_name(esm_file, rs_name, name);
 
     // Create a map of defined species (species name is the HashMap key)
     let defined_species: HashSet<String> = rs.species.keys().cloned().collect();
@@ -5143,7 +5192,7 @@ pub(crate) fn validate_reaction_system(
                     code: StructuralErrorCode::UndefinedSpecies,
                     message: format!(
                         "Species '{}' referenced in reaction substrates is not declared",
-                        substrate.species
+                        named(&substrate.species)
                     ),
                     details: serde_json::json!({
                         "species": substrate.species,
@@ -5163,7 +5212,7 @@ pub(crate) fn validate_reaction_system(
                     code: StructuralErrorCode::UndefinedSpecies,
                     message: format!(
                         "Species '{}' referenced in reaction products is not declared",
-                        product.species
+                        named(&product.species)
                     ),
                     details: serde_json::json!({
                         "species": product.species,
@@ -5187,6 +5236,7 @@ pub(crate) fn validate_reaction_system(
             system_refs,
             &format!("{rxn_path}/rate"),
             reaction_label,
+            &named,
             errors,
         );
     }
@@ -5203,6 +5253,8 @@ pub(crate) fn validate_reaction_system(
     if coupled_system_names(esm_file).contains(rs_name) {
         rs_scope.extend(document_declared_names(esm_file));
     }
+
+    let no_members = LocalScope::with_members(rs_name, HashSet::new());
 
     // v0.8.0 §11.4.1: an `ic`-op equation MUST NOT appear inside a reaction
     // system's `constraint_equations`. A reaction system has no `equations`
@@ -5242,7 +5294,7 @@ pub(crate) fn validate_reaction_system(
                     expr,
                     &ref_scope,
                     system_refs,
-                    &LocalScope::default(),
+                    &no_members,
                     &format!("{ce_path}/{side}"),
                     ce_idx,
                     errors,
@@ -5256,10 +5308,26 @@ pub(crate) fn validate_reaction_system(
     // write and `event_affects_parameter` cannot arise here.
     let no_variables = indexmap::IndexMap::new();
     for (event_idx, event) in rs.discrete_events.iter().flatten().enumerate() {
-        validate_discrete_event(event, event_idx, &rs_path, &rs_scope, &no_variables, errors);
+        validate_discrete_event(
+            event,
+            event_idx,
+            &rs_path,
+            &rs_scope,
+            &no_variables,
+            &named,
+            errors,
+        );
     }
     for (event_idx, event) in rs.continuous_events.iter().flatten().enumerate() {
-        validate_continuous_event(event, event_idx, &rs_path, &rs_scope, &no_variables, errors);
+        validate_continuous_event(
+            event,
+            event_idx,
+            &rs_path,
+            &rs_scope,
+            &no_variables,
+            &named,
+            errors,
+        );
     }
 
     // An inline test's assertion `reference` (§6.6) is the same site on a
@@ -5272,7 +5340,7 @@ pub(crate) fn validate_reaction_system(
                     expression,
                     &rs_scope,
                     system_refs,
-                    &LocalScope::default(),
+                    &no_members,
                     &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/expression"),
                     0,
                     errors,
@@ -5290,9 +5358,10 @@ pub(crate) fn validate_reaction_system(
                 &ref_scope,
                 system_refs,
                 reference_names.get_or_insert_with(|| {
-                    LocalScope::with_members(crate::reference_aliases::declared_parameter_suffixes(
-                        esm_file,
-                    ))
+                    LocalScope::with_members(
+                        rs_name,
+                        crate::reference_aliases::declared_parameter_suffixes(esm_file),
+                    )
                 }),
                 &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
                 0,
@@ -5664,6 +5733,7 @@ fn validate_rate_expression(
     system_refs: &HashMap<String, SystemInfo>,
     reaction_path: &str,
     reaction_id: &str,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     match rate {
@@ -5696,7 +5766,8 @@ fn validate_rate_expression(
                     path: reaction_path.to_string(),
                     code: StructuralErrorCode::UndefinedParameter,
                     message: format!(
-                        "Parameter '{var_name}' referenced in rate expression is not declared"
+                        "Parameter '{}' referenced in rate expression is not declared",
+                        named(var_name)
                     ),
                     details: serde_json::json!({
                         "parameter": var_name,
@@ -5720,6 +5791,7 @@ fn validate_rate_expression(
                         system_refs,
                         reaction_path,
                         reaction_id,
+                        named,
                         errors,
                     )
                 });
@@ -5733,6 +5805,7 @@ fn validate_rate_expression(
                         system_refs,
                         reaction_path,
                         reaction_id,
+                        named,
                         errors,
                     )
                 });
@@ -5748,10 +5821,10 @@ fn validate_rate_expression(
 /// (esm-spec §4.6 "References inside a component"): a dotted reference whose
 /// first segment is a key of the component's own `subsystems` map walks from
 /// that subsystem, and only from it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct LocalScope {
     /// The component's dotted name, for the message of a reference that does
-    /// not resolve below it.
+    /// not resolve.
     owner: String,
     /// `<sub>.<var>` for every variable of every subsystem at any depth, under
     /// the relative dotted path from the component (`A.B.C.var`, esm-spec
@@ -5778,21 +5851,18 @@ impl LocalScope {
                         .map(|var| format!("{}.{var}", node.path))
                 })
                 .collect(),
-            heads: model
-                .subsystems
-                .iter()
-                .flatten()
-                .map(|(k, _)| k.clone())
-                .collect(),
+            heads: subsystem_heads(model),
         }
     }
 
-    /// A scope with no subsystems that also reads `members` as declared (a
-    /// reaction system's test references).
-    pub(crate) fn with_members(members: HashSet<String>) -> Self {
+    /// The scope of component `owner` with no subsystems, which also reads
+    /// `members` as declared (a reaction system's constraint equations and test
+    /// references).
+    fn with_members(owner: &str, members: HashSet<String>) -> Self {
         LocalScope {
+            owner: owner.to_string(),
             members,
-            ..LocalScope::default()
+            heads: HashSet::new(),
         }
     }
 
@@ -6215,7 +6285,12 @@ fn check_expression_references(
                         path: base_path.to_string(),
                         code: StructuralErrorCode::UndefinedVariable,
                         message: format!(
-                            "Variable '{var_name}' referenced in equation is not declared"
+                            "Variable '{}' referenced in equation is not declared",
+                            scoped_reading(
+                                Some(&local_scoped.heads),
+                                &local_scoped.owner,
+                                var_name
+                            )
                         ),
                         details: serde_json::json!({
                             "variable": var_name,
@@ -6391,6 +6466,7 @@ fn validate_discrete_event<D: DeclaredLookup + ?Sized>(
     parent_path: &str,
     defined_vars: &D,
     variables: &indexmap::IndexMap<String, crate::types::ModelVariable>,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let event_path = format!("{parent_path}/discrete_events/{event_idx}");
@@ -6403,6 +6479,7 @@ fn validate_discrete_event<D: DeclaredLookup + ?Sized>(
         validate_event_ref_expression(
             expression,
             defined_vars,
+            named,
             &format!("{event_path}/trigger/expression"),
             errors,
         );
@@ -6428,6 +6505,7 @@ fn validate_discrete_event<D: DeclaredLookup + ?Sized>(
             &EventAffectsCtx {
                 defined_vars,
                 variables,
+                named,
                 trigger: Some(&event.trigger),
                 event_path: &event_path,
                 location: "affects",
@@ -6448,6 +6526,7 @@ fn validate_continuous_event<D: DeclaredLookup + ?Sized>(
     parent_path: &str,
     defined_vars: &D,
     variables: &indexmap::IndexMap<String, crate::types::ModelVariable>,
+    named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) {
     let event_path = format!("{parent_path}/continuous_events/{event_idx}");
@@ -6457,6 +6536,7 @@ fn validate_continuous_event<D: DeclaredLookup + ?Sized>(
         validate_event_ref_expression(
             condition,
             defined_vars,
+            named,
             &format!("{event_path}/conditions/{cond_idx}"),
             errors,
         );
@@ -6466,6 +6546,7 @@ fn validate_continuous_event<D: DeclaredLookup + ?Sized>(
         &EventAffectsCtx {
             defined_vars,
             variables,
+            named,
             trigger: None,
             event_path: &event_path,
             location: "affects",
@@ -6480,6 +6561,7 @@ fn validate_continuous_event<D: DeclaredLookup + ?Sized>(
             &EventAffectsCtx {
                 defined_vars,
                 variables,
+                named,
                 trigger: None,
                 event_path: &event_path,
                 location: "affect_neg",
@@ -6497,6 +6579,9 @@ fn validate_continuous_event<D: DeclaredLookup + ?Sized>(
 struct EventAffectsCtx<'a, D: ?Sized> {
     defined_vars: &'a D,
     variables: &'a indexmap::IndexMap<String, crate::types::ModelVariable>,
+    /// How a message names a name the owning component writes
+    /// ([`message_name`]).
+    named: &'a dyn Fn(&str) -> String,
     trigger: Option<&'a crate::DiscreteEventTrigger>,
     event_path: &'a str,
     /// The affects list being checked: `"affects"` or `"affect_neg"`.
@@ -6517,6 +6602,7 @@ fn validate_event_affects<D: DeclaredLookup + ?Sized>(
     let &EventAffectsCtx {
         defined_vars,
         variables,
+        named,
         trigger,
         event_path,
         location,
@@ -6544,7 +6630,7 @@ fn validate_event_affects<D: DeclaredLookup + ?Sized>(
                 code: StructuralErrorCode::EventAffectsParameter,
                 message: format!(
                     "Event '{event_name}' affects '{}', which is a parameter; an event may affect unknowns only",
-                    affect.lhs
+                    named(&affect.lhs)
                 ),
                 details,
             });
@@ -6558,7 +6644,7 @@ fn validate_event_affects<D: DeclaredLookup + ?Sized>(
                 code: StructuralErrorCode::EventVarUndeclared,
                 message: format!(
                     "Variable '{}' in event {location} is not declared",
-                    affect.lhs
+                    named(&affect.lhs)
                 ),
                 details: serde_json::json!({
                     "variable": affect.lhs,
@@ -6574,6 +6660,7 @@ fn validate_event_affects<D: DeclaredLookup + ?Sized>(
         validate_event_ref_expression(
             &affect.rhs,
             defined_vars,
+            named,
             &format!("{event_path}/{location}/{affect_idx}/rhs"),
             errors,
         );
@@ -6614,6 +6701,7 @@ fn remedy_for(variable: &str, trigger: Option<&crate::DiscreteEventTrigger>) -> 
 fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
     expr: &crate::Expr,
     defined_vars: &D,
+    named: &dyn Fn(&str) -> String,
     path: &str,
     errors: &mut Vec<StructuralError>,
 ) {
@@ -6624,7 +6712,8 @@ fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
                     path: path.to_string(),
                     code: StructuralErrorCode::UndefinedVariable,
                     message: format!(
-                        "Variable \"{var_name}\" referenced in event expression is not declared"
+                        "Variable \"{}\" referenced in event expression is not declared",
+                        named(var_name)
                     ),
                     details: serde_json::json!({ "variable": var_name }),
                 });
@@ -6632,7 +6721,7 @@ fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
         }
         crate::Expr::Operator(op_node) => {
             op_node.for_each_child(&mut |arg| {
-                validate_event_ref_expression(arg, defined_vars, path, errors)
+                validate_event_ref_expression(arg, defined_vars, named, path, errors)
             });
         }
         crate::Expr::Number(_) | crate::Expr::Integer(_) => {
@@ -6704,12 +6793,7 @@ impl ObservedScope {
             candidates: recurrence_candidate_vars_of_parts(variables, equations, &operators),
             groups: recurrence_groups_in(variables, equations, &operators),
             declared: variables.keys().cloned().collect(),
-            heads: model
-                .subsystems
-                .iter()
-                .flatten()
-                .map(|(k, _)| k.clone())
-                .collect(),
+            heads: subsystem_heads(model),
             differentiated_refs,
             operators,
         }
@@ -6781,6 +6865,34 @@ pub(crate) fn scoped_reading(heads: Option<&HashSet<String>>, from: &str, name: 
         Some((head, _)) if !heads.is_some_and(|h| h.contains(head)) => name.to_string(),
         _ => format!("{from}.{name}"),
     }
+}
+
+/// The keys of a component's own `subsystems` map, an unresolved `ref` among
+/// them: a dotted name starting with one is relative to the component
+/// (esm-spec §4.6).
+pub(crate) fn subsystem_heads<C: HasSubsystems>(component: &C) -> HashSet<String> {
+    component
+        .subsystems()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// How a structural error's message names `name`, as the component at the
+/// dotted path `component` writes it: by its qualified name (CONFORMANCE_SPEC
+/// §7.2), whether or not anything declares it. This is [`scoped_reading`], so
+/// a dotted name that does not start at one of the component's own subsystems
+/// is quoted as written.
+pub(crate) fn message_name(esm_file: &EsmFile, component: &str, name: &str) -> String {
+    use crate::inline_test_checks::{ComponentAt, component_at};
+    let heads = match component_at(esm_file, component) {
+        _ if !name.contains('.') => None,
+        Some(ComponentAt::Model(m)) => Some(subsystem_heads(m)),
+        Some(ComponentAt::ReactionSystem(r)) => Some(subsystem_heads(r)),
+        None => None,
+    };
+    scoped_reading(heads.as_ref(), component, name)
 }
 
 /// Every name in `expr` that a reference may resolve through: the free bare
@@ -7152,7 +7264,7 @@ mod dependency_order_tests {
             &rhs,
             &HashSet::new(),
             &HashMap::new(),
-            &LocalScope::default(),
+            &LocalScope::with_members("", HashSet::new()),
             "/rhs",
             0,
             &mut errors,
@@ -7183,7 +7295,7 @@ mod dependency_order_tests {
             &rhs,
             &HashSet::new(),
             &HashMap::new(),
-            &LocalScope::default(),
+            &LocalScope::with_members("", HashSet::new()),
             "/rhs",
             0,
             &mut errors,

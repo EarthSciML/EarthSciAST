@@ -326,7 +326,7 @@ func (s *structuralScan) checkFAQBareArrayOperands(expr Expression, shaped map[s
 						Path: fieldPath,
 						Code: CodeFAQBareArrayOperand,
 						Message: fmt.Sprintf("faq `%s` reads %q, declared over [%s], by bare name. A faq names its axes by its range symbols, and its `%s` is evaluated once per index tuple, so a whole array there does not say which symbol each of its axes is. Read it through `index`, e.g. index(%s, <symbol>…) (esm-spec §4.3.1)",
-							part.field, name, strings.Join(axes, ", "), part.field, name),
+							part.field, scopedName(modelName, name), strings.Join(axes, ", "), part.field, name),
 						Details: map[string]any{
 							"field":    part.field,
 							"variable": name,
@@ -683,7 +683,7 @@ func (s *structuralScan) checkAggregateJoinSides(node ExprNode, varShapes map[st
 					msg = fmt.Sprintf(
 						"Aggregate join key column '%s' lives on index set '%s', which %d range symbols of this "+
 							"aggregate draw, so the document does not determine which one the key is read at; "+
-							"name the clause's two sides with `syms`", key, setName, len(cands))
+							"name the clause's two sides with `syms`", scopedName(modelName, key), setName, len(cands))
 				}
 				side := "left"
 				if i == 1 {
@@ -817,7 +817,7 @@ func (s *structuralScan) checkAggregateRelationalInContinuous(node ExprNode, sta
 		Message: fmt.Sprintf(
 			"Relational aggregate (distinct/bool_and_or) reads state variable '%s' in its key/expr, "+
 				"classing the node CONTINUOUS; relational work may not run on the per-step hot path",
-			stateHit),
+			scopedName(modelName, stateHit)),
 		Details: map[string]any{
 			"state_variable": stateHit,
 			"model":          modelName,

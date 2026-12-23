@@ -200,7 +200,8 @@ function _record_shape_findings(
         at::AbstractString; defer_empty::Bool, refs_pending::Bool = false
     )
     out = Tuple{String, String, Dict{String, Any}}[]
-    shapes = _typed_record_shapes(decls, targets, "$scope.$name", var; defer_empty = defer_empty)
+    qualified = "$scope.$name"
+    shapes = _typed_record_shapes(decls, targets, qualified, var; defer_empty = defer_empty)
     shapes === nothing && return out, nothing
     if refs_pending
         filter!(s -> isempty(s) || haskey(file.index_sets, first(s)), shapes)
@@ -211,7 +212,7 @@ function _record_shape_findings(
         push!(
             out, (
                 ERROR_CODES.RECORD_AXIS_MISPLACED,
-                "Parameter '$name' (at $at) is data-fed, so a record axis may only " *
+                "Parameter '$qualified' (at $at) is data-fed, so a record axis may only " *
                     "be the first entry of its record shape, and every record shape " *
                     "must agree on whether it begins with one; its record shapes " *
                     "are $(join(_shape_show.(shapes), ", "))",
@@ -228,7 +229,7 @@ function _record_shape_findings(
         push!(
             out, (
                 ERROR_CODES.RECORD_AXIS_TIME_INVARIANT_SOURCE,
-                "Parameter '$name' (at $at) receives two records per sample (its " *
+                "Parameter '$qualified' (at $at) receives two records per sample (its " *
                     "record shape $(_shape_show(first(shapes))) begins with a record axis) from " *
                     "data source '$(rule.source)', which declares $what, so it is " *
                     "time-invariant and has no successor record",
@@ -241,7 +242,7 @@ function _record_shape_findings(
         push!(
             out, (
                 ERROR_CODES.RECORDS_PER_SAMPLE_INVALID,
-                "Parameter '$name' (at $at) has records_per_sample $written written " *
+                "Parameter '$qualified' (at $at) has records_per_sample $written written " *
                     "for it, but its record shape $(_shape_show(first(shapes))) gives it $records " *
                     "(two only when the first entry is an interval index set with " *
                     "\"records\": true, esm-spec §8.5.1)",
@@ -308,7 +309,7 @@ function _check_record_shapes!(
                 _report!(
                     errors, ERROR_CODES.RECORDS_PER_SAMPLE_INVALID,
                     at,
-                    "Parameter '$name' sets from.records_per_sample on a " *
+                    "Parameter '$scope.$name' sets from.records_per_sample on a " *
                         "'$(rule.kind)' rule; only a 'data' rule names a source " *
                         "to read records from",
                     Dict{String, Any}("variable" => name, "kind" => rule.kind)

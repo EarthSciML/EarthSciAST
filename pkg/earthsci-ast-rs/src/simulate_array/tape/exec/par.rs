@@ -838,6 +838,7 @@ pub(in crate::simulate_array::tape) struct FusedWorkers {
     depth: usize,
     shifted: usize,
     scans: usize,
+    inputs: usize,
 }
 
 /// The resolved operands of one group, shared read-only by its workers,
@@ -866,6 +867,7 @@ impl FusedWorkers {
             depth: most(|f| f.schedule.depth),
             shifted: most(n_shifted),
             scans: most(n_scans),
+            inputs: most(|f| f.inputs.len()),
         }
     }
 
@@ -1021,8 +1023,7 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
                 let win = Window {
                     lo: r * len + lo,
                     hi: r * len + hi,
-                    period: 0,
-                    node_elems: g.node_elems,
+                    ..Window::all(g.node_elems)
                 };
                 run_fused_window(g, red, &mut wk.fregs, &mut wk.cursor, win);
             }
@@ -1037,7 +1038,7 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
                 lo: start,
                 hi: end,
                 period,
-                node_elems: g.node_elems,
+                ..Window::all(g.node_elems)
             },
         );
         if geom.init.is_some() {
@@ -1052,7 +1053,7 @@ impl FusedWorkers {
         while self.workers.len() < ways {
             self.workers.push(FusedWorker {
                 fregs: padded(self.fregs_len),
-                cursor: RunCursor::for_worker(self.depth, self.shifted, self.scans),
+                cursor: RunCursor::for_worker(self.depth, self.shifted, self.scans, self.inputs),
                 acc: Vec::new(),
             });
         }

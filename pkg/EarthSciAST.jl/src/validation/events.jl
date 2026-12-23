@@ -102,7 +102,7 @@ function _check_event_affect_targets!(
         _report!(
             errors, ERROR_CODES.EVENT_VAR_UNDECLARED,
             _pointer(at, j, "lhs"),
-            "Variable '$(affect.lhs)' in event affects is not declared",
+            "Variable '$(_qualified_name(at, affect.lhs, keys(model.subsystems)))' in event affects is not declared",
             Dict{String, Any}("variable" => affect.lhs)
         )
     end
@@ -145,7 +145,7 @@ function _check_event_affects_unknowns!(
         _report!(
             errors, ERROR_CODES.EVENT_AFFECTS_PARAMETER,
             _pointer(at, j),
-            "$(subject) affects '$(affect.lhs)', which is a parameter; " *
+            "$(subject) affects '$(_qualified_name(at, affect.lhs))', which is a parameter; " *
                 "an event may affect unknowns only",
             details
         )

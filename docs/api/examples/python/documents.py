@@ -45,13 +45,13 @@ assert not bad.is_valid
 error = bad.structural_errors[0]
 print(error.code, error.path, error.message)
 assert error.code == "undefined_variable"
-assert "'k'" in error.message
+assert "'Broken.k'" in error.message
 
 # Loading the same file raises, because loading validates too.
 try:
     earthsci_ast.load_path(FIXTURES / "invalid.esm")
 except earthsci_ast.SchemaValidationError as exc:
-    assert "'k'" in str(exc)
+    assert "'Broken.k'" in str(exc)
 else:
     raise AssertionError("loading invalid.esm should fail")
 # endregion

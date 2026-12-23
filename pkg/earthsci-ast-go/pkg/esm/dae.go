@@ -138,7 +138,7 @@ func ApplyDAEContract(file *ESMFile) (DAEInfo, error) {
 				member := false
 				for _, g := range groups {
 					if g[name] {
-						if isRec, finding, _ := analyzeRecurrenceEquationIn(eq, file, arrayShaped, g); isRec && finding == nil {
+						if isRec, finding, _ := analyzeRecurrenceEquationIn("", eq, file, arrayShaped, g); isRec && finding == nil {
 							member = true
 						}
 					}
