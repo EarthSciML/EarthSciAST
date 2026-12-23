@@ -1280,6 +1280,34 @@ end
         @test occursin("subscript on dimension 1", err.detail)
     end
 
+    @testset "scalar batches partition computed gathers by table" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        operation_counts = Tuple{Int, Int}[]
+        for n in (8, 16)
+            vars = Dict{String, Any}()
+            eqs = Dict{String, Any}[]
+            for (state, table, values) in (("x", "a", [2.0, 7.0]), ("y", "b", [11.0, 13.0]))
+                vars[state] = _de_state(shape = ["n"])
+                vars[table] = merge(_de_param(values), Dict("shape" => ["entry"]))
+                cell = _de_ix(state, "i")
+                sub = _de_o("ifelse", _de_o(">", cell, 0.5), 1, 2)
+                push!(eqs, Dict("lhs" => _de_ao(_de_Dt(cell)), "rhs" => _de_ao(_de_ix(table, sub))))
+            end
+            sets = merge(_de_nset(n), Dict("entry" => Dict("kind" => "interval", "size" => 2)))
+            doc = _de_doc("TwoLookupTables", vars, eqs; index_sets = sets)
+            ics = Dict("M.x[$i]" => Float64(isodd(i)) for i in 1:n)
+            merge!(ics, Dict("M.y[$i]" => Float64(iseven(i)) for i in 1:n))
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test length(only(fo.rhs.rhs_batches.groups).slots) == 2n
+            d, counts, _ = _de_compare("two lookup tables, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
+            @test get(d.stats, :const_gather_computed, 0) == 2
+            push!(operation_counts, (get(counts, "gather", 0), get(counts, "slice", 0)))
+        end
+        @test operation_counts[1] == operation_counts[2]
+        @test operation_counts[1][2] <= 2  # at most one state slice per table
+    end
+
     @testset "scalar contraction with a computed constant gather" begin
         n = 8
         subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)

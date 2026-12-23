@@ -229,19 +229,13 @@ function _de_batch_selector(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::Bool
     return all(ch -> _de_batch_selector(ctx, fr, ch), nd.children)
 end
 
-function _de_batch_cgather(
-        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
-    )::Union{Nothing, _DEVal}
-    # Float32 has a separate host-integer path for precision-sensitive axes.
-    (L > 1 && ctx.precision === Float64) || return nothing
-    first_node = first(b.nodes)
+function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
+    first_node = first(lanes)
     cg = first_node.payload::_E._ConstGatherArray
-    all(nd -> nd.payload === cg, b.nodes) || return nothing
-    fr = _DEScalarFrame(cache, nothing)
     axes = _E._OopBatchNode[]
     wraps = Symbol[]
     for d in eachindex(first_node.children)
-        nodes = _E._Node[nd.children[d] for nd in b.nodes]
+        nodes = _E._Node[nd.children[d] for nd in lanes]
         sig = _E._oop_batch_sig(first(nodes))
         sig === nothing && return nothing
         n, pol = cg.dims[d], cg.boundary[d]
@@ -262,10 +256,52 @@ function _de_batch_cgather(
         push!(axes, axis)
         push!(wraps, wrap)
     end
+    return (; cg, axes, wraps)
+end
+
+function _de_batch_cgather_emit(ctx::_DECtx, plan, L::Int, cache::Vector{_DEVal})::_DEVal
     subs = _DEVal[
-        _de_un(ctx, _hlo.round_nearest_afz, _de_batch(ctx, axis, L, cache)) for axis in axes
+        _de_un(ctx, _hlo.round_nearest_afz, _de_batch(ctx, axis, L, cache)) for axis in plan.axes
     ]
-    return _de_cg_emit(ctx, cg, subs, wraps)
+    return _de_cg_emit(ctx, plan.cg, subs, plan.wraps)
+end
+
+function _de_batch_cgather(
+        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
+    )::Union{Nothing, _DEVal}
+    # Float32 has a separate host-integer path for precision-sensitive axes.
+    (L > 1 && ctx.precision === Float64) || return nothing
+    nodes = b.nodes
+    cg = first(nodes).payload
+    fr = _DEScalarFrame(cache, nothing)
+    if all(nd -> nd.payload === cg, nodes)
+        plan = _de_batch_cgather_plan(ctx, nodes, fr)
+        return plan === nothing ? nothing : _de_batch_cgather_emit(ctx, plan, L, cache)
+    end
+
+    # A structural batch can contain several tables at this position. Group
+    # by payload identity in first-appearance order, keeping each lane index.
+    by_table = IdDict{_E._ConstGatherArray, Vector{Int}}()
+    groups = Vector{Int}[]
+    for (l, nd) in enumerate(nodes)
+        group = get!(by_table, nd.payload::_E._ConstGatherArray) do
+            push!(groups, Int[])
+            return last(groups)
+        end
+        push!(group, l)
+    end
+
+    # Check all groups before emitting anything so a failed proof falls back
+    # to the scalar walk with the original diagnostic order.
+    plans = [_de_batch_cgather_plan(ctx, view(nodes, group), fr) for group in groups]
+    any(isnothing, plans) && return nothing
+    pieces = _DEVal[
+        _de_bcast(ctx, _de_batch_cgather_emit(ctx, plan, length(group), cache), length(group))
+            for (group, plan) in zip(groups, plans)
+    ]
+    val = _de_concat(ctx, pieces)
+    order = reduce(vcat, groups)
+    return issorted(order) ? val : _de_gather_op(ctx, val, invperm(order))
 end
 
 #
