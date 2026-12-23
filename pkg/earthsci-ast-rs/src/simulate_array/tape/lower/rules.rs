@@ -804,6 +804,7 @@ impl<'m> TapeBuilder<'m> {
         let funcs_fault = funcs.borrow().can_fault();
         let mut prog = self.assemble(exports);
         let mut counts = PassCounts::default();
+        let mut funcs = funcs.borrow_mut();
         super::calls::finish_program(
             &mut prog,
             super::calls::Layout::Chosen(align_layout),
@@ -811,10 +812,9 @@ impl<'m> TapeBuilder<'m> {
             cfg,
             &funcs_fault,
             &mut counts,
+            &mut funcs.payloads,
         )?;
-        prog.funcs = funcs
-            .borrow_mut()
-            .finish(prog.col_major, passes, cfg, &mut counts)?;
+        prog.funcs = funcs.finish(prog.col_major, passes, cfg, &mut counts)?;
         prog.pass_counts = counts;
         Ok(prog)
     }
