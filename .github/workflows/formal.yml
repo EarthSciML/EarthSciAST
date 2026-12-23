@@ -3,7 +3,7 @@ name: Formal model (Lean)
 # Builds the Lean model of the spec in `formal/` and runs its audit gate
 # (`scripts/formal-audit.py`), then scores the model's adapter on the tiers
 # it covers: the standard-library template tiers (interp, datetime, relational,
-# geometry) and static scalar and array assertions. A mismatch fails the job.
+# geometry), static scalar and array assertions, and recurrences. A mismatch fails the job.
 # Every .esm under tests/ is printed as Markdown and Typst and read back.
 # The Typst compiles with the repository's `esm` package, and KaTeX renders
 # the Markdown math.
@@ -43,6 +43,7 @@ on:
       - 'tests/conformance/array_expression_forms/**'
       - 'tests/conformance/broadcast_alignment/**'
       - 'tests/conformance/static_array_semantics/**'
+      - 'tests/conformance/recurrence/**'
       - 'tests/conformance/native_model_shapes/**'
       - 'tests/conformance/shaped_observed_scalar_broadcast/**'
       - 'tests/conformance/const_array_gather_bounds/**'
@@ -106,6 +107,7 @@ on:
       - 'tests/conformance/array_expression_forms/**'
       - 'tests/conformance/broadcast_alignment/**'
       - 'tests/conformance/static_array_semantics/**'
+      - 'tests/conformance/recurrence/**'
       - 'tests/conformance/native_model_shapes/**'
       - 'tests/conformance/shaped_observed_scalar_broadcast/**'
       - 'tests/conformance/const_array_gather_bounds/**'
@@ -315,6 +317,17 @@ jobs:
             --manifest "tests/conformance/$tier/manifest.json" \
             --bindings lean --compiler interpreter
         done
+
+    # The manifest run scores every value at zero tolerance. The two fixtures
+    # that must fault are checked by the test, with the rejections.
+    - name: Score Lean on recurrences and their rejections
+      env:
+        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
+      run: |
+        python3 formal/scripts/test_recurrences.py
+        python3 scripts/run-inline-tests-conformance.py \
+          --manifest tests/conformance/recurrence/manifest.json \
+          --bindings lean --compiler interpreter
 
     - uses: actions/setup-python@v7
       with:
