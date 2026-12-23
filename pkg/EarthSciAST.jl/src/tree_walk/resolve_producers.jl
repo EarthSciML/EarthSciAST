@@ -260,6 +260,11 @@ function _resolve_ragged_faq_loop(
     )
 end
 
+# Whether a contracted range has a bound known only at the call: one that reads
+# a loop counter or a live buffer.
+_range_is_runtime(rspec, rc::_ResolveCtx) = !_is_const_int_range(rspec) &&
+    any(b -> b isa ASTExpr && _subscript_is_runtime(b, rc.const_arrays), rspec)
+
 # The mean row length of a ragged range `[1, index(offsets, …)]` over a const
 # offsets array, for the threading verdict's work estimate; 1 when the bound is
 # any other expression.

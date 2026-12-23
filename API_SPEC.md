@@ -2063,16 +2063,21 @@ keep their global 1-based values.
   planner writes for a time-blended data field) carries no meaning of its own
   and does not stop the lane form.
 - **Terms chosen by the cell.** A lane's loop index is its position in the
-  batch, not its cell, so a contraction whose terms the build selects by the
-  cell has no lane form: a `join` that matches on an output index along a lane
-  set, or a range whose bounds depend on one. An observed defined by such a
-  contraction that reads no state is computed over the whole domain and
-  gathered at each lane's cell. Julia refuses this fallback for an observed
-  that depends on `t`, since stepping cells at different times would require a
-  whole-domain fill at each cell's time. An observed that reads a state, and a
-  contraction in a state's own equation, is refused with
-  `compiler_refused_rule` saying "lane". No binding evaluates it at the lane's
-  position.
+  batch, not its cell. A contraction whose terms the cell chooses (a `join`
+  that matches on an output index along a lane set, or a range whose bounds
+  depend on one) folds the terms of the lane's cell, in the whole-domain order
+  and from the same `0̄`, or is not folded in the lane at all; no binding
+  evaluates it at the lane's position. Julia folds them at each lane's cell:
+  the bounds are read there, and the terms a `join` admits, or those of more
+  than one contracted index, are listed at build, by cell, as constant data.
+  So such a contraction may read a state or `t`, in an observed or in a state's
+  own equation, and a call visits only its own cells' terms. One in an observed
+  of neither a state nor `t` is computed over the whole domain, at most once
+  per parameter vector and forcing set, and gathered. Rust refuses one that
+  reads a state (`compiler_refused_rule` saying "lane"), and so does Julia an
+  out-of-place fragment, a sum whose terms are not known at build, and a
+  reducer that folds no numbers; in Julia an observed of `t` so refused is
+  never computed over the whole domain instead.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per
@@ -2103,6 +2108,8 @@ keep their global 1-based values.
   set that is not a lane set, or one that reads other cells of a lane set,
   such as `q[i] = Σ_m s[m]/(i+m)`) does not stop the build: it, and every
   observed of `t` it reads, is computed over the whole domain once per call;
+  a binding may instead compute the reader per lane and only the observed read
+  at other cells (`s`) over the whole domain, as Julia does;
   the one-time call is unchanged, and a call whose lanes `1..n` have different
   times is an error naming those observeds (Rust `RhsError::MixedTimes`,
   Julia `ArgumentError`).
