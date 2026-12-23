@@ -192,7 +192,7 @@ const SPATIAL_COORDINATE_NAMES: readonly string[] = ['x', 'y', 'z']
  * list as Julia `_CONVENTIONAL_COORDINATE_NAMES`, Rust
  * `CONVENTIONAL_COORDINATE_NAMES` and Go `conventionalCoordinateNames`.
  */
-const INITIALIZATION_COORDINATE_NAMES: ReadonlySet<string> = new Set([
+export const INITIALIZATION_COORDINATE_NAMES: ReadonlySet<string> = new Set([
   ...SPATIAL_COORDINATE_NAMES,
   'lon',
   'lat',

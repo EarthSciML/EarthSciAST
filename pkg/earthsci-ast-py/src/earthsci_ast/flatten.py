@@ -1689,6 +1689,28 @@ def _namespace_lhs(lhs: Expr, rhs: Expr, namespace: Callable[..., Expr]) -> Expr
     )
 
 
+#: The coordinate names an initialization equation may read undeclared
+#: (esm-spec §4.9.1 clause (iii)).
+_CONVENTIONAL_COORDINATES = frozenset({"x", "y", "z", "lon", "lat", "lev"})
+
+
+def _document_coordinates(esm_file: EsmFile) -> frozenset[str]:
+    """The coordinate names in scope in every equation of the document
+    (esm-spec §4.9.1): (i) each key of ``index_sets`` and (ii) each axis an
+    expression node names."""
+    names = set(esm_file.index_sets or {})
+    components: list[Any] = [*esm_file.models.values(), *esm_file.reaction_systems.values()]
+    while components:
+        component = components.pop()
+        components.extend(component.subsystems.values())
+        # A model's equations, or a reaction system's constraints.
+        for eq in getattr(component, "equations", None) or getattr(
+            component, "constraint_equations", ()
+        ):
+            names.update(_spatial_dims_in_expr(eq.lhs), _spatial_dims_in_expr(eq.rhs))
+    return frozenset(names)
+
+
 def _namespace_equations(
     equations: list,
     component: _ComponentSystem,
@@ -1696,6 +1718,7 @@ def _namespace_equations(
     leave_alone: set[str],
     subsystem_keys: set[str] | None = None,
     locals_: set[str] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> None:
     """Namespace both sides of each equation and append it to ``component``.
 
@@ -1703,16 +1726,27 @@ def _namespace_equations(
     repeat the "namespace lhs, namespace rhs, append a FlattenedEquation tagged
     with the system prefix" wire verbatim. ``prefix`` is the full dotted path, so
     it is both the slot owner and the one origin of the equation's contribution.
+
+    A coordinate stays as written (esm-spec §4.9.1): a name of ``coordinates``,
+    or in an initialization equation a conventional one, that the component
+    does not declare.
     """
-    namespace = partial(
-        _namespace_expr,
-        prefix=prefix,
-        leave_alone=leave_alone,
-        subsystem_keys=subsystem_keys,
-        locals_=locals_,
-    )
+    declared = locals_ or set()
+    ordinary = leave_alone | (coordinates - declared)
+    initialization = ordinary | (_CONVENTIONAL_COORDINATES - declared)
     for eq in equations:
-        rhs = namespace(eq.rhs)
+        namespace = partial(
+            _namespace_expr,
+            prefix=prefix,
+            leave_alone=initialization if is_initial_condition(eq) else ordinary,
+            subsystem_keys=subsystem_keys,
+            locals_=locals_,
+        )
+        # An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
+        # right-hand side too (esm-spec §6.3.1).
+        frame = eq.lhs if isinstance(eq.lhs, ExprNode) and is_aggregate_op(eq.lhs.op) else None
+        symbols = [*(frame.output_idx or ()), *(frame.ranges or ())] if frame else ()
+        rhs = namespace(eq.rhs, bound=frozenset(s for s in symbols if isinstance(s, str)))
         component.equations.append(
             FlattenedEquation(
                 lhs=_namespace_lhs(eq.lhs, eq.rhs, namespace),
@@ -1902,6 +1936,7 @@ def _collect_model(
     prefix: str | None = None,
     data_sources: dict[str, DataSource] | None = None,
     index_sets: dict[str, Any] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> _ComponentSystem:
     """Collect a Model (recursively, including subsystems) into a _ComponentSystem."""
     full_prefix = prefix or name
@@ -2016,6 +2051,7 @@ def _collect_model(
         leave_alone,
         subsystem_keys=sub_keys,
         locals_=locals_,
+        coordinates=coordinates,
     )
 
     # A deprecated `initialization_equations` block on a model built in code
@@ -2046,6 +2082,7 @@ def _collect_model(
             leave_alone,
             subsystem_keys=sub_keys,
             locals_=locals_,
+            coordinates=coordinates,
         )
 
     # Data-fed parameters (esm-spec §8.5): the simulator executes each source at
@@ -2055,7 +2092,9 @@ def _collect_model(
 
     for sub_name, sub_model in model.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
-        sub_component = _collect_model(sub_name, sub_model, sub_prefix, data_sources, index_sets)
+        sub_component = _collect_model(
+            sub_name, sub_model, sub_prefix, data_sources, index_sets, coordinates
+        )
         component.merge(sub_component)
 
     return component
@@ -2066,6 +2105,7 @@ def _collect_reaction_system(
     rs: ReactionSystem,
     prefix: str | None = None,
     data_sources: dict[str, DataSource] | None = None,
+    coordinates: frozenset[str] = frozenset(),
 ) -> _ComponentSystem:
     """Collect a ReactionSystem (lowered through derive_odes) into a _ComponentSystem.
 
@@ -2153,16 +2193,28 @@ def _collect_reaction_system(
 
     if derived is not None:
         _namespace_equations(
-            derived.equations, component, full_prefix, leave_alone, locals_=rs_locals
+            derived.equations,
+            component,
+            full_prefix,
+            leave_alone,
+            locals_=rs_locals,
+            coordinates=coordinates,
         )
 
     _namespace_equations(
-        rs.constraint_equations, component, full_prefix, leave_alone, locals_=rs_locals
+        rs.constraint_equations,
+        component,
+        full_prefix,
+        leave_alone,
+        locals_=rs_locals,
+        coordinates=coordinates,
     )
 
     for sub_name, sub_rs in rs.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
-        sub_component = _collect_reaction_system(sub_name, sub_rs, sub_prefix, data_sources)
+        sub_component = _collect_reaction_system(
+            sub_name, sub_rs, sub_prefix, data_sources, coordinates
+        )
         component.merge(sub_component)
 
     return component
@@ -3422,13 +3474,20 @@ def _collect_components(
     # data-fed parameter's `update.source` resolves and its cadence follows the
     # SOURCE's `temporal` block.
     doc_data_sources = getattr(esm_file, "data_sources", None) or {}
+    coordinates = _document_coordinates(esm_file)
     for name, model in esm_file.models.items():
         components[name] = _collect_model(
-            name, model, data_sources=doc_data_sources, index_sets=esm_file.index_sets
+            name,
+            model,
+            data_sources=doc_data_sources,
+            index_sets=esm_file.index_sets,
+            coordinates=coordinates,
         )
         source_systems.append(name)
     for name, rs in esm_file.reaction_systems.items():
-        components[name] = _collect_reaction_system(name, rs, data_sources=doc_data_sources)
+        components[name] = _collect_reaction_system(
+            name, rs, data_sources=doc_data_sources, coordinates=coordinates
+        )
         source_systems.append(name)
     return components, source_systems
 

@@ -1377,10 +1377,37 @@ func (c *componentSystem) merge(other *componentSystem) {
 }
 
 // namespaceEquations namespaces both sides of each equation and appends it to
-// the component.
-func (c *componentSystem) namespaceEquations(equations []Equation, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) {
+// the component. A coordinate stays as written (esm-spec §4.9.1): a name of
+// coordinates, or in an initialization equation a conventional one, that the
+// component does not declare.
+func (c *componentSystem) namespaceEquations(equations []Equation, prefix string, coordinates map[string]bool, subsystemKeys, locals map[string]bool) {
+	undeclared := func(name string) bool { return !locals[name] && !subsystemKeys[name] }
+	ordinary := placeholderLeaveAlone()
+	for name := range coordinates {
+		if undeclared(name) {
+			ordinary[name] = true
+		}
+	}
+	initialization := maps.Clone(ordinary)
+	for _, name := range conventionalCoordinateNames {
+		if undeclared(name) {
+			initialization[name] = true
+		}
+	}
 	for _, eq := range equations {
-		rhs := namespaceExprTree(eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
+		leaveAlone := ordinary
+		if isInitializationEquation(eq.LHS, eq.RHS) {
+			leaveAlone = initialization
+		}
+		// An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over
+		// the right-hand side too (esm-spec §6.3.1). A name the component
+		// declares is that variable there.
+		var frame map[string]bool
+		if lhs, ok := asExprNode(eq.LHS); ok && lhs.Op == "faq" {
+			frame = expressionBoundNames(lhs, nil)
+			maps.DeleteFunc(frame, func(name string, _ bool) bool { return locals[name] })
+		}
+		rhs := namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, frame)
 		c.equations = append(c.equations, FlattenedEquation{
 			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
 			RHS:          rhs,
@@ -1452,7 +1479,7 @@ func dataSourceFields(fullPrefix string, names []string, rulesOf func(string) []
 // alone; and an ARRAYED definition (`y[i] ~ f(i)`) lands in BOTH — §6.3.1 makes
 // it observed, and it materializes into a buffer its consumers index rather than
 // being inlined, so the solver must allocate it.
-func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	inlined := inlinedUnknownSet(model)
 	observed := map[string]bool{}
@@ -1537,7 +1564,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}
 	}
 
-	component.namespaceEquations(model.Equations, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(model.Equations, fullPrefix, coordinates, subKeys, locals)
 	component.loaderFields = append(component.loaderFields,
 		dataSourceFields(fullPrefix, varOrder, func(name string) []ParameterUpdate {
 			if v := model.Variables[name]; v.Type == VarTypeParameter {
@@ -1547,7 +1574,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 		}, sources)...)
 
 	checkedSubKeys := map[string]bool{}
-	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, checkedSubKeys); err != nil {
+	if err := component.collectSubsystems(file, model.Subsystems, docPath, sources, coordinates, checkedSubKeys); err != nil {
 		return nil, err
 	}
 	if len(checkedSubKeys) > 0 {
@@ -1561,7 +1588,7 @@ func collectModel(file *ESMFile, model *Model, fullPrefix, docPath string, sourc
 
 // collectSubsystems collects either kind of child under either kind of parent.
 // A model parent supplies checkedSubKeys to record children for equation reference checks.
-func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, checkedSubKeys map[string]bool) error {
+func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string]any, docPath string, sources map[string]DataSource, coordinates map[string]bool, checkedSubKeys map[string]bool) error {
 	for _, subName := range orderedKeys(subsystems, file.declarationOrder(docPath+"/subsystems")) {
 		raw := subsystems[subName]
 		isReaction := false
@@ -1586,13 +1613,13 @@ func (c *componentSystem) collectSubsystems(file *ESMFile, subsystems map[string
 			if !ok {
 				continue
 			}
-			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources)
+			subComponent, err = collectReactionSystem(file, &sub, prefix, path, sources, coordinates)
 		} else {
 			sub, ok := decodeSubsystemAs[Model](raw)
 			if !ok {
 				continue
 			}
-			subComponent, err = collectModel(file, &sub, prefix, path, sources)
+			subComponent, err = collectModel(file, &sub, prefix, path, sources, coordinates)
 		}
 		if err != nil {
 			return err
@@ -1650,7 +1677,7 @@ func checkLocalSubsystemRefs(model *Model, fullPrefix, docPath string, component
 // PARAMETER: the spec holds its concentration fixed and emits no ODE for it, so
 // it is not a state. Its `default` carries over as the parameter's fixed value,
 // so it still reads as a concentration in every rate law.
-func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource) (*componentSystem, error) {
+func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPath string, sources map[string]DataSource, coordinates map[string]bool) (*componentSystem, error) {
 	component := newComponentSystem(fullPrefix)
 	leaveAlone := placeholderLeaveAlone()
 	subKeys := map[string]bool{}
@@ -1719,10 +1746,10 @@ func collectReactionSystem(file *ESMFile, rs *ReactionSystem, fullPrefix, docPat
 	if err != nil {
 		return nil, err
 	}
-	component.namespaceEquations(derived, fullPrefix, leaveAlone, subKeys, locals)
-	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, leaveAlone, subKeys, locals)
+	component.namespaceEquations(derived, fullPrefix, coordinates, subKeys, locals)
+	component.namespaceEquations(rs.ConstraintEquations, fullPrefix, coordinates, subKeys, locals)
 
-	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, nil); err != nil {
+	if err := component.collectSubsystems(file, rs.Subsystems, docPath, sources, coordinates, nil); err != nil {
 		return nil, err
 	}
 
@@ -3616,12 +3643,13 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 	components := map[string]*componentSystem{}
 	var order []string
 	sources := file.DataSources
+	coordinates := documentCoordinateNames(file)
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
 		model := file.Models[name]
 		if model.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("models", name, model.unresolvedMountRef)
 		}
-		comp, err := collectModel(file, &model, name, "/models/"+name, sources)
+		comp, err := collectModel(file, &model, name, "/models/"+name, sources, coordinates)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3633,7 +3661,7 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 		if rs.unresolvedMountRef != "" {
 			return nil, nil, unresolvedTopLevelMountError("reaction_systems", name, rs.unresolvedMountRef)
 		}
-		comp, err := collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources)
+		comp, err := collectReactionSystem(file, &rs, name, "/reaction_systems/"+name, sources, coordinates)
 		if err != nil {
 			return nil, nil, err
 		}

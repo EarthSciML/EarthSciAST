@@ -1851,7 +1851,7 @@ fn document_declared_names(esm_file: &EsmFile) -> HashSet<String> {
 /// The spatial coordinate names either side of an initialization
 /// equation may read without declaring them (Julia `_CONVENTIONAL_COORDINATE_NAMES`,
 /// Go `conventionalCoordinateNames`).
-const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "lev"];
+pub(crate) const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "lev"];
 
 /// The symbols that are in scope in every model's expressions WITHOUT appearing
 /// in its `variables` map (esm-spec §4.9.1). None of these is an
@@ -1884,10 +1884,9 @@ pub(crate) fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String>
     // (3) The operator placeholder.
     symbols.insert("_var".to_string());
 
-    // (2i) Every declared index set names a coordinate axis.
-    if let Some(index_sets) = &esm_file.index_sets {
-        symbols.extend(index_sets.keys().cloned());
-    }
+    // (2) The coordinates the whole document reads. Conventional coordinates
+    // read by initialization equations are scoped to those equations.
+    symbols.extend(document_coordinate_names(esm_file));
 
     // A `callback` coupling DECLARES the variables it injects into its target
     // system, in `config.callback_variables[].name` — they are ordinary
@@ -1910,21 +1909,31 @@ pub(crate) fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String>
         symbols.extend(names);
     }
 
-    // (2ii): named axes are shared throughout the document. Conventional
-    // coordinates read by initialization equations are scoped to those equations.
+    symbols
+}
+
+/// The coordinate names in scope in every equation of the document (esm-spec
+/// §4.9.1): (i) each key of `index_sets` and (ii) each axis a node names. The
+/// conventional names of clause (iii) are not among them: only an
+/// initialization equation reads those ([`CONVENTIONAL_COORDINATE_NAMES`]).
+pub(crate) fn document_coordinate_names(esm_file: &EsmFile) -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Some(index_sets) = &esm_file.index_sets {
+        names.extend(index_sets.keys().cloned());
+    }
     if let Some(models) = &esm_file.models {
         for model in models.values() {
             for eq in &model.equations {
-                collect_coordinate_symbols(&eq.lhs, &mut symbols);
-                collect_coordinate_symbols(&eq.rhs, &mut symbols);
+                collect_coordinate_symbols(&eq.lhs, &mut names);
+                collect_coordinate_symbols(&eq.rhs, &mut names);
             }
             for var in model.variables.values() {
-                var.for_each_expression(&mut |expr| collect_coordinate_symbols(expr, &mut symbols));
+                var.for_each_expression(&mut |expr| collect_coordinate_symbols(expr, &mut names));
             }
         }
     }
-
-    symbols
+    names.remove(&independent_variable(esm_file));
+    names
 }
 
 /// The document's independent variable — `domain.independent_variable`, or `t`.
@@ -2794,6 +2803,13 @@ fn collect_coordinate_symbols(expr: &crate::Expr, out: &mut HashSet<String>) {
     if let crate::Expr::Operator(op) = expr {
         if let Some(dim) = &op.dim {
             out.insert(dim.clone());
+        }
+        // The axis of a spatial derivative; the independent variable, which a
+        // time derivative names, is removed by the caller.
+        if let Some(wrt) = &op.wrt
+            && matches!(op.op.as_str(), "D" | "partial")
+        {
+            out.insert(wrt.clone());
         }
         op.for_each_child(&mut |child| collect_coordinate_symbols(child, out));
     }

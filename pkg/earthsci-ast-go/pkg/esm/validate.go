@@ -983,12 +983,30 @@ var conventionalCoordinateNames = []string{"x", "y", "z", "lon", "lat", "lev"}
 // the independent variable is time, credited separately).
 func coordinateNames(file *ESMFile) map[string]bool {
 	coords := map[string]bool{}
+	if file != nil {
+		coords = nodeAxisNames(file)
+	}
 	for _, name := range conventionalCoordinateNames {
 		coords[name] = true
 	}
-	if file == nil {
-		return coords
+	return coords
+}
+
+// documentCoordinateNames returns the coordinate names in scope in every
+// equation of the document (esm-spec §4.9.1): (i) each key of `index_sets` and
+// (ii) each axis a node names.
+func documentCoordinateNames(file *ESMFile) map[string]bool {
+	coords := nodeAxisNames(file)
+	for name := range file.IndexSets {
+		coords[name] = true
 	}
+	return coords
+}
+
+// nodeAxisNames returns every axis an expression node of the document names:
+// its `dim`, or a `wrt` other than the independent variable.
+func nodeAxisNames(file *ESMFile) map[string]bool {
+	coords := map[string]bool{}
 	indep := fileIndepVar(file)
 	var walk func(Expression)
 	walk = func(e Expression) {

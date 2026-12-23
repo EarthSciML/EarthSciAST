@@ -2752,7 +2752,10 @@ fn collect_component_systems(
 ) -> Result<(Vec<String>, Vec<SystemBlock>), FlattenError> {
     let mut source_systems = Vec::new();
     let mut per_system: Vec<SystemBlock> = Vec::new();
-    let independent = crate::structural::independent_variable(file);
+    let implicit = ImplicitNames {
+        independent: crate::structural::independent_variable(file),
+        coordinates: crate::structural::document_coordinate_names(file),
+    };
 
     // Models first (spec §4.7.5 step 2), in the order the DOCUMENT declares
     // them (esm-libraries-spec §4.7.5 step 4, "Ordering"): key order is
@@ -2763,7 +2766,7 @@ fn collect_component_systems(
                 name,
                 model,
                 flat_reg.component(&format!("models.{name}")),
-                &independent,
+                &implicit,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -2777,7 +2780,7 @@ fn collect_component_systems(
                 name,
                 rs,
                 flat_reg.component(&format!("reaction_systems.{name}")),
-                &independent,
+                &implicit,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -3903,12 +3906,21 @@ struct SystemBlock {
     discrete_events: Vec<DiscreteEvent>,
 }
 
+/// The names every component reads without declaring them (esm-spec §4.9.1).
+struct ImplicitNames {
+    /// `domain.independent_variable`, or `t`.
+    independent: String,
+    /// The document's coordinate names, clauses (i) and (ii).
+    coordinates: HashSet<String>,
+}
+
 fn build_model_block(
     system_name: &str,
     model: &Model,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    independent: &str,
+    implicit: &ImplicitNames,
 ) -> Result<SystemBlock, FlattenError> {
+    let independent = implicit.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut observed_vars = IndexMap::new();
@@ -4000,16 +4012,12 @@ fn build_model_block(
         }
     }
 
-    let equations: Vec<FlatEq> = model
-        .equations
-        .iter()
+    let equations: Vec<FlatEq> = ns
+        .equations(&model.equations, &implicit.coordinates)
+        .into_iter()
         .map(|eq| {
             FlatEq::authored(
-                Equation {
-                    lhs: ns.lhs(&eq.lhs, &eq.rhs),
-                    rhs: ns.rhs(&eq.lhs, &eq.rhs),
-                    comment: eq.comment.clone(),
-                },
+                eq,
                 TermOrigin::Component {
                     component: system_name.to_string(),
                 },
@@ -4074,7 +4082,7 @@ fn build_model_block(
             &format!("{system_name}.{sub_name}"),
             sub_model,
             refs,
-            independent,
+            implicit,
         )?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);
@@ -4092,8 +4100,9 @@ fn build_reaction_block(
     system_name: &str,
     rs: &ReactionSystem,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    independent: &str,
+    implicit: &ImplicitNames,
 ) -> Result<SystemBlock, FlattenError> {
+    let independent = implicit.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
 
@@ -4166,15 +4175,12 @@ fn build_reaction_block(
     // A rate or constraint binds referenced operators' added parameters in
     // the reaction system's scope (esm-spec §9.6.4 rule 7).
     let mut ns = Namespacer::new(system_name, &sub_keys, &locals, independent).with_refs(refs);
-    let equations: Vec<Equation> = lowered
-        .iter()
-        .chain(rs.constraint_equations.iter().flatten())
-        .map(|eq| Equation {
-            lhs: ns.lhs(&eq.lhs, &eq.rhs),
-            rhs: ns.rhs(&eq.lhs, &eq.rhs),
-            comment: eq.comment.clone(),
-        })
-        .collect();
+    let equations: Vec<Equation> = ns.equations(
+        lowered
+            .iter()
+            .chain(rs.constraint_equations.iter().flatten()),
+        &implicit.coordinates,
+    );
 
     let mut observed_vars = IndexMap::new();
     if rs
@@ -4241,7 +4247,7 @@ fn build_reaction_block(
             &format!("{system_name}.{sub_name}"),
             sub_system,
             refs,
-            independent,
+            implicit,
         )?;
         block.state_vars.extend(sub_block.state_vars);
         block.parameters.extend(sub_block.parameters);
@@ -4310,6 +4316,13 @@ struct Namespacer<'a> {
     /// the independent variable.
     scopes: Vec<HashSet<String>>,
     scope_ids: HashMap<Vec<String>, usize>,
+    /// The scope an equation starts in: scope 0, or in an initialization
+    /// equation the scope that adds the conventional coordinates.
+    root: usize,
+    /// The coordinates the equations read as written (esm-spec §4.9.1).
+    /// Empty outside them. They are not in `scopes`, so a loop named after its
+    /// index set still opens a scope of its own.
+    coordinates: HashSet<String>,
     /// (node address, scope id) → (the node, its namespaced form). The node
     /// itself is held so its address cannot be reused while the memo lives.
     memo: HashMap<(*const ExpressionNode, usize), (Expr, Expr)>,
@@ -4332,6 +4345,8 @@ impl<'a> Namespacer<'a> {
             refs: None,
             scopes: vec![HashSet::from([independent.to_string()])],
             scope_ids: HashMap::from([(vec![independent.to_string()], 0)]),
+            root: 0,
+            coordinates: HashSet::new(),
             memo: HashMap::new(),
         }
     }
@@ -4343,7 +4358,46 @@ impl<'a> Namespacer<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Expr {
-        self.scoped(expr, 0)
+        self.scoped(expr, self.root)
+    }
+
+    /// `equations` namespaced. A coordinate stays as written (esm-spec
+    /// §4.9.1): a name of `coordinates`, or in an initialization equation a
+    /// conventional one, that the component does not declare.
+    fn equations<'e>(
+        &mut self,
+        equations: impl IntoIterator<Item = &'e Equation>,
+        coordinates: &HashSet<String>,
+    ) -> Vec<Equation> {
+        self.set_coordinates(coordinates - self.locals);
+        let conventional: Vec<String> = crate::structural::CONVENTIONAL_COORDINATE_NAMES
+            .into_iter()
+            .filter(|name| !self.locals.contains(*name))
+            .map(str::to_string)
+            .collect();
+        let mut out = Vec::new();
+        for eq in equations {
+            if crate::initialization::is_initialization_equation(eq) {
+                self.root = self.extend_scope(0, conventional.clone());
+            }
+            out.push(Equation {
+                lhs: self.lhs(&eq.lhs, &eq.rhs),
+                rhs: self.rhs(&eq.lhs, &eq.rhs),
+                comment: eq.comment.clone(),
+            });
+            self.root = 0;
+        }
+        self.set_coordinates(HashSet::new());
+        out
+    }
+
+    /// Change which names are coordinates. A remembered form may hold one, so
+    /// nothing is remembered across the change.
+    fn set_coordinates(&mut self, names: HashSet<String>) {
+        if names != self.coordinates {
+            self.memo.clear();
+            self.coordinates = names;
+        }
     }
 
     /// An equation's left-hand side `lhs`. In a bare-index definition
@@ -4377,7 +4431,7 @@ impl<'a> Namespacer<'a> {
                 symbols.push(n.to_string());
             }
         });
-        let scope = self.extend_scope(0, symbols);
+        let scope = self.extend_scope(self.root, symbols);
         let mut out = (**node).clone();
         out.args = std::iter::once(self.lhs(&node.args[0], rhs))
             .chain(node.args[1..].iter().map(|s| self.scoped(s, scope)))
@@ -4390,8 +4444,10 @@ impl<'a> Namespacer<'a> {
     /// symbols over the right-hand side too, so they stay unqualified there.
     fn rhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
         let scope = match lhs {
-            Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => self.child_scope(0, node),
-            _ => 0,
+            Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+                self.child_scope(self.root, node)
+            }
+            _ => self.root,
         };
         self.scoped(rhs, scope)
     }
@@ -4456,6 +4512,9 @@ impl<'a> Namespacer<'a> {
 
     fn scoped(&mut self, expr: &Expr, scope: usize) -> Expr {
         let Expr::Operator(node) = expr else {
+            if matches!(expr, Expr::Variable(name) if self.coordinates.contains(name)) {
+                return expr.clone();
+            }
             return namespace_leaf(expr, self.system_name, &self.scopes[scope], self.subsys);
         };
         let key = (std::sync::Arc::as_ptr(node), scope);

@@ -103,6 +103,7 @@ import { expressionNames, printMath } from './document/index.js'
 import { mergedTemplateRegistry } from './flatten-template-registry.js'
 import { resolveRhsTimeDerivatives } from './flatten-tendency.js'
 import {
+  INITIALIZATION_COORDINATE_NAMES,
   coupledTopLevelSystems,
   declarationKeyFindings,
   referenceScopeIndex,
@@ -1250,17 +1251,62 @@ function namespaceLhs(
   } as ExpressionNode
 }
 
+/**
+ * The coordinate names in scope in every equation of the document (esm-spec
+ * §4.9.1): (i) each key of `index_sets` and (ii) each axis a node names.
+ */
+function documentCoordinates(file: EsmFile): ReadonlySet<string> {
+  const names = new Set(Object.keys(file.index_sets ?? {}))
+  const collect = (equations: Equation[] | undefined): void => {
+    for (const eq of equations ?? []) {
+      spatialDimsInExpr(eq.lhs, names)
+      spatialDimsInExpr(eq.rhs, names)
+    }
+  }
+  const model = (m: Model): void => {
+    collect(m.equations)
+    Object.values(modelSubsystems(m)).forEach(model)
+  }
+  const reactions = (rs: ReactionSystem): void => {
+    collect(rs.constraint_equations)
+    Object.values(reactionSubsystems(rs)).forEach(reactions)
+  }
+  for (const m of Object.values(file.models ?? {})) if (!isSubsystemRef(m)) model(m as Model)
+  for (const rs of Object.values(file.reaction_systems ?? {})) {
+    if (!isSubsystemRef(rs)) reactions(rs as ReactionSystem)
+  }
+  return names
+}
+
+/**
+ * Namespace both sides of each equation and append it to `component`. A
+ * coordinate stays as written (esm-spec §4.9.1): a name of `coordinates`, or in
+ * an initialization equation a conventional one, that the component does not
+ * declare.
+ */
 function namespaceEquations(
   equations: Equation[],
   component: ComponentSystem,
   prefix: string,
+  coordinates: ReadonlySet<string>,
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
 ): void {
-  const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
-    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
+  const undeclared = [...coordinates].filter((name) => locals?.has(name) !== true)
+  const ordinary = new Set([...LEAVE_ALONE, ...undeclared])
+  const initialization = new Set([
+    ...ordinary,
+    ...[...INITIALIZATION_COORDINATE_NAMES].filter((name) => locals?.has(name) !== true),
+  ])
   for (const eq of equations) {
-    const rhs = namespace(eq.rhs)
+    const leaveAlone = isInitializationEquation(eq) ? initialization : ordinary
+    const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
+      namespaceExpr(expr, prefix, leaveAlone, subsystemKeys, locals, bound)
+    // An indexed left-hand side `faq{k}(y[k])` binds its loop symbols over the
+    // right-hand side too (esm-spec §6.3.1). A name the component declares is
+    // that variable there.
+    const frame = isNode(eq.lhs) && eq.lhs.op === 'faq' ? binderSymbols(eq.lhs) : []
+    const rhs = namespace(eq.rhs, new Set(frame.filter((name) => locals?.has(name) !== true)))
     component.equations.push({
       lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
       rhs,
@@ -1540,6 +1586,7 @@ function collectModel(
   model: Model,
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
+  coordinates: ReadonlySet<string>,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1594,11 +1641,14 @@ function collectModel(
   // An observed unknown's defining relation is an ORDINARY equation with a
   // bare-variable LHS, so it travels through `equations` like any other.
   checkLocalHeadReferences(model, fullPrefix, subKeys)
-  namespaceEquations(model.equations ?? [], component, fullPrefix, subKeys, locals)
+  namespaceEquations(model.equations ?? [], component, fullPrefix, coordinates, subKeys, locals)
   component.loaderFields.push(...dataSourceFields(model.variables ?? {}, fullPrefix, dataSources))
 
   for (const [subName, subModel] of Object.entries(subs)) {
-    mergeComponent(component, collectModel(subModel, `${fullPrefix}.${subName}`, dataSources))
+    mergeComponent(
+      component,
+      collectModel(subModel, `${fullPrefix}.${subName}`, dataSources, coordinates),
+    )
   }
   return component
 }
@@ -1608,6 +1658,7 @@ function collectReactionSystem(
   rs: ReactionSystem,
   fullPrefix: string,
   dataSources: Record<string, DataSource>,
+  coordinates: ReadonlySet<string>,
 ): ComponentSystem {
   const component = newComponent(fullPrefix)
 
@@ -1659,14 +1710,25 @@ function collectReactionSystem(
       lowerReactionsToEquations(rs, (name) => qualifiedReference(name, fullPrefix, rs)),
       component,
       fullPrefix,
+      coordinates,
       undefined,
       locals,
     )
   }
-  namespaceEquations(rs.constraint_equations ?? [], component, fullPrefix, undefined, locals)
+  namespaceEquations(
+    rs.constraint_equations ?? [],
+    component,
+    fullPrefix,
+    coordinates,
+    undefined,
+    locals,
+  )
 
   for (const [subName, subRs] of Object.entries(reactionSubsystems(rs))) {
-    mergeComponent(component, collectReactionSystem(subRs, `${fullPrefix}.${subName}`, dataSources))
+    mergeComponent(
+      component,
+      collectReactionSystem(subRs, `${fullPrefix}.${subName}`, dataSources, coordinates),
+    )
   }
   return component
 }
@@ -2733,14 +2795,15 @@ function collectComponents(file: EsmFile): {
   const sourceSystems: string[] = []
   const dataSources = (file.data_sources ?? {}) as Record<string, DataSource>
 
+  const coordinates = documentCoordinates(file)
   for (const [name, model] of Object.entries(file.models ?? {})) {
     if (isSubsystemRef(model)) continue
-    components[name] = collectModel(model as Model, name, dataSources)
+    components[name] = collectModel(model as Model, name, dataSources, coordinates)
     sourceSystems.push(name)
   }
   for (const [name, rs] of Object.entries(file.reaction_systems ?? {})) {
     if (isSubsystemRef(rs)) continue
-    components[name] = collectReactionSystem(rs as ReactionSystem, name, dataSources)
+    components[name] = collectReactionSystem(rs as ReactionSystem, name, dataSources, coordinates)
     sourceSystems.push(name)
   }
   return { components, sourceSystems }
