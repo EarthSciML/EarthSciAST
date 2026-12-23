@@ -497,6 +497,26 @@ CASES: list[tuple[str, str, str]] = [
             ),
         )
     ],
+    # An inline subsystem's own `operator_imports` (esm-spec §9.7.2): read by its
+    # own equations at two depths, with bindings and renames; a `match` rule that
+    # fires in that subsystem only; read by a transform into it; in a reaction
+    # system; and in a mounted file, relative to that file.
+    *[
+        (
+            "subsystem_imports",
+            f"subsystem_imports_{name}",
+            f"conformance/expression_templates/inline_subsystem_imports/{name}.esm",
+        )
+        for name in (
+            "own_equations",
+            "match_rule",
+            "coupling_transform",
+            "reaction_system",
+            "mounted",
+            "mount_below",
+            "shared_definition",
+        )
+    ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (

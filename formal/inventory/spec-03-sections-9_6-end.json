@@ -577,6 +577,15 @@
       "note": "A document with top-level expression_templates and any of models/reaction_systems/data_sources/coupling/domain is rejected with template_library_illegal_payload."
     },
     {
+      "id": "spec.9.7.2.inline-subsystem-imports",
+      "section": "9.7.2",
+      "quote": "its `operator_imports` MUST resolve exactly as a component's do, and are visible in that subsystem and below it",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "An inline subsystem at any depth, of a model or a reaction system, imports definitions for itself: its equations, its match rules, and a coupling transform into it."
+    },
+    {
       "id": "spec.9.7.2.url-ref-unsupported",
       "section": "9.7.2",
       "quote": "a binding without remote support MUST reject them with `operator_import_unresolved`",

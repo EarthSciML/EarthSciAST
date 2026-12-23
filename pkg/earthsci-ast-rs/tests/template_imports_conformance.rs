@@ -1544,6 +1544,7 @@ fn version_gate_flags_every_9_7_construct() {
     for snippet in [
         r#""metaparameters": {"N": {"type": "integer"}},"#,
         r#""operators": {"t": {"params": [], "body": 1}},"#,
+        r#""reaction_systems": {"R": {"subsystems": {"S": {"operator_imports": []}}}},"#,
     ] {
         // A genuinely pre-0.8.0 version string: this drives the GATE FUNCTION
         // directly, which is the only way left to reach it. A document this old

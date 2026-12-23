@@ -118,7 +118,7 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool)
 end
 
 """
-    _instance_entry(v, structural, L, bv) -> (entry, literal)
+    _instance_entry(v, structural, shape_env, bv) -> (entry, literal)
 
 The instance entry (esm-spec §9.6.4 rule 3) for one parameter bound to `v`:
 inside a body (`bv`), a binding that is one of the body's own parameters
@@ -128,7 +128,9 @@ a bare variable with a declared shape, `"V"` for one without, `"N"` for a
 number or boolean literal, `"E"` for any other expression. `literal` is the
 value a structural position reads, or `_NO_LIT`.
 """
-function _instance_entry(v, structural::Bool, L::_Lowering, bv::Union{Nothing, _BodyView})
+function _instance_entry(
+        v, structural::Bool, shape_env::Dict{String, Vector{String}}, bv::Union{Nothing, _BodyView}
+    )
     if v isa AbstractString && bv !== nothing && String(v) in bv.params
         return (bv.entries[String(v)], get(bv.lit, String(v), _NO_LIT))
     end
@@ -138,7 +140,7 @@ function _instance_entry(v, structural::Bool, L::_Lowering, bv::Union{Nothing, _
         return ("E", _NO_LIT)
     end
     if v isa AbstractString
-        shp = get(L.shape_env, String(v), nothing)
+        shp = get(shape_env, String(v), nothing)
         return (shp === nothing ? "V" : _shape_entry(shp), _NO_LIT)
     end
     (v isa Number || v isa Bool) && return ("N", _NO_LIT)
@@ -215,8 +217,9 @@ function _ref_instance!(st::_Rule3State, n, bv::Union{Nothing, _BodyView}, scope
     S = _template_structural!(st, name, decl)
     entries = String[]
     lits = Dict{String, Any}()
+    shape_env = _where_shapes(st.L, name)
     for p in params
-        e, l = _instance_entry(_raw_get(b, p), p in S, st.L, bv)
+        e, l = _instance_entry(_raw_get(b, p), p in S, shape_env, bv)
         push!(entries, e)
         l === _NO_LIT || (lits[p] = l)
     end
@@ -227,7 +230,9 @@ function _instance!(
         st::_Rule3State, name::String, decl, params::Vector{String},
         entries::Vector{String}, lits::Dict{String, Any}
     )
-    key = join([name; entries], '\x1f')
+    # Two subsystems that share an entry can read its body differently.
+    owner = _owner_site(st.L, name)
+    key = join([name; owner; entries], '\x1f')
     r = get(st.done, key, nothing)
     r === nothing || return r
     tscope = "$(st.L.scope).expression_templates.$name"
@@ -242,15 +247,14 @@ function _instance!(
     body = _lower_body_enums(body, bv, st.L.enums)
     body = _instance_partial(body, bv)
     # The body is read with the definitions of the site that owns it.
-    site = st.L.site[]
-    st.L.site[] = _owner_site(st.L, name)
-    rewritten, passes = _rewrite_to_fixpoint(body, st.L, tscope; bv = bv)
-    st.L.site[] = site
+    rewritten, passes = _at_site(st.L, owner) do
+        _rewrite_to_fixpoint(body, st.L, tscope; bv = bv)
+    end
     refs = IdDict{Any, String}()
     height = passes
     _visit_json(rewritten) do _, n
         _is_apply_node(n) || return true
-        child = _ref_instance!(st, n, bv, tscope)
+        child = _at_site(() -> _ref_instance!(st, n, bv, tscope), st.L, owner)
         refs[n] = child.key
         height = max(height, get(st.L.depth, n, 0) + child.height)
         return true
@@ -477,16 +481,14 @@ references, materialize each referenced `match` rule without its `match`,
 function _apply_rule3!(comp, L::_Lowering, transforms)
     st = _Rule3State(L)
     site_refs = IdDict{Any, String}()
-    fields = String[string(k) for k in keys(comp) if string(k) != "operators"]
-    sites = Any[(comp, k) for k in fields]
+    sites = Any[(h, k, path, "$(L.scope).$(_site_label(path, k))") for (h, k, path) in _component_sites(comp)]
     for e in transforms
-        push!(sites, (e, "transform"))
+        push!(sites, (e, "transform", _written_subsystem(e), "$(L.scope) coupling transform"))
     end
-    for (holder, k) in sites
-        scope = holder === comp ? "$(L.scope).$k" : "$(L.scope) coupling transform"
+    for (holder, k, path, scope) in sites
         _visit_json(holder[k]) do _, n
             _is_apply_node(n) || return true
-            res = _ref_instance!(st, n, nothing, scope)
+            res = _at_site(() -> _ref_instance!(st, n, nothing, scope), L, path)
             site_refs[n] = res.key
             d = get(L.depth, n, 0) + res.height
             d > MAX_REWRITE_PASSES && _nonterminating(

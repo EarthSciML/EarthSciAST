@@ -29,6 +29,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from .error_handling import (
@@ -144,13 +145,11 @@ def reject_template_imports_pre_v08(view: Any) -> None:
         offences.append("/metaparameters")
     if "operator_imports" in view:
         offences.append("/operator_imports")
-    for compkind in _COMPONENT_KINDS:
-        comps = view.get(compkind)
-        if not _is_object(comps):
-            continue
-        for cname, comp in comps.items():
-            if _is_object(comp) and "operator_imports" in comp:
-                offences.append(f"/{compkind}/{cname}/operator_imports")
+    offences += [
+        f"/{path}/operator_imports"
+        for path, comp in _component_scopes(view)
+        if "operator_imports" in comp
+    ]
     if offences:
         raise ExpressionTemplateError(
             OPERATOR_IMPORT_VERSION_TOO_OLD,
@@ -1925,14 +1924,27 @@ def _has_import_machinery(raw: Any) -> bool:
         return False
     if "operators" in raw or "metaparameters" in raw or "operator_imports" in raw:
         return True
-    for compkind in _COMPONENT_KINDS:
-        comps = raw.get(compkind)
+    return any("operator_imports" in comp for _path, comp in _component_scopes(raw))
+
+
+def _component_scopes(raw: Any) -> Iterator[tuple[str, dict]]:
+    """The scopes of ``raw`` that may carry ``operator_imports`` (esm-spec
+    §9.7.2): each model and reaction system and each subsystem below it at any
+    depth, a component before its subsystems, with its document path
+    (``models/A/subsystems/B``)."""
+
+    def walk(comps: Any, prefix: str) -> Iterator[tuple[str, dict]]:
         if not _is_object(comps):
-            continue
-        for comp in comps.values():
-            if _is_object(comp) and "operator_imports" in comp:
-                return True
-    return False
+            return
+        for name, comp in comps.items():
+            if _is_object(comp):
+                path = f"{prefix}/{name}"
+                yield path, comp
+                yield from walk(comp.get("subsystems"), f"{path}/subsystems")
+
+    if _is_object(raw):
+        for compkind in _COMPONENT_KINDS:
+            yield from walk(raw.get(compkind), compkind)
 
 
 def _resolve_root_library(
@@ -1985,62 +1997,53 @@ def _resolve_component_imports(
     doc_meta: dict[str, Any],
     doc_isets: dict[str, Any],
 ) -> None:
-    """§9.7.2 (per-component imports): resolve each model / reaction-system
-    component's ``expression_template_imports`` in its own scope, fold the
-    effective template sequence into the component's ``expression_templates``
+    """§9.7.2 (per-component imports): resolve the ``operator_imports`` of each
+    model / reaction system, and of each inline subsystem below it, in that
+    scope, fold the
+    effective template sequence into the scope's ``operators``
     block, and merge imported index sets / metaparameters into ``doc_isets`` /
     ``doc_meta``. ``root`` and the two registries are mutated in place."""
-    for compkind in _COMPONENT_KINDS:
-        comps = root.get(compkind)
-        if not _is_object(comps):
+    for path, comp in _component_scopes(root):
+        # A §4.7 ref-stub component (``{"ref": ...}``) is a mount edge, not a
+        # concrete component: its optional ``expression_template_imports``
+        # are a §9.7.10 form-A injection to be applied to the REFERENCED leaf
+        # at ref-resolution time (parse._load_ref_data), never root-level
+        # template machinery for the stub itself — which carries no
+        # expression positions to lower. Consuming them here (folding into
+        # the stub's ``expression_templates``) would strand the discretization
+        # on the empty stub and leave the spliced leaf's rewrite-targets
+        # unlowered. Leave them intact so resolve_model_refs /
+        # resolve_subsystem_refs inject them into the spliced leaf.
+        if "ref" in comp:
             continue
-        for cname, comp in comps.items():
-            if not _is_object(comp):
-                continue
-            # A §4.7 ref-stub component (``{"ref": ...}``) is a mount edge, not a
-            # concrete component: its optional ``expression_template_imports``
-            # are a §9.7.10 form-A injection to be applied to the REFERENCED leaf
-            # at ref-resolution time (parse._load_ref_data), never root-level
-            # template machinery for the stub itself — which carries no
-            # expression positions to lower. Consuming them here (folding into
-            # the stub's ``expression_templates``) would strand the discretization
-            # on the empty stub and leave the spliced leaf's rewrite-targets
-            # unlowered. Leave them intact so resolve_model_refs /
-            # resolve_subsystem_refs inject them into the spliced leaf.
-            if "ref" in comp:
-                continue
-            imports = comp.get("operator_imports")
-            if imports is None:
-                continue
-            cscope = _TemplateScope()
-            corigin = f"{compkind}.{cname}"
-            if _is_array(imports):
-                for entry in imports:
-                    sub = _resolve_import_entry(entry, base_dir, stack, corigin)
-                    _merge_scope(cscope, sub, corigin)
-            tpl = comp.get("operators")
-            if _is_object(tpl):
-                own = {str(n): d for n, d in tpl.items()}
-                from .lower_expression_templates import _validate_templates
+        imports = comp.get("operator_imports")
+        if imports is None:
+            continue
+        cscope = _TemplateScope()
+        corigin = path.replace("/", ".")
+        if _is_array(imports):
+            for entry in imports:
+                sub = _resolve_import_entry(entry, base_dir, stack, corigin)
+                _merge_scope(cscope, sub, corigin)
+        tpl = comp.get("operators")
+        if _is_object(tpl):
+            own = {str(n): d for n, d in tpl.items()}
+            from .lower_expression_templates import _validate_templates
 
-                _validate_templates(own, corigin)
-                for n, d in own.items():
-                    _merge_named(
-                        cscope.templates, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "template", corigin
-                    )
-            for n, d in cscope.index_sets.items():
+            _validate_templates(own, corigin)
+            for n, d in own.items():
                 _merge_named(
-                    doc_isets, n, d, OPERATOR_IMPORT_INDEX_SET_CONFLICT, "index set", corigin
+                    cscope.templates, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "template", corigin
                 )
-            for n, d in cscope.metaparams.items():
-                _merge_named(
-                    doc_meta, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "metaparameter", corigin
-                )
-            # The effective sequence (imports depth-first post-order, then
-            # local declarations) becomes the component's template block; the
-            # dict insertion order IS the §9.6.3 declaration order.
-            comp["operators"] = cscope.templates
-            del comp["operator_imports"]
+        for n, d in cscope.index_sets.items():
+            _merge_named(doc_isets, n, d, OPERATOR_IMPORT_INDEX_SET_CONFLICT, "index set", corigin)
+        for n, d in cscope.metaparams.items():
+            _merge_named(doc_meta, n, d, OPERATOR_IMPORT_NAME_CONFLICT, "metaparameter", corigin)
+        # The effective sequence (imports depth-first post-order, then
+        # local declarations) becomes the component's template block; the
+        # dict insertion order IS the §9.6.3 declaration order.
+        comp["operators"] = cscope.templates
+        del comp["operator_imports"]
 
 
 def _close_document_metaparameters(

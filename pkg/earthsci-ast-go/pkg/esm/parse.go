@@ -495,7 +495,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	authoredTemplateRHS := authoredTemplateApplications(view)
 
 	expanded, componentTemplates, loweredUnits, err := resolveAndLowerJSONCapturingUnits(jsonStr, o.basePath, o.metaparameters,
-		authoredMountDeclared, o.authoredKeyOrders, true)
+		authoredMountDeclared, authoredOrders, true)
 	if err != nil {
 		return nil, err
 	}

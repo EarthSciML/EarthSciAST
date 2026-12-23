@@ -139,7 +139,7 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*
 	for i := range L.rules {
 		rule := &L.rules[i]
 		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
+		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapesFor(rule.name), bv) {
 			best, bestB = rule, b
 			break
 		}
@@ -157,7 +157,7 @@ func selectDefinition(L *lowering, n map[string]any, op string, bv *bodyView) (*
 			break
 		}
 		b := map[string]any{}
-		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapeEnv, bv) {
+		if matchPattern(rule.pattern, n, rule.params, b, bv) && whereSatisfied(rule.whereC, b, L.shapesFor(rule.name), bv) {
 			best, bestB = rule, b
 			break
 		}
@@ -265,7 +265,11 @@ func checkComponentArity(comp map[string]any, L *lowering, transforms []map[stri
 		reachedDefinitions(reached, comp[k], L.named)
 	}
 	for _, entry := range transforms {
-		if err := checkCallArity(entry["transform"], L.arities, L.scope+" coupling transform"); err != nil {
+		Lt, err := L.scopeAt(transformSubsystem(entry))
+		if err != nil {
+			return err
+		}
+		if err := checkCallArity(entry["transform"], Lt.arities, L.scope+" coupling transform"); err != nil {
 			return err
 		}
 		reachedDefinitions(reached, entry["transform"], L.named)
@@ -287,22 +291,6 @@ func checkComponentArity(comp map[string]any, L *lowering, transforms []map[stri
 		}
 	}
 	return nil
-}
-
-// ownerContext is the context a call in the body of registry entry r resolves
-// with: the component's own when it owns r (or nothing is mounted), else that of
-// the first (sorted) subsystem block that contributed r.
-func (L *lowering) ownerContext(r string) (*lowering, error) {
-	ps, ok := L.owners[r]
-	if !ok || ps[""] {
-		return L, nil
-	}
-	paths := make([]string, 0, len(ps))
-	for p := range ps {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	return L.at(paths[0])
 }
 
 // checkSubsystemArityScoped is checkCallArity over the subsystems below a

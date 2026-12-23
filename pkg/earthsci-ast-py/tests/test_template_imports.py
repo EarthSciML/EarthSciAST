@@ -1121,6 +1121,7 @@ def test_version_gate_flags_every_v097_construct():
     for snippet in [
         '"metaparameters": {"N": {"type": "integer"}},',
         '"operators": {"t": {"params": [], "body": 1}},',
+        '"reaction_systems": {"R": {"subsystems": {"S": {"operator_imports": []}}}},',
     ]:
         doc = json.loads(f"""
         {{"esm": "0.7.0", "metadata": {{"name": "old"}},{snippet}

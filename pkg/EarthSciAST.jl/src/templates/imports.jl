@@ -67,9 +67,9 @@ function _template_import_offences(raw_data)
     for k in ("operators", "expression_templates", "metaparameters", "operator_imports", "expression_template_imports")
         _raw_haskey(raw_data, k) && push!(offences, "/$k")
     end
-    for (compkind, cname, comp) in _components(raw_data)
+    for (path, node) in _import_scopes(raw_data)
         for k in ("operator_imports", "expression_template_imports")
-            _raw_haskey(comp, k) && push!(offences, "/$compkind/$cname/$k")
+            _raw_haskey(node, k) && push!(offences, "/" * join([path; k], "/"))
         end
     end
     return offences
@@ -1223,10 +1223,7 @@ function _has_import_machinery(raw)
             _raw_haskey(raw, "metaparameters") ||
             _raw_haskey(raw, "operator_imports")
     ) && return true
-    for (_, _, comp) in _components(raw)
-        _raw_haskey(comp, "operator_imports") && return true
-    end
-    return false
+    return any(((_, node),) -> _raw_haskey(node, "operator_imports"), _import_scopes(raw))
 end
 
 # --- phase 1: top-level templates + imports (root template-library file) ---
@@ -1252,8 +1249,9 @@ function _resolve_root_templates!(
     return topscope.templates
 end
 
-# --- phase 2: per-component imports (models / reaction systems, §9.7.2) ---
-# Each component carrying `expression_template_imports` gets its effective
+# --- phase 2: per-component imports (models, reaction systems and their inline
+# subsystems, §9.7.2) ---
+# Each one carrying `expression_template_imports` gets its effective
 # template sequence (imports depth-first post-order, then local declarations)
 # as its own template block; scope index sets / open metaparameters merge into
 # the document registries.
@@ -1263,11 +1261,14 @@ function _resolve_component_imports!(
         doc_isets::OrderedDict{String, Any},
         doc_meta::OrderedDict{String, Any}, src::_DocumentSource
     )
-    for (compkind, cname, comp) in _components(root)
+    for (path, comp) in _import_scopes(root)
         imports = get(comp, "operator_imports", nothing)
         imports === nothing && continue
+        # A `{ref}` subsystem's list is an injection into the mounted leaf
+        # (§9.7.10 form A), resolved at the mount edge.
+        length(path) > 2 && haskey(comp, "ref") && continue
         cscope = _TemplateScope()
-        corigin = "$compkind.$cname"
+        corigin = join(path, '.')
         if _is_array(imports)
             for entry in imports
                 sub = _resolve_import_entry(entry, base, stack, corigin, src)

@@ -26,6 +26,7 @@ import {
   deepEqual,
   expandLoadedDocument,
   hoistMountedTemplates,
+  renameTransforms,
   indexSetDeclEqual,
   lowerExpressionTemplates,
   atLeastEmitVersion,
@@ -242,6 +243,10 @@ export function resolveSubsystemRefsSync(
   // afterwards the stubs are gone. Only these are re-lowered at the end (see
   // `relowerThroughInlinedMounts`).
   const mountingComponents = componentsWithSubsystemRefs(file)
+  for (const key of mountingComponents) {
+    const [section, name] = splitComponentKey(key)
+    dropReturnedDefinitions(file.componentTemplates?.[key], file[section]?.[name])
+  }
 
   // esm-spec §4.7 "Working precision crosses a mount": the root's effective
   // precision, which every edge it carries compares its leaf against.
@@ -1751,6 +1756,12 @@ function componentsWithSubsystemRefs(file: EsmFile): Set<string> {
   return out
 }
 
+/** The section and the name of a `componentTemplates` key. */
+function splitComponentKey(key: string): ['models' | 'reaction_systems', string] {
+  const dot = key.indexOf('.')
+  return [key.slice(0, dot) as 'models' | 'reaction_systems', key.slice(dot + 1)]
+}
+
 /**
  * Finish each ROOT component that just had mounted content spliced into it:
  * merge the template definitions its mounted leaves brought into its registry
@@ -1797,9 +1808,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
   }
   const root = file as unknown as Record<string, unknown>
   for (const key of mountingComponents) {
-    const dot = key.indexOf('.')
-    const section = key.slice(0, dot) as 'models' | 'reaction_systems'
-    const name = key.slice(dot + 1)
+    const [section, name] = splitComponentKey(key)
     const comps = root[section] as Record<string, unknown> | undefined
     const comp = comps?.[name]
     if (!comps || !isPlainObject(comp)) continue
@@ -1824,11 +1833,13 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       }
     }
     const owners = new Map<string, Set<string>>()
-    const rn = hoistMountedTemplates(work, name, owners)
+    const renames = hoistMountedTemplates(work, name, owners)
+    const rn = renames?.get('')
     const block = work.operators
     // The coupling transforms the component receives resolve against its
     // registry too (esm-spec §10.4), which is complete only now.
     const received = ReceivedTransforms.of(file.coupling, name)
+    renameTransforms(received.entries, renames)
     const asked = received.asked(block)
     if ((!isPlainObject(block) || Object.keys(block).length === 0) && asked.length === 0) {
       delete comp.operators
@@ -1847,7 +1858,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     const lowered = lowerExpressionTemplates(single, { owners: new Map([[key, owners]]) })
     // The registry the component now carries, when mounted definitions joined
     // it (or it is a top-level mount, whose block the load never captured).
-    if (rn !== undefined || rulesRestored || !isPlainObject(snapshot)) {
+    if (renames !== undefined || rulesRestored || !isPlainObject(snapshot)) {
       const lcomp = (lowered[section] as Record<string, unknown>)[name] as Record<string, unknown>
       const roots = isPlainObject(snapshot)
         ? Object.keys(snapshot)
@@ -1868,6 +1879,21 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     }
     const transforms = expanded.coupling as { transform: unknown }[]
     received.entries.forEach((entry, i) => (entry.transform = transforms[i]!.transform))
+  }
+}
+
+/**
+ * Drop from the component's captured registry `block` the `reference_only` copy
+ * of each definition an inline subsystem of `node` carries for the content it
+ * mounts ({@link lowerExpressionTemplates}). Runs before the mounts resolve:
+ * afterwards a leaf's own definitions stand on subsystems too.
+ */
+function dropReturnedDefinitions(block: unknown, node: unknown): void {
+  if (!isPlainObject(block) || !isPlainObject(node) || !isPlainObject(node.subsystems)) return
+  for (const sub of Object.values(node.subsystems)) {
+    if (!isPlainObject(sub)) continue
+    if (isPlainObject(sub.operators)) for (const n of Object.keys(sub.operators)) delete block[n]
+    dropReturnedDefinitions(block, sub)
   }
 }
 

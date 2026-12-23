@@ -191,7 +191,7 @@ struct MatchRule {
     /// Registered static match-scoping constraints (esm-spec §9.6.1): param →
     /// required shape (ordered index-set names). `None` when the rule carries
     /// no `where` block. Checked as part of match eligibility.
-    where_c: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    where_c: Option<ShapeEnv>,
     /// The definition's position in its block (1-based), the last component
     /// of the §9.6.3 selection key.
     decl_index: usize,
@@ -322,11 +322,14 @@ pub(super) struct Lowering {
     arities: Arities,
     /// The owners of the entries subsystems brought ([`Owners`]).
     owners: Owners,
-    /// The subsystem paths (`""`: the component itself) whose positions the
-    /// rewrite is at: a definition resolves a call, and counts for its
-    /// arity, only when one of its owners encloses one of them.
-    call_scope: std::cell::RefCell<Vec<String>>,
-    shape_env: std::collections::BTreeMap<String, Vec<String>>,
+    /// The subsystem path (`""`: the component itself) whose positions the
+    /// rewrite is at: a definition resolves a call, fires, and counts for its
+    /// arity, only when one of its owners encloses it.
+    call_scope: std::cell::RefCell<String>,
+    shape_env: ShapeEnv,
+    /// The static shape environment of each subsystem that owns definitions,
+    /// by its path below the component.
+    subsystem_shapes: std::collections::HashMap<String, ShapeEnv>,
     pub(super) enums: Option<Value>,
     pub(super) scope: String,
     depth: std::cell::RefCell<PtrMemo<usize>>,
@@ -347,9 +350,30 @@ impl Lowering {
         self.depth.borrow_mut().insert(n, d);
     }
 
-    /// The component's static shape environment.
-    pub(super) fn shape_env(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
-        &self.shape_env
+    /// The declarations the `where` of the entry `name` reads: those of the
+    /// component or subsystem that owns it (esm-spec §9.6.1).
+    pub(super) fn shape_env(&self, name: &str) -> &ShapeEnv {
+        self.subsystem_shapes
+            .get(self.owner_path(name))
+            .unwrap_or(&self.shape_env)
+    }
+
+    /// The path of the component (`""`) or subsystem that owns the entry
+    /// `name`, as seen from the current scope: the innermost owner around it,
+    /// else the first.
+    pub(super) fn owner_path(&self, name: &str) -> &str {
+        let Some(owners) = self.owners.get(name) else {
+            return "";
+        };
+        if owners.iter().any(String::is_empty) {
+            return "";
+        }
+        let scope = self.call_scope.borrow();
+        let around = owners.iter().filter(|o| encloses(o, &scope));
+        around
+            .max_by_key(|o| o.len())
+            .or_else(|| owners.iter().min())
+            .map_or("", String::as_str)
     }
 
     /// Whether any definition can fire at a node: a `match` rule, or a
@@ -358,21 +382,14 @@ impl Lowering {
         !self.rules.is_empty() || !self.call_rules.is_empty()
     }
 
-    /// Whether the definition `name` is in scope for a call at the current
-    /// call scope (esm-spec §4.7, §9.6.12): it is the component's own, or a
-    /// subsystem that owns it encloses the call.
+    /// Whether the definition `name` applies to a node at the current
+    /// scope (esm-spec §4.7, §9.6.12): it is the component's own, or a
+    /// subsystem that owns it encloses the node.
     fn callable_here(&self, name: &str) -> bool {
-        let Some(owners) = self.owners.get(name) else {
-            return true;
-        };
         let scope = self.call_scope.borrow();
-        owners.iter().any(|o| {
-            o.is_empty()
-                || scope.iter().any(|s| {
-                    s.strip_prefix(o.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                })
-        })
+        self.owners
+            .get(name)
+            .is_none_or(|owners| owners.iter().any(|o| encloses(o, &scope)))
     }
 
     /// Whether a subsystem owns a definition the component does not, so the
@@ -383,14 +400,6 @@ impl Lowering {
             .any(|os| os.iter().all(|o| !o.is_empty()))
     }
 
-    /// The call scope of the body of the registry entry `name`: its owners.
-    pub(super) fn owner_scope(&self, name: &str) -> Vec<String> {
-        self.owners
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| vec![String::new()])
-    }
-
     /// The entry `variant` (a rewritten instance of `of`) has `of`'s owners.
     pub(super) fn inherit_owners(&mut self, variant: &str, of: &str) {
         if let Some(os) = self.owners.get(of).cloned() {
@@ -399,13 +408,25 @@ impl Lowering {
     }
 
     /// `f` run with the call scope `scope`, the previous one restored after.
-    pub(super) fn with_call_scope<T>(&self, scope: Vec<String>, f: impl FnOnce() -> T) -> T {
+    pub(super) fn with_call_scope<T>(&self, scope: String, f: impl FnOnce() -> T) -> T {
         let prev = self.call_scope.replace(scope);
         let out = f();
         self.call_scope.replace(prev);
         out
     }
 }
+
+/// Whether the subsystem path `owner` (`""`: the component) is `path` or a
+/// subsystem around it.
+fn encloses(owner: &str, path: &str) -> bool {
+    owner.is_empty()
+        || path
+            .strip_prefix(owner)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Declared variable name to declared `shape`.
+pub(super) type ShapeEnv = std::collections::BTreeMap<String, Vec<String>>;
 
 /// The `priority` of a `match` rule (esm-spec §9.6.3): higher fires first, ties
 /// break by declaration order. Absent ⇒ `0`. The schema constrains `priority`
@@ -430,9 +451,7 @@ fn rule_priority(decl: &Map<String, Value>) -> i64 {
 /// reaction systems (which carry no `shape` field): a shape-constrained rule
 /// can only fire on a declared, shaped model variable. Mirrors the Julia
 /// reference `_component_shape_env`.
-fn component_shape_env(
-    comp: &Map<String, Value>,
-) -> std::collections::BTreeMap<String, Vec<String>> {
+fn component_shape_env(comp: &Map<String, Value>) -> ShapeEnv {
     let mut env = std::collections::BTreeMap::new();
     let Some(vars) = comp.get("variables").and_then(|v| v.as_object()) else {
         return env;
@@ -463,9 +482,9 @@ fn component_shape_env(
 /// a param that never bound — fails the constraint. Deliberately syntactic and
 /// conservative. Mirrors the Julia reference `_where_satisfied`.
 fn where_satisfied(
-    where_c: &Option<std::collections::BTreeMap<String, Vec<String>>>,
+    where_c: &Option<ShapeEnv>,
     bindings: &Binds,
-    shape_env: &std::collections::BTreeMap<String, Vec<String>>,
+    shape_env: &ShapeEnv,
     bv: Option<&BodyView>,
 ) -> bool {
     let Some(where_c) = where_c else {
@@ -512,7 +531,7 @@ fn registered_where(
     iset_names: &std::collections::HashSet<String>,
     scope: &str,
     tname: &str,
-) -> Result<Option<std::collections::BTreeMap<String, Vec<String>>>, ExpressionTemplateError> {
+) -> Result<Option<ShapeEnv>, ExpressionTemplateError> {
     let Some(whr) = decl.get("where").and_then(|v| v.as_object()) else {
         return Ok(None);
     };
@@ -683,9 +702,12 @@ fn select_definition<'l>(
 ) -> Option<(&'l MatchRule, Binds)> {
     let mut best: Option<(&MatchRule, Binds)> = None;
     for rule in &l.rules {
+        if !l.callable_here(&rule.name) {
+            continue;
+        }
         let mut binds = Binds::new();
         if try_match(&rule.pattern, node, &rule.param_set, &mut binds, bv)
-            && where_satisfied(&rule.where_c, &binds, &l.shape_env, bv)
+            && where_satisfied(&rule.where_c, &binds, l.shape_env(&rule.name), bv)
         {
             best = Some((rule, binds));
             break;
@@ -706,7 +728,7 @@ fn select_definition<'l>(
             }
             let mut binds = Binds::new();
             if try_match(&rule.pattern, node, &rule.param_set, &mut binds, bv)
-                && where_satisfied(&rule.where_c, &binds, &l.shape_env, bv)
+                && where_satisfied(&rule.where_c, &binds, l.shape_env(&rule.name), bv)
             {
                 best = Some((rule, binds));
                 break;
@@ -726,7 +748,7 @@ fn select_definition<'l>(
 pub(crate) fn explain_unresolved_call(
     call: &Value,
     registry: &indexmap::IndexMap<String, Value>,
-    shape_env: &std::collections::BTreeMap<String, Vec<String>>,
+    shape_env: &ShapeEnv,
 ) -> String {
     let Some(op) = call.get("op").and_then(Value::as_str) else {
         return String::new();
@@ -825,11 +847,7 @@ pub(crate) fn explain_unresolved_call(
 }
 
 /// Why a definition's `where` did not hold at a call (its first constraint).
-fn where_reason(
-    whr: Option<&Value>,
-    b: &Binds,
-    shape_env: &std::collections::BTreeMap<String, Vec<String>>,
-) -> String {
+fn where_reason(whr: Option<&Value>, b: &Binds, shape_env: &ShapeEnv) -> String {
     let Some(whr) = whr.and_then(Value::as_object) else {
         return "holds (the definition was not selected)".to_string();
     };
@@ -1753,6 +1771,29 @@ fn comp_slot<'a>(comp: &'a mut Map<String, Value>, field: &SiteField) -> Option<
     }
 }
 
+/// The subsystem path, below the receiving component, of the variable a coupling
+/// entry's `to` names (`""`: the component's own).
+fn written_subsystem(to: &str) -> String {
+    let segments: Vec<&str> = to.split('.').collect();
+    segments[1.min(segments.len())..segments.len().saturating_sub(1)].join(".")
+}
+
+/// Follow, in the coupling transforms the component `cname` receives, the
+/// renames in force where each writes ([`hoist_mounted_templates`]).
+fn rename_received_transforms(root: &mut Map<String, Value>, cname: &str, renames: &Renames) {
+    let received: Vec<(usize, String)> = variable_map_transforms(root)
+        .filter(|(_, receiver, _, _)| *receiver == cname)
+        .map(|(i, _, to, _)| (i, written_subsystem(to)))
+        .collect();
+    for (i, path) in received {
+        if let Some(rn) = renames.get(&path).filter(|rn| !rn.is_empty())
+            && let Some(transform) = site_slot(root, &SiteField::Transform(i))
+        {
+            rename_apply_refs(transform, rn);
+        }
+    }
+}
+
 /// Every field below `node`'s subsystems, at any depth, other than a
 /// `subsystems` map itself, as `(subsystem key path, field key)` in document
 /// order.
@@ -1807,6 +1848,7 @@ fn lower_components(
     // Models are registered first; a reaction system never overwrites a
     // same-named model as the receiver of a coupling transform.
     let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut transform_renames = Vec::new();
 
     for compkind in ["models", "reaction_systems"] {
         let Some(Value::Object(comps)) = root.get_mut(compkind) else {
@@ -1820,10 +1862,25 @@ fn lower_components(
             // A model mounted as a subsystem keeps its references and brings
             // its template definitions; they join this component's registry
             // here (esm-spec §9.6.4 rule 1).
-            let owners = hoist_mounted_templates(comp, cname);
+            let (owners, in_force) = hoist_mounted_templates(comp, cname);
+            if !by_name.contains_key(cname) {
+                transform_renames.push((cname.clone(), in_force));
+            }
             // Static shape environment for `where` constraint evaluation
             // (esm-spec §9.6.1): declared variable shapes only.
             let shape_env = component_shape_env(comp);
+            let subsystem_shapes = owners
+                .values()
+                .flatten()
+                .filter(|path| !path.is_empty())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|path| {
+                    let keys: Vec<String> = path.split('.').map(str::to_string).collect();
+                    let sub = subsystem_at_mut(comp, &keys)?;
+                    Some((path.clone(), component_shape_env(sub)))
+                })
+                .collect();
             // esm-spec §9.6.4 rule 1 (Option B): DO NOT remove the block — it is
             // the retained registered registry that emit materializes (rule 5)
             // and Expand consumes (rule 2). CLONE it to build the registries.
@@ -1867,8 +1924,9 @@ fn lower_components(
                 call_rules,
                 arities,
                 owners,
-                call_scope: std::cell::RefCell::new(vec![String::new()]),
+                call_scope: std::cell::RefCell::default(),
                 shape_env,
+                subsystem_shapes,
                 enums: enums.clone(),
                 scope: scope_base.clone(),
                 depth: std::cell::RefCell::new(PtrMemo::default()),
@@ -1932,9 +1990,8 @@ fn lower_components(
                     scope: scope.clone(),
                     call_scope: call_scope.clone(),
                 });
-                let (tree, _) = l.with_call_scope(vec![call_scope], || {
-                    rewrite_to_fixpoint(&orig, &l, &scope, None)
-                })?;
+                let (tree, _) =
+                    l.with_call_scope(call_scope, || rewrite_to_fixpoint(&orig, &l, &scope, None))?;
                 sites.last_mut().expect("just pushed").tree = tree;
             }
             by_name.entry(cname.clone()).or_insert(idx);
@@ -1946,14 +2003,21 @@ fn lower_components(
     // rewritten against the rules of the component that owns the entry's `to`
     // target — the RECEIVING component, where a regridding library import
     // (§9.7) lives — exactly as a field of that component would be.
-    for (idx, comp_name, _, transform) in variable_map_transforms(root) {
+    for (cname, renames) in &transform_renames {
+        rename_received_transforms(root, cname, renames);
+    }
+    for (idx, comp_name, to, transform) in variable_map_transforms(root) {
         let Some(&li) = by_name.get(comp_name) else {
             continue;
         };
         let l = &lowerings[li].2;
         let scope = format!("coupling[{idx}].transform");
         let orig = to_shared(transform);
-        let (tree, _) = rewrite_to_fixpoint(&orig, l, &scope, None)?;
+        // A transform into a subsystem is an expression of that subsystem.
+        let call_scope = written_subsystem(to);
+        let (tree, _) = l.with_call_scope(call_scope.clone(), || {
+            rewrite_to_fixpoint(&orig, l, &scope, None)
+        })?;
         sites.push(Site {
             comp: li,
             field: SiteField::Transform(idx),
@@ -1961,7 +2025,7 @@ fn lower_components(
             tree,
             parked: Vec::new(),
             scope,
-            call_scope: String::new(),
+            call_scope,
         });
     }
 
@@ -1971,7 +2035,7 @@ fn lower_components(
     // component's `expression_templates` block is RETAINED — the registry
     // emit materializes (§9.6.4 rule 5) and Expand consumes (§9.6.4 rule 2).
     for (li, (compkind, cname, l)) in lowerings.iter_mut().enumerate() {
-        let mut comp_sites: Vec<(String, Sv)> = sites
+        let mut comp_sites: Vec<(String, String, Sv)> = sites
             .iter()
             .filter(|s| s.comp == li)
             .map(|s| {
@@ -1979,11 +2043,11 @@ fn lower_components(
                     SiteField::Comp { .. } | SiteField::Sub { .. } => s.scope.clone(),
                     SiteField::Transform(_) => format!("{} coupling transform", l.scope),
                 };
-                (scope, s.tree.clone())
+                (scope, s.call_scope.clone(), s.tree.clone())
             })
             .collect();
         let updates = apply_rule3(l, &mut comp_sites)?;
-        for (s, (_, tree)) in sites.iter_mut().filter(|s| s.comp == li).zip(comp_sites) {
+        for (s, (_, _, tree)) in sites.iter_mut().filter(|s| s.comp == li).zip(comp_sites) {
             s.tree = tree;
         }
         if !updates.is_empty()
@@ -2019,7 +2083,7 @@ fn lower_components(
                     SiteField::Comp { .. } | SiteField::Sub { .. } => s.scope.clone(),
                     SiteField::Transform(_) => format!("{} coupling transform", l.scope),
                 };
-                l.with_call_scope(vec![s.call_scope.clone()], || {
+                l.with_call_scope(s.call_scope.clone(), || {
                     check_call_arity(&s.tree, l, &scope, &mut PtrSet::default())
                 })?;
                 reached_definitions(&mut reached, &s.tree, &l.named);
@@ -2027,7 +2091,7 @@ fn lower_components(
             for r in &reached {
                 let body = decl_body(&l.named[r]);
                 let scope = format!("{}.operators.{r}", l.scope);
-                l.with_call_scope(l.owner_scope(r), || {
+                l.with_call_scope(l.owner_path(r).to_string(), || {
                     check_call_arity(&body, l, &scope, &mut PtrSet::default())
                 })?;
             }
@@ -2035,8 +2099,10 @@ fn lower_components(
         // An entry only subsystems own is no callable definition of the
         // component (esm-spec §9.6.3 constraint 4): it is written
         // `reference_only` (§9.6.1), so the loaded, emitted and flattened
-        // registries say so and emit → load is a fixed point. Mirrors the
-        // Julia reference `_mark_subsystem_owned!`.
+        // registries say so and emit → load is a fixed point. A subsystem's
+        // `match` rule that no reference names has fired wherever it fires, and
+        // is dropped: on the component it would be a rule of the component.
+        // Mirrors the Julia reference `_mark_subsystem_owned!`.
         let sub_owned: Vec<&String> = l
             .owners
             .iter()
@@ -2051,7 +2117,12 @@ fn lower_components(
                 .and_then(|c| c.get_mut("operators"))
         {
             for n in sub_owned {
-                if let Some(Value::Object(d)) = block.get_mut(n.as_str())
+                if block
+                    .get(n.as_str())
+                    .is_some_and(|d| d.get("match").is_some())
+                {
+                    block.shift_remove(n.as_str());
+                } else if let Some(Value::Object(d)) = block.get_mut(n.as_str())
                     && d.get("reference_only") != Some(&Value::Bool(true))
                 {
                     d.insert("reference_only".to_string(), Value::Bool(true));

@@ -131,18 +131,11 @@ function load_path(
 end
 
 # Does the raw document `doc` import expression templates (`expression_template_imports`
-# at the root or on a model / reaction system)?
+# at the root, or on a model, a reaction system or a subsystem of one)?
 function _has_template_imports(doc)::Bool
     _is_object(doc) || return false
     _raw_get(doc, "operator_imports", nothing) === nothing || return true
-    for section in ("models", "reaction_systems")
-        comps = _raw_get(doc, section, nothing)
-        _is_object(comps) || continue
-        for (_, comp) in pairs(comps)
-            _raw_get(comp, "operator_imports", nothing) === nothing || return true
-        end
-    end
-    return false
+    return any(((_, node),) -> _raw_get(node, "operator_imports") !== nothing, _import_scopes(doc))
 end
 
 # The typed document of a raw dict for the build-side front doors that coerce

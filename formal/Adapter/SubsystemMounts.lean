@@ -251,6 +251,21 @@ private def checkRenames (renames : Renames) (ownAxes : List String) (allAxes : 
   unless targets.eraseDups.length == targets.length do
     throw ⟨"operator_import_rename_collision", ", ".intercalate targets⟩
 
+/-- The operators an expression writes. -/
+private partial def writtenOperators : Json → List String
+  | .arr items => items.flatMap writtenOperators
+  | .obj fields => ((fields.lookup "op").bind string?).toList ++
+      fields.flatMap fun (key, value) => if key == "attrs" then [] else writtenOperators value
+  | _ => []
+
+/-- The definitions of `registry` that a body calls, by name or by their operator. -/
+private def calledDefinitions (registry : Entries) (body : Json) : List String :=
+  let operators := writtenOperators body
+  (referenceSites body).filterMap (get · "name" >>= string?) ++
+    registry.filterMap fun (name, declaration) =>
+      let operator := (get declaration "defines" >>= string?).getD (inferredOperator name declaration)
+      if operators.contains operator then some name else none
+
 private partial def matchedDependencies (registry : Entries) (seen pending : List String) : List String :=
   match pending with
   | [] => seen
@@ -258,8 +273,7 @@ private partial def matchedDependencies (registry : Entries) (seen pending : Lis
     if seen.contains name then matchedDependencies registry seen rest
     else
       let body := registry.lookup name >>= (get · "body")
-      let dependencies := body.map (fun value => (referenceSites value).filterMap (get · "name" >>= string?))
-      matchedDependencies registry (name :: seen) (dependencies.getD [] ++ rest)
+      matchedDependencies registry (name :: seen) ((body.map (calledDefinitions registry)).getD [] ++ rest)
 
 private def inheritedMatches (own inherited : Entries) : Entries :=
   let sources := own.filterMap fun (name, rule) =>

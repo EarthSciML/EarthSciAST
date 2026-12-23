@@ -77,6 +77,26 @@ shows what the mount kept:
 * `unknown_definition.esm`: no definition has the name, so the document is
   refused with `operator_unknown_definition`.
 
+### `inline_subsystem_imports/`
+
+An inline subsystem's own `operator_imports` (esm-spec §9.7.2) resolve as a
+component's do. Each document below is a flatten case
+(`tests/conformance/flatten`):
+
+* `own_equations.esm`: the subsystem's equations use the import, at two depths,
+  with metaparameter bindings, a rename and a prefix; the imported index sets
+  join the document's;
+* `match_rule.esm`: an imported `match` rule fires in that subsystem and not in
+  its sibling, and its `where` reads that subsystem's declarations;
+* `coupling_transform.esm`: a transform into the subsystem is the only user of
+  the import (§10.4);
+* `reaction_system.esm`: the subsystem is one of a reaction system;
+* `mounted.esm`: the file holding the subsystem is mounted from another
+  directory, and the relative `ref` resolves against that file;
+* `mount_below.esm`: the rule also fires in a model the subsystem mounts;
+* `shared_definition.esm`: two siblings import one definition, and each reads its
+  body with its own rule (§9.6.4 rule 3).
+
 ### `scalar_field_param/` (expanded.esm)
 
 Scalar-field template-parameter substitution (esm-spec §9.6.1 / §9.6.3

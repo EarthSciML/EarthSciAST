@@ -52,6 +52,33 @@ const MaxTemplateExpansionDepth = 64
 
 var templateComponentKinds = []string{"models", "reaction_systems"}
 
+// importScopes gives the scopes of view that may carry `operator_imports`
+// (esm-spec §9.7.2): each model and reaction system and each subsystem below it
+// at any depth, a component before its subsystems, with its JSON pointer.
+// `orders` (may be nil) supplies declaration order.
+func importScopes(view map[string]any, orders map[string][]string) []importScope {
+	var out []importScope
+	var walk func(raw any, ptr string)
+	walk = func(raw any, ptr string) {
+		comps, _ := raw.(map[string]any)
+		for _, name := range orderedKeysOf(comps, orders[ptr]) {
+			if node, ok := comps[name].(map[string]any); ok {
+				out = append(out, importScope{ptr: ptr + "/" + name, node: node})
+				walk(node["subsystems"], ptr+"/"+name+"/subsystems")
+			}
+		}
+	}
+	for _, kind := range templateComponentKinds {
+		walk(view[kind], "/"+kind)
+	}
+	return out
+}
+
+type importScope struct {
+	ptr  string
+	node map[string]any
+}
+
 // A template-library file MUST NOT declare any of these (esm-spec §9.7.1).
 var libraryForbiddenKeys = []string{
 	"models", "reaction_systems", "data_sources", "coupling", "domain",

@@ -229,7 +229,7 @@ pub(super) fn collect_apply_nodes(node: &Sv, out: &mut Vec<Sv>, seen: &mut PtrSe
 fn instance_entry(
     v: &Sv,
     structural: bool,
-    l: &Lowering,
+    shapes: &super::rewrite::ShapeEnv,
     bv: Option<&BodyView>,
 ) -> (String, Option<Sv>) {
     if let (SNode::Str(s), Some(view)) = (&**v, bv)
@@ -249,7 +249,7 @@ fn instance_entry(
         };
     }
     match &**v {
-        SNode::Str(s) => match l.shape_env().get(s) {
+        SNode::Str(s) => match shapes.get(s) {
             Some(shape) => (shape_entry(shape), None),
             None => ("V".to_string(), None),
         },
@@ -357,7 +357,7 @@ fn ref_instance(
     let mut lits = HashMap::new();
     for p in &params {
         let v = binds_get(&b, p).expect("bindings cover params");
-        let (e, lit) = instance_entry(v, structural.contains(p), l, bv);
+        let (e, lit) = instance_entry(v, structural.contains(p), l.shape_env(&name), bv);
         entries.push(e);
         if let Some(lit) = lit {
             lits.insert(p.clone(), lit);
@@ -375,7 +375,9 @@ fn instance(
     entries: Vec<String>,
     lits: HashMap<String, Sv>,
 ) -> Result<String, ExpressionTemplateError> {
-    let mut key = name.to_string();
+    // Two subsystems that share an entry can read its body differently.
+    let owner = l.owner_path(name).to_string();
+    let mut key = format!("{name}\x1f{owner}");
     for e in &entries {
         key.push('\x1f');
         key.push_str(e);
@@ -406,9 +408,9 @@ fn instance(
         &mut PtrMemo::default(),
     )?;
     let body = instance_partial(&body, &view, &mut PtrMemo::default());
-    // A body's calls resolve in the scope of the definition's owners
-    // (esm-spec §4.7, §9.6.12).
-    let (rewritten, passes) = l.with_call_scope(l.owner_scope(name), || {
+    // The body is read with the definitions of the scope that owns it (esm-spec
+    // §4.7, §9.6.12).
+    let (rewritten, passes) = l.with_call_scope(owner.clone(), || {
         rewrite_to_fixpoint(&body, l, &tscope, Some(&view))
     })?;
     let mut refs = PtrMemo::default();
@@ -417,7 +419,9 @@ fn instance(
     let mut applies = Vec::new();
     collect_apply_nodes(&rewritten, &mut applies, &mut PtrSet::default());
     for n in applies {
-        let ck = ref_instance(st, l, &n, Some(&view), &tscope)?;
+        let ck = l.with_call_scope(owner.clone(), || {
+            ref_instance(st, l, &n, Some(&view), &tscope)
+        })?;
         let child_height = st.done[&ck].height;
         height = height.max(l.depth_of(&n).unwrap_or(0) + child_height);
         refs.insert(&n, ck.clone());
@@ -870,7 +874,7 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
 }
 
 /// Esm-spec §9.6.4 rule 3 for one component whose expression positions
-/// (`sites`: each a diagnostic scope and a tree, the coupling transforms it
+/// (`sites`: each a diagnostic scope, a subsystem path and a tree, the coupling transforms it
 /// receives included) have reached the §9.6.3 fixpoint: rewrite the body of
 /// every template instance their references reach, place each result (in
 /// place, or as `<name>.variant<k>`), re-point the references (in `sites`),
@@ -881,15 +885,16 @@ fn set_body(fields: &mut Vec<(String, Sv)>, body: Sv) {
 /// position, a new one is appended). Mirrors `_apply_rule3!`.
 pub(super) fn apply_rule3(
     l: &mut Lowering,
-    sites: &mut [(String, Sv)],
+    sites: &mut [(String, String, Sv)],
 ) -> Result<Vec<(String, Sv)>, ExpressionTemplateError> {
     let mut st = Rule3State::default();
     let mut site_refs: PtrMemo<String> = PtrMemo::default();
-    for (scope, tree) in sites.iter() {
+    for (scope, path, tree) in sites.iter() {
         let mut applies = Vec::new();
         collect_apply_nodes(tree, &mut applies, &mut PtrSet::default());
         for n in applies {
-            let key = ref_instance(&mut st, l, &n, None, scope)?;
+            let key =
+                l.with_call_scope(path.clone(), || ref_instance(&mut st, l, &n, None, scope))?;
             let res = &st.done[&key];
             let d = l.depth_of(&n).unwrap_or(0) + res.height;
             if d > MAX_REWRITE_PASSES {
@@ -980,7 +985,7 @@ pub(super) fn apply_rule3(
             }
         }
     }
-    for (_, tree) in sites.iter_mut() {
+    for (_, _, tree) in sites.iter_mut() {
         *tree = repoint_refs(tree, &site_refs, &final_, &mut PtrMemo::default());
     }
     Ok(updates)

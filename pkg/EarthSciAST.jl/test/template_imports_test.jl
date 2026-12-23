@@ -1357,6 +1357,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _normj
         for snippet in [
                 "\"metaparameters\": {\"N\": {\"type\": \"integer\"}},",
                 "\"expression_templates\": {\"t\": {\"params\": [], \"body\": 1}},",
+                "\"reaction_systems\": {\"R\": {\"subsystems\": {\"S\": {\"operator_imports\": []}}}},",
             ]
             doc = JSON3.read(
                 """

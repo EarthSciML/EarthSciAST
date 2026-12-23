@@ -917,14 +917,62 @@ type lowering struct {
 	// references, never by a call here, and counted for no arity.
 	hidden map[string]bool
 	// owners records which subsystem blocks contributed each merged entry
-	// (nil when nothing is mounted); at builds the context a call site at a
-	// subsystem path resolves with (definitionScope).
-	owners   definitionOwners
-	at       func(path string) (*lowering, error)
-	shapeEnv map[string][]string
-	enums    map[string]map[string]int
-	scope    string
-	depth    map[uintptr]depthRec
+	// (nil when nothing is mounted); at builds the context a site at a
+	// subsystem path resolves with; path is this context's own.
+	owners definitionOwners
+	at     func(path string) (*lowering, error)
+	path   string
+	// shapeEnv is the component's declared shapes, subsystemShapes those of the
+	// subsystem at a path; shapesFor picks the ones a rule's `where` reads.
+	shapeEnv        map[string][]string
+	subsystemShapes func(path string) map[string][]string
+	enums           map[string]map[string]int
+	scope           string
+	depth           map[uintptr]depthRec
+}
+
+// scopeAt is the context of the subsystem path `path` ("" for the component).
+func (L *lowering) scopeAt(path string) (*lowering, error) {
+	if L.owners == nil {
+		return L, nil
+	}
+	return L.at(path)
+}
+
+// ownerPath is the path of the component ("") or subsystem that owns the
+// registry entry `name`, as seen from this context: the innermost owner on its
+// path, else the first.
+func (L *lowering) ownerPath(name string) string {
+	ps, ok := L.owners[name]
+	if !ok || ps[""] {
+		return ""
+	}
+	for p := L.path; p != ""; p = parentPath(p) {
+		if ps[p] {
+			return p
+		}
+	}
+	return sortedKeys(ps)[0]
+}
+
+// ownerContext is the context the body of the registry entry `name` is read
+// with: that of its owner.
+func (L *lowering) ownerContext(name string) (*lowering, error) {
+	return L.scopeAt(L.ownerPath(name))
+}
+
+// shapesFor gives the declarations the `where` of the registry entry `name`
+// reads: those of its owner (esm-spec §9.6.1).
+func (L *lowering) shapesFor(name string) map[string][]string {
+	if p := L.ownerPath(name); p != "" {
+		return L.subsystemShapes(p)
+	}
+	return L.shapeEnv
+}
+
+// parentPath drops the last segment of a dotted path.
+func parentPath(path string) string {
+	return path[:max(strings.LastIndexByte(path, '.'), 0)]
 }
 
 func (L *lowering) depthOf(n map[string]any) (int, bool) {
@@ -1162,6 +1210,23 @@ func orderedTemplateNames(tpl map[string]any, order []string) []string {
 type couplingTransformSite struct {
 	idx   int
 	entry map[string]any
+}
+
+// transformSubsystem is the subsystem path, below the receiving component, of
+// the variable the variable_map entry writes ("" for the component's own).
+func transformSubsystem(entry map[string]any) string {
+	to, _ := entry["to"].(string)
+	_, below, _ := strings.Cut(to, ".")
+	return parentPath(below)
+}
+
+// subsystemAt is the subsystem of comp at the dotted path (nil when absent).
+func subsystemAt(comp map[string]any, path string) map[string]any {
+	for _, k := range strings.Split(path, ".") {
+		subs, _ := comp["subsystems"].(map[string]any)
+		comp, _ = subs[k].(map[string]any)
+	}
+	return comp
 }
 
 // collectCouplingTransformSites assigns each top-level `coupling` entry with
@@ -1452,9 +1517,9 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		match, ok := decl["match"]
 		hasMatch := ok && match != nil
 		refOnly := isReferenceOnly(decl)
-		if !hasMatch && (refOnly || hidden[name]) {
-			// reached only through an explicit reference (esm-spec §9.6.1), or another
-			// subsystem's definition (component-local scope): never by a call here.
+		if hidden[name] || (!hasMatch && refOnly) {
+			// another subsystem's definition (component-local scope), or one
+			// reached only through an explicit reference (esm-spec §9.6.1).
 		} else if !hasMatch {
 			addArity(defines, len(plist))
 		} else if rop, ok := matchRootOp(decl); ok && !isCoreOp(rop) {
@@ -1465,7 +1530,10 @@ func buildRewriteContext(tplMap map[string]any, order []string, isetNames map[st
 		if err != nil {
 			return nil, err
 		}
-		if !hasMatch && !refOnly && !hidden[name] && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
+		if hidden[name] {
+			continue
+		}
+		if !hasMatch && !refOnly && !isCoreOp(defines) && defines != applyExpressionTemplateOp {
 			args := make([]any, len(plist))
 			for i, p := range plist {
 				args[i] = p
@@ -1596,7 +1664,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// authored subsystem with its own block) keeps its references and
 			// brings its template definitions; they join this component's
 			// registry here, before its fixpoint (hoistMountedTemplates).
-			owners := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
+			owners, renames := hoistMountedTemplates(compObj, cname, "/"+kind+"/"+cname, orders)
 			// Static shape environment for `where` constraint evaluation
 			// (esm-spec §9.6.1): declared variable shapes only.
 			shapeEnv := componentShapeEnv(compObj)
@@ -1624,6 +1692,13 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			L.shapeEnv, L.enums, L.scope, L.depth = shapeEnv, enums, cscope, map[uintptr]depthRec{}
 			if owners != nil {
 				L.owners = owners
+				shapes := map[string]map[string][]string{}
+				L.subsystemShapes = func(path string) map[string][]string {
+					if _, ok := shapes[path]; !ok {
+						shapes[path] = componentShapeEnv(subsystemAt(compObj, path))
+					}
+					return shapes[path]
+				}
 				byPath := map[string]*lowering{"": L}
 				L.at = func(path string) (*lowering, error) {
 					if Lp, ok := byPath[path]; ok {
@@ -1636,6 +1711,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 					// One depth record per component: rule 3 reads it to tell
 					// the references a firing wrote.
 					Lp.shapeEnv, Lp.enums, Lp.scope, Lp.depth = shapeEnv, enums, cscope, L.depth
+					Lp.owners, Lp.at, Lp.path, Lp.subsystemShapes = owners, L.at, path, L.subsystemShapes
 					byPath[path] = Lp
 					return Lp, nil
 				}
@@ -1667,10 +1743,21 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			// receiving component is this one rewrite to fixpoint with the
 			// same context, as if they were a field of the component (esm-spec
 			// §10.4), unless its registry still waits for a mount.
+			sites := couplingSites[[2]string{kind, cname}]
+			for _, site := range sites {
+				if rn := renames[transformSubsystem(site.entry)]; len(rn) > 0 {
+					site.entry["transform"] = renameApplyRefs(site.entry["transform"], rn)
+				}
+			}
 			if !awaitsMount(compObj) {
-				for _, site := range couplingSites[[2]string{kind, cname}] {
+				for _, site := range sites {
 					scope := fmt.Sprintf("coupling[%d].transform", site.idx)
-					rewritten, _, err := rewriteToFixpoint(site.entry["transform"], L, scope, nil)
+					// A transform into a subsystem is an expression of that subsystem.
+					Lt, err := L.scopeAt(transformSubsystem(site.entry))
+					if err != nil {
+						return err
+					}
+					rewritten, _, err := rewriteToFixpoint(site.entry["transform"], Lt, scope, nil)
 					if err != nil {
 						return err
 					}
@@ -1857,7 +1944,8 @@ func resolveAndLowerJSONCapturing(jsonStr, basePath string, metaparameters map[s
 // returns the reference-preserving form of the model equations whose
 // references reach a unit-bearing definition (captureLoweredUnitEquations),
 // taken before Expand-at-build. With mark, the root of each expansion carries
-// its templateOrigin (expandLoadedDocument).
+// its templateOrigin (expandLoadedDocument). A non-nil authoredOrders receives
+// the order of the index sets, the imported ones included.
 func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters map[string]int64,
 	authoredMountDeclared map[string]bool, authoredOrders map[string][]string, mark bool) (string, map[string]*orderedMap, map[string]loweredUnitEquation, error) {
 	// Old spellings (esm-spec §9.6.12) when the caller skipped the wire
@@ -1904,6 +1992,9 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	}
 	if err := lowerExpressionTemplatesOrdered(view, orders); err != nil {
 		return "", nil, nil, err
+	}
+	if authoredOrders != nil {
+		authoredOrders["/index_sets"] = orders["/index_sets"]
 	}
 	componentTemplates := captureComponentTemplates(view, orders, jsonStr)
 	loweredUnits := captureLoweredUnitEquations(view)

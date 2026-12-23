@@ -12079,6 +12079,1242 @@
       "lifted_shapes": {}
     },
     {
+      "id": "subsystem_imports_own_equations",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/own_equations.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Asm.Sink.F_in",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.Inner.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink.Inner"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Sink.g",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.h",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.n",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.Inner.n",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink.Inner"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 5,
+      "equations": [
+        {
+          "lhs": "Asm.z",
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.g",
+          "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 2]},
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 2]},
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.h",
+          "rhs": {"op": "*", "args": [2, "Asm.Sink.F_in"]},
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Asm.Sink.F_in"]},
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.n",
+          "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 3]},
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 3]},
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.Inner.n",
+          "rhs": {"op": "*", "args": ["Asm.Sink.Inner.a", 4]},
+          "source_system": "Asm.Sink.Inner",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.Inner.a", 4]},
+              "origins": [
+                {
+                  "component": "Asm.Sink.Inner"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Asm"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "sink_cells",
+        "inner.cells"
+      ],
+      "template_registry": [
+        "inner.times_n",
+        "scale_by",
+        "times_n",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_match_rule",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/match_rule.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Asm.u",
+          "role": "parameter",
+          "units": "1",
+          "default": 7.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Squares.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Squares.u",
+          "role": "parameter",
+          "units": "1",
+          "default": 1.5,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Halves.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Halves"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Squares.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Squares.s",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Halves.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Halves"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": "Asm.z",
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Squares.q",
+          "rhs": {"op": "*", "args": ["Asm.Squares.F", {"op": "*", "args": [2, "Asm.Squares.F"]}]},
+          "source_system": "Asm.Squares",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Squares.F", {"op": "*", "args": [2, "Asm.Squares.F"]}]},
+              "origins": [
+                {
+                  "component": "Asm.Squares"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Squares.s",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Asm.Squares.u", "i"]}, "ranges": {"i": {"from": "cells"}}},
+          "source_system": "Asm.Squares",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Asm.Squares.u", "i"]}, "ranges": {"i": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "Asm.Squares"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Halves.q",
+          "rhs": {"op": "/", "args": ["Asm.Halves.F", 2]},
+          "source_system": "Asm.Halves",
+          "contributions": [
+            {
+              "rhs": {"op": "/", "args": ["Asm.Halves.F", 2]},
+              "origins": [
+                {
+                  "component": "Asm.Halves"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Asm"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "grid_sum_rule",
+        "half_rule",
+        "square_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_coupling_transform",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/coupling_transform.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Src.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Sink.g",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Asm.z",
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.g",
+          "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 3]},
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.F_in", 3]},
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.F_in",
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Src.F", 2]}, {"op": "*", "args": ["Src.F", {"op": "*", "args": [2, "Src.F"]}]}]},
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Src.F", 2]}, {"op": "*", "args": ["Src.F", {"op": "*", "args": [2, "Src.F"]}]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Src",
+          "Asm"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Asm.Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "scale_by",
+        "square_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_reaction_system",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/reaction_system.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.X",
+          "role": "species",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.Fast.A",
+          "role": "species",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.Fast"
+        },
+        {
+          "name": "Chem.Fast.B",
+          "role": "species",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.Fast"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k0",
+          "role": "parameter",
+          "units": "1",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.Fast.k",
+          "role": "parameter",
+          "units": "1",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.Fast"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.X"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [-1, {"op": "*", "args": ["Chem.k0", "Chem.X"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [-1, {"op": "*", "args": ["Chem.k0", "Chem.X"]}]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.Fast.A"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": [{"op": "*", "args": [2, "Chem.Fast.k"]}, "Chem.Fast.A"]}]}, {"op": "*", "args": [{"op": "*", "args": ["Chem.Fast.k", {"op": "*", "args": [2, "Chem.Fast.k"]}]}, "Chem.Fast.B"]}]},
+          "source_system": "Chem.Fast",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": [{"op": "*", "args": [2, "Chem.Fast.k"]}, "Chem.Fast.A"]}]}, {"op": "*", "args": [{"op": "*", "args": ["Chem.Fast.k", {"op": "*", "args": [2, "Chem.Fast.k"]}]}, "Chem.Fast.B"]}]},
+              "origins": [
+                {
+                  "component": "Chem.Fast"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.Fast.B"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "*", "args": [2, "Chem.Fast.k"]}, "Chem.Fast.A"]}, {"op": "*", "args": [-1, {"op": "*", "args": [{"op": "*", "args": ["Chem.Fast.k", {"op": "*", "args": [2, "Chem.Fast.k"]}]}, "Chem.Fast.B"]}]}]},
+          "source_system": "Chem.Fast",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "*", "args": [2, "Chem.Fast.k"]}, "Chem.Fast.A"]}, {"op": "*", "args": [-1, {"op": "*", "args": [{"op": "*", "args": ["Chem.Fast.k", {"op": "*", "args": [2, "Chem.Fast.k"]}]}, "Chem.Fast.B"]}]}]},
+              "origins": [
+                {
+                  "component": "Chem.Fast"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "square_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_mounted",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/mounted.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Direct.Sink.F_in",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct.Sink"
+        },
+        {
+          "name": "Host.Asm.Sink.F_in",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Asm.Sink"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Direct.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct"
+        },
+        {
+          "name": "Direct.Sink.g",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct.Sink"
+        },
+        {
+          "name": "Direct.Sink.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct.Sink"
+        },
+        {
+          "name": "Host.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host"
+        },
+        {
+          "name": "Host.Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Asm"
+        },
+        {
+          "name": "Host.Asm.Sink.g",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Asm.Sink"
+        },
+        {
+          "name": "Host.Asm.Sink.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Host.Asm.Sink"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 7,
+      "equations": [
+        {
+          "lhs": "Direct.z",
+          "rhs": 1,
+          "source_system": "Direct",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Direct"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Direct.Sink.g",
+          "rhs": {"op": "*", "args": ["Direct.Sink.F_in", 2]},
+          "source_system": "Direct.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Direct.Sink.F_in", 2]},
+              "origins": [
+                {
+                  "component": "Direct.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Direct.Sink.q",
+          "rhs": {"op": "*", "args": ["Direct.Sink.F_in", {"op": "*", "args": [2, "Direct.Sink.F_in"]}]},
+          "source_system": "Direct.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Direct.Sink.F_in", {"op": "*", "args": [2, "Direct.Sink.F_in"]}]},
+              "origins": [
+                {
+                  "component": "Direct.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.z",
+          "rhs": 1,
+          "source_system": "Host",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Host"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.Asm.z",
+          "rhs": 1,
+          "source_system": "Host.Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Host.Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.Asm.Sink.g",
+          "rhs": {"op": "*", "args": ["Host.Asm.Sink.F_in", 2]},
+          "source_system": "Host.Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Host.Asm.Sink.F_in", 2]},
+              "origins": [
+                {
+                  "component": "Host.Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Host.Asm.Sink.q",
+          "rhs": {"op": "*", "args": ["Host.Asm.Sink.F_in", {"op": "*", "args": [2, "Host.Asm.Sink.F_in"]}]},
+          "source_system": "Host.Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Host.Asm.Sink.F_in", {"op": "*", "args": [2, "Host.Asm.Sink.F_in"]}]},
+              "origins": [
+                {
+                  "component": "Host.Asm.Sink"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Direct",
+          "Host"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "scale_by",
+        "square_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_mount_below",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/mount_below.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Asm.Sink.F_in",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.Leaf.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink.Leaf"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Sink.g",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink"
+        },
+        {
+          "name": "Asm.Sink.Leaf.r",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Sink.Leaf"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Asm.z",
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.g",
+          "rhs": {"op": "*", "args": ["Asm.Sink.F_in", {"op": "*", "args": [2, "Asm.Sink.F_in"]}]},
+          "source_system": "Asm.Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.F_in", {"op": "*", "args": [2, "Asm.Sink.F_in"]}]},
+              "origins": [
+                {
+                  "component": "Asm.Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Sink.Leaf.r",
+          "rhs": {"op": "*", "args": ["Asm.Sink.Leaf.a", {"op": "*", "args": [2, "Asm.Sink.Leaf.a"]}]},
+          "source_system": "Asm.Sink.Leaf",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Asm.Sink.Leaf.a", {"op": "*", "args": [2, "Asm.Sink.Leaf.a"]}]},
+              "origins": [
+                {
+                  "component": "Asm.Sink.Leaf"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Asm"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "square_rule",
+        "twice"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "subsystem_imports_shared_definition",
+      "tier": "subsystem_imports",
+      "fixture": "conformance/expression_templates/inline_subsystem_imports/shared_definition.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Asm.Squares.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Halves.F",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Halves"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Asm.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm"
+        },
+        {
+          "name": "Asm.Squares.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Squares"
+        },
+        {
+          "name": "Asm.Halves.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Asm.Halves"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "Asm.z",
+          "rhs": 1,
+          "source_system": "Asm",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Asm"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Squares.q",
+          "rhs": {"op": "*", "args": [2, {"op": "*", "args": ["Asm.Squares.F", "Asm.Squares.F"]}]},
+          "source_system": "Asm.Squares",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, {"op": "*", "args": ["Asm.Squares.F", "Asm.Squares.F"]}]},
+              "origins": [
+                {
+                  "component": "Asm.Squares"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Asm.Halves.q",
+          "rhs": {"op": "*", "args": [2, {"op": "/", "args": ["Asm.Halves.F", 2]}]},
+          "source_system": "Asm.Halves",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, {"op": "/", "args": ["Asm.Halves.F", 2]}]},
+              "origins": [
+                {
+                  "component": "Asm.Halves"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Asm"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "Halves.measure_rule",
+        "Squares.measure_rule",
+        "doubled_measure.variant1",
+        "doubled_measure.variant2"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "advection_reaction_loaded_ic_bc",
       "tier": "field_ics",
       "fixture": "valid/advection_reaction_loaded_ic_bc.esm",

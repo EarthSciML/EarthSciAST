@@ -1620,6 +1620,7 @@ func TestTemplateImports_VersionGateFlagsEveryConstruct(t *testing.T) {
 	for _, snippet := range []string{
 		`"metaparameters": {"N": {"type": "integer"}},`,
 		`"operators": {"t": {"params": [], "body": 1}},`,
+		`"reaction_systems": {"R": {"subsystems": {"S": {"operator_imports": []}}}},`,
 	} {
 		src := fmt.Sprintf(`{"esm": "0.7.0", "metadata": {"name": "old"},%s
           "models": {"M": {"variables": {"x": {"type": "unknown", "default": 0.5}},

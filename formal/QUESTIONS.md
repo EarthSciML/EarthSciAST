@@ -1163,11 +1163,32 @@ with a pending question among its own clauses.
 - Recommendation: (a). An unused entry changes no value, and (b) reads a file at load that §10.10.3 reads at flatten.
 - Ruling: (2026-12-23) (a): they are kept.
 
-## Q-175 esm-spec.md §9.6.4 rule 7: is an import of an inline subsystem visible to a transform into it?
+## Q-175 esm-spec.md §9.7.2, §9.6.4 rule 7: is an import of an inline subsystem visible to a transform into it?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
 - Phase: 5
 - Found by: carrying out the ruling of 2026-12-23 that a coupling transform finds a mounted component's definitions
 - Problem: A model `Asm` writes a subsystem `Sink` inline, and `Sink` has `operator_imports` for a library that defines `scale_by`. A coupling transform into `Asm.Sink.F_in` calls `scale_by`. With the same subsystem mounted from a file, or with `scale_by` declared in `Sink` itself, the call is found.
-- What the bindings do: all five refuse it with `operator_unknown_definition`, because they do not resolve an inline subsystem's own `operator_imports`. Lean finds it.
+- What the bindings did before the ruling: all five refused it with `operator_unknown_definition`, because they did not resolve an inline subsystem's own `operator_imports`, so its own equations could not use them either. Lean found it.
 - Readings: (a) an inline subsystem's imports are resolved like a component's; (b) they are not allowed there, and the document is refused at the field.
 - Recommendation: (a), which makes the inline and mounted forms the same.
+- Ruling: (2026-12-23) (a): an inline subsystem's imports are resolved like any component's, for its own equations and for a transform into it.
+
+## Q-178 esm-spec.md §9.6.3, §9.6.12: which definition wins when a component and its inline subsystem both define an operator?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that an inline subsystem's imports are resolved like a component's
+- Problem: Model `A` defines `tw(x)` as `2*x`. Its inline subsystem `S` defines `tw(x)` as `5*x` and calls `tw(F)`. Both are in scope in `S`. §9.6.3 selects by `priority`, then `where`, then declaration order, and does not order the definitions of an enclosing component against those of a subsystem.
+- What the bindings do: all five put the component's definitions first, so `S` gets `2*F`, and `S` cannot override a definition of `A` without a higher `priority`. Lean puts the subsystem's first, so `S` gets `5*F`; and it lets a definition of `S` hide the definition of `A` with the same name whatever the priorities.
+- Readings: (a) the component's come first; (b) the subsystem's come first at equal `priority`; (c) as (b), and a definition of the subsystem also hides one of the same name around it.
+- Recommendation: (b). The nearer definition is the one its author sees, and `priority` keeps its meaning. It changes the value of a document that defines one operator at both levels.
+- Ruling:
+
+## Q-179 esm-spec.md §9.6.1, §9.6.3 constraint 4: with whose declarations and rules is a component's own definition read inside its inline subsystem?
+- Clauses: `spec.9.7.2.inline-subsystem-imports`
+- Phase: 5
+- Found by: carrying out the ruling of 2026-12-23 that an inline subsystem's imports are resolved like a component's
+- Problem: A definition of model `A` is in scope in its inline subsystem `S`. (1) A rule of `A` with `where: {u: {shape: [cells]}}` meets `grid_sum(u)` in `S`, where `u` is `S`'s own variable. §9.6.1 says a `where` reads declared shapes, but not whether those of `A` or of `S`. (2) `S` calls `f(x)`, a definition of `A` whose body writes `measure(x)`, and only `S` has a rule for `measure`. §9.6.4 rule 3 applies "a component's rules" inside the body, but does not say whether `S`'s rule is one of them.
+- What the bindings do: all five read `A`'s declarations and `A`'s rules in both cases. So in (1) the rule does not fire unless `A` also declares a `u` over `cells`, and fires on an unshaped `S.u` if it does; in (2) `measure` stays, and the build refuses it. Lean reads `S`'s in both cases, so the rule fires and `measure` is rewritten.
+- Readings: (a) those of the component that owns the definition; (b) those in scope where the call stands.
+- Recommendation: (b) for (1), because the name `u` in the matched node is `S`'s variable, as in every other reading of a name. Either for (2); (b) agrees with an expansion written out by hand.
 - Ruling:

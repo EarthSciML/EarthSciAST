@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -931,20 +932,10 @@ func hasImportMachinery(view map[string]any) bool {
 	if _, has := view["operator_imports"]; has {
 		return true
 	}
-	for _, kind := range templateComponentKinds {
-		comps, ok := view[kind].(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, compRaw := range comps {
-			if compObj, ok := compRaw.(map[string]any); ok {
-				if _, has := compObj["operator_imports"]; has {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(importScopes(view, nil), func(s importScope) bool {
+		_, has := s.node["operator_imports"]
+		return has
+	})
 }
 
 // resolveOpts is the esm-spec §4.7 mount context a resolveTemplateMachinery call
@@ -1112,6 +1103,7 @@ func resolveTemplateMachinery(view map[string]any, orders map[string][]string,
 	}
 	if docIsets.len() > 0 {
 		view["index_sets"] = docIsets.m
+		orders["/index_sets"] = docIsets.keys
 	}
 	return true, nil
 }
@@ -1138,47 +1130,42 @@ func resolveRootLibraryImports(view map[string]any, orders map[string][]string,
 	return topscope.templates, nil
 }
 
-// resolveComponentImports resolves each model / reaction-system component's own
-// `operator_imports` (esm-spec §9.7.2) IN PLACE: imports merge
-// depth-first post-order, then the component's own templates, into a fresh
-// scope; the scope's index sets and metaparameters flow into docIsets / docMeta.
+// resolveComponentImports resolves the `operator_imports` of each model and
+// reaction system, and of each inline subsystem below it (esm-spec §9.7.2), IN
+// PLACE: imports merge depth-first post-order, then that component's own
+// templates, into a fresh scope; the scope's index sets and metaparameters flow into docIsets / docMeta.
 // The effective sequence (imports depth-first post-order, then local
 // declarations) becomes the component's `operators` block — its
 // published key order IS the §9.6.3 declaration order, written back into
 // `orders` — and the consumed `operator_imports` key is stripped.
 func resolveComponentImports(view map[string]any, orders map[string][]string,
 	baseDir string, stack []string, docIsets, docMeta *orderedMap) error {
-	for _, kind := range templateComponentKinds {
-		comps, ok := view[kind].(map[string]any)
-		if !ok {
+	for _, s := range importScopes(view, orders) {
+		importsRaw := s.node["operator_imports"]
+		if importsRaw == nil {
 			continue
 		}
-		for _, cname := range orderedKeysOf(comps, orders["/"+kind]) {
-			comp, ok := comps[cname].(map[string]any)
-			if !ok {
-				continue
-			}
-			importsRaw, present := comp["operator_imports"]
-			if !present || importsRaw == nil {
-				continue
-			}
-			corigin := kind + "." + cname
-			cscope := newTemplateScope()
-			if err := resolveImportsInto(cscope, importsRaw, baseDir, stack, corigin); err != nil {
-				return err
-			}
-			tplPath := "/" + kind + "/" + cname + "/operators"
-			tpl, _ := comp["operators"].(map[string]any)
-			if err := mergeOwnTemplates(cscope, tpl, orders[tplPath], corigin); err != nil {
-				return err
-			}
-			if err := mergeScopeExports(docIsets, docMeta, cscope, corigin); err != nil {
-				return err
-			}
-			comp["operators"] = cscope.templates.m
-			orders[tplPath] = cscope.templates.keys
-			delete(comp, "operator_imports")
+		// A `{ref}` subsystem's list is an injection into the mounted leaf
+		// (§9.7.10 form A), resolved at the mount edge.
+		if _, isRef := s.node["ref"]; isRef && strings.Contains(s.ptr, "/subsystems/") {
+			continue
 		}
+		origin := strings.ReplaceAll(s.ptr[1:], "/", ".")
+		scope := newTemplateScope()
+		if err := resolveImportsInto(scope, importsRaw, baseDir, stack, origin); err != nil {
+			return err
+		}
+		tplPath := s.ptr + "/operators"
+		tpl, _ := s.node["operators"].(map[string]any)
+		if err := mergeOwnTemplates(scope, tpl, orders[tplPath], origin); err != nil {
+			return err
+		}
+		if err := mergeScopeExports(docIsets, docMeta, scope, origin); err != nil {
+			return err
+		}
+		s.node["operators"] = scope.templates.m
+		orders[tplPath] = scope.templates.keys
+		delete(s.node, "operator_imports")
 	}
 	return nil
 }

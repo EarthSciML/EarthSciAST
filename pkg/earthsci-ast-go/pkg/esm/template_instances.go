@@ -230,7 +230,7 @@ func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, opera
 // one without, `"N"` for a number or boolean literal, `"E"` for any other
 // expression. The second and third results are the value a structural
 // position reads, and whether there is one. Mirrors `_instance_entry`.
-func instanceEntry(v any, structural bool, L *lowering, bv *bodyView) (string, any, bool) {
+func instanceEntry(v any, structural bool, shapes map[string][]string, bv *bodyView) (string, any, bool) {
 	if s, ok := v.(string); ok && bv.isParam(s) {
 		lit, has := bv.lit[s]
 		return bv.entries[s], lit, has
@@ -245,7 +245,7 @@ func instanceEntry(v any, structural bool, L *lowering, bv *bodyView) (string, a
 		return "E", nil, false
 	}
 	if s, ok := v.(string); ok {
-		if shp, ok := L.shapeEnv[s]; ok {
+		if shp, ok := shapes[s]; ok {
 			return shapeEntry(shp), nil, false
 		}
 		return "V", nil, false
@@ -373,9 +373,9 @@ func resolveApplySite(node map[string]any, templates map[string]any, scope strin
 // refInstance is the rewritten instance a reference `n` names, computed once
 // per instance. A reference the author wrote must name a match-less template
 // (§9.6.2); one a firing wrote (it has a depth) names its rule. `bv` is the
-// enclosing body's view when `n` sits in a template body, nil at a call site.
-// Mirrors the Julia `_ref_instance!`.
-func (st *rule3State) refInstance(n map[string]any, bv *bodyView, scope string) (*instanceResult, error) {
+// enclosing body's view when `n` sits in a template body, nil at a call site;
+// `site` is the context in scope at `n`. Mirrors the Julia `_ref_instance!`.
+func (st *rule3State) refInstance(site *lowering, n map[string]any, bv *bodyView, scope string) (*instanceResult, error) {
 	_, written := st.L.depthOf(n)
 	name, decl, b, err := resolveApplySite(n, st.L.named, scope, !written)
 	if err != nil {
@@ -385,19 +385,25 @@ func (st *rule3State) refInstance(n map[string]any, bv *bodyView, scope string) 
 	S := st.templateStructural(name, decl)
 	entries := make([]string, 0, len(params))
 	lits := map[string]any{}
+	owner, err := site.ownerContext(name)
+	if err != nil {
+		return nil, err
+	}
+	shapes := owner.shapesFor(name)
 	for _, p := range params {
 		_, isStruct := S[p]
-		e, l, has := instanceEntry(b[p], isStruct, st.L, bv)
+		e, l, has := instanceEntry(b[p], isStruct, shapes, bv)
 		entries = append(entries, e)
 		if has {
 			lits[p] = l
 		}
 	}
-	return st.instance(name, decl, params, entries, lits)
+	return st.instance(owner, name, decl, params, entries, lits)
 }
 
-func (st *rule3State) instance(name string, decl map[string]any, params, entries []string, lits map[string]any) (*instanceResult, error) {
-	key := strings.Join(append([]string{name}, entries...), "\x1f")
+func (st *rule3State) instance(owner *lowering, name string, decl map[string]any, params, entries []string, lits map[string]any) (*instanceResult, error) {
+	// Two subsystems that share an entry can read its body differently.
+	key := strings.Join(append([]string{name, owner.path}, entries...), "\x1f")
 	if r, ok := st.done[key]; ok {
 		return r, nil
 	}
@@ -417,14 +423,15 @@ func (st *rule3State) instance(name string, decl map[string]any, params, entries
 		return nil, err
 	}
 	body = instancePartial(body, bv)
-	rewritten, passes, err := rewriteToFixpoint(body, st.L, tscope, bv)
+	// The body is read with the definitions of the scope that owns it.
+	rewritten, passes, err := rewriteToFixpoint(body, owner, tscope, bv)
 	if err != nil {
 		return nil, err
 	}
 	refs := map[uintptr]instRef{}
 	height := passes
 	err = visitApplyNodes(rewritten, func(n map[string]any) error {
-		child, err := st.refInstance(n, bv, tscope)
+		child, err := st.refInstance(owner, n, bv, tscope)
 		if err != nil {
 			return err
 		}
@@ -853,21 +860,49 @@ func applyRule3(comp map[string]any, L *lowering, transforms []map[string]any) e
 		holder map[string]any
 		key    string
 		scope  string
+		at     *lowering
 	}
 	var sites []site
-	for _, k := range sortedKeys(comp) {
-		if k == "operators" || k == "operator_imports" {
-			continue
+	var addFields func(node map[string]any, path, scope string) error
+	addFields = func(node map[string]any, path, scope string) error {
+		at, err := L.scopeAt(path)
+		if err != nil {
+			return err
 		}
-		sites = append(sites, site{comp, k, L.scope + "." + k})
+		for _, k := range sortedKeys(node) {
+			if k == "operators" || k == "operator_imports" {
+				continue
+			}
+			subs, _ := node[k].(map[string]any)
+			if k != "subsystems" || L.owners == nil {
+				sites = append(sites, site{node, k, scope + "." + k, at})
+				continue
+			}
+			for _, name := range sortedKeys(subs) {
+				if sub, ok := subs[name].(map[string]any); ok {
+					below := strings.TrimPrefix(path+"."+name, ".")
+					if err := addFields(sub, below, scope+".subsystems."+name); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := addFields(comp, "", L.scope); err != nil {
+		return err
 	}
 	for _, e := range transforms {
-		sites = append(sites, site{e, "transform", L.scope + " coupling transform"})
+		at, err := L.scopeAt(transformSubsystem(e))
+		if err != nil {
+			return err
+		}
+		sites = append(sites, site{e, "transform", L.scope + " coupling transform", at})
 	}
 	siteRefs := map[uintptr]instRef{}
 	for _, s := range sites {
 		err := visitApplyNodes(s.holder[s.key], func(n map[string]any) error {
-			res, err := st.refInstance(n, nil, s.scope)
+			res, err := st.refInstance(s.at, n, nil, s.scope)
 			if err != nil {
 				return err
 			}

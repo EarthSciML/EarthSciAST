@@ -68,9 +68,9 @@ pub(crate) fn mounted_registries<'a>(
 }
 
 /// The subsystems below `node` that carry a template block — a mount point,
-/// or an authored subsystem with its own block — as key paths. The walk stops
-/// at such a subsystem: its own subtree's blocks were merged into it when its
-/// file was lowered. Mirrors the Julia reference `_collect_mounted_blocks!`.
+/// or an authored subsystem with its own block — at any depth, as key paths,
+/// each before those below it. Mirrors the Julia reference
+/// `_collect_mounted_blocks!`.
 fn collect_mounted_blocks(
     node: &Map<String, Value>,
     prefix: &[String],
@@ -86,15 +86,14 @@ fn collect_mounted_blocks(
         let mut path = prefix.to_vec();
         path.push(k.clone());
         if sub.get("operators").is_some_and(Value::is_object) {
-            out.push(path);
-        } else {
-            collect_mounted_blocks(sub, &path, out);
+            out.push(path.clone());
         }
+        collect_mounted_blocks(sub, &path, out);
     }
 }
 
 /// The subsystem of `comp` at the key path `path`.
-fn subsystem_at_mut<'a>(
+pub(super) fn subsystem_at_mut<'a>(
     comp: &'a mut Map<String, Value>,
     path: &[String],
 ) -> Option<&'a mut Map<String, Value>> {
@@ -109,25 +108,51 @@ fn subsystem_at_mut<'a>(
     Some(node)
 }
 
-/// `node`'s subsystems with the references outside every mount point renamed
-/// by `rn`. Mirrors the Julia reference `_rename_outside_mounts!`.
-fn rename_outside_mounts(node: &mut Map<String, Value>, rn: &HashMap<String, String>) {
+/// The names a registry merge renamed, per owner path (`""`: the component
+/// itself): old name to merged name.
+pub(super) type Renames = HashMap<String, HashMap<String, String>>;
+
+/// Rename the references in `node`'s subsystems. A reference in a subsystem
+/// names the entry of the innermost subsystem around it that owns the name,
+/// else the component's, so each follows its own owner's `renames` over those
+/// of the owners around it (`inherited`). `in_force` receives the result for
+/// each path. Mirrors the Julia reference `_rename_subsystem_refs!`.
+fn rename_subsystem_refs(
+    node: &mut Map<String, Value>,
+    renames: &Renames,
+    inherited: &HashMap<String, String>,
+    prefix: &str,
+    in_force: &mut Renames,
+) {
     let Some(Value::Object(subs)) = node.get_mut("subsystems") else {
         return;
     };
-    for sub in subs.values_mut() {
+    for (name, sub) in subs.iter_mut() {
         let Value::Object(sub) = sub else {
             continue;
         };
-        if sub.get("operators").is_some_and(Value::is_object) {
-            continue;
-        }
-        for (k, v) in sub.iter_mut() {
-            if k != "subsystems" {
-                rename_apply_refs(v, rn);
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        let mut rn = inherited.clone();
+        rn.extend(
+            renames
+                .get(&path)
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        if !rn.is_empty() {
+            for (k, v) in sub.iter_mut() {
+                if k != "operators" && k != "subsystems" {
+                    rename_apply_refs(v, &rn);
+                }
             }
         }
-        rename_outside_mounts(sub, rn);
+        rename_subsystem_refs(sub, renames, &rn, &path, in_force);
+        in_force.insert(path, rn);
     }
 }
 
@@ -153,9 +178,10 @@ pub(crate) fn with_defines(name: &str, decl: &Value) -> Value {
 /// component's own.
 pub(crate) type Owners = HashMap<String, Vec<String>>;
 
-/// Merge into the component `comp`'s `operators` block the template
-/// definitions that models mounted as its subsystems (esm-spec §4.7) brought
-/// with them (esm-spec §9.6.4 rule 1). Each mounted block joins `comp`'s by
+/// Merge into the component `comp`'s `operators` block the definitions its
+/// subsystems carry (esm-spec §9.6.4 rule 1): those a model mounted as a
+/// subsystem (esm-spec §4.7) brought with it, and those an authored subsystem
+/// declares or imports, `match` rules included. Each such block joins `comp`'s by
 /// flatten's registry-merge rule ([`merge_flat_registry`]): deep-equal entries
 /// are kept once, and a name two non-equal entries share is renamed to
 /// `<owner path>.<name>`, one entry per distinct definition (named after its
@@ -166,20 +192,23 @@ pub(crate) type Owners = HashMap<String, Vec<String>>;
 /// A mounted body keeps the mounted model's own names: its free names are read
 /// in the scope of the subsystem that owns the reference, as an authored
 /// body's are at its call site, so a leaf mounted twice brings two identical
-/// blocks, which keep one definition. The mounted subtree keeps naming its own
-/// entries (under its renames); only `comp`'s other sites follow `comp`'s
-/// renames. `comp`'s `match` rules stay, ahead of the merged entries. Mirrors
-/// the Julia reference `_hoist_mounted_templates!`.
+/// blocks, which keep one definition. References follow the renames of the owner
+/// they name ([`rename_subsystem_refs`]). `comp`'s `match` rules stay, ahead of
+/// the merged entries. Mirrors the Julia reference `_hoist_mounted_templates!`.
 ///
-/// Returns the owners of each merged match-less entry ([`Owners`]). A
-/// definition a subsystem brought is local to that subsystem (esm-spec §4.7,
-/// §9.6.12): it resolves a call, and counts for an arity, only at a position
-/// inside that subsystem; references reach it from anywhere.
-pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str) -> Owners {
+/// Returns the owners of each merged entry ([`Owners`]), and the renames in force
+/// at each subsystem path. A definition a subsystem brought is local to that
+/// subsystem (esm-spec §4.7, §9.6.12): it resolves a call, fires as a `match`
+/// rule, and counts for an arity, only at a position inside that subsystem;
+/// references reach it from anywhere.
+pub(super) fn hoist_mounted_templates(
+    comp: &mut Map<String, Value>,
+    cname: &str,
+) -> (Owners, Renames) {
     let mut mounts: Vec<Vec<String>> = Vec::new();
     collect_mounted_blocks(comp, &[], &mut mounts);
     if mounts.is_empty() {
-        return Owners::new();
+        return Default::default();
     }
     let own: Map<String, Value> = comp
         .get("operators")
@@ -207,7 +236,6 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
             .and_then(Value::as_object)
             .map(|b| {
                 b.iter()
-                    .filter(|(_, d)| d.get("match").is_none())
                     .map(|(n, d)| (n.clone(), with_defines(n, d)))
                     .collect()
             })
@@ -234,19 +262,6 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
             }
         }
     }
-    // Each mounted model's own references follow its renames; its block has
-    // joined `comp`'s.
-    for path in &mounts {
-        let p = path.join(".");
-        let sub = subsystem_at_mut(comp, path).expect("collected mount point");
-        if let Some(rm) = rename.get(&p) {
-            for (k, v) in sub.iter_mut() {
-                if k != "operators" {
-                    rename_apply_refs(v, rm);
-                }
-            }
-        }
-    }
     let rn = rename.get(&own_path);
     let mut newblock = Map::new();
     for (n, d) in &own {
@@ -260,20 +275,22 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
         newblock.insert(n.clone(), d);
     }
     newblock.extend(merged);
-    // `comp`'s own sites, outside the mount points.
     if let Some(rn) = rn {
         for (k, v) in comp.iter_mut() {
             if k != "operators" && k != "subsystems" {
                 rename_apply_refs(v, rn);
             }
         }
-        rename_outside_mounts(comp, rn);
     }
+    let own_renames = rn.cloned().unwrap_or_default();
+    let mut in_force = Renames::new();
+    rename_subsystem_refs(comp, &rename, &own_renames, "", &mut in_force);
+    in_force.insert(String::new(), own_renames);
     for path in &mounts {
         subsystem_at_mut(comp, path)
             .expect("collected mount point")
             .shift_remove("operators");
     }
     comp.insert("operators".to_string(), Value::Object(newblock));
-    owners
+    (owners, in_force)
 }

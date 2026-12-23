@@ -707,8 +707,8 @@ struct _Lowering
     arities::Dict{String, Set{Int}}
     # Registry entries only subsystems own (merged from a mounted or an
     # authored subsystem's block, `_hoist_mounted_templates!`), with their
-    # owner paths below the component. Such an entry resolves a call, and
-    # counts for an arity, only at a site within one of its owners (esm-spec
+    # owner paths below the component. Such an entry resolves a call, fires as
+    # a `match` rule, and counts for an arity, only at a site within one of its owners (esm-spec
     # §9.6.3 constraint 4); every other entry is the component's own.
     owners::Dict{String, Vector{String}}
     # Operand counts of the subsystem-owned definitions: op => (count, owners).
@@ -716,6 +716,8 @@ struct _Lowering
     # The subsystem path of the site being rewritten; "" is the component's own.
     site::Base.RefValue{String}
     shape_env::Dict{String, Vector{String}}
+    # The static shape environment of each subsystem in `owners`, by path.
+    subsystem_shapes::Dict{String, Dict{String, Vector{String}}}
     enums::Any
     scope::String
     depth::IdDict{Any, Int}
@@ -730,8 +732,28 @@ function _visible_at_site(L::_Lowering, name::String)
     return o === nothing || any(p -> _path_within(L.site[], p), o)
 end
 
-# The site whose definitions a registry entry's body is read with.
-_owner_site(L::_Lowering, name::String) = (o = get(L.owners, name, nothing); o === nothing ? "" : first(o))
+# The path of the component ("") or subsystem that owns the registry entry
+# `name`, as seen from the site `L` is rewriting: the innermost owner around it,
+# else the first. The entry's body is read with the definitions of that site.
+function _owner_site(L::_Lowering, name::String)
+    o = get(L.owners, name, nothing)
+    o === nothing && return ""
+    around = filter(p -> _path_within(L.site[], p), o)
+    return isempty(around) ? minimum(o) : argmax(length, around)
+end
+
+# The declarations the `where` of the entry `name` reads: those of its owner
+# (esm-spec §9.6.1).
+_where_shapes(L::_Lowering, name::String) = get(L.subsystem_shapes, _owner_site(L, name), L.shape_env)
+
+# `f()` with `L` at the site `path`, its previous site restored after.
+function _at_site(f, L::_Lowering, path::String)
+    site = L.site[]
+    L.site[] = path
+    out = f()
+    L.site[] = site
+    return out
+end
 
 """
     _rule_reference(rule, captured) -> node
@@ -954,9 +976,10 @@ function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _Bod
     best = nothing
     bestb = nothing
     for rule in L.match_rules
+        _visible_at_site(L, rule.name) || continue
         b = Dict{String, Any}()
         if _match_pattern(rule.pattern, n, rule.params, b, bv) &&
-                _where_satisfied(rule.where_clause, b, L.shape_env, bv)
+                _where_satisfied(rule.where_clause, b, _where_shapes(L, rule.name), bv)
             best, bestb = rule, b
             break
         end
@@ -968,7 +991,7 @@ function _select_definition(L::_Lowering, n, op::String, bv::Union{Nothing, _Bod
             best !== nothing && _selection_key(best) < _selection_key(rule) && break
             b = Dict{String, Any}()
             if _match_pattern(rule.pattern, n, rule.params, b, bv) &&
-                    _where_satisfied(rule.where_clause, b, L.shape_env, bv)
+                    _where_satisfied(rule.where_clause, b, _where_shapes(L, rule.name), bv)
                 best, bestb = rule, b
                 break
             end
@@ -1249,11 +1272,21 @@ function _push_sites!(out, node, path::String)
     return out
 end
 
+# The subsystem path, below the receiving component, of the variable a coupling
+# entry writes ("" for the component's own).
+_written_subsystem(entry) = join(split(string(_raw_get(entry, "to")), '.')[2:(end - 1)], '.')
+
+# The subsystem of `comp` at the dotted `path`.
+_subsystem_at(comp, path::String) =
+    foldl((node, k) -> _raw_get(_raw_get(node, "subsystems"), k), split(path, '.'); init = comp)
+
 _site_label(path::String, k) = isempty(path) ? string(k) : "subsystems.$path.$(k)"
 
 # esm-spec §9.6.1 / §9.6.4 rule 5: an entry only subsystems own is written on
 # the component as `reference_only`, so the written document's registry makes
-# it no callable definition there and emit → load is a fixed point.
+# it no callable definition there and emit → load is a fixed point. A
+# subsystem's `match` rule that no reference names has fired wherever it fires,
+# and is dropped: on the component it would be a rule of the component.
 function _mark_subsystem_owned!(comp, L::_Lowering)
     isempty(L.owners) && return comp
     block = _raw_get(comp, "operators")
@@ -1261,6 +1294,10 @@ function _mark_subsystem_owned!(comp, L::_Lowering)
     for n in keys(L.owners)
         d = _raw_get(block, n)
         (_is_object(d) && !_is_reference_only(d)) || continue
+        if _raw_get(d, "match") !== nothing
+            delete!(block, n)
+            continue
+        end
         nd = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(d))
         nd["reference_only"] = true
         block[n] = nd
@@ -1270,14 +1307,15 @@ function _mark_subsystem_owned!(comp, L::_Lowering)
 end
 
 """
-    _hoist_mounted_templates!(comp, cname) -> Dict{String,Vector{String}}
+    _hoist_mounted_templates!(comp, cname) -> (owners, renames)
 
-Merge into the component `comp`'s `expression_templates` block the template
-definitions that models mounted as its subsystems (esm-spec §4.7) brought
-with them. A mounted model keeps its references (the mount does not expand
-them) and its match-less definitions, already closed in its own file, on its
-own `expression_templates` block. Each such block joins `comp`'s by the rule
-flatten uses to merge component registries (`_merge_flat_registry`):
+Merge into the component `comp`'s `operators` block the definitions its
+subsystems carry on their own blocks. A model mounted as a subsystem (esm-spec
+§4.7) keeps its references (the mount does not expand them) and its match-less
+definitions, already closed in its own file; an authored subsystem may declare
+or import its own, `match` rules included. Each such block, at any depth, joins
+`comp`'s by the rule flatten uses to merge component registries
+(`_merge_flat_registry`):
 deep-equal entries are kept once, and a name two non-equal entries share is
 renamed to `<owner path>.<name>`, one entry per distinct definition (named
 after its first owner), with each owner's references renamed in lockstep. The
@@ -1287,47 +1325,75 @@ subsystem path below `comp` (`Sub` or `Sub.Inner`).
 A mounted body keeps the mounted model's own names: its free names are read in
 the scope of the subsystem that owns the reference, as an authored body's are
 at its call site (esm-spec §9.6.4 rule 1). So a leaf mounted twice brings two
-identical blocks, which keep one definition. The mounted subtree below the
-mount point keeps naming its own entries; only `comp`'s other sites follow
-`comp`'s renames.
+identical blocks, which keep one definition. References follow the renames of
+the owner they name (`_rename_subsystem_refs!`).
 
-Returns the merged entries only subsystems own, each with its owner paths.
-Definitions are component-local (esm-spec §9.6.3 constraint 4): such an entry
-resolves a call, and counts for an arity (§9.6.12), only at a site within one
-of its owners, never at `comp`'s own sites.
+Returns the merged entries only subsystems own, each with its owner paths, and
+the renames in force at each subsystem path. Definitions are component-local
+(esm-spec §9.6.3 constraint 4): such an entry resolves a call, fires as a
+`match` rule, and counts for an arity (§9.6.12), only at a site within one of
+its owners, never at `comp`'s own sites.
 """
 function _hoist_mounted_templates!(comp::AbstractDict, cname::String)
     mounts = Tuple{String, Any}[]          # (subsystem path, subsystem)
     _collect_mounted_blocks!(mounts, comp, "")
-    isempty(mounts) && return Dict{String, Vector{String}}()
-    newblock, rn, owners = _merge_mounted_blocks(_raw_get(comp, "operators"), cname, mounts)
-    # `comp`'s own sites, outside the mount points.
-    if rn !== nothing
-        for k in collect(keys(comp))
-            k in ("operators", "subsystems") && continue
-            comp[k] = _rename_apply_refs(comp[k], rn)
-        end
-        _rename_outside_mounts!(comp, rn)
-    end
+    isempty(mounts) && return Dict{String, Vector{String}}(), _RegistryRenames()
+    newblock, renames, owners = _merge_mounted_blocks(_raw_get(comp, "operators"), cname, mounts)
+    rn = renames[""]
+    _rename_fields!(comp, rn)
+    in_force = _RegistryRenames("" => rn)
+    _rename_subsystem_refs!(comp, renames, in_force, rn, "")
     for (_, sub) in mounts
         delete!(sub, "operators")
     end
     comp["operators"] = newblock
-    return owners
+    return owners, in_force
+end
+
+# Per owner path ("": the component itself), old name => merged name.
+const _RegistryRenames = Dict{String, Dict{String, String}}
+
+# Rename the references in `node`'s own fields by `rn`.
+function _rename_fields!(node, rn::Dict{String, String})
+    isempty(rn) && return node
+    for k in collect(keys(node))
+        k in ("operators", "subsystems") && continue
+        node[k] = _rename_apply_refs(node[k], rn)
+    end
+    return node
+end
+
+# Rename the references in `node`'s subsystems. A reference in a subsystem names
+# the entry of the innermost subsystem around it that owns the name, else the
+# component's, so each follows its own owner's `renames` over those of the owners
+# around it (`inherited`). `in_force` receives the result for each path.
+function _rename_subsystem_refs!(
+        node, renames::_RegistryRenames, in_force::_RegistryRenames,
+        inherited::Dict{String, String}, prefix::String
+    )
+    subs = _raw_get(node, "subsystems")
+    _is_object(subs) || return
+    for (k, sub) in pairs(subs)
+        _is_object(sub) || continue
+        path = isempty(prefix) ? string(k) : "$prefix.$(k)"
+        rn = merge(inherited, get(renames, path, Dict{String, String}()))
+        _rename_fields!(sub, rn)
+        in_force[path] = rn
+        _rename_subsystem_refs!(sub, renames, in_force, rn, path)
+    end
+    return
 end
 
 """
-    _merge_mounted_blocks(own, cname, mounts) -> (block, own_rename, owners)
+    _merge_mounted_blocks(own, cname, mounts) -> (block, renames, owners)
 
 The merge `_hoist_mounted_templates!` describes, shared with the typed mount
 path (`resolve_subsystem_refs!`): the component `cname`'s registry `own` (raw,
-or `nothing`) and each mounted raw model of `mounts` (`(path, model)`, the
-model still carrying its `expression_templates`) merged by flatten's rule.
-Each mounted model's own references are renamed here, in place; the caller
-applies `own_rename` (old name => new name, or `nothing`) to the component's
-other sites. `own`'s `match` rules are kept, ahead of the merged entries.
-`owners` maps each merged entry no entry of `own` became to the paths of the
-mounted models that brought it.
+or `nothing`) and that of each raw subsystem of `mounts` (`(path, subsystem)`,
+still carrying its `operators`) merged by flatten's rule. The caller applies
+`renames` to the references. `own`'s `match` rules are kept, ahead of the merged
+entries. `owners` maps each merged entry no entry of `own` became to the paths of
+the subsystems that brought it.
 """
 # `decl` carrying its `defines` (inferred under `name` when absent).
 function _with_defines(name::String, decl)
@@ -1352,7 +1418,6 @@ function _merge_mounted_blocks(own, cname::String, mounts)
     for (path, sub) in mounts
         blocks["models.$path"] = OrderedDict{String, Any}(
             string(n) => _with_defines(string(n), d) for (n, d) in pairs(_raw_get(sub, "operators"))
-                if _raw_get(d, "match") === nothing
         )
     end
     rule_names = Set{String}(
@@ -1360,14 +1425,6 @@ function _merge_mounted_blocks(own, cname::String, mounts)
             if _raw_get(d, "match") !== nothing
     )
     merged, rename = _merge_flat_registry(blocks; rule_names)
-    for (path, sub) in mounts
-        rm = get(rename, path, nothing)
-        rm === nothing && continue
-        for k in collect(keys(sub))
-            k == "operators" && continue
-            sub[k] = _rename_apply_refs(sub[k], rm)
-        end
-    end
     rn = get(rename, own_path, nothing)
     own_names = Set{String}()
     if _is_object(own)
@@ -1378,8 +1435,7 @@ function _merge_mounted_blocks(own, cname::String, mounts)
     owners = Dict{String, Vector{String}}()
     for (path, sub) in mounts
         rm = get(rename, path, nothing)
-        for (n, d) in pairs(_raw_get(sub, "operators"))
-            _raw_get(d, "match") === nothing || continue
+        for (n, _) in pairs(_raw_get(sub, "operators"))
             nn = rm === nothing ? string(n) : get(rm, string(n), string(n))
             nn in own_names && continue
             ps = get!(owners, nn, String[])
@@ -1394,43 +1450,23 @@ function _merge_mounted_blocks(own, cname::String, mounts)
         end
     end
     merge!(newblock, merged)
-    return newblock, rn, owners
+    renames = _RegistryRenames(p => r for (p, r) in rename if p != own_path)
+    renames[""] = rn === nothing ? Dict{String, String}() : rn
+    return newblock, renames, owners
 end
 
-# The subsystems below `node` that carry a mounted block, with their paths;
-# a mount point's own subtree is its block's (it was merged when that model
-# was lowered in its own file), so the walk stops there.
+# The subsystems below `node` that carry a block, at any depth, with their
+# paths, each before those below it.
 function _collect_mounted_blocks!(out, node, prefix::String)
     subs = _raw_get(node, "subsystems")
     _is_object(subs) || return out
     for (k, sub) in pairs(subs)
         _is_object(sub) || continue
         path = isempty(prefix) ? string(k) : "$prefix.$(k)"
-        blk = _raw_get(sub, "operators")
-        if _is_object(blk)
-            push!(out, (path, sub))
-        else
-            _collect_mounted_blocks!(out, sub, path)
-        end
+        _is_object(_raw_get(sub, "operators")) && push!(out, (path, sub))
+        _collect_mounted_blocks!(out, sub, path)
     end
     return out
-end
-
-# `comp`'s subsystems with the references outside every mount point renamed
-# by `rn`.
-function _rename_outside_mounts!(node, rn)
-    subs = _raw_get(node, "subsystems")
-    _is_object(subs) || return
-    for (_, sub) in pairs(subs)
-        _is_object(sub) || continue
-        _is_object(_raw_get(sub, "operators")) && continue
-        for k in collect(keys(sub))
-            k == "subsystems" && continue
-            sub[k] = _rename_apply_refs(sub[k], rn)
-        end
-        _rename_outside_mounts!(sub, rn)
-    end
-    return
 end
 
 """
@@ -1547,7 +1583,14 @@ function _lower_expression_templates_kept(raw_data)
         comp = compraw::OrderedDict{String, Any}
         # A model mounted as a subsystem keeps its references and brings its
         # template definitions; they join this component's registry here.
-        owners = _hoist_mounted_templates!(comp, cname)
+        owners, renames = _hoist_mounted_templates!(comp, cname)
+        if !haskey(by_name, cname)
+            for (_, entry, tr, receiver) in _variable_map_transforms(root)
+                receiver == cname || continue
+                rn = get(renames, _written_subsystem(entry), nothing)
+                rn === nothing || isempty(rn) || (entry["transform"] = _rename_apply_refs(tr, rn))
+            end
+        end
         # Static shape environment for `where` constraint evaluation
         # (esm-spec §9.6.1): declared variable shapes only.
         shape_env = _component_shape_env(comp)
@@ -1595,13 +1638,14 @@ function _lower_expression_templates_kept(raw_data)
                 refonly = _is_reference_only(decl)
                 if m === nothing && refonly
                     # reached only through an explicit reference (§9.6.1)
-                elseif m === nothing && haskey(owners, tname)
-                    push!(get!(sub_arities, defines, Tuple{Int, Vector{String}}[]), (length(td.params), owners[tname]))
-                elseif m === nothing
-                    push!(get!(arities, defines, Set{Int}()), length(td.params))
-                elseif rop !== nothing && !_is_core_op(rop)
-                    margs = _raw_get(m, "args")
-                    push!(get!(arities, rop, Set{Int}()), margs === nothing ? 0 : length(margs))
+                elseif m === nothing || (rop !== nothing && !_is_core_op(rop))
+                    op, operands = m === nothing ? (defines, td.params) : (rop, _raw_get(m, "args"))
+                    k = operands === nothing ? 0 : length(operands)
+                    if haskey(owners, tname)
+                        push!(get!(sub_arities, op, Tuple{Int, Vector{String}}[]), (k, owners[tname]))
+                    else
+                        push!(get!(arities, op, Set{Int}()), k)
+                    end
                 end
                 if m === nothing && !refonly && !_is_core_op(defines) && defines != APPLY_EXPRESSION_TEMPLATE_OP
                     push!(
@@ -1646,7 +1690,12 @@ function _lower_expression_templates_kept(raw_data)
         cscope = "$compkind.$cname"
         L = _Lowering(
             named, match_rules, call_rules, arities, owners, sub_arities, Ref(""),
-            shape_env, enums, cscope,
+            shape_env,
+            Dict(
+                p => _component_shape_env(_subsystem_at(comp, p))
+                    for ps in values(owners) for p in ps
+            ),
+            enums, cscope,
             IdDict{Any, Int}()
         )
         # Outermost-first, priority-ordered, bounded-fixpoint rewrite per
@@ -1670,7 +1719,10 @@ function _lower_expression_templates_kept(raw_data)
         idx = get(by_name, comp_name, nothing)
         idx === nothing && continue
         _, L, transforms = lowerings[idx]
-        entry["transform"], _ = _rewrite_to_fixpoint(tr, L, "coupling[$(i)].transform")
+        # A transform into a subsystem is an expression of that subsystem.
+        entry["transform"], _ = _at_site(L, _written_subsystem(entry)) do
+            _rewrite_to_fixpoint(tr, L, "coupling[$(i)].transform")
+        end
         push!(transforms, entry)
     end
 
@@ -1701,14 +1753,16 @@ function _lower_expression_templates_kept(raw_data)
             end
             L.site[] = ""
             for entry in transforms
-                _check_call_arity(entry["transform"], L, "$(L.scope) coupling transform")
+                _at_site(L, _written_subsystem(entry)) do
+                    _check_call_arity(entry["transform"], L, "$(L.scope) coupling transform")
+                end
                 _reached_definitions!(reached, entry["transform"], L.named)
             end
             for r in sort!(collect(reached))
-                L.site[] = _owner_site(L, r)
-                _check_call_arity(_raw_get(L.named[r], "body"), L, "$(L.scope).operators.$r")
+                _at_site(L, _owner_site(L, r)) do
+                    _check_call_arity(_raw_get(L.named[r], "body"), L, "$(L.scope).operators.$r")
+                end
             end
-            L.site[] = ""
         end
         _mark_subsystem_owned!(comp, L)
     end

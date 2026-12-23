@@ -954,6 +954,7 @@ describe('template imports: unit-level behavior (esm-spec §9.7)', () => {
     for (const snippet of [
       '"metaparameters": {"N": {"type": "integer"}},',
       '"operators": {"t": {"params": [], "body": 1}},',
+      '"reaction_systems": {"R": {"subsystems": {"S": {"operator_imports": []}}}},',
     ]) {
       const doc = JSON.parse(`
       {"esm": "0.7.0", "metadata": {"name": "old"},${snippet}
