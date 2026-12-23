@@ -45,10 +45,25 @@
 # list the build walks once (only when no range reads an output index, so one
 # list serves every chunk).
 #
-# What it does not take falls through to the tiers below it unchanged: a join
-# gate, a ⊕ other than +, *, max, min, a run-time key over a ragged range whose
-# bound reads an output index, or a term or key that does not resolve with its
-# indices symbolic.
+# A JOIN (CONFORMANCE_SPEC §5.5.6 / §5.5.8) replaces the box by the gates'
+# candidate tuples: the transposed regrid product EarthSciASTDiff writes,
+#
+#     out[j] = ⊕_{c, r : r == j} g(c, r)·λ[c]   under an `overlap` join over (r, c),
+#
+# folded per output cell, walks every candidate pair at every cell, O(cells ×
+# candidates) entries in the table the nest folds (137 241 source cells of a
+# regrid ran past 150 GB). The gated walk `_foreach_aggregate_term` makes is
+# the same at every output cell when no gate binds an output index, and every
+# contracted range is constant, so the static form walks it ONCE, in that
+# order, and scatters each admitted tuple into the cell its keys name: each
+# cell receives exactly the tuples the per-cell walk admits and the filter
+# keeps, in the same order. A gated node with a run-time key, a gate on an
+# output index or a contracted range that is not constant is not taken.
+#
+# What it does not take falls through to the tiers below it unchanged: a ⊕
+# other than +, *, max, min, a run-time key over a ragged range whose bound
+# reads an output index, a join outside the shape above, or a term or key that
+# does not resolve with its indices symbolic.
 
 # The kernels a shifted scatter's pieces compiled to are held out of the kernel
 # class merge (`_merge_acc_kernel_classes`) through one set per build, on the
@@ -80,9 +95,9 @@ function _detect_equality_scatter(
         contract_const, agg_gates, agg_filter, oplus::String
     )
     agg_filter === nothing && return nothing
-    agg_gates === nothing || return nothing
     isempty(contract_names) && return nothing
     isempty(idx_names) && return nothing
+    agg_gates === nothing || _scatter_gates_static(agg_gates, idx_names, contract_const) || return nothing
     _is_numeric_reducer(oplus) || return nothing
     conj = _scatter_conjuncts!(ASTExpr[], agg_filter)
     pins = Tuple{Int, ASTExpr}[]
@@ -125,6 +140,33 @@ function _detect_equality_scatter(
     rem = isempty(rest) ? nothing :
         length(rest) == 1 ? rest[1] : OpExpr("and", rest)
     return _ScatterSpec(pins, rem)
+end
+
+# Whether a join's gated walk is the same at every output cell: no gate binds
+# an output index and every contracted range is constant, so one walk of the
+# gates' candidates serves every cell (see the header).
+function _scatter_gates_static(gates, idx_names, contract_const)
+    for g in gates
+        (g.sym_l in idx_names || g.sym_r in idx_names) && return false
+    end
+    return all(c -> c !== nothing, contract_const)
+end
+
+# The tuples the gated walk admits, in its order, as one column per contracted
+# index: the walk `_foreach_aggregate_term` makes at each output cell (in keys
+# mode, as `_array_contraction_table` lists them), made once.
+function _scatter_gated_points(contract_names, contract_const, gates, zerobar)
+    cols = Vector{Int}[Int[] for _ in contract_names]
+    iters = Vector{Int}[collect(Int, c) for c in contract_const]
+    _foreach_aggregate_term(
+        nothing, contract_names, iters, gates, nothing, zerobar,
+        Dict{String, Int}()
+    ) do ks
+        @inbounds for a in eachindex(cols)
+            push!(cols[a], Int(ks[a]))
+        end
+    end
+    return _ScatterPoints(cols)
 end
 
 # Whether a compiled key reads only build-time values: literals, loop counters
@@ -178,7 +220,8 @@ function _scatter_table(
         contract_ranges, contract_const,
         keys::Vector{_ScatterKey}, pinpos::Vector{Int}, idx_names::Vector{String},
         los::Vector{Int}, stps::Vector{Int}, lens::Vector{Int},
-        oplus::String, zerobar::Float64, const_registry::AbstractDict
+        oplus::String, zerobar::Float64, const_registry::AbstractDict;
+        gates = nothing
     )
     nd = length(lens)
     nc = length(contract_refs)
@@ -204,7 +247,9 @@ function _scatter_table(
         contract_const[d] === nothing || (lists[d] = collect(Int, contract_const[d]))
     end
     box!() = begin
-        pts = if deps === nothing
+        pts = if gates !== nothing
+            _scatter_gated_points(contract_names, contract_const, gates, zerobar)
+        elseif deps === nothing
             for d in 1:nc
                 contract_const[d] === nothing &&
                     (lists[d] = _expand_contract_range(contract_ranges[d], env, const_registry))
@@ -961,6 +1006,8 @@ function _try_compile_scatter(a, fs, sc::_ScatterSpec)
     pinpos = Int[p for (p, _) in sc.pins]
     los, stps, lens = _output_box(a)
     static = all(g -> _scatter_static_node(g[3]), kgots)
+    # A gated node scatters only through the table (`_scatter_gates_static`).
+    !static && a.gates !== nothing && _decline(:scatter_gated_run_time_key)
     if static
         keys = _ScatterKey[]
         for (r, (_, e)) in enumerate(sc.pins)
@@ -969,7 +1016,8 @@ function _try_compile_scatter(a, fs, sc::_ScatterSpec)
         end
         fold = _scatter_table(
             contract_refs, contract_names, contract_ranges, contract_const, keys, pinpos,
-            idx_names, los, stps, lens, a.oplus, a.zerobar, fs.cs.const_registry
+            idx_names, los, stps, lens, a.oplus, a.zerobar, fs.cs.const_registry;
+            gates = a.gates
         )
         fold === nothing && _decline(:scatter_too_many_pinned_cells)
         outs = _ac_claim_all_outs!(covered, a.lhs_body, idx_names, a.range_iters, fs.cs.var_map)

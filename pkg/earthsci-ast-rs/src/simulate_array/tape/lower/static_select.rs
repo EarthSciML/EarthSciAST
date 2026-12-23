@@ -96,11 +96,7 @@ impl TapeBuilder<'_> {
 /// The variable references in `e`, including index subscripts.
 fn referenced_names(e: &Expr, out: &mut Vec<String>) {
     match e {
-        Expr::Variable(v) => {
-            if !out.contains(v) {
-                out.push(v.clone());
-            }
-        }
+        Expr::Variable(v) if !out.contains(v) => out.push(v.clone()),
         Expr::Operator(n) => n.for_each_child(&mut |a| referenced_names(a, out)),
         _ => {}
     }

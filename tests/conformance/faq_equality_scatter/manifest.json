@@ -82,6 +82,12 @@
    "path": "fixtures/derived_sum.esm",
    "golden": "golden/derived_sum.json",
    "excluded": {}
+  },
+  {
+   "id": "gated_transpose",
+   "path": "fixtures/gated_transpose.esm",
+   "golden": "golden/gated_transpose.json",
+   "excluded": {}
   }
  ]
 }
