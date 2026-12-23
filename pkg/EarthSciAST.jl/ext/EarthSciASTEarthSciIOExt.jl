@@ -56,14 +56,17 @@ import EarthSciIO
 provider_refresh_times(p::EarthSciIO.Provider) = EarthSciIO.refresh_times(p)
 
 # The anchors of the records `EarthSciIO.sample_at(p, t)` holds, in record
-# order, on `p`'s own clock (seconds from its time origin, Unix seconds without
-# one): the record at or before `t`, then for two records per sample its
-# successor. Empty for a CONST provider.
-# Only the resolved bracket tells us whether a missing successor made the
-# sampler hold the floor record twice.
+# order, on the same clock as provider_refresh_times. Empty for CONST.
 function _record_anchors(p::EarthSciIO.Provider, t::Float64)
     EarthSciIO.is_const(p) && return Float64[]
     if p.records_per_sample == 2
+        if p.plan === nothing
+            # The bracket coordinate converts explicit CF ticks to Unix seconds.
+            ticks = EarthSciIO._sample_url_times(p, t)
+            length(ticks) == 1 && push!(ticks, first(ticks))
+            return ticks
+        end
+        # Only the resolved temporal bracket reveals a missing successor file.
         return EarthSciIO.sample_at(p, t).coords[p.time_dim].data
     end
     return Float64[EarthSciIO._sample_anchor(p, t)]

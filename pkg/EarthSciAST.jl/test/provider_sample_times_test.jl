@@ -107,6 +107,26 @@ function _pst_check(p, t, anchor)
     return times
 end
 
+@testset "provider_sample_times — explicit grid in CF hours" begin
+    mktempdir() do dir
+        path = joinpath(dir, "hours.nc")
+        NCDatasets.NCDataset(path, "c") do ds
+            NCDatasets.defDim(ds, "TSTEP", 3)
+            time = NCDatasets.defVar(ds, "TSTEP", Float64, ("TSTEP",))
+            time[:] = [0, 1, 2]
+            time.attrib["units"] = "hours since 2000-01-01 00:00:00"
+            v = NCDatasets.defVar(ds, "NOX", Float32, ("TSTEP",))
+            v[:] = [0, 10, 20]
+        end
+        p = EarthSciIO.discrete_provider(
+            EarthSciIO.Cache(root = joinpath(dir, "cache")), "file://$path", [0, 1, 2];
+            format = "netcdf", time_dim = "TSTEP", variables = ["NOX"], records_per_sample = 2,
+        )
+        @test _PST.provider_sample_times(p, 0) == [0, 1]
+        @test _PST.provider_sample_times(p, 2) == [2, 2]
+    end
+end
+
 @testset "provider_sample_times — missing successor file before source end" begin
     mktempdir() do dir
         doc = _pst_hourly(dir, "2016-01-03T00:30:00Z")
