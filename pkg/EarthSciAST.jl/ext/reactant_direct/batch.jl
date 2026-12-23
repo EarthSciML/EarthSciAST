@@ -396,21 +396,24 @@ end
 
 # ---- the count over lanes ----------------------------------------------------
 #
-# Identify a lane's key expression modulo the counted variable. Gather
-# subscripts are scalar trees, so include their structure and table identity.
-function _de_axis_key(nd::_E._Node, ref)
-    nd.kind === _E._NK_LOOPVAR && nd.payload === ref && return :counter
+# Identify a lane's key expression modulo the counted variable. Compare
+# enclosing counters by value because each lane owns a separate reference.
+# Gather subscripts are scalar trees, so include their structure and table identity.
+function _de_axis_key(ctx::_DECtx, nd::_E._Node, ref)
+    if nd.kind === _E._NK_LOOPVAR
+        return nd.payload === ref ? :counter : _de_counter(ctx, nd.payload)
+    end
     return (nd.kind, nd.op, nd.sym, nd.literal, nd.payload,
-        Tuple(_de_axis_key(ch, ref) for ch in nd.children))
+        Tuple(_de_axis_key(ctx, ch, ref) for ch in nd.children))
 end
 
-function _de_axis_key(b::_E._OopBatchNode, l, ref)
-    isempty(b.nodes) || return _de_axis_key(b.nodes[l], ref)
+function _de_axis_key(ctx::_DECtx, b::_E._OopBatchNode, l, ref)
+    isempty(b.nodes) || return _de_axis_key(ctx, b.nodes[l], ref)
     isempty(b.lanes_f) || return b.lanes_f[l]
     if b.kind === _E._NK_LOOPVAR
-        return b.refs[l] === ref ? :counter : b.refs[l]
+        return b.refs[l] === ref ? :counter : _de_counter(ctx, b.refs[l])
     end
-    return Tuple(_de_axis_key(ch, l, ref) for ch in b.children)
+    return Tuple(_de_axis_key(ctx, ch, l, ref) for ch in b.children)
 end
 
 function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache)
@@ -421,7 +424,7 @@ function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache)
         term === nothing && return nothing
         key, rel, neg, query = term
         _de_bstatic(ctx, key) || return nothing
-        axes = (_de_axis_key(key, l, b.refs[l]) for l in 1:L)
+        axes = (_de_axis_key(ctx, key, l, b.refs[l]) for l in 1:L)
     else
         c = _de_count_unrolled(b, x -> _de_bstatic(ctx, x) ? x : nothing, _de_same_node)
         c === nothing && return nothing

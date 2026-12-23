@@ -1471,6 +1471,28 @@ end
         end
     end
 
+    @testset "nested counts share each enclosing iteration's knot axis" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        n, queries = 64, 16
+        knots = _de_cst(collect(1.0:(n + 1)))
+        key = _de_ix(knots, _de_o("+", "k", "m"))
+        rank = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n], "m" => [0, 1]), "semiring" => "sum_product",
+            "expr" => _de_o("ifelse", _de_o("<", key, _de_ix("x", "i")), 1, 0)
+        )
+        eq = Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(rank))
+        doc = _de_doc(
+            "NestedCount", Dict("x" => _de_state(shape = ["n"])), [eq];
+            index_sets = _de_nset(queries)
+        )
+        ics = Dict("M.x[$i]" => i + 0.5 for i in 1:queries)
+        fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler, loop_min = 8)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false, loop_min = 8)
+        d, _, _ = _de_compare("nested count", fo, fi!, p, [(u0, 0.0)]; census = true)
+        @test d.stats[:count_plan_steps] == 2 * (queries + n)
+    end
+
     @testset "small observed-fill batches do not plan the whole map" begin
         # `m` materialized observeds of two cells, each one batch that reads two
         # donors in descending order and writes back to the map it read. The
