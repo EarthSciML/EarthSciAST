@@ -194,7 +194,7 @@ fn op_of(v: &Value) -> Option<&str> {
 }
 
 /// A faq's output loop symbols (empty for a reduction).
-fn output_idx(o: &Map<String, Value>) -> Vec<String> {
+pub(crate) fn output_idx(o: &Map<String, Value>) -> Vec<String> {
     o.get("output_idx")
         .and_then(Value::as_array)
         .map(|a| {

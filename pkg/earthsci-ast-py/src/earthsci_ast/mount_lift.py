@@ -20,13 +20,14 @@ _VALUE_FIELDS = ("args", "expr", "filter", "key", "lower", "upper", "values")
 
 
 class MountLiftError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, path: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.path = path
 
 
-def _unsupported(where: str, message: str) -> MountLiftError:
-    return MountLiftError(LIFT_OVER_UNSUPPORTED, f"{where}: lift_over {message}")
+def _unsupported(where: str, message: str, *, path: str = "") -> MountLiftError:
+    return MountLiftError(LIFT_OVER_UNSUPPORTED, f"{where}: lift_over {message}", path=path)
 
 
 def read_lift_axes(value: Any, where: str) -> list[str]:
@@ -166,6 +167,7 @@ def _refuse_lifted_reads(component: Any, name: str, lifted: set[str], where: str
                         where,
                         f"cannot read a variable of {other!r}, which is lifted too, by name; "
                         "map it to a parameter with a `variable_map`",
+                        path=where,
                     )
             elif isinstance(node, dict) and "op" in node:
                 for _, child in iter_child_values(node):
@@ -207,7 +209,8 @@ def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
             scoped = dot and not any(c.isspace() for c in read)
             return other if scoped and other != name and other not in own else None
 
-        _refuse_lifted_reads(component, name, lifted, f"/models/{name}")
+        path = f"/models/{name}"
+        _refuse_lifted_reads(component, name, lifted, path)
         for _, system in _systems(component):
             for equation in _equations(system):
                 for read in _bare_reads(equation.get("rhs"), whole=False):
@@ -218,9 +221,10 @@ def refuse_sibling_reads(models: dict[str, Any], lifted: set[str]) -> None:
                         shapes[other] = _variable_shapes(models[other], {})
                     if shapes[other].shapes.get(read.partition(".")[2]):
                         raise _unsupported(
-                            f"/models/{name}",
+                            path,
                             f"cannot read the whole array {read!r} by its bare name; read it "
                             "through `index`, or map it to a parameter with a `variable_map`",
+                            path=path,
                         )
 
 

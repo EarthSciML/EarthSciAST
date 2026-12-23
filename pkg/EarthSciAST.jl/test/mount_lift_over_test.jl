@@ -382,6 +382,22 @@ include("testutils.jl")
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
     end
 
+    @testset "shared operator operands read a scalar sibling" begin
+        call = "Shared.c"
+        for _ in 1:30
+            call = Dict("op" => "apply_operator", "name" => "dup", "args" => [], "bindings" => Dict("p" => call))
+        end
+        models = Dict(
+            "Reader" => Dict(
+                "operators" => Dict("dup" => Dict("params" => ["p"], "body" => Dict("op" => "+", "args" => ["p", "p"]))),
+                "variables" => Dict("y" => Dict("type" => "unknown", "shape" => ["x"])),
+                "equations" => [Dict("lhs" => "y", "rhs" => call)],
+            ),
+            "Shared" => Dict("variables" => Dict("c" => Dict("type" => "parameter", "default" => 1))),
+        )
+        @test EarthSciAST._refuse_sibling_reads(models, Set(["Reader"])) === nothing
+    end
+
     @testset "a sibling that is not lifted is read by name ($compiler)" for compiler in
         (:native, :interpreter)
         unlifted = load_path(joinpath(dirname(host_path), "siblings-unlifted-host.esm"))

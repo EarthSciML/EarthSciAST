@@ -2778,7 +2778,6 @@ def _resolve_model_subsystems(
         leaf_index_sets = dict(parsed.index_sets)
         leaf_precision = _declared_element_type(parsed)
         leaf_effective = leaf_precision or precision
-        lifted = lifted_models(parsed.models)
         resolve_model_refs(
             parsed,
             new_base,
@@ -2788,7 +2787,6 @@ def _resolve_model_subsystems(
             _enclosing_precision=precision,
             _forwarded=forward,
         )
-        _refuse_sibling_reads(parsed, lifted)
 
         # Extract the single top-level model. A data source is NOT a component
         # from 1.0.0, so a referenced file carrying only `data_sources` no longer
@@ -3014,7 +3012,7 @@ def _refuse_sibling_reads(esm_file: EsmFile, lifted: set[str]) -> None:
     try:
         refuse_sibling_reads(models, lifted)
     except MountLiftError as exc:
-        raise SubsystemRefError(str(exc), code=exc.code) from exc
+        raise SubsystemRefError(str(exc), code=exc.code, path=exc.path) from exc
 
 
 def resolve_model_refs(
@@ -3025,6 +3023,8 @@ def resolve_model_refs(
     _mount_chain: tuple[str, ...] = (),
     _enclosing_precision: str | None = None,
     _forwarded: dict[str, int] | None = None,
+    *,
+    _defer_sibling_check: bool = False,
 ) -> None:
     """Resolve all top-level model and reaction-system references in an ESM file.
 
@@ -3075,6 +3075,8 @@ def resolve_model_refs(
             this document's mount edges (esm-spec §4.7 "Bindings reach through
             an assembly"), kept apart from ``loader_metaparameters``, which
             reach every depth: see :func:`_forward_edge_bindings`.
+        _defer_sibling_check: Private. The loader validates after resolving
+            subsystem mounts, which may supply a sibling variable's shape.
 
     Raises:
         CircularReferenceError: If circular references are detected
@@ -3092,6 +3094,7 @@ def resolve_model_refs(
     precision = (
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
+    lifted = set() if _defer_sibling_check else lifted_models(esm_file.models)
     mounted = False
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
@@ -3118,6 +3121,7 @@ def resolve_model_refs(
             )
             mounted = True
         setattr(esm_file, form.block, resolved)
+    _refuse_sibling_reads(esm_file, lifted)
     if mounted:
         _reaggregate_component_events(esm_file)
 
@@ -3291,7 +3295,6 @@ def _resolve_toplevel_mount(
     # dict and the next line raises `AttributeError: 'dict' object has no
     # attribute 'name'` — a raw language-level error where a diagnostic belongs.
     child_env = _child_fold_env(parent_metaparameters, leaf_env)
-    lifted = lifted_models(parsed.models)
     resolve_model_refs(
         parsed,
         new_base,
@@ -3301,7 +3304,6 @@ def _resolve_toplevel_mount(
         _enclosing_precision=precision,
         _forwarded=forward,
     )
-    _refuse_sibling_reads(parsed, lifted)
 
     # A top-level ref must resolve to exactly one component of its form's kind
     # (or the one its selector names). Unlike a subsystem ref, a component of
@@ -3899,6 +3901,7 @@ def _load_data(
         base_path,
         loader_metaparameters=metaparameters,
         parent_metaparameters=root_meta_env,
+        _defer_sibling_check=True,
     )
 
     # Resolve subsystem references so subsystems land as concrete Model

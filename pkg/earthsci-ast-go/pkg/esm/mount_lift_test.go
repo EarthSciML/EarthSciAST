@@ -223,6 +223,44 @@ func TestMountLiftOverRefusesWhatTheLiftedEquationsCannotExpress(t *testing.T) {
 	}
 }
 
+func TestMountLiftOverRefusesInferredSiblingArray(t *testing.T) {
+	dir := t.TempDir()
+	fixtures := "../../../../tests/conformance/lift_over/"
+	reader, err := os.ReadFile(fixtures + "siblings-bare-array-reader.esm")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "siblings-bare-array-reader.esm"), reader, 0600))
+
+	host, err := os.ReadFile(fixtures + "siblings-bare-array-host.esm")
+	require.NoError(t, err)
+	var assembly map[string]any
+	require.NoError(t, json.Unmarshal(host, &assembly))
+	assembly["esm"] = "2.7.0"
+	assembly["models"].(map[string]any)["Shared"] = json.RawMessage(`{
+		"variables": {"prof": {"type": "unknown", "units": "1"}, "c": {"type": "parameter", "units": "1", "default": 1}},
+		"operators": {"profile": {"params": [], "body": {
+			"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}}, "expr": 1
+		}}},
+		"equations": [{"lhs": "prof", "rhs": {"op": "apply_operator", "args": [], "name": "profile", "bindings": {}}}]
+	}`)
+	host, err = json.Marshal(assembly)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assembly.esm"), host, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "outer.esm"), []byte(`{
+		"esm": "2.7.0", "metadata": {"name": "outer"},
+		"models": {"Reader": {"ref": "assembly.esm", "model": "Reader"}}
+	}`), 0600))
+
+	for _, name := range []string{"assembly.esm", "outer.esm"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPath(filepath.Join(dir, name))
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+			require.ErrorContains(t, err, "Shared.prof")
+		})
+	}
+}
+
 func TestMountLiftOverReadsASiblingThatIsNotLifted(t *testing.T) {
 	file, err := LoadPath("../../../../tests/conformance/lift_over/siblings-unlifted-host.esm")
 	require.NoError(t, err)

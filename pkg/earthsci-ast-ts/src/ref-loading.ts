@@ -1973,7 +1973,6 @@ function resolveLeafNestedMounts(
     precision,
     hostIndexSets,
   )
-  refuseSiblingReads(leaf.models, lifted)
   for (const model of Object.values(leaf.models ?? {})) {
     resolveModelRefs(
       model as Model,
@@ -2003,6 +2002,7 @@ function resolveLeafNestedMounts(
       hostIndexSets,
     )
   }
+  refuseSiblingReads(leaf.models, lifted)
   hoistMountedDataSources(leaf)
 }
 

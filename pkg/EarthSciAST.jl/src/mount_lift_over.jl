@@ -1,3 +1,5 @@
+using OrderedCollections: OrderedSet
+
 # esm-spec §4.7: rewrite a resolved mounted component over the mounting
 # document's extra axes, before coercion. The result is ordinary ESM.
 function _read_mount_lift_axes(raw, where)
@@ -443,7 +445,7 @@ function _refuse_sibling_reads(models, lifted)
         # A reference the lift kept stands for its expansion.
         doc = OrderedDict{String, Any}("models" => OrderedDict{String, Any}(name => component))
         _, equations = _mount_lift_shapes(expand_document(doc)["models"][name])
-        for (_, eq) in equations, read in _lift_bare_reads!(String[], get(eq, "rhs", nothing), false)
+        for (_, eq) in equations, read in _lift_bare_reads!(OrderedSet{String}(), get(eq, "rhs", nothing), false)
             p = parts(read)
             (p !== nothing && get(models, first(p), nothing) isa AbstractDict) || continue
             shapes = get!(() -> first(_mount_lift_shapes(models[first(p)])), siblings, first(p))
@@ -458,22 +460,27 @@ end
 
 # The names an equation for one element reads without a subscript. `whole` says
 # that the operator around `e` reads it as an array.
-function _lift_bare_reads!(out, e, whole)
+function _lift_bare_reads!(out, e, whole, visited = IdDict{Any, UInt8}())
     if e isa AbstractString
         whole || push!(out, e)
         return out
     end
+    e isa AbstractDict || return out
+    flag = whole ? 0x02 : 0x01
+    seen = get(visited, e, 0x00)
+    iszero(seen & flag) || return out
+    visited[e] = seen | flag
     op = _lift_op(e)
     if op == "faq"
         for key in ("expr", "filter", "key")
-            _lift_bare_reads!(out, _raw_get(e, key, nothing), false)
+            _lift_bare_reads!(out, _raw_get(e, key, nothing), false, visited)
         end
     elseif op == "makearray"
-        foreach(v -> _lift_bare_reads!(out, v, whole), _raw_get(e, "values", []))
+        foreach(v -> _lift_bare_reads!(out, v, whole, visited), _raw_get(e, "values", []))
     elseif !isempty(op)
         elementwise = op == "broadcast" || _is_scalar_op(op)
         for (i, arg) in enumerate(_raw_get(e, "args", []))
-            _lift_bare_reads!(out, arg, op == "index" ? i == 1 : whole || !elementwise)
+            _lift_bare_reads!(out, arg, op == "index" ? i == 1 : whole || !elementwise, visited)
         end
     end
     return out

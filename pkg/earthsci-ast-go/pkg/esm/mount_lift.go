@@ -3,6 +3,7 @@ package esm
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -247,7 +248,7 @@ func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[st
 	lift := mountLift{host: host, axes: axes, shapes: mountLiftVariables{}, indexSets: leafAxes, label: label}
 	var equations []mountLiftEquation
 	collectMountLift(component, "", lift.shapes, &equations)
-	lift.inferShapes(equations)
+	lift.inferShapes(equations, false)
 	return lift.system(component, "")
 }
 
@@ -274,7 +275,7 @@ func collectMountLift(system map[string]any, scope string, shapes mountLiftVaria
 	}
 }
 
-func (l mountLift) span(raw any, scope string, axes *[]string) bool {
+func (l mountLift) span(raw any, scope string, axes *[]string, visited map[uintptr]bool) bool {
 	add := func(names []string) {
 		for _, name := range names {
 			if !slices.Contains(*axes, name) {
@@ -292,6 +293,13 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 			add(shape)
 		}
 	case map[string]any:
+		if visited != nil {
+			id := reflect.ValueOf(node).Pointer()
+			if visited[id] {
+				return true
+			}
+			visited[id] = true
+		}
 		op, _ := node["op"].(string)
 		if op == "faq" {
 			for _, output := range liftStrings(node["output_idx"]) {
@@ -305,7 +313,7 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 		if isScalarOperator(op) {
 			args, _ := node["args"].([]any)
 			for _, arg := range args {
-				if !l.span(arg, scope, axes) {
+				if !l.span(arg, scope, axes, visited) {
 					return false
 				}
 			}
@@ -314,7 +322,7 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 	return true
 }
 
-func (l mountLift) inferShapes(equations []mountLiftEquation) {
+func (l mountLift) inferShapes(equations []mountLiftEquation, shared bool) {
 	defines := map[string]bool{}
 	for _, eq := range equations {
 		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
@@ -336,7 +344,11 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) {
 				continue
 			}
 			axes := []string{}
-			if l.span(eq.raw["rhs"], eq.scope, &axes) {
+			var visited map[uintptr]bool
+			if shared {
+				visited = map[uintptr]bool{}
+			}
+			if l.span(eq.raw["rhs"], eq.scope, &axes, visited) {
 				l.shapes[key] = axes
 				changed = true
 			}
@@ -822,7 +834,23 @@ func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) err
 					lift := mountLift{shapes: mountLiftVariables{}}
 					var defined []mountLiftEquation
 					collectMountLift(sibling, "", lift.shapes, &defined)
-					lift.inferShapes(defined)
+					// A mounted assembly can still carry its lowered operator references.
+					named, _ := sibling["operators"].(map[string]any)
+					if len(named) != 0 {
+						for i, equation := range defined {
+							target, _ := mountLiftTarget(equation.raw["lhs"], equation.raw["rhs"])
+							if key, found := lift.shapes.resolve(equation.scope, target); found && lift.shapes[key] != nil {
+								continue
+							}
+							rhs, err := expandAll(equation.raw["rhs"], named, "models."+other)
+							if err != nil {
+								return err
+							}
+							defined[i].raw = maps.Clone(equation.raw)
+							defined[i].raw["rhs"] = rhs
+						}
+					}
+					lift.inferShapes(defined, len(named) != 0)
 					siblings[other] = lift.shapes
 				}
 				if len(siblings[other][variable]) != 0 {

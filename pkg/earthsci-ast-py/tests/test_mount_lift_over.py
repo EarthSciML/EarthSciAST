@@ -8,9 +8,17 @@ from itertools import product
 import pytest
 from conftest import CONFORMANCE_DIR, load_fixture
 
-from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, mount_lift, to_json
+from earthsci_ast import (
+    evaluate_rhs,
+    load_document,
+    load_path,
+    load_string,
+    mount_lift,
+    resolve_model_refs,
+    to_json,
+)
 from earthsci_ast.inline_tests import run_inline_tests
-from earthsci_ast.parse import SubsystemRefError
+from earthsci_ast.parse import SubsystemRefError, _parse_esm_data
 
 FIXTURES = CONFORMANCE_DIR / "lift_over"
 
@@ -532,6 +540,17 @@ def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
     with pytest.raises(SubsystemRefError) as refused:
         load_path(FIXTURES / f"{document}-host.esm")
     assert refused.value.code == "lift_over_unsupported"
+    if document.startswith("siblings"):
+        assert refused.value.path == "/models/Reader"
+
+
+@pytest.mark.parametrize("name", ["siblings", "siblings-bare-array"])
+def test_public_model_ref_resolver_refuses_sibling_reads(name):
+    document = _parse_esm_data(json.loads((FIXTURES / f"{name}-host.esm").read_text()))
+    with pytest.raises(SubsystemRefError) as refused:
+        resolve_model_refs(document, str(FIXTURES))
+    assert refused.value.code == "lift_over_unsupported"
+    assert refused.value.path == "/models/Reader"
 
 
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])

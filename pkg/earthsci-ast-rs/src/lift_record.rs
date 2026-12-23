@@ -123,6 +123,11 @@ pub(crate) fn refuse_sibling_reads(
     let Some(models) = models.filter(|_| !lifts.is_empty()) else {
         return Ok(());
     };
+    refuse_lifted_reads(models, lifts)?;
+    refuse_bare_array_reads(models, lifts)
+}
+
+fn refuse_lifted_reads(models: &Value, lifts: &[LiftedMount]) -> Result<(), DiagnosticError> {
     for lift in lifts {
         let read = components_read(&models[&lift.component]);
         if let Some(other) = lifts
@@ -141,6 +146,10 @@ pub(crate) fn refuse_sibling_reads(
             ));
         }
     }
+    Ok(())
+}
+
+fn refuse_bare_array_reads(models: &Value, lifts: &[LiftedMount]) -> Result<(), DiagnosticError> {
     // The rewrite does not know the shape of a variable of a component that is
     // not lifted, so its bare name would stand for a whole array in an equation
     // for one element.
@@ -282,8 +291,8 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
     plain.lifted_mounts.clear();
     let index_sets = index_sets_value(file).map_err(render)?;
     let env = BTreeMap::new();
-    let whole = crate::serialize::document_value(&plain).map_err(render)?;
-    refuse_sibling_reads(whole.get("models"), &file.lifted_mounts)?;
+    let mut whole = crate::serialize::document_value(&plain).map_err(render)?;
+    refuse_lifted_reads(&whole["models"], &file.lifted_mounts)?;
     for lift in &file.lifted_mounts {
         let mut component = whole["models"][&lift.component].clone();
         let axes: Map<String, Value> = [(
@@ -308,7 +317,12 @@ pub fn write_lifts(file: &EsmFile) -> Result<Option<EsmFile>, DiagnosticError> {
             },
             &format!("top-level model '{}'", lift.component),
         )?;
-        let model: Model = serde_json::from_value(component).map_err(render)?;
+        whole["models"][&lift.component] = component;
+    }
+    refuse_bare_array_reads(&whole["models"], &file.lifted_mounts)?;
+    for lift in &file.lifted_mounts {
+        let model: Model =
+            serde_json::from_value(whole["models"][&lift.component].take()).map_err(render)?;
         if let Some(models) = &mut plain.models {
             models.insert(lift.component.clone(), model);
         }

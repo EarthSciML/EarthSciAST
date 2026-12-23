@@ -127,6 +127,10 @@ func resolveSubsystemRefsInternal(file *ESMFile, basePath string, visited map[st
 		}
 	}
 
+	return refuseResolvedSiblingReads(file, lifted)
+}
+
+func refuseResolvedSiblingReads(file *ESMFile, lifted map[string]bool) error {
 	if len(lifted) == 0 {
 		return nil
 	}
@@ -1026,9 +1030,6 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 			childFoldEnv, fmt.Sprintf("%s/%s", pathPrefix, key), leafEffective, orders); err != nil {
 			return fmt.Errorf("%s %q: resolving nested refs in %q: %w", form.noun, key, refKey, err)
 		}
-		if err := refuseLiftedSiblingReads(leafModels, lifted); err != nil {
-			return fmt.Errorf("%s %q: %w", form.noun, key, err)
-		}
 
 		// esm-spec §4.7 "Binding a data source's location at the mount": the
 		// edge's `url_substitutions` bind the referenced document's data-source
@@ -1085,6 +1086,9 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		}
 		if err := lowerExpressionTemplatesOrdered(view, orders); err != nil {
 			return err
+		}
+		if err := refuseLiftedSiblingReads(leafModels, lifted); err != nil {
+			return fmt.Errorf("%s %q: %w", form.noun, key, err)
 		}
 		// esm-spec §9.6.4 rule 1: the leaf keeps its references. Each of its
 		// components keeps its match-less template definitions (closed in the
@@ -1489,8 +1493,6 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 	parentMeta := metaEnvFromDecls(view["metaparameters"], apiMeta)
 	indexSets, _ := view["index_sets"].(map[string]any)
 	host := mountLiftHost{raw: indexSets, meta: parentMeta}
-	models, _ := view[topLevelModelMount.section].(map[string]any)
-	lifted := liftedModels(models)
 	// esm-spec §4.7 "Working precision crosses a mount": the root's effective
 	// precision, which every edge it carries compares its leaf against.
 	version, _ := view["esm"].(string)
@@ -1529,9 +1531,6 @@ func inlineRootRefsRaw(view map[string]any, authored string, basePath string, ap
 				graftOrders(orders, prefix+"/"+sub, rel)
 			}
 		}
-	}
-	if err := refuseLiftedSiblingReads(models, lifted); err != nil {
-		return nil, nil, err
 	}
 	mergeMountedDataSources(view, mounted)
 	return staged, orders, nil

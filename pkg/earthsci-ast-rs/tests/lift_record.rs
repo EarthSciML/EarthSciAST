@@ -706,21 +706,69 @@ fn a_selected_model_cannot_read_a_lifted_sibling_in_its_assembly() {
 }
 
 #[test]
+fn writing_a_lift_refuses_a_bare_sibling_array_in_an_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = document("siblings-bare-array-host.esm");
+    let mut leaf = document("siblings-bare-array-reader.esm");
+    leaf["esm"] = json!("2.7.0");
+    let reader = &mut leaf["models"]["Reader"];
+    let rhs = reader["equations"][0]["rhs"].take();
+    reader["operators"] = json!({"read": {"params": [], "body": rhs}});
+    reader["equations"][0]["rhs"] = json!({
+        "op": "apply_operator", "args": [], "name": "read", "bindings": {}
+    });
+    let path = dir.path().join("reader.esm");
+    std::fs::write(&path, leaf.to_string()).unwrap();
+    host["models"]["Reader"]["ref"] = json!(path);
+    let err = to_json(&recording(&host).unwrap()).unwrap_err().to_string();
+    for part in ["lift_over_unsupported", "Reader", "Shared.prof"] {
+        assert!(err.contains(part), "{err}");
+    }
+}
+
+#[test]
 fn recorded_shapes_follow_a_doubling_operator_chain() {
+    check_doubling_operator_chain(false);
+}
+
+#[test]
+fn recorded_shapes_ignore_contracted_axes_in_a_doubling_operator_chain() {
+    check_doubling_operator_chain(true);
+}
+
+fn check_doubling_operator_chain(contracted: bool) {
     let mut host = document("siblings-unlifted-host.esm");
     let params: Vec<_> = (0..30).map(|i| format!("p{i}")).collect();
     let apply = |name, bindings| json!({"op": "apply_operator", "name": name, "args": [], "bindings": bindings});
     let forward: serde_json::Map<_, _> = params.iter().map(|p| (p.clone(), json!(p))).collect();
+    let (first, second, args) = if contracted {
+        host["index_sets"]["other_lev"] = host["index_sets"]["lev"].clone();
+        let mut args: Vec<_> = params
+            .iter()
+            .map(|param| {
+                json!({
+                    "op": "faq", "args": [], "output_idx": [],
+                    "ranges": {"k": {"from": param}}, "expr": 1
+                })
+            })
+            .collect();
+        args.push(json!("F"));
+        ("lev", "other_lev", args)
+    } else {
+        host["models"]["Host"]["variables"]["G"] = host["models"]["Host"]["variables"]["F"].clone();
+        ("F", "G", params.iter().map(|param| json!(param)).collect())
+    };
     let mut operators = serde_json::Map::new();
     operators.insert(
         "step0".to_string(),
-        json!({"params": params, "body": {"op": "+", "args": params}}),
+        json!({"params": params, "body": {"op": "+", "args": args}}),
     );
     // Each level changes one slot, yielding 2^30 distinct name tuples at
-    // step0. Both fields have the same axes, so only one shape tuple reaches it.
+    // step0. The fields have the same shape, and the alternative axes are
+    // contracted, so either case needs only one shape tuple at step0.
     for (i, param) in params.iter().enumerate() {
         let mut other = forward.clone();
-        other.insert(param.clone(), json!("G"));
+        other.insert(param.clone(), json!(second));
         operators.insert(
             format!("step{}", i + 1),
             json!({
@@ -732,14 +780,24 @@ fn recorded_shapes_follow_a_doubling_operator_chain() {
     }
     let rhs = apply(
         "step30".to_string(),
-        params.iter().map(|p| (p.clone(), json!("F"))).collect(),
+        params.iter().map(|p| (p.clone(), json!(first))).collect(),
     );
-    host["models"]["Host"]["variables"]["G"] = host["models"]["Host"]["variables"]["F"].clone();
     host["models"]["Host"]["operators"] = json!(operators);
     host["models"]["Host"]["variables"]["forcing"] = json!({"type": "unknown", "units": "1"});
-    host["models"]["Host"]["equations"] = json!([{"lhs": "forcing", "rhs": rhs}]);
+    let equations = json!([{"lhs": "forcing", "rhs": rhs}]);
     host["coupling"][0]["from"] = json!("Host.forcing");
-    let flat = flatten(&recording(&host).unwrap()).unwrap();
+    if !contracted {
+        host["models"]["Host"]["equations"] = equations.clone();
+    }
+    let mut recorded = recording(&host).unwrap();
+    if contracted {
+        // The loader validates each distinct range instance, including
+        // contracted ranges. Attach the call to the loaded registry so this
+        // regression exercises the shape queries during flattening.
+        recorded.models.as_mut().unwrap()["Host"].equations =
+            serde_json::from_value(equations).unwrap();
+    }
+    let flat = flatten(&recorded).unwrap();
     assert!(flat.lifted[0].inputs["Reader.a"].per_cell);
 }
 
@@ -810,6 +868,58 @@ fn recorded_lifts_read_join_keys_from_called_operators() {
         err.contains("lift_over_unsupported") && err.contains("Reader") && err.contains("Shared"),
         "{err}"
     );
+}
+
+#[test]
+fn a_called_join_uses_the_effective_index_set_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.esm");
+    let reader = dir.path().join("reader.esm");
+    let mut host = document("siblings-unlifted-host.esm");
+    std::fs::write(
+        &source,
+        json!({
+            "esm": "2.7.0", "metadata": {"name": "source"},
+            "index_sets": {"lev": {"kind": "interval", "size": 3}},
+            "models": {"Shared": host["models"]["Shared"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &reader,
+        json!({
+            "esm": "2.7.0", "metadata": {"name": "reader"},
+            "index_sets": {
+                "Shared.keys": {"kind": "interval", "size": 2},
+                "lev": {"kind": "interval", "size": 3}
+            },
+            "models": {"Reader": {
+                "variables": {"y": {"type": "unknown", "units": "1", "default": 0}},
+                "operators": {"count": {"params": ["axis"], "body": {
+                    "op": "faq", "args": [], "output_idx": [],
+                    "ranges": {"k": {"from": "axis"}, "r": {"from": "lev"}},
+                    "semiring": "sum_product", "expr": 1,
+                    "join": [{"on": [["Shared.keys", "r"]]}]
+                }}},
+                "equations": [{
+                    "lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+                    "rhs": {"op": "apply_operator", "args": [], "name": "count",
+                            "bindings": {"axis": "Shared.keys"}}
+                }]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    host["esm"] = json!("2.7.0");
+    host["models"]["Shared"] = json!({"ref": source, "lift_over": ["x"]});
+    host["models"]["Reader"]["ref"] = json!(reader);
+    host.as_object_mut().unwrap().remove("coupling");
+    let file = recording(&host).unwrap();
+    write_lifts(&file).unwrap().unwrap();
+    let flat = flatten(&file).unwrap();
+    assert!(flat.lifted.iter().all(|cell| cell.inputs.is_empty()));
 }
 
 #[test]

@@ -649,6 +649,51 @@ describe('mount-edge lift_over', () => {
     )
   })
 
+  it.each([false, true])(
+    'refuses a bare array in a mounted sibling subsystem (outer mount %s)',
+    (outer) => {
+      const assembly = {
+        ...host,
+        index_sets: { x: interval(2), lev: interval(3) },
+        models: {
+          Reader: { ref: 'reader.esm', lift_over: ['x'] },
+          Shared: { variables: {}, equations: [], subsystems: { column: { ref: 'column.esm' } } },
+        },
+      }
+      const leaves = {
+        'assembly.esm': assembly,
+        'reader.esm': {
+          ...leaf,
+          models: {
+            Reader: {
+              variables: { y: { ...unknown, default: 0 } },
+              equations: [{ lhs: { op: 'D', args: ['y'], wrt: 't' }, rhs: 'Shared.column.prof' }],
+            },
+          },
+        },
+        'column.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Col: {
+              variables: { prof: { ...parameter, shape: ['lev'], default: [1, 2, 3] } },
+              equations: [],
+            },
+          },
+        },
+      }
+      const root = outer
+        ? { ...host, models: { Reader: { ref: 'assembly.esm', model: 'Reader' } } }
+        : assembly
+      expect(() => mount(root, leaves)).toThrow(
+        expect.objectContaining({
+          code: 'lift_over_unsupported',
+          message: expect.stringContaining('Shared.column.prof'),
+        }),
+      )
+    },
+  )
+
   it('reads a sibling that is not lifted on its own shape', () => {
     const file = loadPath(`${fixture}/siblings-unlifted-host.esm`, { onUnitWarning: () => {} })
     resolveSubsystemRefsSync(file, fixture)
