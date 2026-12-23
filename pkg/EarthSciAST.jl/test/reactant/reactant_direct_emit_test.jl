@@ -1217,6 +1217,43 @@ end
         @test operation_counts[1] == operation_counts[2]
     end
 
+    @testset "host-guarded table reads keep state reads batched" begin
+        faq(idx, ranges, expr) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => [idx],
+            "ranges" => ranges, "expr" => expr
+        )
+        n = 32
+        slices = Int[]
+        for lanes in (8, 16)
+            # Lanes choose different branches at the same k, and the table
+            # has no entry for the final k (inactive in every lane).
+            weights = Dict("op" => "const", "args" => Any[], "value" => Float64.(1:(n - 1)))
+            weight = _de_o("ifelse", _de_o("<=", "k", _de_o("+", 8, "i")), _de_ix(weights, "k"), 0)
+            donor = _de_o("+", _de_o("*", _de_o("-", "i", 1), n), "k")
+            src = Dict("j" => [1, n * lanes])
+            out = Dict("i" => [1, lanes])
+            rhs = faq("i", merge(out, Dict("k" => [1, n])), _de_o("*", _de_ix("q", donor), weight))
+            rhs["semiring"] = "sum_product"
+            doc = _de_doc(
+                "GuardedBatch", Dict("q" => _de_state(shape = ["j"]), "y" => _de_state(shape = ["i"])),
+                [
+                    Dict("lhs" => faq("j", src, _de_Dt(_de_ix("q", "j"))), "rhs" => faq("j", src, 0)),
+                    Dict("lhs" => faq("i", out, _de_Dt(_de_ix("y", "i"))), "rhs" => rhs),
+                ]
+            )
+            ics = Dict("M.q[$j]" => Float64(j) for j in 1:(n * lanes))
+            fo, u0, p, _, _ = _de_halo_build(doc, ics)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test fo.rhs.rhs_batches.n_batched == lanes
+            # Exercise the ordinary lane walk, even when a term box would fit.
+            options = EXT_DE.DirectEmitOptions(; reduce_min = n + 1)
+            d, _ = _de_compare("guarded table, lanes = $lanes", fo, fi!, p, [(u0, 0.0)]; census = false, options)
+            @test get(d.stats, :scalar_batch, 0) == 1
+            push!(slices, get(d.stats, :slice, 0))
+        end
+        @test slices[1] == slices[2]
+    end
+
     @testset "individual scalar contractions emit one term body each" begin
         operation_counts = Int[]
         compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = false)
@@ -1266,6 +1303,28 @@ end
         )
         @test get(d.stats, :counted_reduce_box, 0) == 0
         @test get(d.stats, :const_gather_computed, 0) > 0
+    end
+
+    @testset "scalar counted contraction skips inactive table reads" begin
+        n = 8
+        table = Dict("op" => "const", "args" => Any[], "value" => [2.0, 3.0, 5.0, 7.0])
+        rhs = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+            "expr" => _de_o("ifelse", _de_o("<=", "k", 4), _de_o("*", "x", _de_ix(table, "k")), 0)
+        )
+        doc = _de_doc(
+            "GuardedScalar", Dict("x" => _de_state(), "y" => _de_state()),
+            [Dict("lhs" => _de_Dt("x"), "rhs" => 0.0), Dict("lhs" => _de_Dt("y"), "rhs" => rhs)]
+        )
+        ics = Dict("M.x" => 3.0)
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test any(entry -> last(entry).kind === ESM_DE._NK_CONTRACTION_LOOP, fo.rhs.rhs_list)
+        options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = n)
+        d, _ = _de_compare("scalar guarded table", fo, fi!, p, [(u0, 0.0)]; census = false, options)
+        @test get(d.stats, :counted_reduce_box, 0) == 0
+        @test get(d.stats, :reduce, 0) == 1
     end
 
     @testset "`log10`" begin

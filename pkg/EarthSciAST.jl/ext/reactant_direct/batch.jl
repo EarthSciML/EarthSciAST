@@ -90,6 +90,16 @@ function _de_bhostval(ctx::_DECtx, b::_E._OopBatchNode, l::Int)::Float64
         end
         return _de_host_fold(ctx, b.op, b.literal, terms)
     end
+    # Match the scalar host walk: an inactive operand can contain a table
+    # subscript that is out of bounds in this lane.
+    if b.op === :ifelse && length(b.children) == 3
+        branch = _de_bhostval(ctx, b.children[1], l) != 0 ? 2 : 3
+        return _de_bhostval(ctx, b.children[branch], l)
+    elseif b.op === :and
+        return all(ch -> _de_bhostval(ctx, ch, l) != 0, b.children)
+    elseif b.op === :or
+        return any(ch -> _de_bhostval(ctx, ch, l) != 0, b.children)
+    end
     c = Any[_de_bhostval(ctx, ch, l) for ch in b.children]
     return _de_host_op(ctx, b.op, c)
 end
@@ -109,12 +119,13 @@ end
 
 # ---- the walk ----------------------------------------------------------------
 
-# The scalar walk handles computed table subscripts and can discard a
-# host-guarded branch before resolving its table bounds. The batch walk
-# folds table reads on the host and emits both branches.
+# A fully host-static conditional folds lazily in each lane at Float64.
+# Otherwise batch emission visits both branches, so guarded table reads and
+# computed table subscripts still need the scalar walk.
 function _de_batch_supported(ctx::_DECtx, b::_E._OopBatchNode, guarded::Bool = false)::Bool
     b.kind === _E._NK_CONST_GATHER && return !guarded && _de_bstatic(ctx, b)
     if b.kind === _E._NK_OP && b.op === :ifelse && length(b.children) == 3
+        !guarded && ctx.precision === Float64 && _de_bstatic(ctx, b) && return true
         cond, yes, no = b.children
         guarded_branch = guarded || _de_bstatic(ctx, cond)
         return _de_batch_supported(ctx, cond, guarded) &&
