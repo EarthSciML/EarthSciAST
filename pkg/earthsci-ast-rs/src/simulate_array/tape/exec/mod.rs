@@ -61,6 +61,8 @@ use std::sync::Arc;
 mod chain;
 mod fused;
 mod interp;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use interp::take_frame_cache_capacity;
 mod kernels;
 pub(super) use kernels::COUNT_SCAN_MAX;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -79,6 +81,8 @@ pub(super) use par::{force_split, split_ways as fused_split_ways};
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use pool::with_test_pool;
 mod probe;
 pub(crate) use probe::SelectProbe;
 mod regfile;
@@ -312,7 +316,7 @@ pub(super) struct Scratch {
     asm_parts: Vec<par::AsmPart>,
     /// This thread's execution contexts of each function the program calls
     /// ([`TapeProgram::funcs`]), made by its first call on this thread.
-    pub(super) funcs: Vec<Option<Box<FuncFrames>>>,
+    funcs: interp::FrameCache,
 }
 
 /// One thread's execution context of one function ([`TapeProgram::funcs`]),
@@ -324,6 +328,8 @@ pub(super) struct FuncFrames {
     pub(super) ctx: Box<TapeCtx>,
     /// The slab length of one frame.
     pub(super) frame_len: usize,
+    #[cfg(test)]
+    pub(super) measured_slab: Option<MeasuredSlab>,
     /// The frames the slab holds.
     pub(super) cap: usize,
     /// Whether the CONST section has run. A function's CONST section reads
@@ -422,13 +428,16 @@ impl FuncFrames {
         let ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         let frame_len = ctx.exec.slab.len();
         #[cfg(test)]
-        FRAME_ELEMS.with(|c| {
-            let (live, peak) = c.get();
-            c.set((live + frame_len, peak.max(live + frame_len)));
+        let measured_slab = frame_measurement().map(|counts| {
+            let mut slab = MeasuredSlab { counts, elems: 0 };
+            slab.resize(ctx.exec.slab.capacity());
+            slab
         });
         FuncFrames {
             ctx,
             frame_len,
+            #[cfg(test)]
+            measured_slab,
             cap: 1,
             primed: false,
             args: FrameArgs::default(),
@@ -462,32 +471,76 @@ pub(super) fn take_frame_creations() -> usize {
     FRAME_CREATIONS.with(|count| count.replace(0))
 }
 
-// The slab elements of the function contexts alive on this thread, and
-// their peak since the last [`take_peak_frame_elems`].
+// A test opts into slab accounting. Frames carry their counter with them
+// because execution contexts can be created by a worker and dropped by its caller.
 #[cfg(test)]
-thread_local! {
-    static FRAME_ELEMS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+#[derive(Default)]
+pub(super) struct FrameMeasurement {
+    live: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
-impl Drop for FuncFrames {
-    fn drop(&mut self) {
-        FRAME_ELEMS.with(|c| {
-            let (live, peak) = c.get();
-            c.set((live - self.frame_len, peak));
-        });
+thread_local! {
+    static FRAME_MEASUREMENT: std::cell::RefCell<Option<Arc<FrameMeasurement>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn frame_measurement() -> Option<Arc<FrameMeasurement>> {
+    FRAME_MEASUREMENT.with(|slot| slot.borrow().clone())
+}
+
+#[cfg(test)]
+pub(super) fn with_frame_measurement<T>(
+    measurement: Option<Arc<FrameMeasurement>>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Arc<FrameMeasurement>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FRAME_MEASUREMENT.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(FRAME_MEASUREMENT.with(|slot| slot.replace(measurement)));
+    f()
+}
+
+#[cfg(test)]
+pub(super) fn measure_frame_elems<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let counts = Arc::new(FrameMeasurement::default());
+    let result = with_frame_measurement(Some(Arc::clone(&counts)), f);
+    (result, counts.peak.load(Relaxed), counts.live.load(Relaxed))
+}
+
+#[cfg(test)]
+pub(super) struct MeasuredSlab {
+    counts: Arc<FrameMeasurement>,
+    elems: usize,
+}
+
+#[cfg(test)]
+impl MeasuredSlab {
+    pub(super) fn resize(&mut self, elems: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let added = elems - self.elems;
+        let live = self.counts.live.fetch_add(added, Relaxed) + added;
+        self.counts.peak.fetch_max(live, Relaxed);
+        self.elems = elems;
     }
 }
 
-/// The most slab elements this thread's function contexts held at once since
-/// the last call (one frame each).
 #[cfg(test)]
-pub(super) fn take_peak_frame_elems() -> usize {
-    FRAME_ELEMS.with(|c| {
-        let (live, peak) = c.get();
-        c.set((live, live));
-        peak
-    })
+impl Drop for MeasuredSlab {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let live = self.counts.live.fetch_sub(self.elems, Relaxed);
+        assert!(live >= self.elems);
+    }
 }
 
 /// Whether the function body can run one instruction at a time across frames.
@@ -563,7 +616,7 @@ impl TapeExec {
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),
-                funcs: Vec::new(),
+                funcs: Default::default(),
             },
             frame_off: 0,
             idx_tables,
@@ -1100,9 +1153,11 @@ fn run_reached(
         let n: usize = ranges.iter().map(|r| r.len()).sum();
         c.set((c.get().0 + 1, c.get().1 + n as u64));
     });
+    let mut frames = interp::FrameCache::Last(None);
     for r in ranges {
-        run_range(env, r.clone(), exec, dy);
+        interp::run_range_with_frames(env, r.clone(), exec, dy, &mut frames);
     }
+    drop(frames);
     refill_primed(env.prog, exec, PrimedRefresh::Replay(&replay.refresh));
     exec.reach = cache;
 }

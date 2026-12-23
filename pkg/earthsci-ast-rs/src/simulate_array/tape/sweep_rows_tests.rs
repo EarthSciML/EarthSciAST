@@ -2,7 +2,9 @@
 //! and the per-cell oracle: `dy` bit for bit, and the latched fault.
 
 use super::super::ArrayCompiled;
-use super::exec::{RowStats, force_rows, force_split, take_row_stats};
+#[cfg(not(target_arch = "wasm32"))]
+use super::exec::force_split;
+use super::exec::{RowStats, force_rows, take_row_stats};
 use super::taped;
 use super::test_support::*;
 use crate::simulate_array::take_const_array_oob;
@@ -713,13 +715,141 @@ fn priming_scalar_sweep_reuses_frames_until_exit() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn priming_many_specialized_sweeps_uses_a_small_frame_cache() {
+    use super::exec::{
+        measure_frame_elems, take_frame_cache_capacity, take_frame_creations, with_test_pool,
+    };
+    use super::ir::Instr;
+
+    let n = 24;
+    let mut doc = lane_doc(5, 2, json!(0));
+    let model = &mut doc["models"]["M"];
+    let mut equations = Vec::new();
+    let mut terms = Vec::new();
+    model["variables"]["seed"] = json!({"type": "parameter", "default": 1.0});
+    for k in 0..n {
+        let var = format!("r{k}");
+        let lookup = format!("lookup{k}");
+        let prev = ix(&var, vec![json!("i"), op("-", vec![json!("j"), json!(1)])]);
+        let body = op(
+            "ifelse",
+            vec![
+                op("==", vec![json!("j"), json!(1)]),
+                json!("seed"),
+                apply(&lookup, json!({"x": prev})),
+            ],
+        );
+        let mut eq = lane_doc(5, 2, body)["models"]["M"]["equations"][0].clone();
+        eq["lhs"] = json!(var);
+        equations.push(eq);
+        model["variables"][&var] = json!({"type": "unknown", "shape": ["i", "j"]});
+        model["operators"][&lookup] = json!({"params": ["x"], "body": idx(
+            json!({"op": "const", "args": [], "value": [k + 1, k + 2]}), &[json!("x")])});
+        terms.push(ix(&var, vec![json!("i"), json!(2)]));
+    }
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = op("+", terms);
+    equations.push(dy);
+    model["equations"] = json!(equations);
+    model["variables"].as_object_mut().unwrap().remove("r");
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    assert_eq!(prog.funcs.len(), n);
+    assert_eq!(
+        prog.instrs[..prog.n_const as usize]
+            .iter()
+            .filter(|ins| matches!(ins, Instr::Sweep { .. }))
+            .count(),
+        n
+    );
+    let params = compiled.debug_resolve_params(&Default::default());
+    let expected = [(1..=n).sum::<usize>() as f64; 5];
+    let prog = Arc::new(prog);
+    for rows in [false, true] {
+        let _r = Rows::set(rows);
+        force_split(Some(3));
+        let _split = Split;
+        let mut scratch = compiled.new_scratch();
+        scratch.install_tape(Arc::clone(&prog));
+        take_row_stats();
+        take_frame_cache_capacity();
+        take_frame_creations();
+        let (dy, peak, live) = measure_frame_elems(|| {
+            with_test_pool(|| fast_dy(&compiled, &mut scratch, &[1.0; 5], 0.0, &params))
+        });
+        assert_eq!(dy, expected);
+        assert_eq!(
+            take_frame_creations(),
+            n,
+            "one context per sweep on the caller"
+        );
+        let capacity = take_frame_cache_capacity();
+        assert!(
+            (1..n).contains(&capacity),
+            "frame cache capacity {capacity}"
+        );
+        let stats = take_row_stats();
+        if rows {
+            assert_eq!(stats.done, n);
+            assert!(stats.splits > 0);
+            // Five lanes across the shares, with at least the two table
+            // entries per lane. Count the worker slabs as well as the caller's.
+            assert!(peak >= 5 * 2, "peak slab elements {peak}");
+        }
+        assert_eq!(live, 0, "the sweep releases every share's slab");
+    }
+}
+
+#[test]
+fn dependent_priming_calls_share_one_function_context() {
+    use super::exec::take_frame_creations;
+    use super::ir::Instr;
+
+    let mut doc = table_sweep_doc(1, 2, 128, json!(0));
+    let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
+    model["variables"]["a"] = json!({"type": "unknown"});
+    model["variables"]["b"] = json!({"type": "unknown"});
+    let mut dy = model["equations"][1].clone();
+    dy["rhs"]["expr"] = json!("b");
+    model["equations"] = json!([
+        {"lhs": "a", "rhs": apply("lookup", json!({"x": "p"}))},
+        {"lhs": "b", "rhs": apply("lookup", json!({"x": "a"}))},
+        dy
+    ]);
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    assert_eq!(prog.funcs.len(), 1);
+    assert_eq!(
+        prog.instrs[..prog.n_const as usize]
+            .iter()
+            .filter(|ins| matches!(ins, Instr::Call { .. }))
+            .count(),
+        2
+    );
+    let mut scratch = scratch_with(&compiled, prog);
+    let mut params = compiled.debug_resolve_params(&Default::default());
+    for seed in [3.0, 7.0] {
+        params[0] = seed;
+        take_frame_creations();
+        assert_eq!(
+            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+            [seed]
+        );
+        assert_eq!(take_frame_creations(), 1);
+    }
+}
+
 /// Two interleaved passes of priming calls, one function per cell, each
 /// reading its own copy of an `n`-entry table at a run-time index: every
-/// function's context is dropped as its call returns, so at most one table
-/// is held at a time, not all `n` until each function's second call.
+/// call evicts the previous function, keeping live slab space proportional
+/// to one table throughout both passes.
 #[test]
 fn interleaved_priming_calls_hold_one_context_at_a_time() {
-    use super::exec::{take_frame_creations, take_peak_frame_elems};
+    use super::exec::{measure_frame_elems, take_frame_creations};
     use super::ir::Instr;
 
     let n = 48usize;
@@ -747,8 +877,16 @@ fn interleaved_priming_calls_hold_one_context_at_a_time() {
     // n (n + 1) / 2 and each second call reads entry k + 1.
     let s0 = (n * (n + 1) / 2) as f64;
     for k in 0..n {
-        let x = op("+", vec![op("-", vec![op("+", sum_a.clone()), json!(s0)]), json!(k + 1)]);
-        equations.push(json!({"lhs": format!("b{k}"), "rhs": apply(&format!("lookup{k}"), json!({"x": x}))}));
+        let x = op(
+            "+",
+            vec![
+                op("-", vec![op("+", sum_a.clone()), json!(s0)]),
+                json!(k + 1),
+            ],
+        );
+        equations.push(
+            json!({"lhs": format!("b{k}"), "rhs": apply(&format!("lookup{k}"), json!({"x": x}))}),
+        );
     }
     let mut dy = model["equations"][1].clone();
     dy["rhs"]["expr"] = op("+", sum_b);
@@ -770,13 +908,11 @@ fn interleaved_priming_calls_hold_one_context_at_a_time() {
     let mut scratch = scratch_with(&compiled, prog);
     let params = compiled.debug_resolve_params(&Default::default());
     take_frame_creations();
-    take_peak_frame_elems();
+    let (dy, peak, live) =
+        measure_frame_elems(|| fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params));
     // b_k = (k + 1) + k.
-    assert_eq!(
-        fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
-        [(n * n) as f64]
-    );
-    let peak = take_peak_frame_elems();
+    assert_eq!(dy, [(n * n) as f64]);
+    assert_eq!(live, 0);
     assert!(
         peak <= 2 * table_elems,
         "peak {peak} slab elements for {n} tables of {table_elems}"
@@ -840,6 +976,7 @@ fn rows_budget_nested_calls_in_a_branch_per_parent_frame() {
     assert_eq!(st.refused, 0, "{st:?}");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn rows_cap_shares_for_batched_fused_registers() {
     let mut params = vec!["x".to_owned()];
@@ -935,9 +1072,16 @@ fn rows_finish_the_sweep_scalar_after_a_call_fault() {
         )
     };
     let (scalar, fault) = run(false);
-    for ways in [1, 3] {
-        force_split(Some(ways));
-        let _split = Split;
+    #[cfg(not(target_arch = "wasm32"))]
+    let widths = [1, 3];
+    #[cfg(target_arch = "wasm32")]
+    let widths = [1];
+    for ways in widths {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _split = {
+            force_split(Some(ways));
+            Split
+        };
         take_row_stats();
         let (rows, row_fault) = run(true);
         assert_bits_eq(&rows, &scalar, "call fault vs scalar");
@@ -991,8 +1135,10 @@ fn rows_replay_a_function_priming_fault_on_the_first_evaluation() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Split;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Split {
     fn drop(&mut self) {
         force_split(None);
@@ -1001,8 +1147,11 @@ impl Drop for Split {
 
 #[test]
 fn rows_in_a_serial_rhs_workspace_do_not_split() {
-    force_split(Some(3));
-    let _split = Split;
+    #[cfg(not(target_arch = "wasm32"))]
+    let _split = {
+        force_split(Some(3));
+        Split
+    };
     let _on = Rows::set(true);
     let prog = native_rhs(call_doc(5, 7, -1e9));
     take_row_stats();
@@ -1015,6 +1164,7 @@ fn rows_in_a_serial_rhs_workspace_do_not_split() {
 /// Every row split across threads (a forced width of 3, so shares are
 /// uneven and some hold a single lane): the same values and faults as the
 /// serial row walk and the scalar sweep, for each of the shapes above.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn rows_split_across_threads() {
     force_split(Some(3));

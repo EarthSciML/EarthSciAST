@@ -71,8 +71,8 @@
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
 use super::interp::{
-    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one, run_frames,
-    scalar_src, take_frames,
+    BlockOp, Builder, FrameCache, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one,
+    run_frames, scalar_src, take_frames,
 };
 use super::kernels::{count_bisects, count_one};
 use super::resolve::{Slab, src_base, state_ptr};
@@ -236,7 +236,7 @@ impl RowCodes {
         env: &Env,
         slab: Slab,
         from: usize,
-        funcs: &mut Funcs,
+        funcs: &mut FrameCache,
         threads: usize,
     ) -> Outcome {
         let prog = env.prog;
@@ -302,9 +302,6 @@ const _: () = {
     const fn send<T: Send>() {}
     send::<RowCodes>();
 };
-
-/// A thread's function contexts ([`Scratch::funcs`]).
-type Funcs = Vec<Option<Box<FuncFrames>>>;
 
 /// What a slab offset holds while the body is decoded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -442,7 +439,7 @@ pub(super) struct RowSweep {
     lane_tabs: Vec<Vec<i64>>,
     /// The function contexts of row shares 1, 2, ... (share 0 runs on the
     /// calling thread with its own).
-    share_funcs: Vec<Funcs>,
+    share_funcs: Vec<FrameCache>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1536,7 +1533,7 @@ impl RowSweep {
         slab: Slab,
         spc: usize,
         from: usize,
-        funcs: &mut Funcs,
+        funcs: &mut FrameCache,
         threads: usize,
     ) -> Outcome {
         if self.dead {
@@ -1610,7 +1607,7 @@ impl RowSweep {
         slab: Slab,
         out: *mut f64,
         s: usize,
-        funcs: &mut Funcs,
+        funcs: &mut FrameCache,
         threads: usize,
     ) -> Result<(), Abort> {
         let ways = self.ways(threads);
@@ -1647,7 +1644,7 @@ impl RowSweep {
         slab: Slab,
         out: *mut f64,
         sig: &[usize],
-        funcs: &mut Funcs,
+        funcs: &mut FrameCache,
         ways: usize,
     ) -> Result<(), Abort> {
         let prog = env.prog;
@@ -1740,12 +1737,13 @@ impl RowSweep {
         env: &Env,
         slab: Slab,
         sig: &[usize],
-        funcs: &mut Funcs,
+        funcs: &mut FrameCache,
         ways: usize,
     ) -> Result<(), Abort> {
         use std::sync::atomic::{AtomicU8, Ordering};
         if self.share_funcs.len() < ways - 1 {
-            self.share_funcs.resize_with(ways - 1, Vec::new);
+            self.share_funcs
+                .resize_with(ways - 1, || funcs.empty_row_share());
         }
         let mut share_funcs = std::mem::take(&mut self.share_funcs);
         let res: SmallVec<[AtomicU8; 16]> = (0..ways).map(|_| AtomicU8::new(0)).collect();
@@ -1769,6 +1767,8 @@ impl RowSweep {
             precision: crate::precision::active(),
             ways,
         };
+        #[cfg(test)]
+        let measurement = frame_measurement();
         super::pool::run(ways, &|k| {
             let sh = &sh;
             let w = sh.rs.w;
@@ -1802,7 +1802,12 @@ impl RowSweep {
                 hi,
             };
             // SAFETY: the shares' lanes are disjoint; the caller's contract.
-            let code = match unsafe { cx.exec(0, sh.rs.ops.len(), None, 0) } {
+            let run = || unsafe { cx.exec(0, sh.rs.ops.len(), None, 0) };
+            #[cfg(test)]
+            let outcome = with_frame_measurement(measurement.clone(), run);
+            #[cfg(not(test))]
+            let outcome = run();
+            let code = match outcome {
                 Ok(()) => 0,
                 Err(Abort::Unavailable) => 1,
                 Err(Abort::Fault) => 2,
@@ -1810,6 +1815,10 @@ impl RowSweep {
             };
             sh.res[k].store(code, Ordering::Relaxed);
         });
+        #[cfg(test)]
+        for cache in &share_funcs {
+            cache.note_capacity();
+        }
         self.share_funcs = share_funcs;
         // Leave the remainder to scalar replay after a call fault. Otherwise
         // prefer demotion, which can keep more steps row-wise.
@@ -1832,7 +1841,7 @@ impl RowSweep {
         _: &Env,
         _: Slab,
         _: &[usize],
-        _: &mut Funcs,
+        _: &mut FrameCache,
         _: usize,
     ) -> Result<(), Abort> {
         unreachable!("rows never split on wasm")
@@ -1858,8 +1867,8 @@ struct Share<'a> {
     ibuf: *mut i64,
     sbuf: *mut u8,
     sig: &'a [usize],
-    funcs0: *mut Funcs,
-    funcs: *mut Funcs,
+    funcs0: *mut FrameCache,
+    funcs: *mut FrameCache,
     res: &'a [std::sync::atomic::AtomicU8],
     precision: Precision,
     ways: usize,
@@ -1883,7 +1892,7 @@ struct RowCx<'a> {
     ibuf: *mut i64,
     sbuf: *mut u8,
     sig: &'a [usize],
-    funcs: std::cell::RefCell<&'a mut Funcs>,
+    funcs: std::cell::RefCell<&'a mut FrameCache>,
     /// The lanes this context runs: a share of the row.
     lo: usize,
     hi: usize,
@@ -2252,7 +2261,7 @@ impl RowCx<'_> {
                 k += 1;
             });
         }
-        funcs[func_of(prog, rc.pc)] = Some(ff);
+        funcs.put(func_of(prog, rc.pc), ff);
         Ok(())
     }
 
