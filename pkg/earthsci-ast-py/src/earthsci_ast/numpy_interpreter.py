@@ -1244,20 +1244,7 @@ def eval_expr(expr: Expr, ctx: EvalContext, *, _use_shared: bool = True) -> floa
         if len(expr.args) != 3:
             raise NumpyInterpreterError("ifelse expects 3 args")
         cond = eval_expr(expr.args[0], ctx)
-        # Inside a recurrence body a SCALAR-conditioned `ifelse` evaluates ONLY
-        # the selected branch (esm-spec §4.3.1.1). This is required, not an
-        # optimization: it is what keeps a guarded self-read from being evaluated
-        # at the first cell, where the base case is taken and the lagged position
-        # has not been published — and an unpublished self-read is a fault, not a
-        # value, precisely so a wrong number cannot be laundered out of one. Gated
-        # on ``ctx.recur`` so every other document keeps the eager, whole-array
-        # form its stencil bodies rely on.
-        if ctx.recur is not None and np.ndim(cond) == 0:
-            taken = expr.args[1] if float(cond) != 0.0 else expr.args[2]
-            return eval_expr(taken, ctx)
-        a = eval_expr(expr.args[1], ctx)
-        b = eval_expr(expr.args[2], ctx)
-        return _apply_ifelse(cond, a, b)
+        return _eval_ifelse(cond, expr.args, lambda i, c: eval_expr(expr.args[i], c), ctx)
     if op in (">", "<", ">=", "<=", "==", "!="):
         if len(expr.args) != 2:
             raise NumpyInterpreterError(f"{op} expects 2 args")
@@ -1583,18 +1570,9 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
     if op == "ifelse":
         if len(args) != 3:
             return _compile_delegate(expr)
-        cc = _compile_expr(args[0])
-        ac = _compile_expr(args[1])
-        bc = _compile_expr(args[2])
+        parts = [_compile_expr(arg) for arg in args]
 
-        def f_ifelse(ctx):
-            cond = cc(ctx)
-            # Match the tree walker's lazy scalar guards during a recurrence sweep.
-            if ctx.recur is not None and np.ndim(cond) == 0:
-                return ac(ctx) if float(cond) != 0.0 else bc(ctx)
-            return _apply_ifelse(cond, ac(ctx), bc(ctx))
-
-        return f_ifelse
+        return lambda ctx: _eval_ifelse(parts[0](ctx), args, lambda i, c: parts[i](c), ctx)
 
     if op == "true":
         return lambda ctx: 1.0
@@ -1759,7 +1737,9 @@ def _faq_body_preserves_cell_axes(faq: ExprNode, ctx: EvalContext, symbols: set[
     )
 
 
-def _is_box_scalar(expr: Expr, ctx: EvalContext, symbols: set[str]) -> bool:
+def _is_box_scalar(
+    expr: Expr, ctx: EvalContext, symbols: set[str], *, allow_faq: bool = True
+) -> bool:
     """Check that a per-cell scalar expression preserves the enclosing box axes.
 
     A pointwise operator on cell scalars is safe. An index into an ordinary
@@ -1769,22 +1749,73 @@ def _is_box_scalar(expr: Expr, ctx: EvalContext, symbols: set[str]) -> bool:
     if not isinstance(expr, ExprNode):
         return (isinstance(expr, str) and expr in symbols) or _gather_operand_shape(expr, ctx) == ()
     if expr.op == "faq":
-        return not expr.output_idx and _faq_body_preserves_cell_axes(expr, ctx, symbols)
+        return (
+            allow_faq and not expr.output_idx and _faq_body_preserves_cell_axes(expr, ctx, symbols)
+        )
     if expr.op == "index" and len(expr.args) > 1:
         base, *subscripts = expr.args
-        if not all(_is_box_scalar(subscript, ctx, symbols) for subscript in subscripts):
+        if not all(
+            _is_box_scalar(subscript, ctx, symbols, allow_faq=allow_faq) for subscript in subscripts
+        ):
             return False
         if isinstance(base, ExprNode) and base.op == "faq":
-            return len(base.output_idx or []) == len(subscripts) and _faq_body_preserves_cell_axes(
-                base, ctx, symbols
+            return (
+                allow_faq
+                and len(base.output_idx or []) == len(subscripts)
+                and _faq_body_preserves_cell_axes(base, ctx, symbols)
             )
         if _frame_symbol_occurs_free(base, symbols):
             return False
         shape = _gather_operand_shape(base, ctx)
         return shape is not None and len(shape) == len(subscripts)
     if _cell_operator(expr) is not None or (expr.op == "Pre" and len(expr.args) == 1):
-        return all(_is_box_scalar(arg, ctx, symbols) for arg in expr.args)
+        return all(_is_box_scalar(arg, ctx, symbols, allow_faq=allow_faq) for arg in expr.args)
     return expr.op in ("const", "true", "false") and _gather_operand_shape(expr, ctx) == ()
+
+
+def _eval_ifelse(
+    cond: Any, args: list[Expr], evaluate: Callable[[int, EvalContext], Any], ctx: EvalContext
+) -> Any:
+    if np.ndim(cond) == 0:
+        selected = 1 if cond else 2
+        if ctx.recur is not None:
+            return evaluate(selected, ctx)
+        # An unselected scalar cannot contribute axes to the result.
+        if _gather_operand_shape(args[3 - selected], ctx) == ():
+            return np.asarray(evaluate(selected, ctx))
+
+    symbols = {name for name in ctx.index_box if np.ndim(ctx.locals.get(name))}
+    # A packed selection has one axis of cells. Only pointwise scalar expressions
+    # can use it. A nested FAQ may need the original Cartesian axes.
+    if not symbols or not all(_is_box_scalar(arg, ctx, symbols, allow_faq=False) for arg in args):
+        return _apply_ifelse(cond, evaluate(1, ctx), evaluate(2, ctx))
+
+    # A nested map reshapes only the enclosing coordinates it captures.
+    # Unused coordinates can retain incompatible axes or expand the mask.
+    names = [
+        name
+        for name in ctx.index_box
+        if name in symbols and any(_frame_symbol_occurs_free(arg, {name}) for arg in args)
+    ]
+    condition, *coordinates = np.broadcast_arrays(cond, *(ctx.locals[name] for name in names))
+    mask = condition.astype(bool)
+    if not mask.size:
+        return np.empty(mask.shape)
+    if mask.all():
+        return np.broadcast_to(evaluate(1, ctx), mask.shape).copy()
+    if not mask.any():
+        return np.broadcast_to(evaluate(2, ctx), mask.shape).copy()
+
+    def selected_values(index: int, cells: np.ndarray) -> np.ndarray:
+        bindings = {**ctx.locals, **{name: axis[cells] for name, axis in zip(names, coordinates)}}
+        return np.asarray(evaluate(index, replace(ctx, locals=bindings, shared_values=None)))
+
+    yes = selected_values(1, mask)
+    no = selected_values(2, ~mask)
+    result = np.empty(mask.shape, dtype=np.result_type(yes, no))
+    result[mask] = yes
+    result[~mask] = no
+    return result
 
 
 def _is_rectangular_faq_map(faq: ExprNode) -> bool:

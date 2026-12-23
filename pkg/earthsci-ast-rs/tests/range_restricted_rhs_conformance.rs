@@ -761,6 +761,28 @@ fn lanes_error(c: &Value) -> Result<(), String> {
 }
 
 #[test]
+fn makearray_elementwise_fixture_has_consistent_units() {
+    use earthsci_ast::{StructuralErrorCode, load_path, validate};
+
+    let path = common::repo_fixture(
+        "conformance/range_restricted_rhs/fixtures/lanes_makearray_one_cell_elementwise.esm",
+    );
+    let file = load_path(&path).expect("elementwise makearray fixture loads");
+    let result = validate(&file);
+    let errors: Vec<_> = result
+        .structural_errors
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.code,
+                StructuralErrorCode::UnitInconsistency | StructuralErrorCode::UnitParseError
+            )
+        })
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
 fn range_restricted_rhs_manifest() {
     let m = manifest();
     assert_eq!(m["compiler"], "native");

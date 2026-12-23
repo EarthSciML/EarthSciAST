@@ -236,7 +236,7 @@ end
         # Kill switch leaves every level's fills on the per-column path.
         mn = getfield(_sb_ir(bld(false)), :mat_batches)
         @test all(s -> isempty(s.groups), mn)
-        @test all(i -> length(mn[i].rest) == length(mat[i][1]), eachindex(mn))
+        @test all(i -> length(mn[i].rest) == length(mat[i].scalars), eachindex(mn))
     end
 
     # ── Non-congruent entries stay out ───────────────────────────────────────

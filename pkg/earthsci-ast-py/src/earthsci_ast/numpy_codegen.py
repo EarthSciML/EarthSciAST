@@ -58,7 +58,6 @@ from .numpy_interpreter import (
     _apply_bool_reduce,
     _apply_cmp,
     _apply_div,
-    _apply_ifelse,
     _apply_minmax,
     _apply_not,
     _apply_pow,
@@ -118,7 +117,6 @@ _BASE_NS: dict[str, Any] = {
     "_apply_bool_reduce": _apply_bool_reduce,
     "_apply_not": _apply_not,
     "_apply_minmax": _apply_minmax,
-    "_apply_ifelse": _apply_ifelse,
 }
 
 
@@ -248,7 +246,9 @@ class _Emitter:
                 return ("const", evaluate(self.fold_ctx))
             except (NumpyInterpreterError, ArithmeticError, IndexError, ValueError) as error:
                 raise _Decline from error
-        if expr.share_operands:
+        # Keep branch evaluation inside the closure so it can bind only the
+        # selected box cells before evaluating an arm.
+        if expr.share_operands or expr.op == "ifelse":
             var = self.fresh("t")
             self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
             self.sym_vars.clear()
@@ -422,17 +422,6 @@ class _Emitter:
             items = ", ".join(self.ref(p) for p in parts)
             self.line(f"{var} = _apply_minmax([{items}], {self.intern(uf)})")
             self.release(*parts)
-            return ("dyn", var)
-
-        if op == "ifelse":
-            if len(args) != 3:
-                return ("dyn", self.delegate(expr))
-            c = self.emit(args[0])
-            a = self.emit(args[1])
-            b = self.emit(args[2])
-            var = self.fresh("t")
-            self.line(f"{var} = _apply_ifelse({self.ref(c)}, {self.ref(a)}, {self.ref(b)})")
-            self.release(c, a, b)
             return ("dyn", var)
 
         # "true"/"false" (no args) are static and folded above; anything else

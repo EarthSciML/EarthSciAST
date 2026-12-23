@@ -43,7 +43,7 @@ def test_registry():
 
 def test_report_names_every_document_pass():
     prob = esm_problem(_doc(), (0.0, 1.0))
-    pushdown, power = prob.compiler_report.passes
+    pushdown, power, simplification = prob.compiler_report.passes
     assert (pushdown.name, pushdown.level, pushdown.backend, pushdown.ran) == (
         "projection_pushdown",
         "document",
@@ -58,6 +58,13 @@ def test_report_names_every_document_pass():
         True,
         0,
     )
+    # Simplification is on by default too; nothing here to rewrite either.
+    assert (
+        simplification.name,
+        simplification.level,
+        simplification.ran,
+        simplification.fired,
+    ) == ("simplification", "document", True, 0)
 
 
 def test_switch_off_builds_the_same():

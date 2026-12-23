@@ -721,10 +721,14 @@ jobs:
           WORKFLOW_HASH: ${{ hashFiles('.github/workflows/conformance-testing.yml') }}
         run: |
           rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
-          build_id=$(git ls-files --stage -z -- .cargo pkg/.cargo \
-            pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml,build.rs,src} \
+          cargo_inputs=(.cargo pkg/.cargo pkg/earthsci-ast-rs/{.cargo,Cargo.toml,Cargo.lock,cli/Cargo.toml})
+          cargo_id=$(git ls-files --stage -z -- "${cargo_inputs[@]}" | sha256sum | cut -d ' ' -f 1)
+          build_id=$(git ls-files --stage -z -- "${cargo_inputs[@]}" pkg/earthsci-ast-rs/{build.rs,src} \
             | sha256sum | cut -d ' ' -f 1)
-          echo "key=rust-scaling-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id-$build_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
+          platform="$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$rustc_id"
+          echo "key=rust-scaling-v1-$platform-$build_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
+          echo "compiler-prefix=rust-scaling-sccache-v1-$platform-" >> "$GITHUB_OUTPUT"
+          echo "compiler-key=rust-scaling-sccache-v1-$platform-$cargo_id-$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust scaling adapter
         if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' }}
@@ -734,14 +738,39 @@ jobs:
           path: &rust-scaling-bin pkg/earthsci-ast-rs/target/release/earthsci-scaling-adapter-rust
           key: ${{ steps.rust-scaling-key.outputs.key }}
 
+      # A source change invalidates the executable, but its release dependencies
+      # are reusable. A separate bounded cache keeps release entries from
+      # displacing native and WASM entries in the local sccache store.
+      - name: Restore Rust scaling compiler cache
+        if: ${{ !cancelled() && steps.rust-scaling-key.outcome == 'success' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
+        id: rust-scaling-compiler-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-scaling-sccache
+          key: ${{ steps.rust-scaling-key.outputs.compiler-key }}
+          restore-keys: ${{ steps.rust-scaling-key.outputs.compiler-prefix }}
+
       - name: Build Rust scaling adapter
         if: ${{ !cancelled() && matrix.rust == 'stable' && steps.rust-scaling-cache.outputs.cache-hit != 'true' }}
         id: rust-scaling-build
         env:
           RUSTFLAGS: -C llvm-args=-align-loops=64
+          SCCACHE_DIR: ${{ runner.temp }}/earthsci-scaling-sccache
+          # The native test cache already has a server on the default port.
+          SCCACHE_SERVER_PORT: '4227'
         # Keep solve enabled as in the sweep so the timed build includes the
         # constructor's initialization checks.
-        run: cargo build --locked --release --features conformance-adapters --bin earthsci-scaling-adapter-rust
+        run: |
+          cargo build --locked --release --features conformance-adapters --bin earthsci-scaling-adapter-rust
+          sccache --show-stats || true
+
+      - name: Save Rust scaling compiler cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-scaling-build.outcome == 'success' && steps.rust-scaling-compiler-cache.outcome == 'success' && steps.rust-scaling-compiler-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-scaling-sccache
+          key: ${{ steps.rust-scaling-key.outputs.compiler-key }}
 
       - name: Save Rust scaling adapter
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-scaling-build.outcome == 'success' && steps.rust-scaling-cache.outcome == 'success' }}

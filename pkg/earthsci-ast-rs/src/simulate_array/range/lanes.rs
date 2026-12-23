@@ -1252,7 +1252,11 @@ impl Rewriter<'_> {
                         .filter(|set| self.sets.iter().any(|x| x == set))
                     {
                         Some(set) => {
-                            let own = self.own_set(s, sc).as_deref() == Some(set);
+                            // Along a lane set of one cell, that cell is
+                            // every lane's own: a read at it is local too.
+                            let own = self.own_set(s, sc).as_deref() == Some(set)
+                                || (self.sizes.get(set) == Some(&1)
+                                    && sc.literal_index(s) == Some(1));
                             if !own {
                                 (self.off_cell)(&root, d);
                                 return self.refuse(format_args!(
@@ -1628,12 +1632,13 @@ impl Rewriter<'_> {
     /// An array `faq` region value of a makearray read at `subs`, at one
     /// cell of its region. The value must fit the region exactly — each
     /// output axis over the region's own bounds, along a lane set the whole
-    /// set (`from` it or `[1, n]`); then, positions being absolute
-    /// (§4.3.2), the region's element at the read is the
-    /// value's element at the same coordinate, so an output index along a
-    /// lane set is bound to the lane's cell and one along another axis to
-    /// that axis's subscript. Anything else is refused (the Julia binding
-    /// refuses the same documents).
+    /// set (`from` it or `[1, n]`), the region's singleton axes either
+    /// carried or left out (§4.3.2); then, positions being absolute, the
+    /// region's element at the read is the value's element at the same
+    /// coordinate, so an output index along a lane set is bound to the
+    /// lane's cell and one along another axis to that axis's subscript, and
+    /// a left-out axis is read only at its one cell. Anything else is
+    /// refused (the Julia binding refuses the same documents).
     fn region_faq(
         &mut self,
         f: &ExpressionNode,
@@ -1643,16 +1648,42 @@ impl Rewriter<'_> {
         sc: &LScope,
     ) -> RResult<Expr> {
         let outs = f.output_idx.as_deref().unwrap_or_default();
-        if outs.len() != region.len() {
-            return self.refuse("holds a faq region value that does not fit its region");
+        let mut bounds = Vec::with_capacity(region.len());
+        for b in region {
+            let Some(lohi) = crate::types::region_bounds(b) else {
+                return self.refuse("holds a makearray with a symbolic region bound");
+            };
+            bounds.push(lohi);
         }
+        // An array value has its region's shape, or that shape with the
+        // region's singleton axes left out (§4.3.2): a value over a region
+        // one cell wide along an axis need not carry that axis.
+        let singleton: Vec<_> = bounds.iter().map(|[lo, hi]| lo == hi).collect();
+        let Ok(cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
+            return self.refuse("holds a faq region value that does not fit its region");
+        };
         let ranges = f.ranges.clone().unwrap_or_default();
         let mut binds = Vec::with_capacity(outs.len());
         let mut guards = Vec::new();
-        for (d, o) in outs.iter().enumerate() {
-            let Some([lo, hi]) = crate::types::region_bounds(&region[d]) else {
-                return self.refuse("holds a makearray with a symbolic region bound");
+        // A left-out axis is one cell of the region. Along a lane set the
+        // caller has checked that the region is the whole set; along another
+        // axis the read is in the region only at that cell.
+        for d in (0..region.len()).filter(|&d| !cover[d]) {
+            if lane_axes[d].is_some() {
+                continue;
+            }
+            let [lo, _] = bounds[d];
+            let Expr::Variable(x) = &subs[d] else {
+                return self.refuse("subscripts a makearray at a computed position");
             };
+            let sub = sc.alias(x).cloned().unwrap_or_else(|| subs[d].clone());
+            match sc.inner_extent(x).map(|(_, extent)| extent) {
+                Some((start, stop)) if start == lo && stop == lo => {}
+                _ => guards.push(op_node("==", vec![sub, Expr::Integer(lo)])),
+            }
+        }
+        for (o, d) in outs.iter().zip((0..region.len()).filter(|&d| cover[d])) {
+            let [lo, hi] = bounds[d];
             let range = ranges.get(o);
             let b = match &lane_axes[d] {
                 Some(set) => {
@@ -1786,7 +1817,10 @@ impl Rewriter<'_> {
             }
             let v = match value {
                 Expr::Number(_) | Expr::Integer(_) => value.clone(),
-                Expr::Operator(f) if f.op == "faq" => self.lane_array_faq(f, &lane_set)?,
+                Expr::Operator(f) if f.op == "faq" => {
+                    let f = self.complete_region_faq(f, region)?;
+                    self.lane_array_faq(&f, &lane_set)?
+                }
                 _ => return self.refuse("holds a makearray region value with no lane form"),
             };
             new_regions.push(r);
@@ -1805,6 +1839,56 @@ impl Rewriter<'_> {
         nm.regions = Some(new_regions);
         nm.values = Some(new_values);
         Ok((Expr::operator(nm), shape))
+    }
+
+    /// Restore omitted singleton outputs before replacing the lane-set
+    /// axes. Explicit singleton outputs also keep placement unambiguous
+    /// when the resulting lane axis has capacity one.
+    fn complete_region_faq(
+        &self,
+        f: &Arc<ExpressionNode>,
+        region: &[[RegionBound; 2]],
+    ) -> RResult<Arc<ExpressionNode>> {
+        let outs = f.output_idx.as_deref().unwrap_or_default();
+        if outs.is_empty() || outs.len() == region.len() {
+            return Ok(Arc::clone(f));
+        }
+        let bounds: Vec<_> = region
+            .iter()
+            .filter_map(crate::types::region_bounds)
+            .collect();
+        let singleton: Vec<_> = bounds.iter().map(|[lo, hi]| lo == hi).collect();
+        let Ok(cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
+            return self.refuse("holds a faq region value that does not fit its region");
+        };
+        let mut n = ExpressionNode::clone(f);
+        let ranges = n.ranges.get_or_insert_with(HashMap::new);
+        let expr = Expr::Operator(Arc::clone(f));
+        let mut names = free_names(&expr, Binders::SCOPE);
+        collect_binders(&expr, Binders::SCOPE, &mut names);
+        names.extend(outs.iter().cloned());
+        let mut dummy = self.lane.to_string();
+        let mut outs = outs.iter();
+        n.output_idx = Some(
+            cover
+                .iter()
+                .zip(bounds)
+                .map(|(&covered, bound)| {
+                    if covered {
+                        return outs.next().expect("region output").clone();
+                    }
+                    loop {
+                        dummy.push('_');
+                        if !names.contains(&dummy) {
+                            break;
+                        }
+                    }
+                    ranges.insert(dummy.clone(), crate::types::RangeSpec::Interval(bound));
+                    dummy.clone()
+                })
+                .collect(),
+        );
+        Ok(Arc::new(n))
     }
 
     /// An array `faq` over the lane box: its outputs along the lane sets
@@ -4157,6 +4241,80 @@ mod tests {
             });
         }
         n
+    }
+
+    #[test]
+    fn makearray_one_level_regions_with_inline_tables_have_linear_lane_work() {
+        use crate::simulate_array::tape::take_sub_box_key_comparisons;
+
+        let measure = |nz| {
+            let regions: Vec<_> = (1..=nz).map(|k| json!([[1, 2], [k, k], [1, 2]])).collect();
+            let values: Vec<_> = (1..=nz)
+                .map(|k| {
+                    json!({
+                        "op": "faq", "args": [], "output_idx": ["i", "b"],
+                        "ranges": {"i": [1, 2], "b": [1, 2]},
+                        "expr": {"op": "*", "args": [
+                            {"op": "index", "args": ["u", "i", k, "b"]},
+                            {"op": "index", "args": [
+                                {"op": "const", "args": [], "value": [2.0, 3.0], "units": "1/s"},
+                                "b"
+                            ]}
+                        ]}
+                    })
+                })
+                .collect();
+            let doc = json!({
+                "esm": "1.2.0",
+                "metadata": {"name": "lane_regions"},
+                "index_sets": {
+                    "x": {"kind": "interval", "size": 2},
+                    "z": {"kind": "interval", "size": nz},
+                    "b": {"kind": "interval", "size": 2}
+                },
+                "models": {"M": {
+                    "variables": {"u": {"type": "unknown", "units": "1",
+                        "shape": ["x", "z", "b"], "default": 1.0}},
+                    "equations": [{
+                        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                        "rhs": {"op": "makearray", "args": [], "regions": regions, "values": values}
+                    }]
+                }}
+            });
+            let prob = crate::esm_problem(
+                crate::ProblemInput::Json(&doc),
+                (0.0, 1.0),
+                crate::ProblemOptions {
+                    compiler: Some(crate::Compiler::Native),
+                    ..Default::default()
+                },
+            )
+            .expect("whole-domain program");
+            take_sub_box_key_comparisons();
+            let lanes = crate::rhs_program(&prob)
+                .unwrap()
+                .lanes(
+                    LaneKind::Columns {
+                        sets: vec!["x".into()],
+                    },
+                    2,
+                )
+                .expect("column lanes");
+            (
+                take_sub_box_key_comparisons(),
+                per_call_elements(&lanes.inner.prog),
+            )
+        };
+        let ((small_build, small_eval), (large_build, large_eval)) = (measure(8), measure(32));
+        // Allow extra comparisons from hash collisions as the table grows.
+        assert!(
+            small_build > 0 && large_build > 0 && large_build <= 5 * small_build,
+            "sub-box key comparisons: {small_build} to {large_build}"
+        );
+        assert!(
+            small_eval > 0 && large_eval <= 4 * small_eval,
+            "tape writes: {small_eval} to {large_eval}"
+        );
     }
 
     /// A lane call's work and a workspace's storage do not grow with the

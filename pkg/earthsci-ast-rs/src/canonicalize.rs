@@ -855,7 +855,7 @@ pub(crate) fn push_scientific(out: &mut String, digits: &str, exp: i32, force_fr
 /// Object properties whose value is a NAME-KEYED map (esm-schema.json): a map's
 /// keys are names, never fields, so a variable NAMED `units` is not a units
 /// string. The same list in every binding.
-const DOCUMENT_MAP_KEYS: &[&str] = &[
+pub(crate) const DOCUMENT_MAP_KEYS: &[&str] = &[
     "bind",
     "bindings",
     "coordinates",
@@ -888,7 +888,8 @@ const DOCUMENT_MAP_KEYS: &[&str] = &[
 ];
 
 /// Free-form objects (schema `additionalProperties: true`), never descended.
-const DOCUMENT_FREE_KEYS: &[&str] = &["attrs", "config", "metadata", "reader_options", "x_esd"];
+pub(crate) const DOCUMENT_FREE_KEYS: &[&str] =
+    &["attrs", "config", "metadata", "reader_options", "x_esd"];
 
 /// Every number of a JSON value in canonical form (CONFORMANCE §5.5.3.1),
 /// at every depth: the numbers the document readers produce.

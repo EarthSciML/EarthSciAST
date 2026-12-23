@@ -37,7 +37,9 @@ One optimization pass ([`optimization_passes`]):
   kernels; `:xla`, the out-of-place form the StableHLO emitter lowers); empty
   for a document pass, which every compiler consumes;
 * `default_on` — whether it runs when no switch names it;
-* `may_change` — `:nothing`, or `:last_bits` (a document pass only);
+* `may_change` — `:nothing`, `:last_bits` (a document pass only), or
+  `:nan_payload` (a NaN result may have another sign and payload; every other
+  value keeps its bits);
 * `summary` — what it does.
 """
 struct PassInfo
@@ -70,6 +72,13 @@ const _PASSES = (
         "a power whose exponent is a literal multiple of one half between -4 and 4 " *
             "becomes multiplications, a division and a square root (esm-libraries-spec " *
             "§2.5.14, \"Power lowering\")",
+        nothing
+    ),
+    PassInfo(
+        "simplification", :document, (), true, :nan_payload,
+        "exact algebraic rewrites: double negation, signs, identities with one and zero, " *
+            "exact literal folds, and an `ifelse` whose condition is known or repeated " *
+            "(esm-libraries-spec §2.5.14, \"Simplification\")",
         nothing
     ),
     PassInfo(
@@ -133,9 +142,9 @@ What one pass did in one build: `name`, `level` (`:document` or `:backend`),
 `backend` (the backend a backend pass ran for, `:native` or `:xla`; `nothing`
 for a document pass), `ran` (whether it ran; a pass that ran may have found
 nothing to do) and `fired` (how often it changed something, in the pass's own
-unit: models rewritten, powers rewritten, sub-trees merged, folds emitted,
-conditionals emitted to evaluate only their taken operand, prelude values
-tiered or shared, kernels merged away).
+unit: models rewritten, powers rewritten, simplification rules applied,
+sub-trees merged, folds emitted, conditionals emitted to evaluate only their
+taken operand, prelude values tiered or shared, kernels merged away).
 """
 struct PassRecord
     name::String

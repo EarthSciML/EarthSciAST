@@ -1,0 +1,199 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "guard_in_consumer_data",
+    "description": "a1[i] = tbl[idx[i]] over 4 nodes (a data subscript); `tbl` is a parameter over `rows` (4 entries) with an array default, a const array. `a1` has no guard of its own and reads out of range at node 4; its only consumer `y[i] = ifelse(i < 4, a1[i], 0)` excludes exactly that node. An arrayed observed is a value over its whole range (esm-spec \u00a74.3.3), so a1's read at node 4 happens whatever its consumer reads, and the run fails with E_TREEWALK_CONSTARRAY_OOB. The consumer's guard protects only the reads in its own expression. `D(s[i]) = y[i]` keeps both in the right-hand side.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 4
+    },
+    "nodes": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "tbl": {
+          "type": "parameter",
+          "shape": [
+            "rows"
+          ],
+          "default": [
+            10.0,
+            20.0,
+            30.0,
+            40.0
+          ]
+        },
+        "a1": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "shape": [
+            "nodes"
+          ],
+          "default": 0.0
+        },
+        "idx": {
+          "type": "parameter",
+          "shape": [
+            "nodes"
+          ],
+          "default": [
+            2.0,
+            3.0,
+            4.0,
+            5.0
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a1",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "tbl",
+                {
+                  "op": "index",
+                  "args": [
+                    "idx",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<",
+                  "args": [
+                    "i",
+                    4
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a1",
+                    "i"
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "nodes"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "y",
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "gather",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "y",
+              "time": 0.0,
+              "expected": -1.0,
+              "coords": {
+                "nodes": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

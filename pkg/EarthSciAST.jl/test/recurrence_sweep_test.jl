@@ -64,7 +64,11 @@ _rs_bits(x) = reinterpret(UInt64, collect(Float64, x))
     end
 end
 
-@testset "interpreter recurrence keeps guarded producer cells lazy" begin
+# `Q` reads `p[k + 1]`, out of range at k = 3, and `V` reads `Q` only under
+# `k < 3`. A consumer's guard does not protect a separately defined arrayed
+# observed (esm-spec §4.3.3): `Q` is evaluated over its whole range, so the
+# read at k = 3 faults under either compiler.
+@testset "a recurrence's guard does not protect its producer's cells" begin
     faq(body) = Dict{String, Any}(
         "op" => "faq", "args" => Any[], "output_idx" => ["k"],
         "ranges" => Dict("k" => Dict("from" => "cells")), "expr" => body
@@ -93,11 +97,17 @@ end
             )
         )
     )
-    prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
-    @test observed_field(prob, "V") == [5.0, 12.0, 12.0]
-    du = similar(prob.u0)
-    prob.f!(du, prob.u0, prob.p, 0.0)
-    @test du == [12.0]
+    for compiler in (:native, :interpreter)
+        err = try
+            prob = esm_problem(doc, (0.0, 1.0); compiler)
+            prob.f!(similar(prob.u0), prob.u0, prob.p, 0.0)
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.TreeWalkError
+        @test err !== nothing && err.code == "E_TREEWALK_CONSTARRAY_OOB"
+    end
 end
 
 # The fixtures whose conforming outcome is the fault (CONFORMANCE_SPEC §5.19.4):

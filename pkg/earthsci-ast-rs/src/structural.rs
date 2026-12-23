@@ -388,6 +388,8 @@ impl<'a> ModelCtx<'a> {
         } else {
             NameScope::WithSet(&declared, binders)
         };
+        seen.valid_shared.clear();
+        seen.scope_ids.clear();
         references_in_scope(
             expr,
             &scope,
@@ -741,9 +743,8 @@ impl<'a> ModelCtx<'a> {
             errors.append(&mut found);
             return seen.faq;
         }
-        let mut faq = false;
-        collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound, &mut faq);
-        collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound, &mut faq);
+        let lhs_has_faq = collect_bound_symbols_noting_faq(&equation.lhs, &mut eq_bound);
+        let rhs_has_faq = collect_bound_symbols_noting_faq(&equation.rhs, &mut eq_bound);
         // `eq_bound` holds every binder of both sides already.
         for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
             self.check_refs_with(
@@ -754,7 +755,7 @@ impl<'a> ModelCtx<'a> {
                 errors,
             );
         }
-        faq
+        lhs_has_faq || rhs_has_faq
     }
 
     /// Static `faq`-node constraints (RFC semiring-faq-unified-ir): an
@@ -5668,18 +5669,13 @@ fn collect_bound_symbols(expr: &crate::Expr, out: &mut HashSet<String>) {
     crate::binders::collect_binders(expr, Binders::ALL, out);
 }
 
-/// [`collect_bound_symbols`], also noting in `faq` whether a `faq` node was
-/// reached.
-fn collect_bound_symbols_noting_faq(expr: &crate::Expr, out: &mut HashSet<String>, faq: &mut bool) {
-    collect_bound_symbols(expr, out);
-    *faq |= expr_has_faq(expr);
-}
-
-fn expr_has_faq(expr: &crate::Expr) -> bool {
-    match expr {
-        crate::Expr::Operator(node) => node.op == "faq" || node.any_child(&mut expr_has_faq),
-        _ => false,
-    }
+/// [`collect_bound_symbols`], also returning whether a `faq` node was reached.
+fn collect_bound_symbols_noting_faq(expr: &crate::Expr, out: &mut HashSet<String>) -> bool {
+    let mut faq = false;
+    crate::binders::collect_binders_with(expr, Binders::ALL, out, |node| {
+        faq |= node.op == "faq";
+    });
+    faq
 }
 
 /// Which half of a scoped reference `<system>.<name>` failed to resolve against
@@ -6083,20 +6079,54 @@ pub(crate) fn validate_expression_references_with_systems<S: std::hash::BuildHas
 /// The names in scope at one point of an expression: a declared set, with the
 /// index symbols bound on the way down layered over it, so entering a binding
 /// node does not copy the declared set.
-#[derive(Clone, Copy)]
 enum NameScope<'a> {
     Set(&'a dyn Fn(&str) -> bool),
-    With(&'a NameScope<'a>, &'a [&'a str]),
     WithSet(&'a NameScope<'a>, &'a HashSet<String>),
+    With {
+        outer: &'a NameScope<'a>,
+        names: &'a [&'a str],
+        cache_id: std::cell::OnceCell<usize>,
+    },
 }
 
 impl NameScope<'_> {
     fn contains(&self, name: &str) -> bool {
         match self {
             NameScope::Set(declared) => declared(name),
-            NameScope::With(outer, names) => names.contains(&name) || outer.contains(name),
             NameScope::WithSet(outer, names) => names.contains(name) || outer.contains(name),
+            NameScope::With { outer, names, .. } => names.contains(&name) || outer.contains(name),
         }
+    }
+
+    /// Identify the union of nested binders above the fixed scope at the root
+    /// of this walk. Only shared nodes need this key.
+    fn cache_id(&self, scope_ids: &mut HashMap<Vec<String>, usize>) -> usize {
+        let NameScope::With { cache_id, .. } = self else {
+            return 0;
+        };
+        *cache_id.get_or_init(|| {
+            let mut names = Vec::new();
+            let mut base = self;
+            while let NameScope::With {
+                outer,
+                names: bound,
+                ..
+            } = base
+            {
+                names.extend_from_slice(bound);
+                base = outer;
+            }
+            names.retain(|name| !base.contains(name));
+            names.sort_unstable();
+            names.dedup();
+            if names.is_empty() {
+                return 0;
+            }
+            let next_id = scope_ids.len() + 1;
+            *scope_ids
+                .entry(names.into_iter().map(str::to_owned).collect())
+                .or_insert(next_id)
+        })
     }
 }
 
@@ -6111,10 +6141,77 @@ struct RefWalkSeen<'r> {
     faq: bool,
     enum_node: bool,
     operators: Option<&'r crate::operator_refs::OperatorRegistry>,
+    scope_ids: HashMap<Vec<String>, usize>,
+    valid_shared: HashSet<(*const crate::ExpressionNode, usize)>,
+}
+
+impl RefWalkSeen<'_> {
+    fn with_binders(
+        &mut self,
+        outer: &NameScope<'_>,
+        binders: &[&str],
+        walk: impl FnOnce(&NameScope<'_>, &mut Self),
+    ) {
+        if binders.is_empty() {
+            walk(outer, self);
+        } else {
+            walk(
+                &NameScope::With {
+                    outer,
+                    names: binders,
+                    cache_id: std::cell::OnceCell::new(),
+                },
+                self,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn references_in_scope(
+    expr: &crate::Expr,
+    defined_vars: &NameScope<'_>,
+    system_refs: &HashMap<String, SystemInfo>,
+    local_scoped: &LocalScope,
+    base_path: &str,
+    equation_index: usize,
+    errors: &mut Vec<StructuralError>,
+    seen: &mut RefWalkSeen<'_>,
+) {
+    let shared = match expr {
+        crate::Expr::Operator(node) if std::sync::Arc::strong_count(node) > 1 => {
+            let key = (
+                std::sync::Arc::as_ptr(node),
+                defined_vars.cache_id(&mut seen.scope_ids),
+            );
+            if seen.valid_shared.contains(&key) {
+                return;
+            }
+            Some(key)
+        }
+        _ => None,
+    };
+    let error_count = errors.len();
+    check_expression_references(
+        expr,
+        defined_vars,
+        system_refs,
+        local_scoped,
+        base_path,
+        equation_index,
+        errors,
+        seen,
+    );
+    // Revisit invalid occurrences so validation still reports each diagnostic.
+    if let Some(key) = shared
+        && errors.len() == error_count
+    {
+        seen.valid_shared.insert(key);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_expression_references(
     expr: &crate::Expr,
     defined_vars: &NameScope<'_>,
     system_refs: &HashMap<String, SystemInfo>,
@@ -6215,25 +6312,22 @@ fn references_in_scope(
                 seen.faq = true;
                 let reads = def.reads(reg);
                 let captured: Vec<&str> = reads.binders.iter().map(String::as_str).collect();
-                let scope = if captured.is_empty() {
-                    *defined_vars
-                } else {
-                    NameScope::With(defined_vars, &captured)
-                };
                 let mut keys: Vec<&String> = r.bindings.keys().collect();
                 keys.sort();
-                for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
-                    references_in_scope(
-                        &r.bindings[k],
-                        &scope,
-                        system_refs,
-                        local_scoped,
-                        base_path,
-                        equation_index,
-                        errors,
-                        seen,
-                    );
-                }
+                seen.with_binders(defined_vars, &captured, |scope, seen| {
+                    for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
+                        references_in_scope(
+                            &r.bindings[k],
+                            scope,
+                            system_refs,
+                            local_scoped,
+                            base_path,
+                            equation_index,
+                            errors,
+                            seen,
+                        );
+                    }
+                });
                 // A bare `index` subscript anywhere in an expression counts
                 // as a binder in scope throughout it ([`collect_bound_symbols`]),
                 // and so it does when the expansion would put it there.
@@ -6288,22 +6382,19 @@ fn references_in_scope(
             // undefined.
             let bound = op_node.binders(Binders::ALL);
             seen.binder |= !bound.is_empty();
-            let scope = if bound.is_empty() {
-                *defined_vars
-            } else {
-                NameScope::With(defined_vars, &bound)
-            };
-            op_node.for_each_child(&mut |child| {
-                references_in_scope(
-                    child,
-                    &scope,
-                    system_refs,
-                    local_scoped,
-                    base_path,
-                    equation_index,
-                    errors,
-                    seen,
-                )
+            seen.with_binders(defined_vars, &bound, |scope, seen| {
+                op_node.for_each_child(&mut |child| {
+                    references_in_scope(
+                        child,
+                        scope,
+                        system_refs,
+                        local_scoped,
+                        base_path,
+                        equation_index,
+                        errors,
+                        seen,
+                    )
+                });
             });
         }
         crate::Expr::Number(_) | crate::Expr::Integer(_) => {
@@ -7093,17 +7184,23 @@ mod dependency_order_tests {
 
     #[test]
     fn a_leaf_subsystem_can_read_a_shared_rhs() {
-        let mut file = crate::load_string(
-            r#"{
-            "esm":"2.7.0","metadata":{"name":"shared RHS"},
-            "models":{"A":{"variables":{},"equations":[],"subsystems":{"S":{
-                "variables":{"u":{"type":"unknown","default":0}},
-                "equations":[{"lhs":{"op":"D","args":["u"],"wrt":"t"},"rhs":0}]
-            }}}}
-        }"#,
-        )
-        .expect("load leaf");
-        let mut rhs = crate::Expr::Variable("u".into());
+        check_leaf_subsystem_shared_rhs(shared_sum(crate::Expr::Variable("u".into())));
+    }
+
+    #[test]
+    fn a_leaf_subsystem_can_read_a_shared_indexed_rhs() {
+        let index = crate::Expr::operator(crate::ExpressionNode {
+            op: "index".into(),
+            args: vec![
+                crate::Expr::Variable("grid".into()),
+                crate::Expr::Variable("i".into()),
+            ],
+            ..Default::default()
+        });
+        check_leaf_subsystem_shared_rhs(shared_sum(index));
+    }
+
+    fn shared_sum(mut rhs: crate::Expr) -> crate::Expr {
         for _ in 0..32 {
             rhs = crate::Expr::operator(crate::ExpressionNode {
                 op: "+".into(),
@@ -7111,6 +7208,24 @@ mod dependency_order_tests {
                 ..Default::default()
             });
         }
+        rhs
+    }
+
+    fn check_leaf_subsystem_shared_rhs(rhs: crate::Expr) {
+        let mut file = crate::load_string(
+            r#"{
+            "esm":"2.7.0","metadata":{"name":"shared RHS"},
+            "index_sets":{"cells":{"kind":"interval","size":4}},
+            "models":{"A":{"variables":{},"equations":[],"subsystems":{"S":{
+                "variables":{
+                    "u":{"type":"unknown","default":0},
+                    "grid":{"type":"parameter","shape":["cells"]}
+                },
+                "equations":[{"lhs":{"op":"D","args":["u"],"wrt":"t"},"rhs":0}]
+            }}}}
+        }"#,
+        )
+        .expect("load leaf");
         let sub = &mut file.models.as_mut().unwrap()["A"]
             .subsystems
             .as_mut()
@@ -7121,6 +7236,73 @@ mod dependency_order_tests {
         sub.equations[0].rhs = rhs;
         crate::flatten::check_component_keys(&file)
             .expect("the shared reference resolves in the leaf");
+    }
+
+    #[test]
+    fn a_shared_rhs_can_be_checked_under_equivalent_binders() {
+        let mut rhs = crate::Expr::Variable("i".into());
+        for _ in 0..32 {
+            let faq = |names: [&str; 2]| {
+                crate::Expr::operator(crate::ExpressionNode {
+                    op: "faq".into(),
+                    output_idx: Some(names.map(str::to_owned).into()),
+                    expr: Some(Box::new(rhs.clone())),
+                    ..Default::default()
+                })
+            };
+            rhs = crate::Expr::operator(crate::ExpressionNode {
+                op: "+".into(),
+                args: vec![faq(["i", "j"]), faq(["j", "i"])],
+                ..Default::default()
+            });
+        }
+        let mut errors = Vec::new();
+        validate_expression_references_with_systems(
+            &rhs,
+            &HashSet::new(),
+            &HashMap::new(),
+            &LocalScope::default(),
+            "/rhs",
+            0,
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn shared_rhs_is_checked_again_outside_its_binder() {
+        let shared = crate::Expr::operator(crate::ExpressionNode {
+            op: "-".into(),
+            args: vec![crate::Expr::Variable("i".into())],
+            ..Default::default()
+        });
+        let bound = crate::Expr::operator(crate::ExpressionNode {
+            op: "faq".into(),
+            output_idx: Some(vec!["i".into()]),
+            expr: Some(Box::new(shared.clone())),
+            ..Default::default()
+        });
+        let rhs = crate::Expr::operator(crate::ExpressionNode {
+            op: "+".into(),
+            args: vec![bound, shared.clone(), shared],
+            ..Default::default()
+        });
+        let mut errors = Vec::new();
+        validate_expression_references_with_systems(
+            &rhs,
+            &HashSet::new(),
+            &HashMap::new(),
+            &LocalScope::default(),
+            "/rhs",
+            0,
+            &mut errors,
+        );
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(|error| {
+            matches!(error.code, StructuralErrorCode::UndefinedVariable)
+                && error.path == "/rhs"
+                && error.details["variable"] == "i"
+        }));
     }
 
     #[test]
