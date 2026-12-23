@@ -7675,6 +7675,540 @@
       "lifted_shapes": {}
     },
     {
+      "id": "coordinates_stay_bare",
+      "tier": "coordinates",
+      "fixture": "conformance/flatten/fixtures/coordinates_stay_bare.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.u",
+          "role": "state",
+          "units": null,
+          "default": null,
+          "shape": [
+            "cell"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "M.z",
+          "role": "parameter",
+          "units": null,
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["M.u"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [-1, "M.u"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [-1, "M.u"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cell"
+      ],
+      "template_registry": [],
+      "field_ics": [
+        {
+          "state": "M.u",
+          "expr": {"op": "*", "args": ["M.z", {"op": "sin", "args": ["lon"]}]}
+        }
+      ],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "empty_shape_is_scalar",
+      "tier": "shapes",
+      "fixture": "conformance/flatten/fixtures/empty_shape_is_scalar.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.s",
+          "role": "state",
+          "units": null,
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "M.a",
+          "role": "parameter",
+          "units": null,
+          "default": 1.0,
+          "shape": [
+            "c"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.y",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.flat",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": "M.y",
+          "rhs": {"op": "*", "args": ["M.a", "M.a"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["M.a", "M.a"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.flat",
+          "rhs": {"op": "*", "args": ["M.a", "M.a"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["M.a", "M.a"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.s"], "wrt": "t"},
+          "rhs": "M.y",
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": "M.y",
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "c"
+      ],
+      "template_registry": [
+        "sq"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "indexed_definition_loop_symbols",
+      "tier": "loop_symbols",
+      "fixture": "conformance/flatten/fixtures/indexed_definition_loop_symbols.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Column.w",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        },
+        {
+          "name": "Column.u",
+          "role": "state",
+          "units": null,
+          "default": 1.0,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [
+        {
+          "name": "Column.w",
+          "role": "observed",
+          "units": null,
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Column"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["Column.w", "k"]}, "ranges": {"k": {"from": "lev"}}},
+          "rhs": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]},
+              "origins": [
+                {
+                  "component": "Column"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Column.u", "k"]}], "wrt": "t"}, "ranges": {"k": {"from": "lev"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["Column.w", "k"]}, "ranges": {"k": {"from": "lev"}}},
+          "source_system": "Column",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["Column.w", "k"]}, "ranges": {"k": {"from": "lev"}}},
+              "origins": [
+                {
+                  "component": "Column"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Column"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "makearray_loop_outside_subscript",
+      "tier": "loop_symbols",
+      "fixture": "conformance/flatten/fixtures/makearray_loop_outside_subscript.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.c",
+          "role": "state",
+          "units": null,
+          "default": 1.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": null,
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.off",
+          "role": "parameter",
+          "units": null,
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Chem.c", "i"]}], "wrt": "t"}, "ranges": {"i": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "+", "args": [{"op": "*", "args": ["Chem.k", {"op": "index", "args": ["Chem.c", "i"]}]}, {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "index", "args": ["Chem.c", {"op": "-", "args": ["i", "Adv.off"]}]}, {"op": "*", "args": ["i", {"op": "index", "args": ["Chem.c", "i"]}]}]}, "i"]}]}, "ranges": {"i": {"from": "x"}}},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Chem.k", {"op": "index", "args": ["Chem.c", "i"]}]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "index", "args": [{"op": "makearray", "args": [], "output_idx": ["i"], "regions": [[[2, 3]], [[1, 1]]], "values": [{"op": "index", "args": ["Chem.c", {"op": "-", "args": ["i", "Adv.off"]}]}, {"op": "*", "args": ["i", {"op": "index", "args": ["Chem.c", "i"]}]}]}, "i"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {
+        "Chem.c": [
+          3
+        ]
+      }
+    },
+    {
+      "id": "compose_exempts_explicit_derivative",
+      "tier": "reaction_system",
+      "fixture": "conformance/flatten/fixtures/compose_exempts_explicit_derivative.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.O3",
+          "role": "species",
+          "units": "mol/mol",
+          "default": 4e-08,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Loss.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Loss"
+        },
+        {
+          "name": "Chem.j",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.01,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.O3"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Chem.O3"]}, {"op": "*", "args": [-1, {"op": "*", "args": ["Chem.j", "Chem.O3"]}]}]},
+          "source_system": "Loss",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Chem.O3"]},
+              "origins": [
+                {
+                  "component": "Loss"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "*", "args": [-1, {"op": "*", "args": ["Chem.j", "Chem.O3"]}]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Loss",
+          "Chem"
+        ],
+        "coupling_rules": [
+          "operator_compose(Loss + Chem)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "advection_reaction_loaded_ic_bc",
       "tier": "field_ics",
       "fixture": "valid/advection_reaction_loaded_ic_bc.esm",
@@ -13159,6 +13693,16 @@
       "error": "StructuralValidationError",
       "code": "undefined_variable",
       "reason": "A top-level equation reads `nothere`, which nothing declares: `undefined_variable` (esm-spec §4.6), at load or at flatten."
+    },
+    {
+      "fixture": "invalid/conflicting_derivative.esm",
+      "error": "ConflictingDerivativeError",
+      "reason": "`Loss` writes `D(Chem.O3)`, a species reaction R1 consumes, and no coupling sums the two (esm-libraries-spec §4.7.5, conflict detection)."
+    },
+    {
+      "fixture": "invalid/conflicting_derivative_separate_composes.esm",
+      "error": "ConflictingDerivativeError",
+      "reason": "`Loss` and `Chem` are named by two different `operator_compose` entries, so no entry names both and none exempts the pair (esm-libraries-spec §4.7.5)."
     }
   ],
   "uncovered_tiers": [

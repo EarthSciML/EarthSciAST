@@ -247,9 +247,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // ends cover its extent exactly once (esm-spec §4.9.4, Q-149),
     // plus `operator_compose_translate_target_without_equation`, a translation
     // whose A-side endpoint has no equation and so leaves B's variable
-    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1).
-    expect(corpus.cases.length).toBe(73)
-    // 23 = template_import_lib, couple_multiplicative_no_tendency,
+    // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1), plus
+    // five that pin one rule each: bare coordinates, a declared `shape: []`,
+    // the loop symbols of a per-cell definition and of a `makearray`, and the
+    // conflict check's exemption.
+    expect(corpus.cases.length).toBe(78)
+    // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
     // couple_replacement_not_algebraic (a target with a tendency), the
@@ -267,8 +270,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // §10.4 transform that never reads its `from`. The remaining cases cover
     // implicit replacement (Q-148), unresolved translate endpoints (Q-154),
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
-    // references (esm-spec §4.6, §6.3.2).
-    expect(corpus.refusals.length).toBe(23)
+    // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
+    // conflicts with a reaction (esm-libraries-spec §4.7.5).
+    expect(corpus.refusals.length).toBe(25)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 

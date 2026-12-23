@@ -404,6 +404,18 @@ CASES: list[tuple[str, str, str]] = [
         "nested_event_scopes",
         "conformance/flatten/fixtures/nested_event_scopes.esm",
     ),
+    # --- one naming, shape or conflict rule each; the fixture's description
+    # quotes the rule ---------------------------------------------------------
+    *[
+        (tier, name, f"conformance/flatten/fixtures/{name}.esm")
+        for tier, name in (
+            ("coordinates", "coordinates_stay_bare"),
+            ("shapes", "empty_shape_is_scalar"),
+            ("loop_symbols", "indexed_definition_loop_symbols"),
+            ("loop_symbols", "makearray_loop_outside_subscript"),
+            ("reaction_system", "compose_exempts_explicit_derivative"),
+        )
+    ],
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (
@@ -820,6 +832,22 @@ REFUSALS: list[dict[str, str]] = [
         "reason": (
             "A top-level equation reads `nothere`, which nothing declares: "
             "`undefined_variable` (esm-spec §4.6), at load or at flatten."
+        ),
+    },
+    {
+        "fixture": "invalid/conflicting_derivative.esm",
+        "error": "ConflictingDerivativeError",
+        "reason": (
+            "`Loss` writes `D(Chem.O3)`, a species reaction R1 consumes, and no coupling sums "
+            "the two (esm-libraries-spec §4.7.5, conflict detection)."
+        ),
+    },
+    {
+        "fixture": "invalid/conflicting_derivative_separate_composes.esm",
+        "error": "ConflictingDerivativeError",
+        "reason": (
+            "`Loss` and `Chem` are named by two different `operator_compose` entries, so no "
+            "entry names both and none exempts the pair (esm-libraries-spec §4.7.5)."
         ),
     },
 ]
