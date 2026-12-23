@@ -668,6 +668,52 @@ fn table_sweep_doc(ni: i64, n: i64, len: usize, after_seed: Value) -> Value {
 }
 
 #[test]
+fn priming_scalar_sweep_reuses_frames_until_exit() {
+    use super::exec::take_frame_creations;
+    use super::ir::Instr;
+
+    for n in [32, 128] {
+        let mut doc = table_sweep_doc(1, n, n as usize, apply("lookup", json!({"x": prev()})));
+        let model = &mut doc["models"]["M"];
+        model["variables"]["seed"] = json!({"type": "parameter", "default": 1.0});
+        model["equations"][0]["rhs"]["expr"]["args"][1] = json!("seed");
+        let compiled = compile(doc);
+        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        let const_instrs = &prog.instrs[..prog.n_const as usize];
+        assert!(
+            const_instrs
+                .iter()
+                .any(|ins| matches!(ins, Instr::Sweep { .. }))
+        );
+        assert!(
+            const_instrs
+                .iter()
+                .any(|ins| matches!(ins, Instr::Call { .. }))
+        );
+        assert!(prog.funcs.iter().any(|f| f.slab.total_elems >= n as usize));
+
+        let mut scratch = scratch_with(&compiled, prog);
+        let mut params = compiled.debug_resolve_params(&Default::default());
+        take_frame_creations();
+        assert_eq!(
+            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+            [-0.01]
+        );
+        assert_eq!(take_frame_creations(), 1, "one context for {n} cells");
+        params[0] = 2.0;
+        assert_eq!(
+            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
+            [-0.02]
+        );
+        assert_eq!(
+            take_frame_creations(),
+            1,
+            "repriming starts with fresh frames"
+        );
+    }
+}
+
+#[test]
 fn oversized_batched_call_scratch_falls_back_to_scalar() {
     for (name, lanes, len, args) in [
         ("lookup", 4096, 2048, json!({"x": prev()})),
