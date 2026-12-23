@@ -861,20 +861,33 @@ fn oversized_batched_call_scratch_falls_back_to_scalar() {
             json!({"x": prev(), "y": op("+", vec![prev(), json!(1)])}),
         ),
     ] {
-        let compiled = compile(table_sweep_doc(lanes, 2, len, apply(name, args)));
-        let prog =
-            Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
-        assert!(prog.funcs.iter().any(|f| f.slab.total_elems >= len));
-        if name == "pair" {
-            assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
+        // Only a frame holding its own copy of the table is oversized: with
+        // the table read where the program holds it, the same rows fit.
+        for shared in [false, true] {
+            let mut compiled = compile(table_sweep_doc(lanes, 2, len, apply(name, args.clone())));
+            compiled.passes = if shared { "" } else { "shared_constants=off" }
+                .parse()
+                .unwrap();
+            let prog =
+                Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
+            let biggest = prog.funcs.iter().map(|f| f.slab.total_elems).max().unwrap();
+            assert_eq!(biggest >= len, !shared, "{name}: frames of {biggest}");
+            if name == "pair" {
+                assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
+            }
+            let scalar = run_call_sweep(&compiled, &prog, false);
+            take_row_stats();
+            let dy = run_call_sweep(&compiled, &prog, true);
+            assert_bits_eq(&dy, &scalar, name);
+            let st = take_row_stats();
+            if shared {
+                assert_eq!(st.refused, 0, "{name}: {st:?}");
+                assert!(st.done > 0, "{name}: {st:?}");
+            } else {
+                assert_eq!(st.refused, 1, "{name}: {st:?}");
+                assert_eq!(st.done, 0, "{name}: {st:?}");
+            }
         }
-        let scalar = run_call_sweep(&compiled, &prog, false);
-        take_row_stats();
-        let dy = run_call_sweep(&compiled, &prog, true);
-        assert_bits_eq(&dy, &scalar, name);
-        let st = take_row_stats();
-        assert_eq!(st.refused, 1, "{name}: {st:?}");
-        assert_eq!(st.done, 0, "{name}: {st:?}");
     }
 }
 
