@@ -239,6 +239,12 @@ CASES: list[tuple[str, str, str]] = [
         "array_region_cover_exact",
         "conformance/array_region_cover/fixtures/cover_exact.esm",
     ),
+    # Two stepped ranges cover the extent between them.
+    (
+        "arrayed",
+        "array_region_cover_stepped",
+        "conformance/array_region_cover/fixtures/cover_stepped_exact.esm",
+    ),
     # A loop symbol spelled like a variable of the model that holds it
     # (esm-spec §4.3 "Shadowing", esm-libraries-spec §4.7.5 step 2): the bound
     # `j`/`k` must stay bare while the free `j`/`k` become `Shadow.j`/`Shadow.k`.
@@ -414,8 +420,37 @@ CASES: list[tuple[str, str, str]] = [
             ("loop_symbols", "indexed_definition_loop_symbols"),
             ("loop_symbols", "makearray_loop_outside_subscript"),
             ("reaction_system", "compose_exempts_explicit_derivative"),
+            ("observed_unknowns", "dotted_own_name_definitions"),
+            ("pointwise_lift", "pointwise_lift_through_references"),
         )
     ],
+    # A left-hand `faq`'s loop read as a number, and shadowing a declaration.
+    (
+        "loop_symbols",
+        "left_hand_loop_symbols",
+        "conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm",
+    ),
+    # --- elementwise applications (esm-spec §9.6.11) -------------------------
+    # One in a derivative is lifted like one in a definition. One whose unread
+    # argument is over an index set the result lacks cannot be lifted, so flatten
+    # leaves it as written for the build to refuse.
+    (
+        "elementwise_application",
+        "derivative_elementwise_application",
+        "conformance/array_expression_forms/fixtures/derivative_elementwise_application.esm",
+    ),
+    (
+        "elementwise_application",
+        "unread_param_foreign_index_set",
+        "conformance/broadcast_alignment/fixtures/unread_param_foreign_index_set.esm",
+    ),
+    # A transform's definition calls resolve against the component that receives
+    # it, here a `{ref}` mount (esm-spec §10.4).
+    (
+        "coupled",
+        "transform_for_a_mounted_receiver",
+        "conformance/simplification/fixtures/pending_mount.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (
@@ -802,6 +837,24 @@ REFUSALS: list[dict[str, str]] = [
             "by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec "
             "§4.9.4 (Q-149): the regions must not overlap, so flatten refuses with "
             "`equation_count_mismatch`."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_gap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 9] and at "
+            "element 10, so no equation writes `u[2]`. esm-spec §4.9.4: the bounds and step "
+            "are constants, so stepped regions are checked like unit-step ones."
+        ),
+    },
+    {
+        "fixture": "conformance/array_region_cover/fixtures/cover_stepped_overlap.esm",
+        "error": "EquationCountMismatchError",
+        "reason": (
+            "`Rod.u` over `x` = [1, 10] is written over the stepped ranges [1, 2, 9] and "
+            "[1, 3, 10], which both reach elements 1 and 7. esm-spec §4.9.4: the overlap is "
+            "refused rather than one of the two equations kept."
         ),
     },
     {

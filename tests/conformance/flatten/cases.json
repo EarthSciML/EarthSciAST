@@ -4721,6 +4721,87 @@
       "lifted_shapes": {}
     },
     {
+      "id": "array_region_cover_stepped",
+      "tier": "arrayed",
+      "fixture": "conformance/array_region_cover/fixtures/cover_stepped_exact.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Rod.u",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rod"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Rod.u", "i"]}], "wrt": "t"}, "ranges": {"i": [1, 2, 9]}},
+          "rhs": 1,
+          "source_system": "Rod",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "Rod"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Rod.u", {"op": "+", "args": ["i", 1]}]}], "wrt": "t"}, "ranges": {"i": [1, 2, 10]}},
+          "rhs": 2,
+          "source_system": "Rod",
+          "contributions": [
+            {
+              "rhs": 2,
+              "origins": [
+                {
+                  "component": "Rod"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Rod"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "index_symbol_shadows_variable",
       "tier": "arrayed",
       "fixture": "scoping/index_symbol_shadows_variable.esm",
@@ -7956,11 +8037,11 @@
       "equations": [
         {
           "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["Column.w", "k"]}, "ranges": {"k": {"from": "lev"}}},
-          "rhs": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]}, "ranges": {"k": {"from": "lev"}}},
           "source_system": "Column",
           "contributions": [
             {
-              "rhs": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]},
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, {"op": "index", "args": ["Column.u", "k"]}]}, "ranges": {"k": {"from": "lev"}}},
               "origins": [
                 {
                   "component": "Column"
@@ -8204,6 +8285,1662 @@
       },
       "index_sets": [],
       "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "dotted_own_name_definitions",
+      "tier": "observed_unknowns",
+      "fixture": "conformance/flatten/fixtures/dotted_own_name_definitions.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.v",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "P.q",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P"
+        },
+        {
+          "name": "P.S.y",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P.S"
+        },
+        {
+          "name": "P.S.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P.S"
+        },
+        {
+          "name": "P.T.z",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P.T"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [
+        {
+          "name": "M.a",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.c",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.b",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.v",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "P.S.c",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P.S"
+        },
+        {
+          "name": "P.T.c",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "P.T"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 11,
+      "equations": [
+        {
+          "lhs": "M.b",
+          "rhs": 1,
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.c",
+          "rhs": {"op": "*", "args": [2, "M.b"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "M.b"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.a",
+          "rhs": 3,
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": 3,
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.v", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.z"], "wrt": "t"},
+          "rhs": {"op": "+", "args": ["M.a", "M.c", {"op": "index", "args": ["M.v", 1]}]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["M.a", "M.c", {"op": "index", "args": ["M.v", 1]}]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["P.q"], "wrt": "t"},
+          "rhs": 1,
+          "source_system": "P",
+          "contributions": [
+            {
+              "rhs": 1,
+              "origins": [
+                {
+                  "component": "P"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "P.S.c",
+          "rhs": {"op": "*", "args": [2, "P.q"]},
+          "source_system": "P",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "P.q"]},
+              "origins": [
+                {
+                  "component": "P"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["P.S.y"], "wrt": "t"},
+          "rhs": "P.q",
+          "source_system": "P",
+          "contributions": [
+            {
+              "rhs": "P.q",
+              "origins": [
+                {
+                  "component": "P"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["P.S.z"], "wrt": "t"},
+          "rhs": "P.S.c",
+          "source_system": "P.S",
+          "contributions": [
+            {
+              "rhs": "P.S.c",
+              "origins": [
+                {
+                  "component": "P.S"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "P.T.c",
+          "rhs": 2,
+          "source_system": "P.T",
+          "contributions": [
+            {
+              "rhs": 2,
+              "origins": [
+                {
+                  "component": "P.T"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["P.T.z"], "wrt": "t"},
+          "rhs": "P.T.c",
+          "source_system": "P.T",
+          "contributions": [
+            {
+              "rhs": "P.T.c",
+              "origins": [
+                {
+                  "component": "P.T"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M",
+          "P"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "pointwise_lift_through_references",
+      "tier": "pointwise_lift",
+      "fixture": "conformance/flatten/fixtures/pointwise_lift_through_references.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Direct.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct"
+        },
+        {
+          "name": "DeclaredScalar.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "DeclaredScalar"
+        },
+        {
+          "name": "Observed.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Observed"
+        },
+        {
+          "name": "Nested.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Nested"
+        },
+        {
+          "name": "Argument.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Argument"
+        },
+        {
+          "name": "Reduced.s",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Reduced"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Direct.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Direct"
+        },
+        {
+          "name": "DeclaredScalar.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "DeclaredScalar"
+        },
+        {
+          "name": "Observed.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Observed"
+        },
+        {
+          "name": "Nested.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Nested"
+        },
+        {
+          "name": "Argument.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Argument"
+        },
+        {
+          "name": "Reduced.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Reduced"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Observed.y",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Observed"
+        },
+        {
+          "name": "Argument.y",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Argument"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 8,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Direct.s", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["Direct.a", "_p0"]}, {"op": "index", "args": ["Direct.a", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Direct",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "index", "args": ["Direct.a", "_p0"]}, {"op": "index", "args": ["Direct.a", "_p0"]}]},
+              "origins": [
+                {
+                  "component": "Direct"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["DeclaredScalar.s", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["DeclaredScalar.a", "_p0"]}, {"op": "index", "args": ["DeclaredScalar.a", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "DeclaredScalar",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "index", "args": ["DeclaredScalar.a", "_p0"]}, {"op": "index", "args": ["DeclaredScalar.a", "_p0"]}]},
+              "origins": [
+                {
+                  "component": "DeclaredScalar"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Observed.y",
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["Observed.a", "_p0"]}, {"op": "index", "args": ["Observed.a", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Observed",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "*", "args": [{"op": "index", "args": ["Observed.a", "_p0"]}, {"op": "index", "args": ["Observed.a", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Observed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Observed.s", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "index", "args": ["Observed.y", "_p0"]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Observed",
+          "contributions": [
+            {
+              "rhs": {"op": "index", "args": ["Observed.y", "_p0"]},
+              "origins": [
+                {
+                  "component": "Observed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Nested.s", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "-", "args": [{"op": "+", "args": [{"op": "*", "args": [{"op": "index", "args": ["Nested.a", "_p0"]}, {"op": "index", "args": ["Nested.a", "_p0"]}]}, 1]}, {"op": "index", "args": ["Nested.s", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Nested",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": [{"op": "+", "args": [{"op": "*", "args": [{"op": "index", "args": ["Nested.a", "_p0"]}, {"op": "index", "args": ["Nested.a", "_p0"]}]}, 1]}, {"op": "index", "args": ["Nested.s", "_p0"]}]},
+              "origins": [
+                {
+                  "component": "Nested"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Argument.y",
+          "rhs": {"op": "*", "args": [2, "Argument.a"]},
+          "source_system": "Argument",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Argument.a"]},
+              "origins": [
+                {
+                  "component": "Argument"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "D", "args": [{"op": "index", "args": ["Argument.s", "_p0"]}], "wrt": "t"}, "ranges": {"_p0": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "*", "args": [{"op": "index", "args": ["Argument.y", "_p0"]}, {"op": "index", "args": ["Argument.y", "_p0"]}]}, 1]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "Argument",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "index", "args": ["Argument.y", "_p0"]}, {"op": "index", "args": ["Argument.y", "_p0"]}]}, 1]},
+              "origins": [
+                {
+                  "component": "Argument"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Reduced.s"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Reduced.a", "i"]}, "ranges": {"i": {"from": "x"}}},
+          "source_system": "Reduced",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Reduced.a", "i"]}, "ranges": {"i": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Reduced"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Direct",
+          "DeclaredScalar",
+          "Observed",
+          "Nested",
+          "Argument",
+          "Reduced"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [
+        "sq",
+        "shifted",
+        "total"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {
+        "Argument.s": [
+          3
+        ],
+        "DeclaredScalar.s": [
+          3
+        ],
+        "Direct.s": [
+          3
+        ],
+        "Nested.s": [
+          3
+        ],
+        "Observed.s": [
+          3
+        ]
+      }
+    },
+    {
+      "id": "left_hand_loop_symbols",
+      "tier": "loop_symbols",
+      "fixture": "conformance/array_expression_forms/fixtures/left_hand_loop_symbols.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.u",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.twice",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.scaled",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.picked",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.reversed",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.offset",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.weighted",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.grid",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x",
+            "y"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "M.k",
+          "role": "parameter",
+          "units": "m",
+          "default": 7.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.u",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.twice",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.scaled",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.picked",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.reversed",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.offset",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.weighted",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.grid",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "x",
+            "y"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.outside",
+          "role": "observed",
+          "units": "m",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 9,
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["m"], "expr": {"op": "index", "args": ["M.u", "m"]}, "ranges": {"m": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["m"], "expr": {"op": "*", "args": [10, "m"]}, "ranges": {"m": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["m"], "expr": {"op": "*", "args": [10, "m"]}, "ranges": {"m": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.twice", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.scaled", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.picked", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "ifelse", "args": [{"op": "<", "args": ["k", 2]}, 1, {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "ifelse", "args": [{"op": "<", "args": ["k", 2]}, 1, {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.reversed", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.u", {"op": "-", "args": [4, "k"]}]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.u", {"op": "-", "args": [4, "k"]}]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.offset", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "+", "args": ["k", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["M.u", "q"]}, "ranges": {"q": {"from": "x"}}}]}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "+", "args": ["k", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["M.u", "q"]}, "ranges": {"q": {"from": "x"}}}]}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.weighted", "k"]}, "ranges": {"k": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["M.u", "q"]}]}, "ranges": {"q": {"from": "x"}}}, "ranges": {"k": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["M.u", "q"]}]}, "ranges": {"q": {"from": "x"}}}, "ranges": {"k": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k", "j"], "expr": {"op": "index", "args": ["M.grid", "k", "j"]}, "ranges": {"k": {"from": "x"}, "j": {"from": "y"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k", "j"], "expr": {"op": "+", "args": [{"op": "*", "args": [100, "j"]}, {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}, "j": {"from": "y"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k", "j"], "expr": {"op": "+", "args": [{"op": "*", "args": [100, "j"]}, {"op": "index", "args": ["M.u", "k"]}]}, "ranges": {"k": {"from": "x"}, "j": {"from": "y"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.outside",
+          "rhs": {"op": "*", "args": [3, "M.k"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "M.k"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x",
+        "y"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "derivative_elementwise_application",
+      "tier": "elementwise_application",
+      "fixture": "conformance/array_expression_forms/fixtures/derivative_elementwise_application.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.decay",
+          "role": "state",
+          "units": "1",
+          "default": 8.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.looked",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.summed",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.field",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x",
+            "y"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.plain",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.scalar",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "M.lev",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            1.0,
+            2.5,
+            4.0
+          ],
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.col",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            1.5,
+            5.0
+          ],
+          "shape": [
+            "y"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.s",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["M.decay"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "-", "args": [{"op": "/", "args": [{"op": "index", "args": ["M.decay", "_p0"]}, 2]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "-", "args": [{"op": "/", "args": [{"op": "index", "args": ["M.decay", "_p0"]}, 2]}]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.looked"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.summed"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "*", "args": ["M.s", {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0"], "expr": {"op": "+", "args": [{"op": "*", "args": ["M.s", {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, "ranges": {"_p0": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.field"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["_p0", "_p1"], "expr": {"op": "*", "args": [{"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}, {"op": "/", "args": [{"op": "index", "args": ["M.col", "_p1"]}, 2]}]}, "ranges": {"_p0": {"from": "x"}, "_p1": {"from": "y"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["_p0", "_p1"], "expr": {"op": "*", "args": [{"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": [{"op": "index", "args": ["M.lev", "_p0"]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, {"op": "index", "args": ["M.lev", "_p0"]}]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]}, {"op": "/", "args": [{"op": "index", "args": ["M.col", "_p1"]}, 2]}]}, "ranges": {"_p0": {"from": "x"}, "_p1": {"from": "y"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.plain"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [2, "M.lev"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "M.lev"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["M.scalar"], "wrt": "t"},
+          "rhs": {"op": "ifelse", "args": [{"op": "<=", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "ifelse", "args": [{"op": "<=", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 1]}, {"op": "ifelse", "args": [{"op": ">=", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, 5]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, 5]}, {"op": "+", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}, {"op": "*", "args": [{"op": "/", "args": [{"op": "-", "args": ["M.s", {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}, {"op": "-", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "+", "args": [{"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}, 1]}]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [10, 20, 40, 80, 160]}, {"op": "min", "args": [{"op": "max", "args": [{"op": "faq", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "<=", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [1, 2, 3, 4, 5]}, "k_lin"]}, "M.s"]}, 1, 0]}, "ranges": {"k_lin": [1, 5]}}, 1]}, {"op": "-", "args": [5, 1]}]}]}]}]}]}]}]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x",
+        "y"
+      ],
+      "template_registry": [
+        "half",
+        "linear"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "unread_param_foreign_index_set",
+      "tier": "elementwise_application",
+      "fixture": "conformance/broadcast_alignment/fixtures/unread_param_foreign_index_set.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "UnreadParamForeignIndexSet.x",
+          "role": "state",
+          "units": "1",
+          "default": [
+            1,
+            2,
+            3
+          ],
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "UnreadParamForeignIndexSet"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "UnreadParamForeignIndexSet.w",
+          "role": "parameter",
+          "units": "1",
+          "default": [
+            5,
+            7
+          ],
+          "shape": [
+            "other"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "UnreadParamForeignIndexSet"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "UnreadParamForeignIndexSet.z",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "UnreadParamForeignIndexSet"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": "UnreadParamForeignIndexSet.z",
+          "rhs": {"op": "*", "args": [2, "UnreadParamForeignIndexSet.x"]},
+          "source_system": "UnreadParamForeignIndexSet",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "UnreadParamForeignIndexSet.x"]},
+              "origins": [
+                {
+                  "component": "UnreadParamForeignIndexSet"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["UnreadParamForeignIndexSet.x"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [0, "UnreadParamForeignIndexSet.z"]},
+          "source_system": "UnreadParamForeignIndexSet",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [0, "UnreadParamForeignIndexSet.z"]},
+              "origins": [
+                {
+                  "component": "UnreadParamForeignIndexSet"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "UnreadParamForeignIndexSet"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev",
+        "other"
+      ],
+      "template_registry": [
+        "double_b"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "transform_for_a_mounted_receiver",
+      "tier": "coupled",
+      "fixture": "conformance/simplification/fixtures/pending_mount.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Sink.x",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        }
+      ],
+      "parameters": [],
+      "observed_variables": [
+        {
+          "name": "Sink.F_in",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Sink"
+        },
+        {
+          "name": "Src.F",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Src"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 3,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Sink.x"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.F_in", 1]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [0, 0, 0]}, 3]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "*", "args": ["Sink.F_in", 1]}, {"op": "index", "args": [{"op": "const", "args": [], "value": [0, 0, 0]}, 3]}]},
+              "origins": [
+                {
+                  "component": "Sink"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Sink.F_in",
+          "rhs": {"op": "+", "args": ["Src.F", {"op": "index", "args": [{"op": "*", "args": [{"op": "const", "args": [], "value": [1, 2]}, 1]}, 3]}]},
+          "source_system": "Sink",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["Src.F", {"op": "index", "args": [{"op": "*", "args": [{"op": "const", "args": [], "value": [1, 2]}, 1]}, 3]}]},
+              "origins": [
+                {
+                  "coupling": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Src.F",
+          "rhs": 2,
+          "source_system": "Src",
+          "contributions": [
+            {
+              "rhs": 2,
+              "origins": [
+                {
+                  "component": "Src"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Sink",
+          "Src"
+        ],
+        "coupling_rules": [
+          "variable_map(Src.F -> Sink.F_in, transform=expression)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "read_cell"
+      ],
       "field_ics": [],
       "loader_fields": [],
       "lifted_shapes": {}
@@ -13675,6 +15412,16 @@
       "fixture": "conformance/array_region_cover/fixtures/cover_overlap.esm",
       "error": "EquationCountMismatchError",
       "reason": "`Rod.u` over `x` = [1, 10] is written by an interior stencil over [2, 9] and by equations for elements 1, 9 and 10, so `u[9]` is written twice. esm-spec §4.9.4 (Q-149): the regions must not overlap, so flatten refuses with `equation_count_mismatch`."
+    },
+    {
+      "fixture": "conformance/array_region_cover/fixtures/cover_stepped_gap.esm",
+      "error": "EquationCountMismatchError",
+      "reason": "`Rod.u` over `x` = [1, 10] is written over the stepped range [1, 2, 9] and at element 10, so no equation writes `u[2]`. esm-spec §4.9.4: the bounds and step are constants, so stepped regions are checked like unit-step ones."
+    },
+    {
+      "fixture": "conformance/array_region_cover/fixtures/cover_stepped_overlap.esm",
+      "error": "EquationCountMismatchError",
+      "reason": "`Rod.u` over `x` = [1, 10] is written over the stepped ranges [1, 2, 9] and [1, 3, 10], which both reach elements 1 and 7. esm-spec §4.9.4: the overlap is refused rather than one of the two equations kept."
     },
     {
       "fixture": "conformance/flatten/fixtures/undefined_bound_reference.esm",
