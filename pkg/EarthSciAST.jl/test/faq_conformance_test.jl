@@ -548,6 +548,15 @@ end
         E = EarthSciAST
         body = E.OpExpr("*", E.ASTExpr[E.VarExpr("w"), E.VarExpr("y")])
         rhs = E.OpExpr("faq", E.ASTExpr[]; output_idx = Any["i"], ranges = Dict{String, Any}("i" => E.IndexSetRef("cells")), expr_body = body)
+        # The walk fills the final result vector directly, retaining the model's shape.
+        model_shapes = Dict("w" => ["cells"])
+        found = Tuple{String, String, Vector{String}}[]
+        @test E._faq_bare_walk!(
+            found, rhs, model_shapes, name -> haskey(model_shapes, name), Set{String}(),
+            IdDict{Any, Vector{Set{String}}}(), _ -> false
+        ) === found
+        @test only(found) === ("expr", "w", model_shapes["w"])
+
         function allocated(n)
             shapes = Dict("a$k" => ["cells"] for k in 1:n)
             shapes["w"], shapes["y"], shapes["s"] = ["cells"], ["cells"], String[]

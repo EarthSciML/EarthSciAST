@@ -395,8 +395,8 @@ function faq_bare_array_operands(
         expr::ASTExpr, var_shapes::Dict{String, Vector{String}}; exclude = (),
         opaque_applications::Bool = false, through_calls::Bool = false
     )
-    isempty(var_shapes) && return Tuple{String, String, Vector{String}}[]
-    found = Tuple{String, String}[]
+    found = Tuple{String, String, Vector{String}}[]
+    isempty(var_shapes) && return found
     shaped = name -> !isempty(get(var_shapes, name, ())) && !(name in exclude)
     # `through_calls` (the build): a template reference the build compiles as
     # a call (tree_walk/call.jl) is a scalar function of its arguments, so an
@@ -404,10 +404,9 @@ function faq_bare_array_operands(
     # parameter: elementwise. `validate` reads references as opaque.
     opaque = e -> (!through_calls && e.op == "apply_operator") ||
         (opaque_applications && e.template_origin !== nothing)
-    _faq_bare_walk!(
-        found, expr, shaped, Set{String}(), IdDict{Any, Vector{Set{String}}}(), opaque
+    return _faq_bare_walk!(
+        found, expr, var_shapes, shaped, Set{String}(), IdDict{Any, Vector{Set{String}}}(), opaque
     )
-    return Tuple{String, String, Vector{String}}[(field, name, var_shapes[name]) for (field, name) in found]
 end
 
 # Both walks are DAG-safe: a node shared by many parents (a lifted or folded
@@ -428,7 +427,7 @@ function _faq_bare_operands!(
     return out
 end
 
-function _faq_bare_walk!(found, e::ASTExpr, shaped, bound::Set{String}, visited, opaque)
+function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{String}, visited, opaque)
     (e isa OpExpr && !opaque(e)) || return found
     scopes = get!(() -> Set{String}[], visited, e)
     any(==(bound), scopes) && return found
@@ -443,12 +442,12 @@ function _faq_bare_walk!(found, e::ASTExpr, shaped, bound::Set{String}, visited,
             for name in _faq_bare_operands!(String[], part, shaped, opaque)
                 (name in bound || name in seen) && continue
                 push!(seen, name)
-                push!(found, (field, name))
+                push!(found, (field, name, var_shapes[name]))
             end
         end
     end
     for c in child_exprs(e)
-        _faq_bare_walk!(found, c, shaped, bound, visited, opaque)
+        _faq_bare_walk!(found, c, var_shapes, shaped, bound, visited, opaque)
     end
     return found
 end
