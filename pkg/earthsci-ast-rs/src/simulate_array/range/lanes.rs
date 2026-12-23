@@ -1879,15 +1879,13 @@ impl Rewriter<'_> {
 
 impl Rewriter<'_> {
     /// An array `faq` region value of a makearray read at `subs`, at one
-    /// cell of its region. The value must fit the region exactly — each
-    /// output axis over the region's own bounds, along a lane set the whole
-    /// set (`from` it or `[1, n]`), the region's singleton axes either
-    /// carried or left out (§4.3.2). A value fills its region in order, so an
-    /// output index along a lane set is bound to the lane's cell and one along
-    /// another axis to that axis's subscript, less the offset of the region
-    /// from the value's own range, and
-    /// a left-out axis is read only at its one cell. Anything else is
-    /// refused (the Julia binding refuses the same documents).
+    /// cell of its region. The value must have the region's extents — along a
+    /// lane set the whole set (`from` it or `[1, n]`) — the region's singleton
+    /// axes either carried or left out (§4.3.2). It fills the region in order,
+    /// so an output index along a lane set is bound to the lane's cell and one
+    /// along another axis to that axis's subscript, less the offset of the
+    /// region from the value's own range; a left-out axis is read only at its
+    /// one cell. Anything else is refused.
     fn region_faq(
         &mut self,
         f: &ExpressionNode,

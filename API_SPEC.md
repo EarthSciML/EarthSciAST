@@ -2052,8 +2052,9 @@ keep their global 1-based values.
   the lane's cell, and a range that is not an output index stays a contraction.
   Each output axis must run over exactly what reads it: the whole lane set
   (`from` that set with no `of`, or `[1, n]`), the range of a non-lane loop
-  variable that starts at 1, or a `makearray` region's own bounds. A region
-  value may leave out its region's axes of one cell (esm-spec §4.3.2); it is
+  variable that starts at 1, or a `makearray` region's own bounds. In Rust a
+  region value may start elsewhere than its region, which it fills in order
+  (esm-spec §4.3.2); Julia refuses that one. A region value may leave out its region's axes of one cell (esm-spec §4.3.2); it is
   read only at that cell. An integer
   literal subscript (outside a `makearray` region value) reads that element of
   an output axis that runs from 1 over it, the body with the index bound to the
