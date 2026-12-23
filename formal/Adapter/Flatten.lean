@@ -1453,18 +1453,31 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
     applications := true
     shapes := lift.grids.foldl (init := shapes.shapes) fun shapes (name, grid) => shapes.insert name (some grid.axes)
     definitions := Std.HashMap.ofList (lifted.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)) }
-  let settle (expr : Json) : Except Failure Json := (Shapes.settle shapes [] expr).run' {}
+  -- §9.6.11: a lift refused on any right-hand side leaves every one as written,
+  -- for the build to refuse.
+  let sides := lifted.filterMap fun equation =>
+    if equation.grid.isSome then none
+    else ((string? equation.lhs).orElse fun _ => scalarTarget equation.lhs "D").map (·, equation.rhs)
+  let refused ← (sides ++ initial).anyM fun (name, rhs) => do
+    let some grid ← elementwiseGrid shapes ((shapes.shapes[name]?).getD none) rhs | return false
+    match (Lift.cell shapes grid false [] rhs).run' {} with
+    | .ok _ => return false
+    | .error failure => if failure.code == "array_shape_mismatch" then return true else throw failure
+  let elementwiseGrid (name : String) (rhs : Json) : Except Failure (Option Lift.Grid) :=
+    if refused then pure none else elementwiseGrid shapes ((shapes.shapes[name]?).getD none) rhs
+  let settle (expr : Json) : Except Failure Json :=
+    if refused then pure (Shapes.unmarked expr) else (Shapes.settle shapes [] expr).run' {}
   let settleEquation (equation : Equation) : Except Failure Equation := do
     let name := (string? equation.lhs).orElse fun _ => scalarTarget equation.lhs "D"
     let grid ← match equation.grid, name with
-      | none, some name => elementwiseGrid shapes ((shapes.shapes[name]?).getD none) equation.rhs
+      | none, some name => elementwiseGrid name equation.rhs
       | _, _ => pure none
+    -- The lifted side is one term, with every contribution's origins.
     let equation ← match grid with
       | none => pure equation
       | some grid => do
-        let terms ← equation.contributions.mapM fun (expr, origins) =>
-          return (← (Lift.cell shapes grid false [] expr).run' {}, origins)
-        pure ({ equation with grid := some grid }.withTerms terms)
+        let body ← (Lift.cell shapes grid false [] equation.rhs).run' {}
+        pure (equation.withTerms [(grid.wrap body, unionOrigins equation.contributions [])])
     -- A declared scalar's equation is never lifted, so an application in it stands (§9.6.11).
     let scalar := name.any fun name => shapes.shapes[name]? == some (some [])
     let settle := if scalar then pure ∘ Shapes.unmarked else settle
@@ -1473,7 +1486,7 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
   equations ← lifted.mapM settleEquation
   initialization ← initialization.mapM settleEquation
   initial ← initial.mapM fun (name, rhs) => do
-    let rhs ← match ← elementwiseGrid shapes ((shapes.shapes[name]?).getD none) rhs with
+    let rhs ← match ← elementwiseGrid name rhs with
       | none => pure rhs
       | some grid => grid.wrap <$> (Lift.cell shapes grid false [] rhs).run' {}
     return (name, ← settle rhs)

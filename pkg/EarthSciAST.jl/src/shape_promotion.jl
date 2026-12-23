@@ -275,8 +275,8 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     arrayvars = Set{String}(k for (k, s) in shapes if !isempty(s))
 
     # An equation applying a template elementwise over an array (esm-spec
-    # §9.6.11) is lifted over its variable's shape — declared, or inferred
-    # above — with each array its applications read in a value position read
+    # §9.6.11) is lifted over its variable's shape — a definition's
+    # declared, or inferred above; a derivative's declared — with each array its applications read in a value position read
     # at the cell. It replaces the leaf-indexing lift below, which does not
     # reach into template applications. An application that reads an anonymous
     # array there, in any equation, is refused first.
@@ -284,7 +284,11 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
         _refuse_anonymous_arrays(eq.rhs, eq.lhs, ew)
     end
     ew_lifted = Dict{String, OpExpr}()
-    for (name, rhs) in defs
+    tendencies = Pair{String, ASTExpr}[
+        _equation_target(eq.lhs)::String => eq.rhs for eq in flat.equations
+            if !(eq.lhs isa VarExpr) && _equation_target(eq.lhs) !== nothing
+    ]
+    for (name, rhs) in Iterators.flatten((defs, tendencies))
         sh = get(shapes, name, String[])
         (isempty(sh) || !_has_elementwise_application(rhs, shapes, ew)) && continue
         ew_lifted[name] = _lift_elementwise_application(rhs, sh, shapes, ew, name)
@@ -340,8 +344,8 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
                 out, out_cs, false
             )
         end
-        if eq.lhs isa VarExpr && haskey(ew_lifted, (eq.lhs::VarExpr).name)
-            out_cs = Contribution[Contribution(ew_lifted[(eq.lhs::VarExpr).name], _union_origins(cs))]
+        if target !== nothing && haskey(ew_lifted, target)
+            out_cs = Contribution[Contribution(ew_lifted[target], _union_origins(cs))]
             out = _equation_from(eq, out_cs)
         elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in arrayvars &&
                 haskey(defs, (eq.lhs::VarExpr).name) &&

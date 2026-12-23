@@ -565,7 +565,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Flatten writes each elementwise template application, in an equation or a field initial condition, as the per-cell faq the build would lift it to, so the flattened system written out and read back denotes the same system. A variable declared shape [] is never lifted; when the lift refuses any right-hand side, nothing is lifted."
+      "note": "Flatten writes each elementwise template application, in a definition, a time derivative (Q-165) or a field initial condition, as the per-cell faq the build would lift it to, so the flattened system written out and read back denotes the same system. A variable declared shape [] is never lifted; when the lift refuses any right-hand side, nothing is lifted."
     },
     {
       "id": "spec.9.7.1.library-no-component-payload",

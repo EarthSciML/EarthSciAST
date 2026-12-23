@@ -1132,4 +1132,4 @@ with a pending question among its own clauses.
 - What the bindings do: all five leave the equation as written; an application whose body is array arithmetic then still runs, and `D(u) ~ linear(table, axis, u, n)` is refused at build as `faq_bare_array_operand` (checked in Python). Lean lifts it. `tests/conformance/expression_templates/old_names/` shows the difference.
 - Readings: (a) the lift covers defining equations and initial conditions only, and an application in a differential equation is written through a variable; (b) the lift covers it too, over the index sets `u` declares.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
-- Ruling:
+- Ruling: Reading (b) (2026-12-23). DONE: §9.6.11 lifts `D(x) = rhs` over the index sets `x` declares. All five bindings and Lean write the lifted equation, byte for byte (`tests/conformance/flatten_wire/fixtures/derivative_application.esm`), and `D(u) ~ linear(table, axis, u, n)` builds (`array_expression_forms/derivative_elementwise_application`).

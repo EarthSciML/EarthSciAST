@@ -865,8 +865,8 @@ pub(crate) struct LiftPlan {
     /// declared without a `shape` whose bare `x = …` definition is elementwise
     /// over shaped operands, lifted or not.
     pub(crate) shapes: HashMap<String, Vec<String>>,
-    /// Per equation, in `model.equations` order: the name it defines (an
-    /// initial condition's state) and the index sets its right-hand side is
+    /// Per equation, in `model.equations` order: the name it defines (a
+    /// derivative's or an initial condition's state) and the index sets its right-hand side is
     /// lifted over, or `None` when it is not lifted.
     pub(crate) lifts: Vec<Option<(String, Vec<String>)>>,
     /// The variables declared without a `shape` that a lift defines, with the
@@ -912,7 +912,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
         .iter()
         .map(|eq| match &eq.lhs {
             Expr::Variable(n) => Some((n.clone(), false)),
-            other => crate::flatten::extract_ic_target(other).map(|t| (t, true)),
+            other => crate::flatten::extract_ddt_dependent(other)
+                .or_else(|| crate::flatten::extract_ic_target(other))
+                .map(|t| (t, true)),
         })
         .collect();
     let reads: Vec<Vec<(ValueOperand, bool)>> = model
@@ -954,7 +956,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
     let mut lifts: Vec<Option<(String, Vec<String>)>> = vec![None; model.equations.len()];
     let mut lifted: HashMap<String, Vec<String>> = HashMap::new();
     for (k, target) in targets.iter().enumerate() {
-        let Some((lhs, is_ic)) = target else { continue };
+        let Some((lhs, is_state)) = target else {
+            continue;
+        };
         if !reads[k]
             .iter()
             .any(|(operand, inside)| *inside && operand.axes(&shapes).is_some())
@@ -966,8 +970,9 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
             // `shape: []` declares a scalar (esm-spec §4.3.1): never lifted.
             Some(s) if s.is_empty() => continue,
             Some(s) => s.clone(),
-            // An initial condition takes its state's declared shape only.
-            None if *is_ic => continue,
+            // A derivative or an initial condition takes its state's declared
+            // shape only.
+            None if *is_state => continue,
             None => {
                 let axes = union_axes(reads[k].iter().filter_map(|(o, _)| o.axes(&shapes)))
                     .ok_or_else(|| format!("array_shape_mismatch: '{lhs}': no array operand"))?;
