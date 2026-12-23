@@ -2376,6 +2376,7 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     calls.tt.root_memos[:vi_extents] = vi_extents
     _build_state().calls = calls
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)
+    _tpl_capture_model!(calls.tt, model)
     # The front door's pre-passes run before value invention has sized the
     # derived index sets a body may range over, and read references through
     # `_eval_through_call` (no call target needed): they pass `refuse = false`,
