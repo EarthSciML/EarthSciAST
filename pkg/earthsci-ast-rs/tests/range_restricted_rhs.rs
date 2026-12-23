@@ -2168,30 +2168,43 @@ fn an_all_empty_makearray_builds_lanes_equal_to_the_interpreter() {
 }
 
 /// An array `faq` whose `args` name only its operand arrays (esm-spec
-/// §4.3.1) builds lanes, equal to the whole-domain program; `args` holding
-/// anything else is a structured lane refusal, not a wrong value or a panic.
+/// §4.3.1) builds lanes, equal to the whole-domain program. `args` holding
+/// anything else is a structured lane refusal, not a wrong value or a panic,
+/// except on a `faq` that is the whole right-hand side.
 #[test]
 fn an_array_faq_carrying_args_builds_lanes_only_for_operand_names() {
     let n = 3;
-    let doc_with = |args: serde_json::Value| {
+    let faq = |args: serde_json::Value| {
+        json!({"op": "faq", "args": args, "output_idx": ["i"],
+               "ranges": {"i": {"from": "x"}},
+               "expr": {"op": "*", "args": [-1.0, ix("u", vec![json!("i")])]}})
+    };
+    let doc_with = |rhs: serde_json::Value| {
         model(
             json!({"x": {"kind": "interval", "size": n}}),
             json!({"u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0}}),
-            json!([{"lhs": d_of(json!("u")),
-                    "rhs": {"op": "faq", "args": args, "output_idx": ["i"],
-                            "ranges": {"i": {"from": "x"}},
-                            "expr": {"op": "*", "args": [-1.0, ix("u", vec![json!("i")])]}}}]),
+            json!([{"lhs": d_of(json!("u")), "rhs": rhs}]),
         )
     };
     let kind = || LaneKind::Cells {
         sets: vec!["x".to_string()],
     };
-    let prog = program(&doc_with(json!(["u"])), Compiler::Native);
+    // At the top of the right-hand side the `faq` is the equation's own loop,
+    // and its operand list is not read.
+    for args in [json!(["u"]), json!([2.0])] {
+        let prog = program(&doc_with(faq(args)), Compiler::Native);
+        let lanes = prog
+            .lanes(kind(), 2)
+            .expect("an operand list is no obstacle");
+        assert_lanes_match(&prog, &lanes, &[n], 0.5);
+    }
+    let twice = |args| json!({"op": "*", "args": [2.0, faq(args)]});
+    let prog = program(&doc_with(twice(json!(["u"]))), Compiler::Native);
     let lanes = prog
         .lanes(kind(), 2)
         .expect("an operand list is no obstacle");
     assert_lanes_match(&prog, &lanes, &[n], 0.5);
-    let prog = program(&doc_with(json!([2.0])), Compiler::Native);
+    let prog = program(&doc_with(twice(json!([2.0]))), Compiler::Native);
     let err = prog
         .lanes(kind(), 2)
         .expect_err("args that are not operand names have no lane form");
