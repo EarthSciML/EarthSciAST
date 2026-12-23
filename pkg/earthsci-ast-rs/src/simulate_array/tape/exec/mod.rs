@@ -97,7 +97,7 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-use fused::FCHUNK;
+pub(super) use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]

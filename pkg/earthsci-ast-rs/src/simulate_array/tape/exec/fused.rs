@@ -20,7 +20,7 @@ use super::*;
 /// Chunk length of the strip-mined fused executor: intermediates live in a
 /// small register file (`n_regs × FCHUNK` doubles, L1-resident) instead of
 /// round-tripping ~55 KB slab arrays between every op.
-pub(super) const FCHUNK: usize = 1024;
+pub(in crate::simulate_array::tape) const FCHUNK: usize = 1024;
 
 /// A micro-op operand resolved for one chunk: a pointer to `c` contiguous
 /// values, or a constant broadcast over the chunk.
@@ -804,6 +804,14 @@ impl<'a> Window<'a> {
             hi: usize::MAX,
             period: 0,
             node_elems,
+        }
+    }
+
+    /// How many of the group's `n` elements the window holds.
+    fn len(&self, n: usize) -> usize {
+        match n.checked_div(self.period) {
+            None => self.hi.min(n).saturating_sub(self.lo),
+            Some(rows) => rows * self.hi.min(self.period).saturating_sub(self.lo),
         }
     }
 
@@ -1973,6 +1981,26 @@ unsafe fn exec_fused_runs(
         carries.clear();
         carries.resize(n_carries, 0.0);
     }
+    // The reads whose box repeats (`ChunkGather::repeat`) laid out once, a
+    // period past a chunk's length, so that every chunk is a window of the
+    // layout; when the window is too short to pay for it they are gathered
+    // chunk by chunk like any other.
+    let n_win = win.len(fs.n_elems());
+    let repeats = |inp: &FusedInput| -> usize {
+        match inp.gather.as_deref() {
+            Some(g) if g.repeat != 0 && n_win >= g.repeat + cs => g.repeat,
+            _ => 0,
+        }
+    };
+    for (i, inp) in fs.inputs.iter().enumerate() {
+        let p = repeats(inp);
+        if p != 0 {
+            let g = inp.gather.as_deref().expect("a repeating gather");
+            // SAFETY: the input holds two registers from `load_reg`, `2 *
+            // cs >= p + cs` elements, which nothing else writes.
+            unsafe { g.fill_repeated(bases[i], p + cs, rp.add(inp.load_reg as usize * cs)) };
+        }
+    }
     // One chunk: `c` elements at flat box offset `at`, `done` elements
     // into a run whose shifted inputs start at `in_off`.
     macro_rules! chunk {
@@ -1988,7 +2016,9 @@ unsafe fn exec_fused_runs(
                 if let Some(g) = inp.gather.as_deref()
                     && !g.whole
                 {
-                    unsafe { g.fill(bases[i], at, c, rp.add(inp.load_reg as usize * cs)) };
+                    if repeats(inp) == 0 {
+                        unsafe { g.fill(bases[i], at, c, rp.add(inp.load_reg as usize * cs)) };
+                    }
                     continue;
                 }
                 // A folded data-subscript gather: one random read per element,
@@ -2073,7 +2103,11 @@ unsafe fn exec_fused_runs(
                             None if inp.index.is_some()
                                 || inp.gather.as_deref().is_some_and(|g| !g.whole) =>
                             {
-                                MSrc::P(unsafe { rp.add(inp.load_reg as usize * cs) as *const f64 })
+                                let p = repeats(inp);
+                                let skip = if p == 0 { 0 } else { at % p };
+                                MSrc::P(unsafe {
+                                    rp.add(inp.load_reg as usize * cs + skip) as *const f64
+                                })
                             }
                             None => MSrc::P(unsafe { bases[*i as usize].add(at) }),
                             Some(s) => {

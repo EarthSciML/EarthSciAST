@@ -96,6 +96,8 @@ mod prepared;
 mod prune;
 #[cfg(test)]
 mod refexec;
+#[cfg(test)]
+mod repeat_reads_tests;
 mod reroll;
 mod scan_shift;
 #[cfg(test)]
