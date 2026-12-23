@@ -418,7 +418,11 @@ fn lower_node_joins(
     }
 
     let joins = node.join.take().unwrap_or_default();
+    // The ranges as authored: a stepped range's key VALUES are its stepped
+    // values, while the predicate and the gate below are written over the
+    // positions its symbol counts once lowered (see `key_column`).
     let ranges = node.ranges.clone().unwrap_or_default();
+    crate::faq::lower_stepped_ranges(node)?;
     // The node's canonical range order — `output_idx` first, then the contracted
     // symbols ascending. It is what orders the candidates of an ambiguous axis
     // (§5.5.8 "Two ranges over one index set").
@@ -1131,7 +1135,9 @@ fn resolve_key(
 /// The 1-based positions and per-position key values of a loop symbol's key
 /// column (RFC §5.3). A categorical range contributes its declared members
 /// (validated as exact-equality keys); an interval range — or a bare dense
-/// integer interval — contributes the integer index itself.
+/// integer interval — contributes the integer index itself; a stepped range
+/// contributes its stepped values, at the positions
+/// [`crate::faq::lower_stepped_ranges`] has its symbol count.
 fn key_column(
     sym: &str,
     ranges: &HashMap<String, RangeSpec>,
@@ -1189,13 +1195,22 @@ fn key_column(
                 }),
             }
         }
-        Some(RangeSpec::Interval([lo, hi])) | Some(RangeSpec::Strided([lo, hi, _])) => {
-            // A strided range's stride is irrelevant to the enumerable key set —
-            // the dense `[lo, hi]` integer IDs are the join keys, same as a plain
-            // interval.
+        Some(RangeSpec::Interval([lo, hi])) => {
             let positions: Vec<i64> = (*lo..=*hi).collect();
             let vals = positions.iter().map(|p| JoinKey::Int(*p)).collect();
             Ok((positions, vals))
+        }
+        Some(RangeSpec::Strided(range)) => {
+            let range = crate::types::SteppedRange::from(*range);
+            let values: Vec<i64> = range
+                .values()
+                .ok_or_else(|| crate::faq::unsteppable_range(sym, &range))?
+                .collect();
+            let positions = match range.unit_interval() {
+                Some(_) => values.clone(),
+                None => (1..=values.len() as i64).collect(),
+            };
+            Ok((positions, values.into_iter().map(JoinKey::Int).collect()))
         }
         // A resolved ragged column is per-parent dynamic, so its key values are
         // not a single enumerable set — the same restriction as the unresolved
@@ -1274,8 +1289,11 @@ fn encode_columns(vals_l: &[JoinKey], vals_r: &[JoinKey]) -> (Vec<i64>, Vec<i64>
 /// table indexed by the loop symbol. The table spans `[1, max position]` so the
 /// 1-based `index` lookup reads the code for the symbol's current value; the
 /// contraction visits only the column's own positions, so any lower fill (code
-/// 0, which no real value carries) is never read.
+/// 0, which no real value carries) is never read. A symbol that starts below 1
+/// is shifted up to 1, in the table and in the subscript alike.
 fn code_lookup(positions: &[i64], codes: &[i64], sym: &str) -> Expr {
+    let shift = positions.iter().map(|p| 1 - p).max().unwrap_or(0).max(0);
+    let positions: Vec<i64> = positions.iter().map(|p| p + shift).collect();
     let hi = positions.iter().copied().max().unwrap_or(0);
     let code_at: HashMap<i64, i64> = positions
         .iter()
@@ -1294,9 +1312,17 @@ fn code_lookup(positions: &[i64], codes: &[i64], sym: &str) -> Expr {
         values: Some(values),
         ..Default::default()
     });
+    let mut subscript = Expr::Variable(sym.to_string());
+    if shift > 0 {
+        subscript = Expr::operator(ExpressionNode {
+            op: "+".into(),
+            args: vec![subscript, Expr::Integer(shift)],
+            ..Default::default()
+        });
+    }
     Expr::operator(ExpressionNode {
         op: "index".into(),
-        args: vec![table, Expr::Variable(sym.to_string())],
+        args: vec![table, subscript],
         ..Default::default()
     })
 }

@@ -2571,6 +2571,7 @@ pub fn eval_expression(
     t: f64,
 ) -> Result<Value, CompileError> {
     let inputs: ArrMap = inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let expr = crate::faq::with_stepped_ranges_lowered(expr)?;
     StandaloneScope {
         inputs: &inputs,
         params,
@@ -2580,7 +2581,7 @@ pub fn eval_expression(
         const_arrays: ConstArrayScope::empty(),
         ops: Instances::empty(),
     }
-    .eval_fast(expr)
+    .eval_fast(&expr)
 }
 
 /// [`eval_expression`] with the build-time **value-invention derived extents**
@@ -2626,6 +2627,7 @@ pub fn eval_expression_with_extents(
     derived_extents: &HashMap<String, i64>,
 ) -> Result<Value, CompileError> {
     let inputs: ArrMap = inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let expr = crate::faq::with_stepped_ranges_lowered(expr)?;
     StandaloneScope {
         inputs: &inputs,
         params,
@@ -2635,7 +2637,7 @@ pub fn eval_expression_with_extents(
         const_arrays: ConstArrayScope::empty(),
         ops: Instances::empty(),
     }
-    .eval_fast(expr)
+    .eval_fast(&expr)
 }
 
 /// [`eval_expression_with_extents`] with an explicit CONST-ARRAY registry
@@ -2667,6 +2669,7 @@ pub fn eval_expression_with_extents_and_consts(
     // variant below, because deep-cloning a map that holds fifteen
     // hundreds-of-MB SR slabs once per observed dominated the whole build.
     let inputs: ArrMap = inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let expr = crate::faq::with_stepped_ranges_lowered(expr)?;
     StandaloneScope {
         inputs: &inputs,
         params,
@@ -2676,7 +2679,7 @@ pub fn eval_expression_with_extents_and_consts(
         const_arrays,
         ops: Instances::empty(),
     }
-    .eval_fast(expr)
+    .eval_fast(&expr)
 }
 
 /// A state-free build-time expression (a field `ic`'s right-hand side, a
@@ -5866,8 +5869,8 @@ pub(super) fn eval_broadcast(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
 }
 
 /// Evaluate a simple index expression given concrete loop variable bindings.
-/// Supports integer literals, bare variable lookups, and sums and differences
-/// of any number of operands.
+/// Supports integer literals, bare variable lookups, and products, sums and
+/// differences of any number of operands.
 /// Generic over the map hasher so it accepts both the build-time std-`HashMap`
 /// binds and the hot-path [`IdxMap`] (`ctx.loop_binds`).
 pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
@@ -5891,6 +5894,11 @@ pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
                 it.fold(first, |acc, v| acc - v)
             }
         }
+        Expr::Operator(node) if node.op == "*" => node
+            .args
+            .iter()
+            .map(|a| eval_simple_index(a, binds))
+            .product(),
         _ => 0,
     }
 }
@@ -5933,6 +5941,18 @@ pub(super) fn evaluate_index_range(
                         (acc.0 - b.1, acc.1 - b.0)
                     }
                 })
+            }
+            // A lowered stepped range reads `step * k + offset`.
+            "*" if node.args.len() == 2 => {
+                let (a, b) = (
+                    evaluate_index_range(&node.args[0], loop_ranges),
+                    evaluate_index_range(&node.args[1], loop_ranges),
+                );
+                let ends = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+                (
+                    ends.into_iter().min().expect("four products"),
+                    ends.into_iter().max().expect("four products"),
+                )
             }
             _ => (0, 0),
         },

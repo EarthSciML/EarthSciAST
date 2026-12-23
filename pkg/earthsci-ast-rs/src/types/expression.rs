@@ -463,25 +463,27 @@ pub fn makearray_extent(
 }
 
 /// A single `faq` index range (RFC semiring-faq-unified-ir
-/// §5.2). Either a dense inclusive integer interval `[lo, hi]` (the original,
-/// and still the most common form) or a reference to a declared index set.
+/// §5.2). A dense inclusive integer interval `[lo, hi]` (the original, and
+/// still the most common form), a stepped range `[start, step, stop]`, or a
+/// reference to a declared index set.
 ///
 /// Index-set references are resolved to concrete `[lo, hi]` intervals against
-/// the document `index_sets` registry by
-/// [`crate::faq::resolve_aggregate_ranges`] before the evaluator runs, so
-/// every range the evaluator actually iterates is a [`RangeSpec::Interval`].
+/// the document `index_sets` registry, and stepped ranges lowered to the
+/// interval of their positions, by [`crate::faq::resolve_aggregate_ranges`]
+/// before the evaluator runs, so every static range the evaluator actually
+/// iterates is a [`RangeSpec::Interval`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RangeSpec {
     /// Dense inclusive integer interval `[lo, hi]`.
     Interval([i64; 2]),
-    /// Dense inclusive integer interval with an explicit stride `[lo, hi, step]`
-    /// (the strided authored form the semiring index-range grammar also admits;
-    /// property-corpus fixtures exercise it). The evaluator treats it as the
-    /// `[lo, hi]` interval for bound purposes — `step` is carried verbatim so it
-    /// round-trips. Placed right after [`RangeSpec::Interval`] in this untagged
-    /// enum: a 2-element array binds to `Interval`, a 3-element array to this,
-    /// and neither collides with the object-shaped variants below.
+    /// A stepped range as written, `[start, step, stop]`. The first two
+    /// integers are NOT bounds: read it through [`RangeSpec::stepped`], which
+    /// says what the symbol takes. Placed right after [`RangeSpec::Interval`]
+    /// in this untagged enum: a 2-element array binds to `Interval`, a
+    /// 3-element array to this, and neither collides with the object-shaped
+    /// variants below. `crate::faq::lower_stepped_ranges` turns one into the
+    /// interval of its positions before evaluation.
     Strided([i64; 3]),
     /// Reference to a declared index set by name, optionally ragged/dependent
     /// (`of` names the parent index variables, e.g. the edges *of* cell `i`).
@@ -532,6 +534,85 @@ pub enum RangeSpec {
     Symbolic([RangeBound; 2]),
 }
 
+/// A stepped `faq` range, written `[start, step, stop]` (esm-spec §4.3.1): its
+/// symbol takes `start`, `start + step`, … as long as the value has not passed
+/// `stop`, so a `stop` the steps do not land on is never taken. A negative
+/// step descends. A step of 0 names no sequence.
+///
+/// The three integers are private so that a stepped range is never read as a
+/// pair of bounds: [`Self::unit_interval`] is the only pair whose every
+/// integer the symbol takes, and [`Self::hull`] is named for what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SteppedRange {
+    start: i64,
+    step: i64,
+    stop: i64,
+}
+
+impl From<[i64; 3]> for SteppedRange {
+    /// From the wire order `[start, step, stop]`.
+    fn from([start, step, stop]: [i64; 3]) -> Self {
+        SteppedRange { start, step, stop }
+    }
+}
+
+impl From<SteppedRange> for [i64; 3] {
+    fn from(r: SteppedRange) -> Self {
+        [r.start, r.step, r.stop]
+    }
+}
+
+impl SteppedRange {
+    /// The first value.
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+
+    /// The increment from one value to the next.
+    pub fn step(&self) -> i64 {
+        self.step
+    }
+
+    /// How many values the symbol takes; `None` for a step of 0, or for a
+    /// count past `i64`.
+    pub fn count(&self) -> Option<i64> {
+        if self.step == 0 {
+            return None;
+        }
+        let steps = (i128::from(self.stop) - i128::from(self.start)) / i128::from(self.step);
+        let reaches = (self.stop >= self.start) == (self.step > 0) || self.stop == self.start;
+        if reaches {
+            i64::try_from(steps + 1).ok()
+        } else {
+            Some(0)
+        }
+    }
+
+    /// The values the symbol takes, in order; `None` when [`Self::count`] is.
+    pub fn values(&self) -> Option<impl Iterator<Item = i64>> {
+        let (start, step) = (self.start, self.step);
+        // A value never passes `stop`, so `start + k * step` cannot overflow
+        // where `k * step` does not; the span is taken in `i128`.
+        self.count().map(move |n| {
+            (0..n).map(move |k| (i128::from(start) + i128::from(k) * i128::from(step)) as i64)
+        })
+    }
+
+    /// The smallest and largest value the symbol takes, between which a step
+    /// other than ±1 skips integers; `None` for an empty range or a step of 0.
+    pub fn hull(&self) -> Option<[i64; 2]> {
+        let n = self.count().filter(|&n| n > 0)?;
+        let last = (i128::from(self.start) + i128::from(n - 1) * i128::from(self.step)) as i64;
+        Some([self.start.min(last), self.start.max(last)])
+    }
+
+    /// The interval `[start, stop]` when the step is 1, the one step for which
+    /// the two endpoints say what the symbol takes.
+    pub fn unit_interval(&self) -> Option<[i64; 2]> {
+        (self.step == 1).then_some([self.start, self.stop])
+    }
+}
+
 /// One bound of a [`RangeSpec::Symbolic`] range: an integer, or the name of
 /// a parameter of the enclosing definition.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -545,17 +626,39 @@ pub enum RangeBound {
 
 impl RangeSpec {
     /// The concrete `[lo, hi]` bounds if this range is (or has been resolved
-    /// to) a dense interval; `None` for an unresolved index-set reference or a
-    /// dynamic (ragged / derived) range whose upper bound is only known per
-    /// output tuple / after the producing FAQ node runs.
+    /// to) a dense interval, every integer of which the symbol takes; `None`
+    /// for a stepped range (whose endpoints do not say what it takes, see
+    /// [`SteppedRange`]), an unresolved index-set reference, or a dynamic
+    /// (ragged / derived) range whose upper bound is only known per output
+    /// tuple / after the producing FAQ node runs.
     pub fn bounds(&self) -> Option<[i64; 2]> {
         match self {
             RangeSpec::Interval(iv) => Some(*iv),
-            RangeSpec::Strided(iv) => Some([iv[0], iv[1]]),
+            RangeSpec::Strided(r) => SteppedRange::from(*r).unit_interval(),
             RangeSpec::IndexSetRef { .. }
             | RangeSpec::RaggedDyn { .. }
             | RangeSpec::DerivedDyn { .. }
             | RangeSpec::Symbolic(_) => None,
+        }
+    }
+
+    /// This range as a [`SteppedRange`], when it is written with a step other
+    /// than 1. A step of 1 is the interval [`Self::bounds`] gives.
+    pub fn stepped(&self) -> Option<SteppedRange> {
+        match self {
+            RangeSpec::Strided(r) => Some(SteppedRange::from(*r)).filter(|r| r.step != 1),
+            _ => None,
+        }
+    }
+
+    /// How many values the symbol of an interval or a stepped range takes, which
+    /// is the extent of an output axis over it; `None` where the range does not
+    /// say (an index-set reference, a dynamic range).
+    pub fn count(&self) -> Option<i64> {
+        match self {
+            RangeSpec::Interval([lo, hi]) => hi.checked_sub(*lo)?.checked_add(1).map(|n| n.max(0)),
+            RangeSpec::Strided(r) => SteppedRange::from(*r).count(),
+            _ => None,
         }
     }
 

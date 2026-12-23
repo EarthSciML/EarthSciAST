@@ -3,6 +3,7 @@
 //! the state layout's slot names and coverage.
 
 use super::*;
+use crate::compile_error::CompileError;
 
 pub(super) fn multi_to_flat_col_major(multi: &[i64], shape: &[usize], origin: &[i64]) -> usize {
     if shape.is_empty() {
@@ -384,43 +385,54 @@ pub(super) fn write_state_default(vs: &VarShape, default: &StateDefault, out: &m
     }
 }
 
-/// An index expression as the integer-linear form `c + Σ_k a_k · t_k` over the
-/// loop symbols `idx_names` — exactly the function `eval_simple_index`
-/// computes, taken apart once instead of evaluated per cell. Integer and
-/// numeric literals are constants, a `+` and a `-` of two or more arguments
-/// combine (a left fold, esm-spec §4.2), a
-/// symbol that is not a loop symbol and any other node read as 0. A symbol
-/// bound twice in `idx_names` reads its LAST binding, as the per-cell bind map
-/// does.
-fn linear_index(expr: &Expr, idx_names: &[String]) -> (i64, Vec<i64>) {
-    let mut coef = vec![0i64; idx_names.len()];
-    let c = linear_index_into(expr, idx_names, 1, &mut coef);
-    (c, coef)
+/// A left-hand subscript as the integer-linear form `c + Σ_k a_k · t_k` over
+/// the loop symbols `idx_names`: integers, loop symbols, a `+` and a `-` of two
+/// or more arguments, and a `*` with at most one factor that reads a symbol.
+/// `None` for anything else, and past `i64`. A symbol bound twice in
+/// `idx_names` reads its LAST binding, as the per-cell bind map does.
+pub(super) fn linear_index(expr: &Expr, idx_names: &[String]) -> Option<(i64, Vec<i64>)> {
+    let constant = |c: i64| Some((c, vec![0i64; idx_names.len()]));
+    match expr {
+        Expr::Integer(n) => constant(*n),
+        Expr::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => constant(*n as i64),
+        Expr::Variable(name) => {
+            let (_, mut coef) = constant(0)?;
+            coef[idx_names.iter().rposition(|n| n == name)?] = 1;
+            Some((0, coef))
+        }
+        Expr::Operator(node) if !node.args.is_empty() => {
+            let mut operands = node.args.iter().map(|a| linear_index(a, idx_names));
+            let first = operands.next()??;
+            let sign = match node.op.as_str() {
+                "+" => 1,
+                "-" if node.args.len() >= 2 => -1,
+                "*" => {
+                    return operands.try_fold(first, |a, b| {
+                        let b = b?;
+                        let is_constant = |f: &(i64, Vec<i64>)| f.1.iter().all(|c| *c == 0);
+                        let (form, factor) = if is_constant(&b) {
+                            (a, b.0)
+                        } else if is_constant(&a) {
+                            (b, a.0)
+                        } else {
+                            return None;
+                        };
+                        add_scaled(&(0, vec![0; idx_names.len()]), factor, &form)
+                    });
+                }
+                _ => return None,
+            };
+            operands.try_fold(first, |acc, b| add_scaled(&acc, sign, &b?))
+        }
+        _ => None,
+    }
 }
 
-fn linear_index_into(expr: &Expr, idx_names: &[String], sign: i64, coef: &mut [i64]) -> i64 {
-    match expr {
-        Expr::Integer(n) => sign * *n,
-        Expr::Number(n) => sign * (*n as i64),
-        Expr::Variable(name) => {
-            if let Some(k) = idx_names.iter().rposition(|n| n == name) {
-                coef[k] += sign;
-            }
-            0
-        }
-        Expr::Operator(node)
-            if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
-                && !node.args.is_empty() =>
-        {
-            let rest_sign = if node.op == "+" { sign } else { -sign };
-            let mut c = linear_index_into(&node.args[0], idx_names, sign, coef);
-            for a in &node.args[1..] {
-                c += linear_index_into(a, idx_names, rest_sign, coef);
-            }
-            c
-        }
-        _ => 0,
-    }
+/// `a + factor · b` of two linear forms, `None` past `i64`.
+fn add_scaled(a: &(i64, Vec<i64>), factor: i64, b: &(i64, Vec<i64>)) -> Option<(i64, Vec<i64>)> {
+    let term = |x: i64, y: i64| x.checked_add(factor.checked_mul(y)?);
+    let coef: Option<Vec<i64>> = a.1.iter().zip(&b.1).map(|(x, y)| term(*x, *y)).collect();
+    Some((term(a.0, b.0)?, coef?))
 }
 
 /// Mark the slots an array-op derivative `D(index(var, lhs...))` over the
@@ -439,17 +451,29 @@ pub(super) fn mark_faq_lhs_coverage(
     ranges: &[(i64, i64)],
     lhs_idx_exprs: &[Expr],
     coverage: &mut SlotCoverage,
-) {
+) -> Result<(), CompileError> {
     if ranges.iter().any(|&(lo, hi)| lo > hi) {
-        return; // an empty box has no tuple
+        return Ok(()); // an empty box has no tuple
     }
-    let forms: Vec<(i64, Vec<i64>)> = lhs_idx_exprs
+    let refuse = |detail: String| CompileError::UnsupportedConstruct {
+        construct: "left-hand subscript",
+        evaluator: crate::compile_error::ARRAY_EVALUATOR,
+        detail,
+    };
+    let forms = lhs_idx_exprs
         .iter()
-        .map(|e| linear_index(e, idx_names))
-        .collect();
+        .map(|e| {
+            linear_index(e, idx_names).ok_or_else(|| {
+                refuse(
+                    "that is not an integer-linear form of the equation's output indices"
+                        .to_string(),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(bx) = coverage_box(vs, ranges, &forms) {
         mark_box(vs, &bx, coverage);
-        return;
+        return Ok(());
     }
     let mut multi = vec![0i64; forms.len()];
     let mut tuples = CartesianTuples::new(ranges);
@@ -457,9 +481,38 @@ pub(super) fn mark_faq_lhs_coverage(
         for (m, (c, coef)) in multi.iter_mut().zip(&forms) {
             *m = c + coef.iter().zip(t).map(|(a, v)| a * v).sum::<i64>();
         }
+        let inside = |(d, m): (usize, &i64)| {
+            let extent = vs.shape.get(d).map_or(1, |n| *n as i64);
+            let origin = vs.origin.get(d).copied().unwrap_or(1);
+            (origin..origin + extent).contains(m)
+        };
+        if !multi.iter().enumerate().all(inside) {
+            let written = format!(
+                "the element {multi:?} of a variable of extents {:?}",
+                vs.shape
+            );
+            // The regions §4.9.4 analyses shift an axis and never scale it; the
+            // cover of any other is outside that check.
+            let analysed = forms.iter().all(|(_, coef)| {
+                let mut read = coef.iter().filter(|c| **c != 0);
+                read.next().is_none_or(|c| *c == 1) && read.next().is_none()
+            });
+            return Err(if analysed {
+                CompileError::coded_build_err(
+                    crate::diagnostic::codes::EQUATION_COUNT_MISMATCH,
+                    format!(
+                        "equation_count_mismatch: a derivative equation writes {written} \
+                         (esm-spec §4.9.4)"
+                    ),
+                )
+            } else {
+                refuse(format!("that names {written}"))
+            });
+        }
         let flat = multi_to_flat_col_major(&multi, &vs.shape, &vs.origin);
         coverage.insert(vs.flat_offset + flat);
     }
+    Ok(())
 }
 
 /// The per-axis `[lo, hi]` (0-based, inside the extent) the forms map the box
@@ -636,7 +689,7 @@ mod slot_layout_tests {
     }
 
     /// The box fast path marks exactly what the per-cell arithmetic does,
-    /// shifted and out-of-range forms included.
+    /// shifted and stepped forms included.
     #[test]
     fn faq_coverage_box_matches_per_cell_marking() {
         let vs = VarShape {
@@ -653,17 +706,24 @@ mod slot_layout_tests {
                 ..Default::default()
             })
         };
+        let twice = |a: Expr| {
+            Expr::operator(crate::types::ExpressionNode {
+                op: "*".into(),
+                args: vec![Expr::Integer(2), a],
+                ..Default::default()
+            })
+        };
         let cases: Vec<(Vec<(i64, i64)>, Vec<Expr>)> = vec![
             (vec![(1, 4), (1, 3)], vec![v("i"), v("j")]),
             (vec![(1, 3), (2, 3)], vec![add(v("i"), 1), v("j")]),
             (vec![(1, 3), (1, 4)], vec![v("j"), v("i")]),
             (vec![(1, 4), (1, 3)], vec![v("i"), Expr::Integer(2)]),
-            (vec![(1, 4), (1, 3)], vec![add(v("i"), 2), v("j")]),
             (vec![(1, 2), (1, 2)], vec![v("i"), v("i")]),
+            (vec![(1, 2), (1, 3)], vec![add(twice(v("i")), -1), v("j")]),
         ];
         for (ranges, lhs) in cases {
             let mut fast = SlotCoverage::new(16);
-            mark_faq_lhs_coverage(&vs, &names, &ranges, &lhs, &mut fast);
+            mark_faq_lhs_coverage(&vs, &names, &ranges, &lhs, &mut fast).unwrap();
             // The per-cell interpretation this replaced.
             let mut slow = SlotCoverage::new(16);
             let mut t = CartesianTuples::new(&ranges);
@@ -676,6 +736,15 @@ mod slot_layout_tests {
                 );
             }
             assert_eq!(fast.covered, slow.covered, "{ranges:?}");
+        }
+        for (outside, code) in [
+            (add(v("i"), 2), "equation_count_mismatch"),
+            (twice(v("i")), "unsupported_construct"),
+        ] {
+            let (lhs, mut coverage) = ([outside, v("j")], SlotCoverage::new(16));
+            let ranges = [(1, 4), (1, 3)];
+            let error = mark_faq_lhs_coverage(&vs, &names, &ranges, &lhs, &mut coverage);
+            assert_eq!(error.unwrap_err().code(), Some(code));
         }
     }
 }

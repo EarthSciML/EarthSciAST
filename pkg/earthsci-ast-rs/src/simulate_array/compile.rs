@@ -1343,6 +1343,8 @@ fn resolve_for_compile(
     // loop symbols is the data-derived value-equality case and is lowered
     // into a member-equality `filter` over the contraction; a join over a
     // genuine (non-loop) data column is rejected rather than mis-combined.
+    refuse_stepped_frames(&model, flat_ics, &index_sets)?;
+    crate::faq::refuse_stepped_symbols_in_bindings(&model, flat_ics, &operators)?;
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
     // Flattened field ICs are outside the model's equation list. Their
@@ -1409,6 +1411,148 @@ fn resolve_for_compile(
         ops: std::sync::Arc::new(ops),
         derived_extents: derived.extents,
     })
+}
+
+/// Refuse a stepped output axis (`[start, step, stop]`, esm-spec §4.3.1) where
+/// its positions are not what the equation's cells are numbered by, before the
+/// range resolution lowers it to those positions:
+///
+/// * the frame of a causal self-reference, whose axis must be a unit-step
+///   interval (`recurrence_not_wellfounded`, esm-spec §4.3.1.1);
+/// * an initial condition, whose `faq` assigns the cells its ranges name;
+/// * an indexed left-hand side that defines an unknown outright (one that
+///   writes `D(index(u, k))` is supported: its subscript carries the stepped
+///   value), or whose right-hand side does not range over the same axis;
+/// * a whole-array left-hand side that declares another extent than the axis
+///   has values (`array_shape_mismatch`, esm-spec §6.3.1).
+fn refuse_stepped_frames(
+    model: &Model,
+    flat_ics: &[(String, Expr)],
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<(), CompileError> {
+    fn frame(e: &Expr) -> Option<&ExpressionNode> {
+        match e {
+            Expr::Operator(node) if is_faq_op(&node.op) => Some(node),
+            _ => None,
+        }
+    }
+    fn outputs(node: &ExpressionNode) -> &[String] {
+        node.output_idx.as_deref().unwrap_or_default()
+    }
+    fn stepped_output(e: &Expr) -> Option<(&str, crate::types::SteppedRange)> {
+        let node = frame(e)?;
+        let ranges = node.ranges.as_ref()?;
+        outputs(node)
+            .iter()
+            .find_map(|sym| Some((sym.as_str(), ranges.get(sym)?.stepped()?)))
+    }
+    let refuse = |(sym, range): (&str, crate::types::SteppedRange), why: &str| {
+        Err::<(), _>(crate::faq::stepped_range_refusal(sym, &range, why))
+    };
+    let initial = "an initial condition assigns the cells its ranges name, one interval of them";
+    for found in flat_ics.iter().filter_map(|(_, rhs)| stepped_output(rhs)) {
+        refuse(found, initial)?;
+    }
+    let equations = model
+        .equations
+        .iter()
+        .chain(model.initialization_equations.iter().flatten());
+    for eq in equations {
+        let (lhs, rhs) = (stepped_output(&eq.lhs), stepped_output(&eq.rhs));
+        let Some(found) = lhs.or(rhs) else {
+            continue;
+        };
+        if crate::initialization::is_initialization_equation(eq) {
+            refuse(found, initial)?;
+        }
+        let target = match &eq.lhs {
+            Expr::Variable(v) => Some(v.as_str()),
+            lhs => frame(lhs).and_then(|l| match l.expr.as_deref()? {
+                Expr::Operator(ix) if ix.op == "index" => match ix.args.first()? {
+                    Expr::Variable(v) => Some(v.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            }),
+        };
+        if let Some(var) = target {
+            let reads = causal_self_read::collect_self_reads(&eq.rhs, &[var], &|_| None).reads;
+            if !reads.is_empty() {
+                let (sym, range) = found;
+                let [start, step, stop] = range.into();
+                return Err(recur_err(
+                    "recurrence_not_wellfounded",
+                    format!(
+                        "axis '{sym}' of the recurrence definition of '{var}' ranges over \
+                         [{start}, {step}, {stop}], which is not a unit-step ascending \
+                         interval (esm-spec §4.3.1.1)."
+                    ),
+                ));
+            }
+        }
+        let Some(l) = frame(&eq.lhs) else {
+            let name = match &eq.lhs {
+                Expr::Variable(v) => Some(v),
+                Expr::Operator(d) if d.op == "D" => match d.args.first() {
+                    Some(Expr::Variable(v)) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let declared = name
+                .and_then(|n| model.variables.get(n)?.shape.as_deref())
+                .and_then(|shape| resolve_declared_shape(shape, index_sets));
+            let (Some(name), Some(declared), Some(r)) = (name, declared, frame(&eq.rhs)) else {
+                continue;
+            };
+            let produced = outputs(r)
+                .iter()
+                .map(|s| r.ranges.as_ref()?.get(s)?.count());
+            for ((sym, extent), n) in outputs(r).iter().zip(&declared).zip(produced) {
+                if n.is_some_and(|n| usize::try_from(n) != Ok(*extent)) {
+                    return Err(CompileError::coded_build_err(
+                        crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
+                        format!(
+                            "array_shape_mismatch: '{name}' declares extents {declared:?}, but \
+                             the axis '{sym}' of its defining faq has {} values (esm-spec §6.3.1)",
+                            n.unwrap_or(0)
+                        ),
+                    ));
+                }
+            }
+            continue;
+        };
+        if target.is_some() && lhs.is_some() {
+            refuse(
+                found,
+                "an indexed left-hand side over it defines some cells of an unknown and leaves \
+                 the others without a value",
+            )?;
+        }
+        let same_axes = frame(&eq.rhs).is_some_and(|r| {
+            let range = |node: &ExpressionNode, sym: &String| {
+                node.ranges.as_ref().and_then(|m| m.get(sym)).cloned()
+            };
+            outputs(l) == outputs(r)
+                && outputs(l).iter().all(|s| {
+                    let (a, b) = (range(l, s), range(r, s));
+                    a == b || ![a, b].iter().flatten().any(|r| r.stepped().is_some())
+                })
+        });
+        let free = crate::binders::free_names(&eq.rhs, Binders::SCOPE);
+        // A right-hand side with no output axis of its own is one value
+        // written to every cell of the left-hand side's.
+        let one_value = frame(&eq.rhs).is_none_or(|r| outputs(r).is_empty())
+            && !outputs(l).iter().any(|s| free.contains(s));
+        if !same_axes && !one_value {
+            refuse(
+                found,
+                "the two sides of an equation with an indexed left-hand side must range over \
+                 the same axis",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve the join clauses and ranges in each operator instance by the
@@ -3536,9 +3680,10 @@ pub(super) fn lower_recurrence(
     let mut ranges: Vec<(i64, i64)> = Vec::with_capacity(idx_names.len());
     for n in &idx_names {
         match ranges_map.get(n) {
-            // `Interval` specifically: a `Strided` axis has no unambiguous
-            // "previous position", and a ragged / derived / unresolved axis has
-            // no static total order to fold along at all.
+            // `Interval` specifically: a stepped axis was refused before its
+            // range was lowered (`refuse_stepped_frames`), and a ragged /
+            // derived / unresolved axis has no static total order to fold
+            // along at all.
             Some(crate::types::RangeSpec::Interval([lo, hi])) => ranges.push((*lo, *hi)),
             other => {
                 return Err(recur_err(
@@ -4300,7 +4445,7 @@ fn lower_faq_derivative(
         &ranges,
         &lhs_idx_exprs,
         covered_slots,
-    );
+    )?;
     rhs_rules.push(RhsRule::ArrayLoop {
         var_name: var,
         output_idx_names: idx_names,

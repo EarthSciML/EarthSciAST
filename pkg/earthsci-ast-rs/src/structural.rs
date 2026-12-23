@@ -2964,7 +2964,10 @@ fn validator_symbol_bounds(
 ) -> Option<(i64, i64)> {
     match spec {
         crate::types::RangeSpec::Interval([lo, hi]) => Some((*lo, *hi)),
-        crate::types::RangeSpec::Strided([lo, _, hi]) => Some((*lo, *hi)),
+        // A lag bound needs only the extremes; the step never widens them.
+        crate::types::RangeSpec::Strided(r) => crate::types::SteppedRange::from(*r)
+            .hull()
+            .map(|[lo, hi]| (lo, hi)),
         crate::types::RangeSpec::IndexSetRef { from, of: None } => {
             let set = esm_file.index_sets.as_ref()?.get(from)?;
             // `interval` by declared size, `categorical` by member count. Both
