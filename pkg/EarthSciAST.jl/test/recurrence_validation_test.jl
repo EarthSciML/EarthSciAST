@@ -119,6 +119,8 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
         @test errs[1].error_type == "recurrence_not_wellfounded"
         @test errs[1].path == "/models/M/equations/0/rhs"
         @test occursin("If the offset is read from data", errs[1].message)
+        @test occursin("causal self-read of 'M.s'", errs[1].message)
+        # The suggested code keeps the name the author writes.
         @test occursin("index(s, k - a)", errs[1].message)
     end
 

@@ -142,7 +142,15 @@ function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     return get!(memo, e) do
         op = _simp_op(s, e)
         args_vp = vp || !(op in _SIMP_ELEMENTWISE)
-        arg_site = op == "index" ? :base : op in ("floor", "ceil") ? :rounded : :plain
+        arg_site = if op == "index"
+            :base
+        elseif op in ("floor", "ceil") ||
+                (site === :rounded && op in ("-", "neg") && length(_simp_args(s, e)) == 1)
+            # The integer subscript walkers recognize quotients under unary negation.
+            :rounded
+        else
+            :plain
+        end
         mapped = _simp_map_operands(s, e, args_vp, op == "faq", arg_site)
         _simp_at(s, mapped, vp, site)
     end

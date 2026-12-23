@@ -79,13 +79,14 @@ function _check_equation_lhs_names!(
         (lhs isa OpExpr && (lhs::OpExpr).op == "ic") && continue
         lpath = _pointer(path, "equations", k, "lhs")
         dn = _lhs_defined_name(lhs)
+        qualified = dn === nothing ? nothing : _qualified_name(lpath, dn, keys(model.subsystems))
         if dn !== nothing
             v = _lhs_variable(ix, scope, dn, root_name)
             if v !== nothing && v.type == ParameterVariable
                 _report!(
                     errors, ERROR_CODES.EQUATION_DEFINES_PARAMETER,
                     lpath,
-                    "Equation $(k - 1) defines '$(dn)', which is a parameter; an " *
+                    "Equation $(k - 1) defines '$(qualified)', which is a parameter; an " *
                         "equation defines unknowns only",
                     Dict{String, Any}("variable" => dn)
                 )
@@ -101,7 +102,7 @@ function _check_equation_lhs_names!(
             _report!(
                 errors, ERROR_CODES.UNBOUND_INDEX_SYMBOL,
                 lpath,
-                "Equation $(k - 1)" * (dn === nothing ? "" : " (defining '$(dn)')") *
+                "Equation $(k - 1)" * (dn === nothing ? "" : " (defining '$(qualified)')") *
                     " subscripts its left-hand side with '$(sym)', which no faq binds",
                 Dict{String, Any}("symbol" => sym)
             )

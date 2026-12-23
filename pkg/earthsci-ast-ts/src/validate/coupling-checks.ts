@@ -5,7 +5,7 @@
  */
 
 import { ERROR_CODES } from '../errors.js'
-import { pointerToken } from '../json-pointer.js'
+import { pointerToken, qualifiedName } from '../json-pointer.js'
 import type {
   EsmFile,
   Model,
@@ -760,7 +760,7 @@ export function validateRecordsPerSample(esmFile: EsmFile): StructuralError[] {
         errors.push({
           path,
           code: ERROR_CODES.RECORDS_PER_SAMPLE_INVALID,
-          message: `Parameter '${variableName}' sets from.records_per_sample on a '${rule.kind}' rule; only a 'data' rule names a source to read records from`,
+          message: `Parameter '${site.scopedName}' sets from.records_per_sample on a '${rule.kind}' rule; only a 'data' rule names a source to read records from`,
           details: { variable: variableName, kind: rule.kind },
         })
       }
@@ -946,7 +946,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
     const conversion = rule.from?.unit_conversion
     // The numeric-factor spelling carries no references.
     if (!isExpressionLike(conversion) || typeof conversion === 'number') continue
-    const component = declaringModel(esmFile, scopedName)
+    const component = inlineModelAt(esmFile, scopedName.slice(0, scopedName.lastIndexOf('.')))
     if (component === undefined) continue
     const path = `${updatePath}/from/unit_conversion`
     const bound = collectIndexSymbols(conversion as Expression)
@@ -968,7 +968,7 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
         errors.push({
           path,
           code: ERROR_CODES.UNDEFINED_VARIABLE,
-          message: `Variable "${ref}" referenced in unit_conversion expression but not declared`,
+          message: `Variable "${qualifiedName(path, ref)}" referenced in unit_conversion expression but not declared`,
           details: { variable: ref },
         })
       }
@@ -977,10 +977,9 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
   return errors
 }
 
-/** The inline model that declares the variable `Model[.Sub…].var`. */
-function declaringModel(esmFile: EsmFile, scopedName: string): Model | undefined {
+/** The inline model at the scoped name `Model[.Sub…]`. */
+export function inlineModelAt(esmFile: EsmFile, scopedName: string): Model | undefined {
   const [head, ...rest] = scopedName.split('.')
-  rest.pop()
   let current: Model | SubsystemRef | undefined = esmFile.models?.[head!]
   for (const segment of rest) {
     if (current === undefined || 'ref' in current) return undefined

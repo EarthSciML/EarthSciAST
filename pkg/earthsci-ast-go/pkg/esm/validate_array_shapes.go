@@ -56,7 +56,7 @@ const CodeArrayShapeMismatch = "array_shape_mismatch"
 // validateArrayBroadcastShapes reports every operand of a model's bare
 // array-level expressions whose declared index sets are not a subset of the
 // result's. See the file comment for the rule and its deliberate limits.
-func (s *structuralScan) validateArrayBroadcastShapes(model *Model, basePath string) {
+func (s *structuralScan) validateArrayBroadcastShapes(modelName string, model *Model, basePath string) {
 	declaredAxes := make(map[string][]string, len(model.Variables))
 	for name, variable := range model.Variables {
 		if dims := variable.Dims(); len(dims) > 0 {
@@ -73,7 +73,7 @@ func (s *structuralScan) validateArrayBroadcastShapes(model *Model, basePath str
 		if !ok {
 			continue
 		}
-		s.checkOperandAxes(eq.RHS, target, declaredAxes,
+		s.checkOperandAxes(modelName, eq.RHS, target, declaredAxes,
 			fmt.Sprintf("%s/equations/%d/rhs", basePath, i))
 	}
 
@@ -102,7 +102,7 @@ func wholeArrayLHSTarget(lhs Expression) (string, bool) {
 // checkOperandAxes reports every operand of the bare array-level expression
 // `expr` whose declared index sets are not a subset of `target`'s, at `path` —
 // the containing expression FIELD.
-func (s *structuralScan) checkOperandAxes(expr Expression, target string, declaredAxes map[string][]string, path string) {
+func (s *structuralScan) checkOperandAxes(modelName string, expr Expression, target string, declaredAxes map[string][]string, path string) {
 	targetAxes, ok := declaredAxes[target]
 	if !ok {
 		return
@@ -129,7 +129,7 @@ func (s *structuralScan) checkOperandAxes(expr Expression, target string, declar
 				Message: fmt.Sprintf(
 					"Operand '%s' of the array-level expression for '%s' is declared over "+
 						"index set '%s', which '%s' is not shaped over",
-					operand, target, axis, target),
+					scopedName(modelName, operand), scopedName(modelName, target), axis, scopedName(modelName, target)),
 				Details: map[string]any{
 					"variable":          target,
 					"operand":           operand,

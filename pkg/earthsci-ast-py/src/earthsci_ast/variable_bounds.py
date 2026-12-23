@@ -33,6 +33,7 @@ from .structural_checks import (
     declared_scoped_members,
     observed_graph_nodes,
     observed_reads,
+    resolve_in_component,
 )
 
 _BOUNDS = ("lb", "ub")
@@ -151,11 +152,6 @@ def _under(name: str, prefixes: set[str]) -> bool:
     return any(name.startswith(f"{p}.") for p in prefixes)
 
 
-def _relative(name: str, scope: str) -> str:
-    """``name`` spelled relative to the model node ``scope`` when it is in it."""
-    return name[len(scope) + 1 :] if name.startswith(f"{scope}.") else name
-
-
 def _dependency_chain(
     start: str,
     target: str,
@@ -194,20 +190,6 @@ def bound_references(bound: Any, independent: str = "t") -> list[str]:
     return [ref for ref in dict.fromkeys(iter_free_names(bound)) if ref != independent]
 
 
-def resolve_in_component(path: str, component: Any, ref: str) -> str:
-    """The full scoped name ``ref`` names when written in the component at
-    ``path`` (esm-spec §4.6, "References inside a component", Q-150): a bare
-    name is the component's own; a dotted name whose first segment is one of
-    its own subsystem keys is relative to it, with no fallback to the top
-    level; any other dotted name is a top-level system path."""
-    if "." not in ref:
-        return f"{path}.{ref}"
-    subsystems = _field(component, "subsystems") or {}
-    if isinstance(subsystems, Mapping) and ref.split(".", 1)[0] in subsystems:
-        return f"{path}.{ref}"
-    return ref
-
-
 def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str, Any]]]:
     """Every §6.3.2 validity finding of ``document`` as ``(code, pointer,
     message, details)``, models and inline subsystems at every depth, in
@@ -241,8 +223,8 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
                             (
                                 ErrorCode.UNDEFINED_VARIABLE.value,
                                 at,
-                                f'Variable "{ref}" referenced as the {bound} of '
-                                f"'{vname}' but not declared",
+                                f'Variable "{resolved}" referenced as the {bound} of '
+                                f"'{target}' but not declared",
                                 {"variable": ref, "bound": bound},
                             )
                         )
@@ -254,7 +236,7 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
                             (
                                 VARIABLE_BOUND_SHAPE_MISMATCH,
                                 at,
-                                f"The {bound} of '{vname}' references '{ref}', shaped "
+                                f"The {bound} of '{target}' references '{resolved}', shaped "
                                 f"{_shape_text(ref_shape)}; a bound must be scalar or the "
                                 f"bounded variable's shape {_shape_text(own_shape)}",
                                 details,
@@ -265,7 +247,7 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
                             (
                                 VARIABLE_BOUND_CIRCULAR,
                                 at,
-                                f"The {bound} of '{vname}' refers to '{vname}' itself",
+                                f"The {bound} of '{target}' refers to '{target}' itself",
                                 details,
                             )
                         )
@@ -281,9 +263,8 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
                             (
                                 VARIABLE_BOUND_CIRCULAR,
                                 at,
-                                f"The {bound} of '{vname}' refers to '{ref}', whose definition "
-                                f"depends on '{vname}' "
-                                f"({' -> '.join(_relative(n, path) for n in chain)})",
+                                f"The {bound} of '{target}' refers to '{resolved}', whose definition "
+                                f"depends on '{target}' ({' -> '.join(chain)})",
                                 details,
                             )
                         )
@@ -293,7 +274,7 @@ def variable_bound_findings(document: Any) -> list[tuple[str, str, str, dict[str
                     (
                         VARIABLE_BOUNDS_INVERTED,
                         var_pointer,
-                        f"'{vname}' has lb {lb} greater than ub {ub}",
+                        f"'{target}' has lb {lb} greater than ub {ub}",
                         {"variable": vname, "lb": lb, "ub": ub},
                     )
                 )

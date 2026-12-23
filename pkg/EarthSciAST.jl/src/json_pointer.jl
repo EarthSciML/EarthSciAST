@@ -3,6 +3,9 @@
 # One reference token, with `~` and `/` escaped (RFC 6901 §4).
 _ptr_escape(seg::AbstractString) = replace(replace(seg, "~" => "~0"), "/" => "~1")
 
+# The name an escaped reference token spells.
+_ptr_unescape(token::AbstractString) = replace(replace(token, "~1" => "/"), "~0" => "~")
+
 """
     _pointer(base, segments...) -> String
 

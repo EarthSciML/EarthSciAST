@@ -179,6 +179,12 @@ function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     return _de_cgather(ctx, fr, nd; src = _de_buffer_read(ctx, cg.flat, nothing))
 end
 
+# Match the interpreter's rounding before checking the bounds of an axis.
+_de_cg_inside(r, n) = r !== nothing &&
+    1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
+
+_de_cg_wraps(n, pol) = n >= 1 && (pol === :periodic || pol === :clamp)
+
 # A live read supplies its traced buffer as `src`.
 function _de_cgather(
         ctx::_DECtx, fr, nd::_E._Node; src::Union{Nothing, _DEVal} = nothing
@@ -197,17 +203,13 @@ function _de_cgather(
             push!(wraps, :none)
             continue
         end
-        # The extremes as the interpreter rounds them (`_runtime_sub`: halves
-        # away from zero).
-        inside_axis(r) = r !== nothing &&
-            1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
         r = _de_subrange(ctx, fr, ch)
-        if pol === :live && fr isa _DEKernelFrame && !inside_axis(r)
+        if pol === :live && fr isa _DEKernelFrame && !_de_cg_inside(r, n)
             # Merging can hide correlations between frozen subscripts in one
             # lane. Check their original ranges before refusing the gather.
             for i in eachindex(fr.plan.out_slots)
                 r = _de_subrange(ctx, fr, ch, i)
-                inside_axis(r) || break
+                _de_cg_inside(r, n) || break
             end
         end
         r === nothing && _de_refuse(
@@ -218,9 +220,8 @@ function _de_cgather(
                 "one (`_runtime_sub`), which the array's boundary policy raises " *
                 "at run time; a compiled program has no channel to report it."
         )
-        inside = inside_axis(r)
-        wrapping = n >= 1 && (pol === :periodic || pol === :clamp)
-        (inside || wrapping) || _de_refuse(
+        inside = _de_cg_inside(r, n)
+        (inside || _de_cg_wraps(n, pol)) || _de_refuse(
             ctx,
             "a read of $nm at a computed subscript",
             "the subscript on dimension $d can take values in [$(r[1]), $(r[2])], " *
@@ -230,6 +231,10 @@ function _de_cgather(
         push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(_de_walk(ctx, fr, ch))))
         push!(wraps, inside ? :none : pol)
     end
+    return _de_cg_emit(ctx, cg, subs, wraps, src)
+end
+
+function _de_cg_emit(ctx::_DECtx, cg::_E._ConstGatherArray, subs, wraps, src = nothing)::_DEVal
     if isempty(subs)
         return src === nothing ? _de_const(ctx, cg.flat[1]) : _de_slice(ctx, src, 1, 1; why = :call_array)
     end
