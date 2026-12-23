@@ -2062,6 +2062,15 @@ keep their global 1-based values.
   refused. An `args` list of operand names (esm-spec §4.3.1, the form the
   planner writes for a time-blended data field) carries no meaning of its own
   and does not stop the lane form.
+- **Terms chosen by the cell.** A lane's loop index is its position in the
+  batch, not its cell, so a contraction whose terms the build selects by the
+  cell has no lane form: a `join` that matches on an output index along a lane
+  set, or a range whose bounds depend on one. An observed defined by such a
+  contraction that reads no state is computed over the whole domain and
+  gathered at each lane's cell (once per call, at one time, when it depends on
+  `t`). One that reads a state, and one in a state's own equation, is refused
+  with `compiler_refused_rule` saying "lane". No binding evaluates it at the
+  lane's position.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per

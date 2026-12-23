@@ -2242,6 +2242,150 @@ end
     @test _rrt_lane_refusal(() -> lanes(rhs_program(sprob), :cells, ["x"]; chunk = 4)) === :refused
 end
 
+# A sum whose terms the cell chooses when the program is built (a `join` that
+# matches on the cell's index, or a range the cell bounds) has no lane form: a
+# lane's loop index is its position in the batch, so its gates and its range
+# would be another cell's. Such an observed that reads no state is computed over
+# the whole domain and read at each lane's cell; one that reads a state, or the
+# sum in a state's own equation, is refused, as the Rust binding does.
+@testset "lanes give a sum the terms of their own cells ($kind)" for kind in (:cells, :columns)
+    ix, op = _rrt_ix, _rrt_op
+    sets = Dict("x" => 5, "src" => 7)
+    jr = Dict("j" => Dict("from" => "x"))
+    ijr = Dict("i" => Dict("from" => "src"), "j" => Dict("from" => "x"))
+    par(v) = Dict("type" => "parameter", "units" => "1", "default" => v)
+    par(v, sh) = merge(par(v), Dict("shape" => [sh]))
+    unk(sh...) = Dict("type" => "unknown", "units" => "1", "shape" => [sh...])
+    # The envelopes of source `i` (width 2) and cell `j` (width 1) along a line.
+    line = Dict{String, Any}(
+        "sw" => par([0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0], "src"),
+        "se" => par([2.0, 3.5, 5.0, 6.5, 8.0, 9.5, 11.0], "src"),
+        "tw" => par([0.25, 2.25, 4.25, 6.25, 8.25], "x"),
+        "te" => par([1.25, 3.25, 5.25, 7.25, 9.25], "x"),
+        "s0" => par(zeros(7), "src"), "s1" => par(ones(7), "src"),
+        "t0" => par(zeros(5), "x"), "t1" => par(ones(5), "x"),
+    )
+    keyed = Dict("join" => Any[Dict("on" => Any[Any["ks", "kt"]])])
+    overlap = Dict(
+        "join" => Any[
+            Dict(
+                "overlap" => Dict(
+                    "src_env" => ["sw", "s0", "se", "s1"], "tgt_env" => ["tw", "t0", "te", "t1"]
+                )
+            ),
+        ]
+    )
+    bounded = Dict("ranges" => Dict("i" => Any[1, "j"], "j" => Dict("from" => "x")))
+    dudt(body) = Dict(
+        "lhs" => _rrt_faq(["j"], jr, Dict("op" => "D", "args" => Any[ix("u", "j")], "wrt" => "t")),
+        "rhs" => body
+    )
+    # `D(u) = F - u`, `F[j] = Σ_i factor · q[i]` over the terms `terms` admits;
+    # `inline` writes the sum in the equation of `u` itself.
+    function program(factor, terms; inline = false)
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]),
+            "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
+            "ks" => par([5, 1, 3, 3, 2, 4, 1], "src"), "kt" => par([1, 2, 3, 4, 5], "x"),
+            "k" => par(1.25), "f" => unk()
+        )
+        delete!(vars["f"], "shape")
+        terms === overlap && merge!(vars, line)
+        sum = merge(_rrt_faq(["j"], ijr, op("*", factor, "f", ix("q", "i"))), terms)
+        eqs = Any[Dict("lhs" => "f", "rhs" => op("+", 1, op("*", 0.1, "k")))]
+        if inline
+            push!(eqs, dudt(sum))
+        else
+            vars["F"] = unk("x")
+            push!(eqs, Dict("lhs" => "F", "rhs" => sum))
+            push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", ix("F", "j"), ix("u", "j")))))
+        end
+        return _rrt_doc_of("lanesum", sets, vars, eqs)
+    end
+    for terms in (keyed, overlap, bounded), factor in (2, "k", "t"), chunk in (1, 4)
+        prob = program(factor, terms)
+        lp = lanes(rhs_program(prob), kind, ["x"]; chunk)
+        for gathered in (false, true)
+            compared, differ = _rrt_lanes_vs_whole(
+                prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered
+            )
+            @test compared == 5 && differ == 0
+        end
+        prog = rhs_program(prob)
+        cp = cell_program(prog, ["x"]; chunk)
+        u, du, whole = zeros(5), fill(NaN, 5), zeros(5)
+        fs = default_forcing_set(prog)
+        rhs!(whole, prog, rhs_workspace(prog), u, Float64[], prob.p, 0.5, fs)
+        rhs!(du, cp, rhs_workspace(cp), u, Float64[], prob.p, 0.5, fs, Int32[4 2])
+        @test _rrt_bits.(du[[4, 2]]) == _rrt_bits.(whole[[4, 2]]) && whole[4] != whole[1] && whole[4] != 0
+    end
+    for terms in (keyed, overlap, bounded)
+        for prob in (program(ix("u", "j"), terms), program("k", terms; inline = true))
+            @test _rrt_lane_refusal(() -> lanes(rhs_program(prob), kind, ["x"]; chunk = 4)) === :refused
+        end
+    end
+end
+
+# A 0-d observed of `t` is one value per lane, held in an array, but it is a
+# scalar wherever the document reads it: bound to a template's parameter, the
+# call passes the lane's value. One with no lane form (it sums an observed of
+# `t` over the cells) stays one value for the whole call.
+@testset "lanes read 0-d observeds of t bound to a template or summed over cells" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 5)
+    xr = Dict("i" => Dict("from" => "x"))
+    unk(sh...) = Dict("type" => "unknown", "units" => "1", "shape" => [sh...])
+    dudt = Dict(
+        "lhs" => faq(["i"], xr, Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t")),
+        "rhs" => faq(["i"], xr, op("-", ix("F", "i"), ix("u", "i")))
+    )
+    F = Dict("lhs" => "F", "rhs" => faq(["i"], xr, op("*", "m", "i")))
+    scalar = Dict("type" => "unknown", "units" => "1")
+    vars() = Dict{String, Any}("u" => _rrt_st(["x"]), "F" => unk("x"), "m" => scalar)
+    # `m = wave(s: s)`, `s = t + 0.25`.
+    doc = Dict(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "laneclock"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 5)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "wave" => Dict("params" => ["s"], "body" => op("+", op("sin", "s"), op("*", "s", "s")))
+                ),
+                "variables" => merge(vars(), Dict("s" => scalar)),
+                "equations" => Any[
+                    Dict("lhs" => "s", "rhs" => op("+", "t", 0.25)),
+                    Dict(
+                        "lhs" => "m", "rhs" => merge(
+                            op("apply_operator"), Dict("name" => "wave", "bindings" => Dict("s" => "s"))
+                        )
+                    ),
+                    F, dudt,
+                ]
+            )
+        )
+    )
+    path = joinpath(mktempdir(), "laneclock.esm")
+    write(path, EarthSciAST.JSON3.write(doc))
+    prob = esm_problem(path, (0.0, 1.0))
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test isempty(lp.tshared)
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
+    @test _rrt_lanes_vs_whole(
+        prob, lp, ["x"], Dict("M.u" => ["x"]), sets; tsf = l -> 0.3 + 1.7 * l
+    )[2] == 0
+    # `m = Σ_n s[n]`, `s[i] = cos(t + i)`.
+    prob = _rrt_doc_of(
+        "lanetotal", sets, merge(vars(), Dict("s" => unk("x"))), Any[
+            Dict("lhs" => "s", "rhs" => faq(["i"], xr, op("cos", op("+", "t", "i")))),
+            Dict("lhs" => "m", "rhs" => faq([], Dict("n" => Dict("from" => "x")), ix("s", "n"))),
+            F, dudt,
+        ]
+    )
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test "M.m" in lp.tshared
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)[2] == 0
+end
+
 # An observed of `t` declared with no shape and defined whole by an array `faq`
 # over an interval (the planner's derivative observeds, `_dt_x = faq{…}` over
 # `[1, n]`), where another index set has the same extent: its axis is the set

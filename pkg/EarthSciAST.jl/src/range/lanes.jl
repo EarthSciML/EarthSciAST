@@ -537,8 +537,11 @@ end
 # The lane array the name `n` stands for where it is read: a lane array of the
 # program in the equations, or the one a template parameter is bound to in a
 # body (`_lane_call`). `nothing` for a loop variable in scope, or anything else.
+# Nor for a 0-d observed of `t` computed per lane (`spec.promoted`): the document
+# reads it as the scalar it declares, a template binding included, so the lane
+# rewrite reads it at the lane index and never passes it as an array.
 function _lane_array_root(spec::_LaneSpec, n::String, sc::_LaneScope)
-    (haskey(sc.lanevars, n) || haskey(sc.ranges, n)) && return nothing
+    (haskey(sc.lanevars, n) || haskey(sc.ranges, n) || n in spec.promoted) && return nothing
     fr = spec.frame
     fr === nothing && return n in spec.laned ? n : nothing
     b = get(fr.params, n, nothing)
@@ -1201,6 +1204,75 @@ function _lane_scope_ranges(
     return _LaneScope(lanevars, first, columns, scope_ranges), newr
 end
 
+# A lane loop variable of a rewritten equation counts lanes: at run time it is
+# the lane's position in the batch, `1..C` (or `1`), never the lane's cell. So
+# the rewritten equation may use it only to address storage held by lane: as a
+# subscript of a lane array, of a lane buffer or of a `makearray` whose regions
+# were narrowed to the lanes, and as the lane index passed to a template's lane
+# instance. Anything else that uses it takes the position for the cell, and the
+# value it gives depends on which lane a cell happens to be in. The rewrite
+# reaches every expression of a node's body; what it does not rewrite (the
+# range of a contraction, the gates of a `join`, `key`, `distinct`) is resolved
+# at build for each loop position. This check of the finished equation refuses
+# all of them, whatever field they come from.
+function _lane_check_positions(spec::_LaneSpec, sc::_LaneScope, rhs::ASTExpr, rule::String)
+    tt = _build_templates()
+    index_param = tt === nothing ? nothing : _lane_index_param(tt)
+    lane(n) = haskey(sc.lanevars, n)
+    bare(e) = e isa VarExpr && lane((e::VarExpr).name)
+    held(n) = n in spec.laned || startswith(n, "__lane_")
+    refuse(why) = _lane_refuse(rule, why * ", which is resolved for a loop position, not for the lane's cell")
+    seen = IdDict{OpExpr, Nothing}()
+    function walk(e)
+        bare(e) && refuse("it uses the lane index '$((e::VarExpr).name)' as a value")
+        e isa OpExpr || return nothing
+        o = e::OpExpr
+        haskey(seen, o) && return nothing
+        seen[o] = nothing
+        if o.join_gates !== nothing
+            for g in o.join_gates, s in (g.sym_l, g.sym_r)
+                lane(s) && refuse("a `join` matches on the lane index '$s'")
+            end
+        elseif o.join !== nothing && !isempty(o.join)
+            error("internal error: lanes: a `join` of '$rule' reached the lane rewrite unresolved")
+        end
+        if _is_faq_op(o.op) && (o.key !== nothing || o.distinct === true) && any(lane, _output_idx_strings(o))
+            refuse("a `faq` over the lane index carries `key` or `distinct`")
+        end
+        if o.ranges !== nothing
+            for (k, r) in o.ranges
+                r isa IndexSetRef && any(lane, r.of) &&
+                    refuse("the range of '$k' depends on the lane index")
+                r isa AbstractVector && any(b -> b isa ASTExpr && _anyof(lane, _referenced_var_names(b)), r) &&
+                    refuse("the range of '$k' depends on the lane index")
+            end
+        end
+        if o.op == "index" && !isempty(o.args)
+            base = o.args[1]
+            by_lane = base isa VarExpr ? held((base::VarExpr).name) :
+                _index_target_kind(base) === _IT_MAKEARRAY
+            walk(base)
+            for s in o.args[2:end]
+                (by_lane && bare(s)) || walk(s)
+            end
+            return nothing
+        end
+        if _tpl_is_call(o) && o.bindings !== nothing
+            for (p, b) in o.bindings
+                (p == index_param && bare(b)) || walk(b)
+            end
+            return nothing
+        end
+        # A `faq`'s operand names carry no meaning of their own
+        # (`_lane_faq_fields_ok`).
+        names = _is_faq_op(o.op) && all(a -> a isa VarExpr, o.args)
+        foreach_child(walk, names ? reconstruct(o; args = ASTExpr[]) : o)
+        return nothing
+    end
+    walk(rhs)
+    return nothing
+end
+
 function _lane_column_ranges!(columns, spec, ranges)
     for (name, r) in pairs(ranges)
         n = String(name)
@@ -1496,14 +1568,16 @@ function _range_restrict_parts(
                 body = _lane_rewrite(spec, ctx, R.expr_body, rsc, tgt)
                 filt = R.filter === nothing ? nothing : _lane_rewrite(spec, ctx, R.filter, rsc, tgt)
                 rhs = reconstruct(R; ranges = rr, expr_body = body, filter = filt)
+                _lane_check_positions(spec, rsc, rhs, tgt)
             else
                 rhs = _lane_rewrite(spec, ctx, rhs, sc, tgt)
+                _lane_check_positions(spec, sc, rhs, tgt)
             end
             push!(eqs, Equation(reconstruct(L; ranges = newr), rhs; _comment = eq._comment))
         elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in spec.laned
             n = (eq.lhs::VarExpr).name
             R = eq.rhs
-            body, filt, rr = try
+            newrhs = try
                 (
                     R isa OpExpr && _is_faq_op((R::OpExpr).op) &&
                         length(_output_idx_strings(R::OpExpr)) == length(spec.obs_shapes[n])
@@ -1514,11 +1588,12 @@ function _range_restrict_parts(
                     spec, _output_idx_strings(R), spec.obs_shapes[n],
                     R.ranges, n
                 )
-                (
-                    _lane_rewrite(spec, ctx, R.expr_body, sc, n),
-                    R.filter === nothing ? nothing : _lane_rewrite(spec, ctx, R.filter, sc, n),
-                    rr,
+                lane_def = reconstruct(
+                    R; ranges = rr, expr_body = _lane_rewrite(spec, ctx, R.expr_body, sc, n),
+                    filter = R.filter === nothing ? nothing : _lane_rewrite(spec, ctx, R.filter, sc, n)
                 )
+                _lane_check_positions(spec, sc, lane_def, n)
+                lane_def
             catch err
                 # An observed of `t` (not of a state) with no lane form is
                 # computed over the whole domain instead, with every observed
@@ -1540,14 +1615,7 @@ function _range_restrict_parts(
                 end
                 throw(_LaneWholeFallback(n, names, err.detail))
             end
-            push!(
-                eqs, Equation(
-                    eq.lhs, reconstruct(
-                        R; ranges = rr, expr_body = body,
-                        filter = filt
-                    ); _comment = eq._comment
-                )
-            )
+            push!(eqs, Equation(eq.lhs, newrhs; _comment = eq._comment))
         else
             push!(eqs, eq)
         end
@@ -2633,7 +2701,8 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
     shape(n) = (v = get(model.variables, n, nothing); v === nothing ? nothing : v.shape)
     laned(n) = !(n in spec.whole) &&
         (s = shape(n); _is_array_shape(s) && any(x -> String(x) in spec.sets, s))
-    P = Set{String}(n for n in tdep if !_is_array_shape(shape(n)))
+    # One the lane rewrite found no lane form for (`spec.whole`) stays 0-d.
+    P = Set{String}(n for n in tdep if !_is_array_shape(shape(n)) && !(n in spec.whole))
     function reach!(seen, stack)
         while !isempty(stack)
             n = pop!(stack)
