@@ -1104,3 +1104,11 @@ with a pending question among its own clauses.
 - Readings: (a) refuse it at load; (b) treat it as an empty set.
 - Recommendation: (a).
 - Ruling: (a), 2026-12-23. DONE: esm-spec §9.7.6 "Index-set size" and the §9.6.6 row `index_set_size_negative`, checked on the folded form as `makearray_region_inverted` is; all five bindings and the model (`Esm.Rewrite.Metaparameters`); fixtures `tests/invalid/index_set_size_negative_{literal,folded,mounted}.esm`, `tests/valid/index_set_size_zero_folded.esm` and `tests/valid/index_set_size_open_library.esm`.
+
+## Q-177 esm-libraries-spec.md §4.7.5 step 4: is an arrayed observed with a bare definition in `state_variables`?
+- Clauses: none
+- Phase: 4
+- Found by: the comparison of a `couple` `replacement` on an array across the bindings
+- Problem: The text said that an arrayed observed "materializes into a buffer" and so is in `state_variables`. Every binding, the model and the flatten corpus put it there only when its definition is indexed (`y[i] ~ …`); one with a bare definition, `y ~ faq{i}(…)` included, is in `observed_variables` alone.
+- Readings: none; the corpus and all the bindings agree.
+- Ruling: Editorial (2026-12-23). DONE: the "solved-for vector" paragraph and the `state_variables` and `observed_variables` rows of §4.7.5 step 4 say which form of definition decides, and the `couple` replacement row of the step-3 table says that replacing an indexed definition takes the variable out of `state_variables`. No binding changes for the wording.
