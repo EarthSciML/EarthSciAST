@@ -32,7 +32,7 @@ import {
   materializeComponentBlock,
 } from './lower-expression-templates.js'
 import { deepClone } from './object-utils.js'
-import { applyMountLiftOver } from './lift-over.js'
+import { applyMountLiftOver, liftedModels, refuseSiblingReads } from './lift-over.js'
 import {
   appendComponentImports,
   applyMountIndexSetRename,
@@ -245,6 +245,7 @@ export function resolveSubsystemRefsSync(
   // mechanism"), not a component with subsystems to walk, so it is inlined
   // here; everything else recurses into its `subsystems`.
   if (file.models) {
+    const lifted = liftedModels(file.models)
     for (const [name, model] of Object.entries(file.models)) {
       const pointer = `/models/${name}`
       if (isTopLevelMountEdge(model)) {
@@ -264,6 +265,7 @@ export function resolveSubsystemRefsSync(
           precision,
           hostIndexSets,
         )
+        refuseSiblingReads(file.models, name, lifted)
       } else {
         resolveModelRefs(
           model,
@@ -1892,6 +1894,7 @@ function inlineNestedTopLevelMounts(
   precision: string,
   hostIndexSets: EsmFile['index_sets'],
 ): void {
+  const lifted = liftedModels(leaf.models)
   for (const [name, model] of Object.entries(leaf.models ?? {})) {
     if (!isTopLevelMountEdge(model)) continue
     inlineTopLevelRef(
@@ -1910,6 +1913,7 @@ function inlineNestedTopLevelMounts(
       precision,
       hostIndexSets,
     )
+    refuseSiblingReads(leaf.models, name, lifted)
   }
   for (const [name, rs] of Object.entries(leaf.reaction_systems ?? {})) {
     if (!isTopLevelReactionSystemMountEdge(rs)) continue

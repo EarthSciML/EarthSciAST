@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "lift_const_column",
-    "description": "An array constant read in a value position (EarthSciIntegrator issue 380)."
+    "description": "An array constant read in a value position (esm-spec 4.7, Constructs only an evaluation per cell accepts)."
   },
   "index_sets": {
     "lev": {

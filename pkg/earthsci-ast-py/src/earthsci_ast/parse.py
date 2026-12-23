@@ -114,7 +114,14 @@ from .esm_types import (
 )
 from .ic_migration import check_ic_arguments, migrate_initialization_equations
 from .json_walk import ExpressionTemplateError, decode_document, expand_ref_env, read_ref_text
-from .mount_lift import LIFT_OVER_KEY, MountLiftError, lift_component, read_lift_axes
+from .mount_lift import (
+    LIFT_OVER_KEY,
+    MountLiftError,
+    lift_component,
+    lifted_models,
+    read_lift_axes,
+    refuse_sibling_reads,
+)
 from .precision import _omitted_precision
 
 
@@ -3071,6 +3078,7 @@ def resolve_model_refs(
         _declared_element_type(esm_file) or _enclosing_precision or _omitted_precision(esm_file.esm)
     )
     mounted = False
+    lifted = lifted_models(esm_file.models)
     for form in (_MODEL_MOUNT, _REACTION_SYSTEM_MOUNT):
         resolved: dict[str, Any] = {}
         for name, value in getattr(esm_file, form.block).items():
@@ -3095,6 +3103,16 @@ def resolve_model_refs(
                 forwarded=_forwarded,
             )
             mounted = True
+            if form is _MODEL_MOUNT and name in lifted and len(lifted) > 1:
+                from .serialize import _serialize_subsystem
+
+                pointer = f"/{form.block}/{name}"
+                try:
+                    refuse_sibling_reads(
+                        _serialize_subsystem(resolved[name]), name, lifted, pointer
+                    )
+                except MountLiftError as exc:
+                    raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
         setattr(esm_file, form.block, resolved)
     if mounted:
         _reaggregate_component_events(esm_file)

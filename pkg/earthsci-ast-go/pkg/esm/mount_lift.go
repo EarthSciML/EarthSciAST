@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const mountLiftField = "lift_over"
@@ -642,10 +643,93 @@ func (c mountLiftCell) rewrite(raw any, bound map[string]bool) (any, error) {
 		case "":
 			return raw, nil
 		default:
-			return c.rewriteFields(node, bound, []string{"args", "expr", "filter", "key", "lower", "upper"})
+			if liftConstArray(node) {
+				return nil, c.unsupported("cannot read an array constant in a value position per cell: the lifted equation computes one element and nothing says which")
+			}
+			fields := []string{"args", "expr", "filter", "key", "lower", "upper"}
+			args, _ := node["args"].([]any)
+			// An elementwise operator reads its operand at the cell; any other
+			// operator says itself how it reads an array.
+			if op == "broadcast" || isScalarOperator(op) || !slices.ContainsFunc(args, liftConstArray) {
+				return c.rewriteFields(node, bound, fields)
+			}
+			out, err := c.rewriteFields(node, bound, fields[1:])
+			if err != nil {
+				return nil, err
+			}
+			read := make([]any, len(args))
+			for i, arg := range args {
+				if liftConstArray(arg) {
+					read[i] = arg
+				} else if read[i], err = c.rewrite(arg, bound); err != nil {
+					return nil, err
+				}
+			}
+			out["args"] = read
+			return out, nil
 		}
 	}
 	return raw, nil
+}
+
+func liftConstArray(raw any) bool {
+	node, _ := raw.(map[string]any)
+	_, array := node["value"].([]any)
+	return array && node["op"] == "const"
+}
+
+// liftedModels names the top-level `models` edges that carry `lift_over`.
+func liftedModels(edges map[string]any) map[string]bool {
+	lifted := map[string]bool{}
+	for name, raw := range edges {
+		if edge, ok := raw.(map[string]any); ok && edge["lift_over"] != nil {
+			lifted[name] = true
+		}
+	}
+	return lifted
+}
+
+// refuseLiftedSiblingReads refuses a lifted component that reads another lifted
+// one by name (esm-spec §4.7 "Sibling reads"). The rewrite sees one component,
+// so it would leave the read on the subscripts of one column, which name no
+// element of the lifted variable.
+func refuseLiftedSiblingReads(component map[string]any, name string, lifted map[string]bool) error {
+	if !lifted[name] || len(lifted) < 2 {
+		return nil
+	}
+	own, _ := component["subsystems"].(map[string]any)
+	var walk func(any) error
+	walk = func(raw any) error {
+		switch value := raw.(type) {
+		case string:
+			other, _, scoped := strings.Cut(value, ".")
+			if !scoped || strings.ContainsFunc(value, unicode.IsSpace) || other == name || !lifted[other] {
+				return nil
+			}
+			if _, subsystem := own[other]; subsystem {
+				return nil
+			}
+			return newETErr(CodeLiftOverUnsupported, fmt.Sprintf(
+				"model %q: `lift_over` cannot read a variable of %q, which is lifted too, by name; map it to a parameter with a `variable_map` (esm-spec §4.7)", name, other))
+		case []any:
+			for _, item := range value {
+				if err := walk(item); err != nil {
+					return err
+				}
+			}
+		case map[string]any:
+			for _, key := range sortedKeys(value) {
+				if key == "description" {
+					continue
+				}
+				if err := walk(value[key]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(component)
 }
 
 func (c mountLiftCell) readsComponent(raw any, bound map[string]bool) bool {

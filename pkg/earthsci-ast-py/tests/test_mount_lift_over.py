@@ -517,10 +517,46 @@ def test_a_nested_makearray_of_another_rank_is_still_refused():
     assert refused.value.code == "lift_over_unsupported"
 
 
-def test_a_construct_only_a_cell_accepts_is_refused():
+@pytest.mark.parametrize(
+    "document", ["per-cell-only", "const", "siblings", "siblings-refused-axes"]
+)
+def test_a_construct_the_lifted_equations_cannot_express_is_refused(document):
     with pytest.raises(SubsystemRefError) as refused:
-        load_path(FIXTURES / "per-cell-only-host.esm")
+        load_path(FIXTURES / f"{document}-host.esm")
     assert refused.value.code == "lift_over_unsupported"
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_a_sibling_that_is_not_lifted_is_read_by_name(compiler):
+    host = load_path(FIXTURES / "siblings-unlifted-host.esm")
+    state = {f"Reader.y[{x},{k}]": 0.0 for x in (1, 2) for k in (1, 2, 3)}
+    rates = evaluate_rhs(host, state, compiler=compiler)
+    # F[x,k] prof[k] + c, by hand.
+    want = [[1.5, 20.5, 300.5], [4.5, 50.5, 700.5]]
+    assert [[rates[f"Reader.y[{x},{k}]"] for k in (1, 2, 3)] for x in (1, 2)] == want
+
+
+def test_an_indexed_array_constant_is_read_at_the_cell(tmp_path):
+    column = json.loads((FIXTURES / "const-column.esm").read_text())
+    equation = column["models"]["Col"]["equations"][0]
+    table = equation["rhs"]["args"][0]
+    equation["rhs"] = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["k"],
+        "ranges": {"k": {"from": "lev"}},
+        "expr": {
+            "op": "*",
+            "args": [{"op": "index", "args": [table, "k"]}, {"op": "index", "args": ["a", "k"]}],
+        },
+    }
+    (tmp_path / "const-column.esm").write_text(json.dumps(column))
+    host = tmp_path / "const-host.esm"
+    host.write_text((FIXTURES / "const-host.esm").read_text())
+    state = {f"Col.y[{x},{k}]": 0.0 for x in (1, 2) for k in (1, 2, 3)}
+    rates = evaluate_rhs(load_path(host), state, compiler="native")
+    want = [[1.0, 4.0, 9.0], [4.0, 10.0, 21.0]]
+    assert [[rates[f"Col.y[{x},{k}]"] for k in (1, 2, 3)] for x in (1, 2)] == want
 
 
 def test_lifted_shifted_computed_gather_keeps_its_zero_ghost():

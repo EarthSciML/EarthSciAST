@@ -19,13 +19,6 @@ use crate::common;
 const COMPILERS: [Compiler; 2] = [Compiler::Interpreter, Compiler::Native];
 
 fn fixture(name: &str) -> std::path::PathBuf {
-    // Documents another binding does not read correctly yet are this crate's.
-    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/lift_record")
-        .join(name);
-    if own.is_file() {
-        return own;
-    }
     common::repo_fixture("conformance/lift_over").join(name)
 }
 
@@ -327,6 +320,45 @@ fn a_component_reads_a_lifted_sibling_at_its_own_cell() {
     assert!(!cell.inputs["Shared.prof"].per_cell && !cell.inputs["Shared.c"].per_cell);
 }
 
+/// A sibling that is not lifted gives every cell the same value, on the
+/// variable's own shape, in the lifted equations and per cell alike.
+#[test]
+fn a_component_reads_a_sibling_that_is_not_lifted() {
+    // F[x,k] prof[k] + c, by hand.
+    let want = [[1.5, 20.5, 300.5], [4.5, 50.5, 700.5]];
+    let recorded = record("siblings-unlifted-host.esm");
+    let whole = load_path(fixture("siblings-unlifted-host.esm")).unwrap();
+    // The same equation over whole arrays, read by bare name.
+    let mut reader = document("siblings-unlifted-reader.esm");
+    reader["models"]["Reader"]["equations"][0]["rhs"] = json!({"op": "+", "args": [
+        {"op": "*", "args": ["a", "Shared.prof"]}, "Shared.c"]});
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lift_record");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bare.esm");
+    std::fs::write(&path, reader.to_string()).unwrap();
+    let mut host = document("siblings-unlifted-host.esm");
+    host["models"]["Reader"]["ref"] = json!(path);
+    let bare = recording(&host).unwrap();
+    for compiler in COMPILERS {
+        let whole = tendencies(&problem(&whole, compiler).unwrap()).unwrap();
+        let cells = per_cell(&recorded, compiler, "Reader.y").unwrap();
+        assert_eq!(
+            per_cell(&bare, compiler, "Reader.y").unwrap(),
+            cells,
+            "{compiler:?}"
+        );
+        for (i, want) in want.iter().enumerate() {
+            let row: Vec<f64> = whole["Reader.y"]
+                .index_axis(Axis(0), i)
+                .iter()
+                .copied()
+                .collect();
+            assert_eq!(row, want, "{compiler:?}");
+            assert_eq!(cells[i], Ok(want.to_vec()), "{compiler:?}");
+        }
+    }
+}
+
 /// The lifted equations have no form for a read of a lifted sibling, so the
 /// default load and the emission refuse it; the cell reads only what it needs.
 #[test]
@@ -369,6 +401,16 @@ fn siblings_lifted_over_other_axes_are_refused_by_name() {
         for part in ["lift_over_unsupported", "Source", "Reader"] {
             assert!(refusal.contains(part), "{refusal}");
         }
+    }
+    for refusal in [
+        load_path(fixture("siblings-refused-axes-host.esm"))
+            .unwrap_err()
+            .to_string(),
+        flatten(&record("siblings-refused-axes-host.esm"))
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(refusal.contains("lift_over_unsupported"), "{refusal}");
     }
 }
 

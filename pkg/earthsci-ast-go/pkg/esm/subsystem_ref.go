@@ -338,6 +338,14 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 	for _, mount := range topLevelMounts {
 		form := mount.form
 		edges := file.topLevelRefs[form.section]
+		lifted := map[string]bool{}
+		if form.section == topLevelModelMount.section {
+			for name, edge := range edges {
+				if edge["lift_over"] != nil {
+					lifted[name] = true
+				}
+			}
+		}
 		for _, name := range sortedKeys(edges) {
 			edge := edges[name]
 			ref, _ := edge["ref"].(string)
@@ -353,6 +361,9 @@ func inlineTopLevelRefs(file *ESMFile, basePath string, visited map[string]bool,
 				return withETPath(newETErr(CodeUnresolvedSubsystemRef, fmt.Sprintf(
 					"%s %q: ref %q did not resolve to a component (esm-spec §4.7)",
 					form.noun, name, ref)), at)
+			}
+			if err := refuseLiftedSiblingReads(resolvedRaw, name, lifted); err != nil {
+				return withETPath(err, at)
 			}
 			// esm-spec §6.6: inline tests do NOT cross a mount edge. Dropped on
 			// the RAW map, before the typed decode, so a leaf's tests are not
@@ -418,6 +429,10 @@ func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[
 		if len(edges) == 0 {
 			continue
 		}
+		lifted := map[string]bool{}
+		if form.section == topLevelModelMount.section {
+			lifted = liftedModels(edges)
+		}
 		landed := map[string]map[string][]string{}
 		if err := resolveSubsystemMap(edges, basePath, visited, registry, sources, host, apiMeta, forwarded,
 			rootEnv, pathPrefix+"/"+form.section, form, precision, landed); err != nil {
@@ -425,6 +440,9 @@ func inlineNestedTopLevelRefs(view map[string]any, basePath string, visited map[
 		}
 		for name, resolved := range edges {
 			if m, ok := resolved.(map[string]any); ok {
+				if err := refuseLiftedSiblingReads(m, name, lifted); err != nil {
+					return withETPath(err, pathPrefix+"/"+form.section+"/"+name)
+				}
 				delete(m, "tests")
 			}
 			comps[name] = resolved

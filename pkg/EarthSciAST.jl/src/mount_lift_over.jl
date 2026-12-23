@@ -347,6 +347,42 @@ function _lift_at_cell(cell, e, bound = Set{String}(), memo = IdDict{Any, Any}()
     return e
 end
 
+_is_const_array(e) =
+    e isa AbstractDict && _lift_op(e) == "const" && get(e, "value", nothing) isa AbstractVector
+
+# The top-level models that are mount edges carrying `lift_over`.
+_lifted_models(models) = Set{String}(
+    String(name) for (name, edge) in models
+        if edge isa AbstractDict && haskey(edge, "ref") && haskey(edge, "lift_over")
+)
+
+# Refuse a lifted component that reads another lifted one by name (esm-spec §4.7
+# "Sibling reads"). The rewrite sees one component, so it would leave the read on
+# the subscripts of one column, which name no element of the lifted variable.
+function _refuse_sibling_reads(component, name, lifted, where)
+    subsystems = get(component, "subsystems", nothing)
+    own = subsystems isa AbstractDict ? Set(String(k) for k in keys(subsystems)) : Set{String}()
+    function walk(e)
+        if e isa AbstractString
+            (occursin('.', e) && !any(isspace, e)) || return
+            other = String(first(eachsplit(e, '.')))
+            other != name && other in lifted && !(other in own) && _mount_lift_fail(
+                where, "cannot read a variable of '$other', which is lifted too, by name; " *
+                    "map it to a parameter with a `variable_map`"
+            )
+        elseif e isa AbstractVector
+            foreach(walk, e)
+        elseif e isa AbstractDict
+            for (k, v) in e
+                k == "description" || walk(v)
+            end
+        end
+        return
+    end
+    walk(component)
+    return
+end
+
 function _lift_expr_node(cell, node, bound, memo)
     op = _lift_op(node)
     if op == "index"
@@ -404,10 +440,22 @@ function _lift_expr_node(cell, node, bound, memo)
     elseif isempty(op)
         return node
     end
+    _is_const_array(node) && _mount_lift_fail(
+        cell.where, "cannot read an array constant in a value position per cell: the lifted " *
+            "equation computes one element and nothing says which"
+    )
     out = copy(node)
     inner = _lift_bound(node, bound)
+    # An elementwise operator reads its operand at the cell; any other operator
+    # says itself how it reads an array.
+    takes_whole = op != "broadcast" && !_is_scalar_op(op)
     for key in _MOUNT_LIFT_VALUE_KEYS
-        haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], inner, memo))
+        haskey(node, key) || continue
+        out[key] = if takes_whole && key == "args"
+            Any[_is_const_array(a) ? a : _lift_at_cell(cell, a, inner, memo) for a in node[key]]
+        else
+            _lift_at_cell(cell, node[key], inner, memo)
+        end
     end
     return out
 end

@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "lift_siblings_host",
-    "description": "Two components lifted over the same axis, one reading the other by name at its own cell, and both beside a component that is not lifted, whose variables have one value for every cell (esm-spec 4.7, Sibling reads)."
+    "description": "Two components lifted over the same axis, one reading the other by name at its own cell, and both beside a component that is not lifted, whose variables have one value for every cell (esm-spec 4.7, Sibling reads). A binding that rewrites and cannot write the read refuses it with `lift_over_unsupported`; one that evaluates per cell gives y'[k] = 2 F[x,k] prof[k] + c sum_k F[x,k] in cell x."
   },
   "index_sets": {
     "x": {

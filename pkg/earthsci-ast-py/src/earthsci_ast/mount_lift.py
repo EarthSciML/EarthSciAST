@@ -129,6 +129,47 @@ def _op(node: Any) -> str | None:
     return node.get("op") if isinstance(node, dict) else None
 
 
+def _is_const_array(node: Any) -> bool:
+    return isinstance(node, dict) and _op(node) == "const" and isinstance(node.get("value"), list)
+
+
+def lifted_models(models: dict[str, Any]) -> set[str]:
+    """The top-level models that are mount edges carrying ``lift_over``."""
+    return {
+        name
+        for name, edge in models.items()
+        if isinstance(edge, dict) and "ref" in edge and LIFT_OVER_KEY in edge
+    }
+
+
+def refuse_sibling_reads(component: Any, name: str, lifted: set[str], where: str) -> None:
+    """Refuse a lifted component that reads another lifted one by name (esm-spec
+    §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+    read on the subscripts of one column, which name no element of the lifted
+    variable."""
+    own = component.get("subsystems") or {}
+
+    def owners(node: Any) -> Iterator[str]:
+        if isinstance(node, str):
+            if "." in node and not any(c.isspace() for c in node):
+                yield node.split(".", 1)[0]
+        elif isinstance(node, list):
+            for child in node:
+                yield from owners(child)
+        elif isinstance(node, dict):
+            for key, child in node.items():
+                if key != "description":
+                    yield from owners(child)
+
+    for other in owners(component):
+        if other in lifted and other != name and other not in own:
+            raise _unsupported(
+                where,
+                f"cannot read a variable of {other!r}, which is lifted too, by name; map it "
+                "to a parameter with a `variable_map`",
+            )
+
+
 def _value_fields(node: dict[str, Any], index_sets: dict[str, Any]) -> Iterator[str]:
     for key in _VALUE_FIELDS:
         if key not in node:
@@ -457,10 +498,21 @@ class _Cell:
             return expr
         if op is None:
             return expr
+        if _is_const_array(expr):
+            raise self.fail(
+                "cannot read an array constant in a value position per cell: the lifted "
+                "equation computes one element and nothing says which"
+            )
         out = dict(expr)
         inner = bound | _tpl_binders(expr)
+        # An elementwise operator reads its operand at the cell; any other
+        # operator says itself how it reads an array.
+        takes_whole = op != "broadcast" and op not in _SCALAR_OPS
         for key in _value_fields(expr, self.variables.index_sets):
-            out[key] = self.rewrite(expr[key], inner)
+            if takes_whole and key == "args":
+                out[key] = [a if _is_const_array(a) else self.rewrite(a, inner) for a in expr[key]]
+            else:
+                out[key] = self.rewrite(expr[key], inner)
         return out
 
     def distribute_index(self, base: Any, subscripts: list[Any], bound: set[str]) -> Any:
@@ -624,6 +676,8 @@ class _Cell:
     def array_operand(self, expr: Any, bound: set[str]) -> Any:
         """An operand of an array read at the cell: an array one read as an array, a
         scalar one read at the cell."""
+        if _is_const_array(expr):
+            return expr
         if self.array_rank(expr, bound) is not None:
             return self.array_value(expr, bound)
         return self.rewrite(expr, bound)

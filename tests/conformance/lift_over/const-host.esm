@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "lift_const_host",
-    "description": "The rewrite has no form for the column's array constant, and refuses it; a cell gives a[k] * k."
+    "description": "A binding that rewrites refuses the column's array constant with `lift_over_unsupported`; one that evaluates per cell gives y'[k] = k F[x,k] in cell x."
   },
   "index_sets": {
     "x": {

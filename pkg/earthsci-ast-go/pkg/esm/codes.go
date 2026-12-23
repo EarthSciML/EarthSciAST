@@ -370,8 +370,8 @@ const (
 	CodeSubsystemIndexSetRenameUnsupportedMountForm = "subsystem_index_set_rename_unsupported_mount_form"
 
 	// CodeLiftOverInvalid / CodeLiftOverUnsupported: a §4.7 mount edge's
-	// `lift_over` (issue #865). Only the Rust binding applies the field; this
-	// binding refuses an edge carrying it with CodeLiftOverUnsupported.
+	// `lift_over` is malformed, or lifts a component whose equations cannot be
+	// written per cell.
 	CodeLiftOverInvalid     = "lift_over_invalid"
 	CodeLiftOverUnsupported = "lift_over_unsupported"
 

@@ -5,7 +5,7 @@ import { boundLoopSymbols, forEachChild, mapChildren } from './expression.js'
 import type { Expr, ExpressionNode } from './types.js'
 import { EsmMachineryError, expandDocument } from './lower-expression-templates.js'
 import { deepClone, isObject, setOwn } from './object-utils.js'
-import { isElementwiseNode } from './op-registry.js'
+import { isElementwiseNode, isScalarOperator } from './op-registry.js'
 import { isIntLit, numericValue } from './numeric-literal.js'
 import { foldMountContribution } from './template-imports.js'
 
@@ -71,6 +71,56 @@ export function checkLiftOverEdges(document: unknown): void {
   const root = record(document)
   walk(root.models, 'models', 'variables')
   walk(root.reaction_systems, 'reaction_systems', 'species')
+}
+
+/** The top-level models that are mount edges carrying `lift_over`. */
+export function liftedModels(models: unknown): Set<string> {
+  return new Set(
+    Object.entries(record(models))
+      .filter(
+        ([, edge]) =>
+          isObject(edge) && typeof edge.ref === 'string' && Object.hasOwn(edge, 'lift_over'),
+      )
+      .map(([name]) => name),
+  )
+}
+
+/**
+ * Refuse a lifted component that reads another lifted one by name (esm-spec
+ * §4.7 "Sibling reads"). The rewrite sees one component, so it would leave the
+ * read on the subscripts of one column, which name no element of the lifted
+ * variable.
+ */
+export function refuseSiblingReads(
+  models: unknown,
+  name: string,
+  lifted: ReadonlySet<string>,
+): void {
+  if (!lifted.has(name) || lifted.size < 2) return
+  const component = record(record(models)[name])
+  const own = record(component.subsystems)
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string') {
+      const dot = value.indexOf('.')
+      if (dot < 0 || /\s/.test(value)) return
+      const other = value.slice(0, dot)
+      if (other !== name && lifted.has(other) && !Object.hasOwn(own, other)) {
+        throw new EsmMachineryError(
+          ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+          `models.${name}: lift_over cannot read a variable of '${other}', which is lifted too, by name; map it to a parameter with a variable_map`,
+        )
+      }
+    } else if (Array.isArray(value)) {
+      value.forEach(walk)
+    } else if (isObject(value)) {
+      for (const [key, item] of Object.entries(value)) if (key !== 'description') walk(item)
+    }
+  }
+  walk(component)
+}
+
+function isConstArray(value: unknown): boolean {
+  return isObject(value) && value.op === 'const' && Array.isArray(value.value)
 }
 
 function variableKey(path: readonly string[], name: string): string {
@@ -474,8 +524,23 @@ class Cell {
         ? { ...value, args: [read.name, ...this.lift, ...rewritten] }
         : { ...value, args: [read, ...rewritten] }
     }
+    if (isConstArray(value)) {
+      this.fail(
+        'cannot read an array constant in a value position per cell: the lifted equation computes one element and nothing says which',
+      )
+    }
     const symbols = boundLoopSymbols(value)
     const inner = symbols.length > 0 ? new Set([...bound, ...symbols]) : bound
+    // An elementwise operator reads its operand at the cell; any other
+    // operator says itself how it reads an array.
+    const op = String(value.op)
+    if (op !== 'broadcast' && !isScalarOperator(op) && Array.isArray(value.args)) {
+      const fields = expressionFields.filter((field) => field !== 'args')
+      return {
+        ...this.rewriteFields(value, fields, inner),
+        args: value.args.map((arg) => (isConstArray(arg) ? arg : this.rewrite(arg, inner))),
+      }
+    }
     return this.rewriteFields(value, expressionFields, inner)
   }
 
@@ -673,6 +738,7 @@ class Cell {
 
   /** An operand of an array read at the cell: an array one read as an array, a scalar one at the cell. */
   private arrayOperand(value: unknown, bound: ReadonlySet<string>): unknown {
+    if (isConstArray(value)) return value
     return this.arrayRank(value, bound) === undefined
       ? this.rewrite(value, bound)
       : this.arrayValue(value, bound)

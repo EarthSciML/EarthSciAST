@@ -210,12 +210,29 @@ func TestMountLiftOverUnsupportedExpressions(t *testing.T) {
 	}
 }
 
-// esm-spec §4.7, "Constructs only an evaluation per cell accepts".
-func TestMountLiftOverRefusesAConstructOnlyACellAccepts(t *testing.T) {
-	_, err := LoadPath("../../../../tests/conformance/lift_over/per-cell-only-host.esm")
-	var diagnostic DiagnosticError
-	require.ErrorAs(t, err, &diagnostic)
-	require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+// esm-spec §4.7, "Constructs only an evaluation per cell accepts" and "Sibling
+// reads".
+func TestMountLiftOverRefusesWhatTheLiftedEquationsCannotExpress(t *testing.T) {
+	for _, name := range []string{"per-cell-only", "const", "siblings", "siblings-refused-axes"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPath("../../../../tests/conformance/lift_over/" + name + "-host.esm")
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+		})
+	}
+}
+
+func TestMountLiftOverReadsASiblingThatIsNotLifted(t *testing.T) {
+	file, err := LoadPath("../../../../tests/conformance/lift_over/siblings-unlifted-host.esm")
+	require.NoError(t, err)
+	r, ok := asExprNode(file.Models["Reader"].Equations[0].RHS)
+	require.True(t, ok)
+	body, err := json.Marshal(r.Expr)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{"op":"+","args":[{"op":"*","args":[
+	  {"op":"index","args":["a",%q,"k"]},{"op":"index","args":["Shared.prof","k"]}]},"Shared.c"]}`,
+		r.OutputIdx[0]), string(body))
 }
 
 func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {

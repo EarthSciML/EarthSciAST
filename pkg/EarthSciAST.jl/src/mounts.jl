@@ -1458,6 +1458,7 @@ function _inline_toplevel_form!(
     )
     components = get(doc, form.block, nothing)
     components isa AbstractDict || return
+    lifted = form.block == "models" ? _lifted_models(components) : Set{String}()
     for (name, entry) in collect(components)
         (
             entry isa AbstractDict && get(entry, "ref", nothing) isa AbstractString &&
@@ -1518,6 +1519,8 @@ function _inline_toplevel_form!(
                 component, edge.lift_over, get(comp, "index_sets", nothing),
                 get(doc, "index_sets", nothing), ctx.env, mount_noun
             )
+            String(name) in lifted &&
+                _refuse_sibling_reads(component, String(name), lifted, mount_noun)
             component isa AbstractDict && delete!(component, "tests")
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)
             _absolutize_nested_refs!(component, target.base)

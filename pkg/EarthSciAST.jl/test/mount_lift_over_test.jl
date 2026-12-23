@@ -376,9 +376,21 @@ include("testutils.jl")
         end
     end
 
-    @testset "a construct only an evaluation per cell accepts is refused" begin
-        failure = validate_path(joinpath(dirname(host_path), "per-cell-only-host.esm"))
+    @testset "$name, which the lifted equations cannot express, is refused" for name in
+        ("per-cell-only", "const", "siblings", "siblings-refused-axes")
+        failure = validate_path(joinpath(dirname(host_path), "$name-host.esm"))
         @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+    end
+
+    @testset "a sibling that is not lifted is read by name ($compiler)" for compiler in
+        (:native, :interpreter)
+        unlifted = load_path(joinpath(dirname(host_path), "siblings-unlifted-host.esm"))
+        prob = esm_problem(unlifted, (0.0, 1.0); compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        # F[x,k] prof[k] + c, by hand.
+        @test [du[prob.var_map["Reader.y[$x,$k]"]] for x in 1:2, k in 1:3] ==
+            [1.5 20.5 300.5; 4.5 50.5 700.5]
     end
 
     @testset "a nested makearray of another rank is still refused" begin
