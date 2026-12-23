@@ -142,8 +142,8 @@ enum Site {
     GatherBase,
     /// The operand of `floor` or `ceil`: an integer subscript reads
     /// `floor(a / b)` as one rounded division and a bare quotient there must
-    /// be exact, so a quotient stays a quotient or folds to a representable
-    /// integer literal.
+    /// be exact, so a quotient stays a quotient, folds to a representable
+    /// integer literal, or drops a divisor of literal 1.
     Rounded,
 }
 
@@ -271,6 +271,7 @@ impl<T: Tree> Simplifier<T> {
                         || (site == Site::Rounded
                             && T::op(&e) == Some("/")
                             && T::op(r) != Some("/")
+                            && !Self::unit_divisor(&e)
                             && !Self::rounded_fold(&e, r)) =>
                 {
                     self.fired = fired;
@@ -284,6 +285,12 @@ impl<T: Tree> Simplifier<T> {
             }
         }
         e
+    }
+
+    /// A computed dividend over literal 1, which is the dividend exactly.
+    fn unit_divisor(e: &T::E) -> bool {
+        matches!(T::args(e), [a, b] if T::literal(a).is_none()
+            && T::literal(b).is_some_and(|b| b.value() == 1.0))
     }
 
     /// A binary64 fold must preserve the original literal operands' precision

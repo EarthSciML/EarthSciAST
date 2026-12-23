@@ -282,13 +282,15 @@ class _Simplifier:
                 break
             # `floor(a / b)` and `ceil(a / b)` round the exact quotient as one
             # operation in an integer subscript, where a bare quotient must be
-            # exact. Keep the quotient or a representable integer literal.
+            # exact. Keep the quotient or a representable integer literal, or
+            # drop a divisor of literal 1.
             # Check the original operands for precision loss before accepting
             # a binary64 fold in a position that can evaluate exact integers.
             if (
                 rounded
                 and t.op(e) == "/"
                 and not (t.is_node(r) and t.op(r) == "/")
+                and not self.unit_divisor(e)
                 and not self.rounded_fold(e, r)
             ):
                 self.fired = fired
@@ -296,6 +298,11 @@ class _Simplifier:
             self.fired += 1
             e = r
         return e
+
+    def unit_divisor(self, e: Any) -> bool:
+        """A computed dividend over literal 1, which is the dividend exactly."""
+        a = self.t.args(e)
+        return len(a) == 2 and not _is_literal(a[0]) and _is_literal(a[1]) and a[1] == 1
 
     def rounded_fold(self, e: Any, r: Any) -> bool:
         return (

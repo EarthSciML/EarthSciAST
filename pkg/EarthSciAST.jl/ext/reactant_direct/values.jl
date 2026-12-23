@@ -563,10 +563,11 @@ function _de_runs_as_gather(
         needzero::Bool
     )
     prods = _DEVal[]
+    at = Dict{_MLIR.IR.Value, Int}()
     for r in runs
-        sv = r[1]
-        sv === nothing && continue
-        any(q -> q.v == (sv::_DEVal).v, prods) || push!(prods, sv::_DEVal)
+        r[1] === nothing && continue
+        sv = r[1]::_DEVal
+        haskey(at, sv.v) || (push!(prods, sv); at[sv.v] = length(prods))
     end
     # All zeros: the slice path already emits exactly one constant for that.
     isempty(prods) && return nothing
@@ -579,8 +580,7 @@ function _de_runs_as_gather(
             pos[i] = zpos
         else
             sv, q = e::Tuple{_DEVal, Int}
-            k = findfirst(x -> x.v == sv.v, prods)::Int
-            pos[i] = offs[k] + q
+            pos[i] = offs[at[sv.v]] + q
         end
     end
     return _de_gather_op(ctx, base, pos)
@@ -803,17 +803,19 @@ _de_read(ctx::_DECtx, M::_DEMap, s::Int, why::Symbol = :read1)::_DEVal =
         _de_slice(ctx, e[1], e[2], e[2]; why = why)
 )
 
+# Slot 0 reads a structural zero: a ghost cell, or an entry a guard discards.
 function _de_gather(ctx::_DECtx, M::_DEMap, slots::Vector{Int})::_DEVal
     isempty(slots) &&
         _de_refuse(ctx, "an empty read", "a read of zero positions reached the emitter.")
-    srcs = _DESlot[_de_src(ctx, M, s) for s in slots]
+    srcs = _DESlot[s == 0 ? nothing : _de_src(ctx, M, s) for s in slots]
     runs, nzero = _de_run_decompose(srcs)
     if _de_canon_worth(ctx.opts, length(runs))
         cb = _de_canon_base(ctx, M)
         # On a base in slot order the SAME read decomposes over plain slot
         # indices, so it re-enters the cost model one level down: affine slots
         # become one slice with no index constant, shattered ones one gather.
-        cb === nothing || return _de_emit_runs(ctx, _DESlot[(cb, s) for s in slots])
+        cb === nothing ||
+            return _de_emit_runs(ctx, _DESlot[s == 0 ? nothing : (cb, s) for s in slots])
     end
     return _de_emit_decomposed(ctx, srcs, runs, nzero)
 end

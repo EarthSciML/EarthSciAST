@@ -1023,6 +1023,122 @@
               }
             }
           }
+        },
+        {
+          "lhs": "rounded_unit_divisor_floor",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                "i",
+                                0
+                              ],
+                              "op": ">"
+                            },
+                            "i",
+                            1
+                          ],
+                          "op": "ifelse"
+                        }
+                      ],
+                      "op": "floor"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "rounded_unit_divisor_ceil",
+          "rhs": {
+            "args": [],
+            "expr": {
+              "args": [
+                "a",
+                {
+                  "args": [
+                    {
+                      "args": [],
+                      "op": "makearray",
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        "a"
+                      ]
+                    },
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                "i",
+                                0
+                              ],
+                              "op": ">"
+                            },
+                            "i",
+                            1
+                          ],
+                          "op": "ifelse"
+                        }
+                      ],
+                      "op": "ceil"
+                    }
+                  ],
+                  "op": "index"
+                }
+              ],
+              "op": "*"
+            },
+            "op": "faq",
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "k"
+              }
+            }
+          }
         }
       ],
       "operators": {
@@ -1256,6 +1372,16 @@
         },
         "rounded_quotient_negations": {
           "description": "In a gather's subscript, floor(-(i) / -(i)) is floor(i / i): the rewrite keeps a quotient under the floor.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_unit_divisor_ceil": {
+          "description": "In a gather's subscript, ceil(ifelse(i > 0, i, 1) / 1) is ceil(ifelse(i > 0, i, 1)): dividing by one is exact.",
+          "type": "unknown",
+          "units": "1"
+        },
+        "rounded_unit_divisor_floor": {
+          "description": "In a gather's subscript, floor(ifelse(i > 0, i, 1) / 1) is floor(ifelse(i > 0, i, 1)): dividing by one is exact.",
           "type": "unknown",
           "units": "1"
         },

@@ -28,7 +28,8 @@ dropped branch holding an `id`, a condition that can fault), a conditional
 in a gather's subscript, decided because every operand is a loop symbol or a
 literal and kept when one is a name that could be an array, a quotient under
 `floor` in a gather's subscript that keeps its negation (an integer subscript
-reads `floor(a / b)` as one rounded division), and an operator
+reads `floor(a / b)` as one rounded division), a computed dividend over literal
+1 under `floor` and `ceil`, which drops the division, and an operator
 call whose definition body is simplified while its binding retains its
 computed form. `rounded_range.esm` holds quotients under `floor` at the
 edges of the signed 64-bit range: a fold applies only when its literal operands

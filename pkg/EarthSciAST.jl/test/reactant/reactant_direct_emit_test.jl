@@ -1245,11 +1245,17 @@ end
             fo, u0, p, _, _ = _de_halo_build(doc, ics)
             fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
             @test fo.rhs.rhs_batches.n_batched == lanes
-            # Exercise the ordinary lane walk, even when a term box would fit.
-            options = EXT_DE.DirectEmitOptions(; reduce_min = n + 1)
-            d, _ = _de_compare("guarded table, lanes = $lanes", fo, fi!, p, [(u0, 0.0)]; census = false, options)
-            @test get(d.stats, :scalar_batch, 0) == 1
-            push!(slices, get(d.stats, :slice, 0))
+            # The term box, then the ordinary lane walk.
+            for reduce_min in (n, n + 1)
+                options = EXT_DE.DirectEmitOptions(; reduce_min)
+                d, _ = _de_compare(
+                    "guarded table, lanes = $lanes, reduce_min = $reduce_min", fo, fi!, p, [(u0, 0.0)];
+                    census = false, options
+                )
+                @test get(d.stats, :scalar_batch, 0) == 1
+                @test get(d.stats, :counted_reduce_box, 0) == (reduce_min == n ? 1 : 0)
+                reduce_min == n || push!(slices, get(d.stats, :slice, 0))
+            end
         end
         @test slices[1] == slices[2]
     end
@@ -1262,8 +1268,12 @@ end
         n, lanes = 32, 8
         enabled = Dict("op" => "const", "args" => Any[], "value" => [isodd(k) ? 1 : 0 for k in 1:16])
         donor = Dict("op" => "const", "args" => Any[], "value" => collect(16:-1:1))
-        flag = _de_o("ifelse", _de_o("<=", "k", 16), _de_ix(enabled, "k"), 0)
-        subscript = _de_o("+", _de_o("*", _de_o("-", "i", 1), 16), _de_ix(donor, "k"))
+        # Lane i has 17 - i donors. At k = 16 lane 1 reads its last donor, and
+        # every other lane's lookup is past the table and discarded.
+        flag = _de_o("ifelse", _de_o("<=", "k", _de_o("-", 17, "i")), _de_ix(enabled, "k"), 0)
+        subscript = _de_o(
+            "+", _de_o("*", _de_o("-", "i", 1), 16), _de_ix(donor, _de_o("+", "k", _de_o("-", "i", 1)))
+        )
         term = _de_o("ifelse", _de_o(">", flag, 0), _de_ix("q", subscript), 0)
         src = Dict("j" => [1, 16 * lanes])
         out = Dict("i" => [1, lanes])
@@ -1288,6 +1298,10 @@ end
             )
             @test get(d.stats, :scalar_batch, 0) == 1
             @test get(d.stats, :counted_reduce_box, 0) == (reduce_min == n ? 1 : 0)
+            # The box reads discarded entries as zeros off the state's one
+            # shared base, beside the base the output assembly builds. It does
+            # not plan a read over each producer.
+            @test get(d.stats, :canon_base, 0) == (reduce_min == n ? 2 : 1)
         end
     end
 
@@ -1342,6 +1356,62 @@ end
         @test get(d.stats, :const_gather_computed, 0) > 0
     end
 
+    @testset "a scalar batch reads more tables than the read planner's run cap" begin
+        n = 12
+        names = ["x$i" for i in 1:(2n)]
+        tables = ["K$i" for i in 1:n]
+        vars = Dict{String, Any}(
+            (name => _de_state() for name in names)...,
+            (name => _de_param([2.0i, -3.0i]) for (i, name) in enumerate(tables))...
+        )
+        eqs = [
+            Dict(
+                "lhs" => _de_Dt(name),
+                "rhs" => _de_ix(table, _de_o("ifelse", _de_o(">", name, 0), 1, 2))
+            ) for (name, table) in zip(names, repeat(tables, 2))
+        ]
+        for name in tables
+            vars[name]["shape"] = ["n"]
+        end
+        doc = _de_doc("ManyTables", vars, eqs; index_sets = _de_nset(2))
+        ics = Dict("M.$name" => (i <= n ? 1.0 : -1.0) for (i, name) in enumerate(names))
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test [length(g.slots) for g in fo.rhs.rhs_batches.groups] == [2n]
+        d, _ = _de_compare("many interleaved table groups", fo, fi!, p, [(u0, 0.0), (-u0, 0.0)])
+        @test get(d.stats, :const_gather_computed, 0) == n
+        @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
+    end
+
+    # A counted sum past `reduce_min` is one term box, whose table is built
+    # ahead of the guard that discards some of its entries.
+    @testset "a counted box skips table reads its guard discards" begin
+        n = 48
+        table = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
+        function tail(m, guarded)
+            yes = guarded ? _de_ix(table, _de_o("+", "k", n + 1 - m)) : _de_o("neg", "x")
+            return Dict{String, Any}(
+                "op" => "faq", "args" => Any[], "output_idx" => Any[],
+                "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+                "expr" => _de_o("ifelse", _de_o("<", "k", m), yes, "x")
+            )
+        end
+        for (bounds, guarded) in (((20,), true), ((20, 31), true), ((20, 31), false))
+            names = ["y$i" for i in eachindex(bounds)]
+            doc = _de_doc(
+                "GuardedBox", Dict("x" => _de_state(), (y => _de_state() for y in names)...),
+                [
+                    Dict("lhs" => _de_Dt("x"), "rhs" => 0.0);
+                    [Dict("lhs" => _de_Dt(y), "rhs" => tail(m, guarded)) for (y, m) in zip(names, bounds)]
+                ]
+            )
+            fo, u0, p, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5))
+            fi!, _, _, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5); form = :inplace, batch = false)
+            d, _ = _de_compare("counted select, $(length(bounds)) lanes, table = $guarded", fo, fi!, p, [(u0, 0.0)])
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+        end
+    end
+
     @testset "scalar counted contraction skips inactive table reads" begin
         n = 8
         table = Dict("op" => "const", "args" => Any[], "value" => [2.0, 3.0, 5.0, 7.0])
@@ -1360,7 +1430,7 @@ end
         @test any(entry -> last(entry).kind === ESM_DE._NK_CONTRACTION_LOOP, fo.rhs.rhs_list)
         options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = n)
         d, _ = _de_compare("scalar guarded table", fo, fi!, p, [(u0, 0.0)]; census = false, options)
-        @test get(d.stats, :counted_reduce_box, 0) == 0
+        @test get(d.stats, :counted_reduce_box, 0) == 1
         @test get(d.stats, :reduce, 0) == 1
     end
 

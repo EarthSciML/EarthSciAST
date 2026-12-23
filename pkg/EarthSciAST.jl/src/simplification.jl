@@ -200,9 +200,9 @@ end
 # computed-array category decides out-of-extent reads, so it never becomes a
 # bare name or a `const`), `:rounded` for the operand of `floor` or `ceil` (an
 # integer subscript reads `floor(a / b)` as one rounded division and a bare
-# quotient there must be exact, so a quotient stays a quotient or folds to a
-# representable integer literal), and
-# `:plain` otherwise.
+# quotient there must be exact, so a quotient stays a quotient, folds to a
+# representable integer literal, or drops a divisor of literal 1), and `:plain`
+# otherwise.
 function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     _simp_isnode(s, e) || return e
     memo = get!(() -> IdDict{Any, Any}(), s.memos, (site, vp, s.scope))
@@ -279,7 +279,7 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
             ) || (
                 site === :rounded && _simp_op(s, e) == "/" &&
                     !(_simp_isnode(s, r) && _simp_op(s, r) == "/") &&
-                    !_simp_rounded_fold(s, e, r)
+                    !_simp_unit_divisor(s, e) && !_simp_rounded_fold(s, e, r)
             )
             s.fired = fired
             break
@@ -288,6 +288,12 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
         e = r
     end
     return e
+end
+
+# A computed dividend over literal 1, which is the dividend exactly.
+function _simp_unit_divisor(s::_Simplifier, e)
+    a = _simp_args(s, e)
+    return length(a) == 2 && _simp_lit(s, a[1]) === nothing && _simp_lit(s, a[2]) == 1
 end
 
 # A binary64 fold must preserve the original literal operands' precision

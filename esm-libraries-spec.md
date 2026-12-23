@@ -930,9 +930,10 @@ category when a rewrite would otherwise expose a bare name or inline constant.
 That distinction controls out-of-extent reads. The pass applies the same
 restriction at operator binding roots, which can be substituted as gather bases.
 A quotient `/(a, b)` that is the operand of `floor` or `ceil` is rewritten only
-to another quotient or to a literal with an integer value representable as a
-signed 64-bit subscript. The literal operands must be in subscript range and
-exactly representable in binary64 for that fold. An integer subscript reads `floor(a / b)` and `ceil(a / b)`
+to another quotient, to its dividend when `b` is a literal `1` and `a` is not a
+literal, or to a literal with an integer value representable as a
+signed 64-bit subscript. The literal operands of a fold must be in subscript range and
+exactly representable in binary64. An integer subscript reads `floor(a / b)` and `ceil(a / b)`
 as one rounded division of `a` by `b`, and a bare quotient in a subscript must be
 exact, so moving a negation out of the quotient (`floor(-(i) / 2)` to
 `floor(-(i / 2))`) or folding it to a fractional literal would refuse a
