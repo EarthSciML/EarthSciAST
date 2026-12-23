@@ -4,7 +4,6 @@
 use super::RhsProgram;
 use crate::precision::Precision;
 use crate::provider::{ProviderError, check_provider_shape};
-use crate::simulate::SimulateError;
 use ndarray::ArrayD;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,40 +187,51 @@ fn next_epoch() -> u64 {
 #[derive(Debug, Clone)]
 pub struct ForcingSet {
     epoch: u64,
-    slots: Arc<[ForcingSlot]>,
+    signature: ForcingSignature,
     bufs: Arc<[Arc<[f64]>]>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ForcingSignature {
+    slots: Arc<[ForcingSlot]>,
     precisions: Arc<[Precision]>,
+}
+
+impl ForcingSignature {
+    pub(super) fn slots(&self) -> &[ForcingSlot] {
+        &self.slots
+    }
+
+    pub(super) fn with_buffers(&self, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
+        ForcingSet::for_slots(Arc::clone(&self.slots), Arc::clone(&self.precisions), bufs)
+    }
+
+    /// Add the lane axis to the selected slots without allocating their values.
+    pub(super) fn with_lane_slots(&self, arrays: &[String], capacity: usize) -> Self {
+        if arrays.is_empty() {
+            return self.clone();
+        }
+        let mut slots = self.slots.to_vec();
+        for slot in &mut slots {
+            if arrays.contains(&slot.name) {
+                slot.shape.insert(0, capacity);
+            }
+        }
+        Self {
+            slots: slots.into(),
+            precisions: Arc::clone(&self.precisions),
+        }
+    }
 }
 
 impl ForcingSet {
     /// A set for `prog`'s slots: `bufs[k]` is slot `k`'s buffer.
     pub fn new(prog: &RhsProgram, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
-        prog.inner.default_set.with_buffers(bufs)
+        prog.inner.default_set.signature().with_buffers(bufs)
     }
 
-    /// A new set of the same slots with these buffers.
-    pub(super) fn with_buffers(&self, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
-        ForcingSet::for_slots(self.slots_arc(), Arc::clone(&self.precisions), bufs)
-    }
-
-    /// This set with a lane axis of extent `capacity` first on the slots named
-    /// in `arrays`, every lane holding the slot's present values.
-    pub(super) fn with_lane_slots(
-        &self,
-        arrays: &[String],
-        capacity: usize,
-    ) -> Result<ForcingSet, SimulateError> {
-        let mut slots = self.slots.to_vec();
-        let mut bufs = self.bufs.to_vec();
-        for (slot, buf) in slots.iter_mut().zip(&mut bufs) {
-            if arrays.contains(&slot.name) {
-                slot.shape.insert(0, capacity);
-                let lanes = buf.iter().flat_map(|&v| std::iter::repeat_n(v, capacity));
-                *buf = lanes.collect();
-            }
-        }
-        ForcingSet::for_slots(slots.into(), Arc::clone(&self.precisions), bufs)
-            .map_err(|e| super::build_error(format!("`lanes`: {e}")))
+    pub(super) fn signature(&self) -> &ForcingSignature {
+        &self.signature
     }
 
     /// A set over `slots`, its buffers checked against them.
@@ -240,28 +250,26 @@ impl ForcingSet {
         }
         Ok(ForcingSet {
             epoch: next_epoch(),
-            slots,
+            signature: ForcingSignature { slots, precisions },
             bufs: bufs.into(),
-            precisions,
         })
     }
 
     /// A new set, with a new epoch, sharing every buffer but `slot`'s.
     pub fn replace(&self, slot: usize, mut buf: Arc<[f64]>) -> Result<ForcingSet, RhsError> {
-        let Some(s) = self.slots.get(slot) else {
+        let Some(s) = self.slots().get(slot) else {
             return Err(RhsError::SlotIndex {
                 slot,
-                slots: self.slots.len(),
+                slots: self.slots().len(),
             });
         };
         check_len(s, &buf)?;
         let mut bufs: Vec<Arc<[f64]>> = self.bufs.to_vec();
-        round_buffer(&mut buf, self.precisions[slot]);
+        round_buffer(&mut buf, self.signature.precisions[slot]);
         bufs[slot] = buf;
         Ok(ForcingSet {
             epoch: next_epoch(),
-            slots: Arc::clone(&self.slots),
-            precisions: Arc::clone(&self.precisions),
+            signature: self.signature.clone(),
             bufs: bufs.into(),
         })
     }
@@ -273,7 +281,7 @@ impl ForcingSet {
 
     /// The slots the buffers fill, in order.
     pub fn slots(&self) -> &[ForcingSlot] {
-        &self.slots
+        self.signature.slots()
     }
 
     /// Slot `k`'s buffer.
@@ -282,7 +290,7 @@ impl ForcingSet {
     }
 
     pub(super) fn slots_arc(&self) -> Arc<[ForcingSlot]> {
-        Arc::clone(&self.slots)
+        Arc::clone(&self.signature.slots)
     }
 
     pub(super) fn bufs(&self) -> &[Arc<[f64]>] {
@@ -297,14 +305,14 @@ impl ForcingSet {
     }
 
     /// Whether this set was made for `slots` (the same list, or an equal one).
-    pub(super) fn fits(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.slots, &other.slots)
-            || (*self.slots == *other.slots && *self.precisions == *other.precisions)
+    pub(super) fn fits(&self, other: &ForcingSignature) -> bool {
+        Arc::ptr_eq(&self.signature.slots, &other.slots)
+            || (self.slots() == other.slots() && self.signature.precisions == other.precisions)
     }
 
     /// Why this set does not fit `slots`: the first slot the two lists
     /// disagree on, or their lengths.
-    pub(super) fn mismatch(&self, other: &Self) -> RhsError {
+    pub(super) fn mismatch(&self, other: &ForcingSignature) -> RhsError {
         let slots = other.slots();
         if self.slots() == slots {
             return RhsError::ForcingSignature {
@@ -312,15 +320,15 @@ impl ForcingSet {
             };
         }
         let show = |s: &ForcingSlot| format!("`{}` {:?} ({:?})", s.name, s.shape, s.kind);
-        let detail = match self.slots.iter().zip(slots).position(|(a, b)| a != b) {
+        let detail = match self.slots().iter().zip(slots).position(|(a, b)| a != b) {
             Some(k) => format!(
                 "slot {k} is {} in the set, {} in the program",
-                show(&self.slots[k]),
+                show(&self.slots()[k]),
                 show(&slots[k])
             ),
             None => format!(
                 "the set has {} slot(s), the program {}",
-                self.slots.len(),
+                self.slots().len(),
                 slots.len()
             ),
         };

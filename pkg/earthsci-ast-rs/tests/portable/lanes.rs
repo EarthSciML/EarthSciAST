@@ -114,7 +114,7 @@ fn column() -> Value {
     })
 }
 
-fn program() -> RhsProgram {
+fn program(doc: &Value) -> RhsProgram {
     let options = ProblemOptions {
         compiler: Some(Compiler::Native),
         runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(vec![
@@ -122,7 +122,7 @@ fn program() -> RhsProgram {
         ]),
         ..Default::default()
     };
-    rhs_program(&esm_problem(&column(), (0.0, 1.0), options).expect("builds")).expect("program")
+    rhs_program(&esm_problem(doc, (0.0, 1.0), options).expect("builds")).expect("program")
 }
 
 /// `n` numbers that no other lane has.
@@ -204,7 +204,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
 /// Every array form of [`column`] at 1, 3 and 8 lanes, `kz` shared by the
 /// lanes and held per lane.
 pub fn check_whole_columns() {
-    let prog = program();
+    let prog = program(&column());
     let columns = || LaneKind::Columns { sets: vec![] };
     for cap in [1, 3, 8] {
         check(&prog, &prog.lanes(columns(), cap).expect("lanes"), false);
@@ -217,4 +217,66 @@ pub fn check_whole_columns() {
     let unknown = prog.lanes_with_arrays(columns(), 2, &["M.b".to_string()]);
     let error = unknown.expect_err("not a slot").to_string();
     assert!(error.contains("`M.b` is not a forcing slot"), "{error}");
+}
+
+pub fn check_referenced_array_projections() {
+    let column_lanes = |doc: &Value, label: &str| {
+        let prog = program(doc);
+        let lanes = prog
+            .lanes(LaneKind::Columns { sets: vec![] }, 3)
+            .unwrap_or_else(|e| panic!("{label} lanes: {e}"));
+        check(&prog, &lanes, false);
+    };
+
+    let mut explicit = column();
+    let lim = &mut explicit["models"]["M"]["equations"][1]["rhs"];
+    lim["op"] = json!("broadcast");
+    lim["fn"] = json!("-");
+    column_lanes(&explicit, "explicit");
+
+    let mut conditional = column();
+    let model = &mut conditional["models"]["M"];
+    let branch = |factor| {
+        faq(
+            json!(["k", "s"]),
+            json!({"k": {"from": "lev"}, "s": {"from": "sp"}}),
+            op(
+                "*",
+                json!([factor, ix(json!("c"), &[json!("k"), json!("s")])]),
+            ),
+        )
+    };
+
+    model["operators"]["choose"] = json!({"params": ["flag", "c"],
+        "body": op("ifelse", json!([op(">", json!(["flag", 0])),
+            branch(-1), branch(2)]))});
+    model["equations"][1]["rhs"] = call("choose", json!({"flag": "b", "c": "div"}));
+    column_lanes(&conditional, "conditional");
+
+    let mut nested = column();
+    let model = &mut nested["models"]["M"];
+    model["operators"]["inner"] = json!({"params": ["c", "scale"],
+        "body": {"op": "makearray", "args": [], "regions": [[[1, LEV], [1, SP]]],
+            "values": [faq(json!(["k", "s"]),
+                json!({"k": {"from": "lev"}, "s": {"from": "sp"}}),
+                op("*", json!(["scale", ix(json!("c"), &[json!("k"), json!("s")])])))]}});
+    model["equations"][6]["rhs"]["values"][1] = call("inner", json!({"c": "q", "scale": "b"}));
+    column_lanes(&nested, "nested");
+
+    let mut boundary = column();
+    let rhs = &mut boundary["models"]["M"]["equations"][7]["rhs"]["args"][4]["expr"];
+    *rhs = op(
+        "+",
+        json!([
+            rhs.take(),
+            ix(
+                op(
+                    "+",
+                    json!([call("divergence", json!({"c": "q", "w": "kz"})), 1])
+                ),
+                &[json!(LEV + 1), json!(1)]
+            )
+        ]),
+    );
+    column_lanes(&boundary, "boundary");
 }

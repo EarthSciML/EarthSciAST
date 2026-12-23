@@ -23,7 +23,7 @@
 //! program's context, computed once per parameter vector and forcing set
 //! and shared by every workspace.
 
-use super::forcing::{ForcingSet, ForcingSlot, RhsError, shape};
+use super::forcing::{ForcingSet, ForcingSignature, ForcingSlot, RhsError, shape};
 use super::tile::{declined_error, plain_precision, refused, shell};
 use super::walk::{AxisSpec, text_hash};
 use super::{
@@ -101,7 +101,7 @@ struct LaneInner {
     /// per-variable read flag). The values elsewhere change nothing it
     /// writes, so a call copies only these.
     reads: Vec<(usize, usize)>,
-    default_set: ForcingSet,
+    forcing_signature: ForcingSignature,
     capacity: usize,
     sets: Vec<String>,
     /// The global extent of each lane set, for validating `cells`.
@@ -282,7 +282,7 @@ impl LaneProgram {
 
     /// The forcing slots a set for this program holds: the whole program's.
     pub fn forcing_slots(&self) -> &[ForcingSlot] {
-        self.inner.default_set.slots()
+        self.inner.forcing_signature.slots()
     }
 
     /// A forcing set for this program: `bufs[k]` is the buffer of
@@ -290,7 +290,7 @@ impl LaneProgram {
     /// lane ([`RhsProgram::lanes_with_arrays`]) also takes the sets of the
     /// program it was made from.
     pub fn forcing_set(&self, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
-        self.inner.default_set.with_buffers(bufs)
+        self.inner.forcing_signature.with_buffers(bufs)
     }
 
     /// The tape census of one call of [`Self::eval_into`] (see
@@ -526,7 +526,7 @@ impl LaneProgram {
         if p.len() != inner.n_params {
             return Err(shape("p", inner.n_params, p.len()));
         }
-        check_forcing(forcing, &inner.default_set)?;
+        check_forcing(forcing, &inner.forcing_signature)?;
         let at = inner.capacity * inner.n_inputs;
         self.write_cells::<true>(&mut inputs.bufs.state, at, cells, n)?;
         let p = self.rounded_params(&mut inputs.params, p);
@@ -679,7 +679,7 @@ impl LaneProgram {
         let inner = &*self.inner;
         check_lengths(&inner.blocks, u, aux, du, p, inner.n_params)?;
         self.check_workspace(ws)?;
-        check_forcing(forcing, &inner.default_set)?;
+        check_forcing(forcing, &inner.forcing_signature)?;
         // U19: each lane's time; a padding lane takes lane 1's. A batch
         // whose lanes' times all equal (bit for bit) is the one-time call
         // at that time.
@@ -852,6 +852,7 @@ enum LBound {
     Array(String),
     /// A subscript bound to the lane's own cell along this index set.
     Cell(String),
+    Scalar,
 }
 
 /// The instance (by address, retained by `Instances`), its lane bindings in
@@ -1106,7 +1107,11 @@ impl Rewriter<'_> {
                     if nb != *b {
                         bindings.insert(p.clone(), nb);
                     }
-                    self.own_set(b, sc).map(LBound::Cell)
+                    self.own_set(b, sc).map(LBound::Cell).or_else(|| {
+                        self.project_operand(b, &[], sc)
+                            .filter(|(axes, _)| axes.is_empty())
+                            .map(|_| LBound::Scalar)
+                    })
                 }
             };
             lane_bindings.push(bound);
@@ -1247,6 +1252,48 @@ impl Rewriter<'_> {
             }
             Expr::Operator(r) if r.op == APPLY_OP && self.is_array(value) => {
                 self.reference_at(r, Some((subs, Some(region))), sc)
+            }
+            Expr::Operator(m) if m.op == "makearray" => {
+                let Some(extent) = m
+                    .regions
+                    .as_deref()
+                    .and_then(|r| crate::types::makearray_extent(r).ok())
+                else {
+                    return self.refuse("holds a nested makearray without an extent");
+                };
+                let singleton: Vec<_> = region.iter().map(|[lo, hi]| lo == hi).collect();
+                let Ok(cover) = crate::types::region_value_cover(extent.len(), &singleton) else {
+                    return self.refuse("holds a nested makearray that does not fit its region");
+                };
+                let mut inside = sc.clone();
+                let mut positions = Vec::with_capacity(extent.len());
+                for ((sub, [lo, hi]), size) in subs
+                    .iter()
+                    .zip(region)
+                    .zip(cover)
+                    .filter_map(|(axis, covered)| covered.then_some(axis))
+                    .zip(extent)
+                {
+                    if hi - lo + 1 != size {
+                        return self
+                            .refuse("holds a nested makearray that does not fit its region");
+                    }
+                    if *lo != 1 {
+                        let Expr::Variable(name) = sub else {
+                            return self
+                                .refuse("subscripts a nested makearray at a computed position");
+                        };
+                        let at = self.expr(sub, sc)?;
+                        let at = match at {
+                            Expr::Integer(i) => Expr::Integer(i - lo + 1),
+                            _ => op_node("+", vec![at, Expr::Integer(1 - lo)]),
+                        };
+                        inside.unbind(&[name]);
+                        inside.alias.push((name.clone(), at));
+                    }
+                    positions.push(sub.clone());
+                }
+                self.makearray_element(m, &positions, &inside)
             }
             _ => self.expr(value, sc),
         }
@@ -1494,7 +1541,11 @@ impl Rewriter<'_> {
                 };
                 Ok(lane_index(&input_var(k), self.lane))
             }
-            Expr::Operator(m) if m.op == "makearray" && self.frame.is_some() => {
+            Expr::Operator(m)
+                if m.op == "makearray"
+                    && self.frame.is_some()
+                    && !self.can_assemble_reference(m, subs, sc) =>
+            {
                 self.makearray_element(m, subs, sc)
             }
             Expr::Operator(m) if m.op == "makearray" => self.makearray_read(node, m, sc),
@@ -1530,6 +1581,7 @@ impl Rewriter<'_> {
                 let Some(read) = self.element_of(base, subs, sc) else {
                     return self.refuse("subscripts an array expression a lane cannot restrict");
                 };
+                let read = self.guard_element_read(base, subs, sc, read)?;
                 self.expr(&read, sc)
             }
             // An elementwise operation over arrays read at an element
@@ -1555,11 +1607,7 @@ impl Rewriter<'_> {
             op_node("index", args.collect())
         };
         match e {
-            Expr::Operator(n)
-                if n.op != "broadcast"
-                    && self.is_array(e)
-                    && crate::op_registry::is_elementwise_node(n) =>
-            {
+            Expr::Operator(n) if self.is_array(e) && crate::op_registry::is_elementwise_node(n) => {
                 let mut ok = true;
                 let out = n.map_children(&mut |c| {
                     self.element_of(c, subs, sc).unwrap_or_else(|| {
@@ -1582,6 +1630,51 @@ impl Rewriter<'_> {
                 (shape.is_empty() || shape.len() == subs.len()).then_some(read)
             }
         }
+    }
+
+    /// Moving a read to the operands must preserve the result's zero ghost.
+    fn guard_element_read(
+        &self,
+        base: &Expr,
+        subs: &[Expr],
+        sc: &LScope,
+        read: Expr,
+    ) -> RResult<Expr> {
+        let Some(axes) = array_axes(base, None, self.sizes, self.ops) else {
+            return self.refuse("subscripts an array expression with unknown extents");
+        };
+        if axes.len() != subs.len() {
+            return self.refuse("subscripts an array expression at the wrong rank");
+        }
+        let mut guards = Vec::new();
+        for (s, (_, size)) in subs.iter().zip(axes) {
+            let bounds = if let Some(set) = self.own_set(s, sc) {
+                self.sizes.get(&set).map(|&n| (1, n))
+            } else if let Some(i) = sc.literal_index(s) {
+                Some((i, i))
+            } else if let Expr::Variable(x) = s {
+                sc.inner_extent(x).map(|(_, bounds)| bounds)
+            } else {
+                None
+            };
+            if bounds.is_none_or(|(lo, _)| lo < 1) {
+                guards.push(op_node(">=", vec![s.clone(), Expr::Number(0.5)]));
+            }
+            if bounds.is_none_or(|(_, hi)| hi > size) {
+                guards.push(op_node(
+                    "<",
+                    vec![s.clone(), Expr::Number(size as f64 + 0.5)],
+                ));
+            }
+        }
+        Ok(match guards.len() {
+            0 => read,
+            1 => op_node("ifelse", vec![guards.remove(0), read, Expr::Number(0.0)]),
+            _ => op_node(
+                "ifelse",
+                vec![op_node("and", guards), read, Expr::Number(0.0)],
+            ),
+        })
     }
 
     /// Distribute a full read through elementwise operators whose array
@@ -1704,7 +1797,7 @@ impl Rewriter<'_> {
         if let Some(frame) = &self.frame {
             return match frame.get(v)? {
                 LBound::Array(root) => self.axes.get(root).map(named),
-                LBound::Cell(_) => Some(Vec::new()),
+                LBound::Cell(_) | LBound::Scalar => Some(Vec::new()),
             };
         }
         if v == "t" || self.lane_scalars.contains(v) {
@@ -1718,6 +1811,32 @@ impl Rewriter<'_> {
                 .map(|a| a.iter().map(|s| Some(s.as_str())).collect())
                 .unwrap_or_default(),
         })
+    }
+
+    /// Keep an indexed reference's regions when the element call reads a
+    /// whole box. Partial lane-set regions still need per-lane membership.
+    fn can_assemble_reference(&self, m: &ExpressionNode, subs: &[Expr], sc: &LScope) -> bool {
+        subs.iter().all(|s| {
+            matches!(s, Expr::Variable(x)
+            if sc.lane_set(x).is_some() || sc.inner_extent(x).is_some_and(|(_, (lo, _))| lo == 1))
+        }) && m
+            .regions
+            .iter()
+            .flatten()
+            .any(|r| !crate::types::makearray_region_is_empty(r))
+            && m.regions
+                .iter()
+                .flatten()
+                .filter(|r| !crate::types::makearray_region_is_empty(r))
+                .all(|r| {
+                    r.iter().zip(subs).all(|(b, s)| {
+                        self.own_set(s, sc).is_none_or(|set| {
+                            self.sizes
+                                .get(&set)
+                                .is_some_and(|&n| crate::types::region_bounds(b) == Some([1, n]))
+                        })
+                    })
+                })
     }
 
     /// `index(makearray(…), syms…)` with the box's own symbols in order: a
@@ -2192,11 +2311,24 @@ impl Rewriter<'_> {
         if faq_reverse_window_axis(f).is_some_and(|axis| lane_set(axis).is_some()) {
             return self.refuse("has a reverse-window filter along a lane set");
         }
+        // A referenced scan also reads the caller's lane as a subscript.
+        // Its local output binder must be distinct from that parameter.
+        let local_lane = self.frame.as_ref().map(|_| {
+            let expr = Expr::operator(f.clone());
+            let mut names = free_names(&expr, Binders::SCOPE);
+            collect_binders(&expr, Binders::SCOPE, &mut names);
+            let mut local = format!("{}_scan", self.lane);
+            while names.contains(&local) {
+                local.push('_');
+            }
+            local
+        });
+        let lane = local_lane.as_deref().unwrap_or(self.lane);
         let mut sc = LScope::default();
-        let mut new_outs = vec![self.lane.to_string()];
+        let mut new_outs = vec![lane.to_string()];
         let mut new_ranges = indexmap::IndexMap::new();
         new_ranges.insert(
-            self.lane.to_string(),
+            lane.to_string(),
             crate::types::RangeSpec::Interval([1, self.capacity]),
         );
         for (d, o) in outs.iter().enumerate() {
@@ -2227,12 +2359,20 @@ impl Rewriter<'_> {
             }
         }
         let mut n = f.clone();
-        if let Some(b) = f.expr.as_deref() {
-            n.expr = Some(Box::new(self.expr(b, &sc)?));
-        }
-        if let Some(flt) = f.filter.as_deref() {
-            n.filter = Some(Box::new(self.expr(flt, &sc)?));
-        }
+        let mut walk = |expr: &Expr| -> RResult<Box<Expr>> {
+            let rewritten = self.expr(expr, &sc)?;
+            let rewritten = match &local_lane {
+                Some(local) => {
+                    crate::binders::rename_free_names(&rewritten, Binders::SCOPE, &|name| {
+                        (name == self.lane).then(|| local.clone())
+                    })
+                }
+                None => rewritten,
+            };
+            Ok(Box::new(rewritten))
+        };
+        n.expr = f.expr.as_deref().map(&mut walk).transpose()?;
+        n.filter = f.filter.as_deref().map(&mut walk).transpose()?;
         n.output_idx = Some(new_outs);
         n.ranges = Some(new_ranges.into_iter().collect());
         Ok(Expr::operator(n))
@@ -2376,6 +2516,55 @@ impl Rewriter<'_> {
                 ));
             }
             binds.push((o.clone(), OutBind::At(Expr::Variable(y))));
+        }
+        // Keep a scan's output box through an element call. Turning the
+        // output index into a scalar binding would repeat the whole fold.
+        if self.frame.is_some()
+            && let Some((contract, range)) = ranges.iter().find(|(name, _)| !outs.contains(name))
+            && ranges.len() == outs.len() + 1
+            && let Some(bounds) = self.range_bounds(range)
+            && let Some(term) = f.expr.as_deref()
+            && let Some((scan, _)) = detect_offset_prefix_scan(
+                outs,
+                std::slice::from_ref(contract),
+                Some(&[bounds]),
+                term,
+                f.filter.as_deref(),
+            )
+            && !scan.reverse
+            && matches!(&binds[scan.axis].1, OutBind::At(Expr::Variable(_)))
+            && binds
+                .iter()
+                .all(|(_, b)| !matches!(b, OutBind::At(Expr::Integer(_))))
+        {
+            let lane_set = |d: usize| match &binds[d].1 {
+                OutBind::Lane(set) => Some(set.clone()),
+                OutBind::At(_) => None,
+            };
+            let mut f = f.as_ref().clone();
+            if !scan.inclusive && self.range_bounds(&ranges[&outs[scan.axis]]) == Some(bounds) {
+                // No strict prefix reads the final term in a same-range scan.
+                let reduce =
+                    crate::faq::effective_reduce_kind(f.semiring.as_deref(), f.reduce.as_deref())
+                        .map_err(|e| refused(format!("lane: {e}")))?;
+                let keep = op_node(
+                    "<",
+                    vec![Expr::Variable(contract.clone()), Expr::Integer(bounds.1)],
+                );
+                f.expr = Some(Box::new(op_node(
+                    "ifelse",
+                    vec![keep, term.clone(), Expr::Number(reduce.identity())],
+                )));
+            }
+            let array = self.lane_array_faq(&f, &lane_set)?;
+            let args = std::iter::once(array)
+                .chain(std::iter::once(Expr::Variable(self.lane.to_string())))
+                .chain(binds.into_iter().filter_map(|(_, b)| match b {
+                    OutBind::At(s) => Some(s),
+                    OutBind::Lane(_) => None,
+                }))
+                .collect();
+            return Ok(op_node("index", args));
         }
         self.faq_at(f, binds, sc)
     }
@@ -2759,7 +2948,7 @@ fn elementwise_loop(
             Expr::Operator(n) if !elementwise(n) && array_in_place(e, ops) => {
                 // §4.3.4: an operand that names its axes aligns by name, any
                 // other by position from the left.
-                let own = array_axes(e, e, sizes, ops)?;
+                let own = array_axes(e, Some(e), sizes, ops)?;
                 let at: Vec<usize> = if own.iter().all(|(set, _)| set.is_some()) {
                     own.iter()
                         .map(|(set, _)| sets.iter().position(|s| Some(*s) == set.as_deref()))
@@ -2839,23 +3028,24 @@ fn array_rank(e: &Expr, ops: &Instances) -> Option<usize> {
 /// an elementwise operator: the index set each names (§4.3.4: a `faq` output
 /// over `{"from": set}`, through references) and its extent. `None` when the
 /// array does not start at 1 on each axis, or its own operands differ.
-/// `authored` is `e` before the build passes, which give a definition's body
-/// extents in place of names.
+/// To recover axis names, pass `authored` as the expression before the build
+/// passes replace names with extents. A bounds check needs only extents.
 fn array_axes(
     e: &Expr,
-    authored: &Expr,
+    authored: Option<&Expr>,
     sizes: &HashMap<String, i64>,
     ops: &Instances,
 ) -> Option<Vec<(Option<String>, i64)>> {
     use crate::types::RangeSpec;
-    let (Expr::Operator(n), Expr::Operator(a)) = (e, authored) else {
+    let (Expr::Operator(n), Expr::Operator(a)) = (e, authored.unwrap_or(e)) else {
         return None;
     };
     if n.op != a.op {
         return None;
     }
     if is_array_faq(n) {
-        let (ranges, named) = (n.ranges.as_ref()?, a.ranges.as_ref()?);
+        let ranges = n.ranges.as_ref()?;
+        let named = authored.and(a.ranges.as_ref());
         return n
             .output_idx
             .iter()
@@ -2866,8 +3056,8 @@ fn array_axes(
                     RangeSpec::Interval([1, n]) => *n,
                     _ => return None,
                 };
-                let set = match named.get(o)? {
-                    RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
+                let set = match named.and_then(|ranges| ranges.get(o)) {
+                    Some(RangeSpec::IndexSetRef { from, of: None }) => Some(from.clone()),
                     _ => None,
                 };
                 Some((set, extent))
@@ -2875,20 +3065,23 @@ fn array_axes(
             .collect();
     }
     match n.op.as_str() {
-        "makearray" => {
-            let regions = n.regions.as_ref()?;
-            (0..regions.first()?.len())
-                .map(|d| {
-                    let hi = regions.iter().map(|r| r.get(d)?[1].as_i64());
-                    Some((None, hi.collect::<Option<Vec<_>>>()?.into_iter().max()?))
-                })
-                .collect()
-        }
+        "makearray" => Some(
+            crate::types::makearray_extent(n.regions.as_ref()?)
+                .ok()?
+                .into_iter()
+                .map(|n| (None, n))
+                .collect(),
+        ),
         // The depth is bounded by `array_rank`, asked first.
         APPLY_OP => {
             let instance = ops.instance_of_node(n).ok()?;
             let definition = &instance.definition;
-            let mut own = array_axes(&instance.body, definition.body.as_ref()?, sizes, ops)?;
+            let mut own = array_axes(
+                &instance.body,
+                authored.and(definition.body.as_ref()),
+                sizes,
+                ops,
+            )?;
             // A set the caller names through a parameter.
             for (set, _) in &mut own {
                 if let Some(param) = set.as_ref().filter(|s| definition.params.contains(s)) {
@@ -2903,7 +3096,7 @@ fn array_axes(
         _ => {
             let arrays = n.args.iter().zip(&a.args);
             let arrays = arrays.filter(|(e, _)| array_in_place(e, ops));
-            let mut each = arrays.map(|(e, a)| array_axes(e, a, sizes, ops));
+            let mut each = arrays.map(|(e, a)| array_axes(e, authored.map(|_| a), sizes, ops));
             let first = each.next()??;
             each.all(|a| a.as_ref() == Some(&first)).then_some(first)
         }
@@ -3970,12 +4163,11 @@ pub(super) fn build(
     let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
     // An array held per lane stays a forcing slot of the lane program, with the
     // lane axis first: what depends on it alone runs once per forcing set.
-    let default_set = if per_lane.is_empty() {
-        prog.default_forcing()
-    } else {
-        prog.default_forcing().with_lane_slots(arrays, capacity)?
-    };
-    for slot in default_set.slots() {
+    let forcing_signature = prog
+        .default_forcing()
+        .signature()
+        .with_lane_slots(arrays, capacity);
+    for slot in forcing_signature.slots() {
         if arrays.contains(&slot.name) {
             let shape = Some(slot.shape.clone());
             lane_shell.forcing_decls.insert(slot.name.clone(), shape);
@@ -4009,8 +4201,8 @@ pub(super) fn build(
         }
     }
     let slot_of = [
-        slot_map(&lane_tape, default_set.slots())?,
-        slot_map(&gather_tape, default_set.slots())?,
+        slot_map(&lane_tape, forcing_signature.slots())?,
+        slot_map(&gather_tape, forcing_signature.slots())?,
     ];
     // The lane program runs both tapes, so a pass ran for it when it ran for
     // either, and fired as often as it did in both.
@@ -4028,7 +4220,7 @@ pub(super) fn build(
             timing,
             layout: layout.lane_public(&sets, capacity),
             blocks: layout,
-            default_set,
+            forcing_signature,
             capacity,
             extents: sets.iter().map(|s| sizes[s]).collect(),
             sets,
@@ -4730,27 +4922,33 @@ mod tests {
     /// The elements a call of `t` writes: every instruction past the
     /// sections primed once per parameter vector and forcing epoch.
     fn per_call_elements(t: &TapeProgram) -> usize {
-        let start = (t.n_const + t.n_segment) as usize;
-        let tables = t.slot_tables();
-        let mut n = 0;
-        for ins in &t.instrs[start..] {
-            ins.for_each_def(&tables, |s| {
-                let d = &t.tables.slots[s as usize];
-                n += if d.scalar {
-                    1
-                } else {
-                    d.shape.iter().product()
-                };
-            });
+        fn count(t: &TapeProgram, funcs: &[Arc<TapeProgram>]) -> usize {
+            let start = (t.n_const + t.n_segment) as usize;
+            let tables = t.slot_tables();
+            let mut n = 0;
+            for ins in &t.instrs[start..] {
+                if let Instr::Call { call, .. } = ins {
+                    n += count(&funcs[t.tables.calls[*call as usize].func as usize], funcs);
+                }
+                ins.for_each_def(&tables, |s| {
+                    let d = &t.tables.slots[s as usize];
+                    n += if d.scalar {
+                        1
+                    } else {
+                        d.shape.iter().product()
+                    };
+                });
+            }
+            n
         }
-        n
+        count(t, &t.funcs)
     }
 
     #[test]
     fn makearray_one_level_regions_with_inline_tables_have_linear_lane_work() {
         use crate::simulate_array::tape::take_sub_box_key_comparisons;
 
-        let measure = |nz| {
+        let measure = |nz, referenced| {
             let regions: Vec<_> = (1..=nz).map(|k| json!([[1, 2], [k, k], [1, 2]])).collect();
             let values: Vec<_> = (1..=nz)
                 .map(|k| {
@@ -4767,7 +4965,7 @@ mod tests {
                     })
                 })
                 .collect();
-            let doc = json!({
+            let mut doc = json!({
                 "esm": "1.2.0",
                 "metadata": {"name": "lane_regions"},
                 "index_sets": {
@@ -4784,6 +4982,21 @@ mod tests {
                     }]
                 }}
             });
+            if referenced {
+                let model = &mut doc["models"]["M"];
+                let mut body = model["equations"][0]["rhs"].take();
+                for value in body["values"].as_array_mut().unwrap() {
+                    value["expr"]["args"][0]["args"][0] = json!("q");
+                }
+                model["operators"] = json!({"column": {"params": ["q"], "body": body}});
+                model["variables"]["out"] = json!({"type": "unknown", "units": "1/s",
+                    "shape": ["x", "z", "b"]});
+                model["equations"][0]["rhs"] = json!("out");
+                model["equations"].as_array_mut().unwrap().push(json!({
+                    "lhs": "out", "rhs": {"op": "apply_operator", "args": [], "name": "column",
+                        "bindings": {"q": "u"}}
+                }));
+            }
             let prob = crate::esm_problem(
                 crate::ProblemInput::Json(&doc),
                 (0.0, 1.0),
@@ -4808,16 +5021,101 @@ mod tests {
                 per_call_elements(&lanes.inner.prog),
             )
         };
-        let ((small_build, small_eval), (large_build, large_eval)) = (measure(8), measure(32));
-        // Allow extra comparisons from hash collisions as the table grows.
-        assert!(
-            small_build > 0 && large_build > 0 && large_build <= 5 * small_build,
-            "sub-box key comparisons: {small_build} to {large_build}"
-        );
-        assert!(
-            small_eval > 0 && large_eval <= 4 * small_eval,
-            "tape writes: {small_eval} to {large_eval}"
-        );
+        for referenced in [false, true] {
+            let ((small_build, small_eval), (large_build, large_eval)) =
+                (measure(8, referenced), measure(32, referenced));
+            // Allow extra comparisons from hash collisions as the table grows.
+            assert!(
+                large_build <= 5 * small_build
+                    && (referenced || (small_build > 0 && large_build > 0)),
+                "sub-box key comparisons: {small_build} to {large_build}"
+            );
+            assert!(
+                small_eval > 0 && large_eval <= 4 * small_eval,
+                "referenced={referenced}: tape writes: {small_eval} to {large_eval}"
+            );
+        }
+    }
+
+    #[test]
+    fn referenced_prefix_scan_keeps_linear_lane_work() {
+        let measure = |n, referenced| {
+            let mut doc = json!({
+                "esm": "2.6.0", "metadata": {"name": "lane_scan"},
+                "index_sets": {"z": {"kind": "interval", "size": n}},
+                "models": {"M": {
+                    "variables": {
+                        "u": {"type": "unknown", "shape": ["z"], "default": 1.0},
+                        "sum": {"type": "unknown", "shape": ["z"]}
+                    },
+                    "equations": [
+                        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "sum"},
+                        {"lhs": "sum", "rhs": {
+                            "op": "faq", "args": [], "output_idx": ["k"],
+                            "ranges": {"j": {"from": "z"}, "k": {"from": "z"}},
+                            "expr": {"op": "index", "args": ["u", "j"]},
+                            "filter": {"op": "<=", "args": ["j", "k"]}
+                        }}
+                    ]
+                }}
+            });
+            if referenced {
+                let model = &mut doc["models"]["M"];
+                let mut body = model["equations"][1]["rhs"].take();
+                body["expr"]["args"][0] = json!("q");
+                model["operators"] = json!({"scan": {"params": ["q"], "body": body}});
+                model["equations"][1]["rhs"] = json!({
+                    "op": "apply_operator", "args": [], "name": "scan", "bindings": {"q": "u"}
+                });
+            } else {
+                let rhs = &mut doc["models"]["M"]["equations"][1]["rhs"];
+                *rhs = json!({
+                    "op": "makearray", "args": [], "regions": [[[1, n]]],
+                    "values": [rhs.take()]
+                });
+            }
+            let prob = crate::esm_problem(
+                &doc,
+                (0.0, 1.0),
+                crate::ProblemOptions {
+                    compiler: Some(crate::Compiler::Native),
+                    ..Default::default()
+                },
+            )
+            .expect("whole-domain program");
+            let prog = crate::rhs_program(&prob).unwrap();
+            let lanes = prog
+                .lanes(LaneKind::Columns { sets: vec![] }, 2)
+                .expect("column lanes");
+            let mut du = vec![0.0; 2 * n];
+            let u: Vec<_> = (0..n).flat_map(|k| [1.0, (k + 1) as f64]).collect();
+            lanes
+                .eval_into(
+                    &u,
+                    &[],
+                    &[],
+                    0.0,
+                    &prog.default_forcing(),
+                    &[],
+                    2,
+                    &mut du,
+                    &mut lanes.new_workspace(),
+                )
+                .unwrap();
+            for k in 1..=n {
+                assert_eq!(du[2 * (k - 1)..2 * k], [k as f64, (k * (k + 1) / 2) as f64]);
+            }
+            let tape = &lanes.inner.prog;
+            assert!(
+                std::iter::once(tape.as_ref())
+                    .chain(tape.funcs.iter().map(Arc::as_ref))
+                    .any(|t| t.instrs.iter().any(|i| matches!(i, Instr::Scan { .. })))
+            );
+            per_call_elements(tape)
+        };
+        for referenced in [false, true] {
+            assert!(measure(64, referenced) <= 4 * measure(16, referenced));
+        }
     }
 
     /// A lane call's work and a workspace's storage do not grow with the
@@ -4910,6 +5208,23 @@ mod tests {
         )
         .expect("builds");
         crate::rhs_program(&prob).expect("program")
+    }
+
+    #[test]
+    fn lane_forcing_signature_does_not_keep_default_buffers_alive() {
+        let prog = forced_observed_program(5);
+        let defaults = prog.default_forcing().liveness();
+        let lanes = prog.lanes(LaneKind::Columns { sets: vec![] }, 3).unwrap();
+        let owned = prog
+            .lanes_with_arrays(LaneKind::Columns { sets: vec![] }, 3, &["M.F".to_owned()])
+            .unwrap();
+        drop(prog);
+        assert!(defaults.upgrade().is_none());
+        assert_eq!(lanes.forcing_slots()[0].shape, [5, 3]);
+        assert_eq!(owned.forcing_slots()[0].shape, [3, 5, 3]);
+        assert!(owned.forcing_set(vec![vec![1.0; 15].into()]).is_err());
+        let set = owned.forcing_set(vec![vec![2.0; 45].into()]).unwrap();
+        assert_eq!(set.buffer(0), &[2.0; 45]);
     }
 
     /// Calls that alternate between forcing sets (a lane pool straddling a

@@ -1636,7 +1636,7 @@ impl RhsProgram {
         let inner = &*self.inner;
         check_lengths(&inner.blocks, u, aux, du, p, inner.params.len())?;
         check_owner(ws, inner.id)?;
-        check_forcing(forcing, &inner.default_set)?;
+        check_forcing(forcing, inner.default_set.signature())?;
         let _precision = inner.model.precision.enter();
         if T::PRECISION.is_f32() {
             if let Some(block) = inner.state_layout.iter().find(|b| {
@@ -2027,9 +2027,9 @@ fn fill_forcing_map(map: &mut HashMap<String, ArrayD<f64>>, set: &ForcingSet) {
     }
 }
 
-fn check_forcing(set: &ForcingSet, defaults: &ForcingSet) -> Result<(), RhsError> {
-    if !set.fits(defaults) {
-        return Err(set.mismatch(defaults));
+fn check_forcing(set: &ForcingSet, signature: &forcing::ForcingSignature) -> Result<(), RhsError> {
+    if !set.fits(signature) {
+        return Err(set.mismatch(signature));
     }
     Ok(())
 }

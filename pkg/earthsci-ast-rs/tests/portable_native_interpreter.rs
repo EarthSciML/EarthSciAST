@@ -12,6 +12,11 @@ fn whole_columns_as_lanes() {
     portable::lanes::check_whole_columns();
 }
 
+#[test]
+fn referenced_array_projections() {
+    portable::lanes::check_referenced_array_projections();
+}
+
 macro_rules! scaling_family {
     ($(#[$m:meta])* $name:ident) => {
         #[test]
