@@ -511,9 +511,11 @@ end
 # take it first. The loop's floor is lowered to 8 terms here, and the loop
 # preempts the affine tier only when the output has fewer cells than the
 # contraction has terms, which `_de_halo`'s default `M` is sized for.
-_de_halo_build(doc, ics; form = :oop, batch = true, compiler = batch ? :native : :interpreter) =
+_de_halo_build(
+    doc, ics; form = :oop, batch = true, compiler = batch ? :native : :interpreter, loop_min = 8
+) =
     withenv(
-    "ESS_CONTRACTION_LOOP_MIN" => "8",
+    "ESS_CONTRACTION_LOOP_MIN" => string(loop_min),
     "ESS_ARRAY_CONTRACTION_MIN" => "1024"
 ) do
     EarthSciAST.Internal.build(
@@ -1426,35 +1428,107 @@ end
         end
     end
 
-    @testset "batched table selectors retain scalar knot counts" begin
+    @testset "batched table selectors share one knot lookup" begin
+        # A counted loop, then the same count unrolled at build.
+        for loop_min in (8, 1024)
+            compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+            ops = Dict{String, Int}[]
+            for (n, queries) in ((64, 8), (128, 8), (128, 16))
+                knots = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
+                table = Dict("op" => "const", "args" => Any[], "value" => collect(0.0:n))
+                rank = Dict(
+                    "op" => "faq", "args" => Any[], "output_idx" => Any[],
+                    "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+                    "expr" => _de_o("ifelse", _de_o("<", _de_ix(knots, "k"), _de_ix("x", "i")), 1, 0)
+                )
+                eq = Dict(
+                    "lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))),
+                    "rhs" => _de_ao(_de_ix(table, _de_o("+", 1, rank)))
+                )
+                doc = _de_doc(
+                    "BatchedCountSelectors", Dict("x" => _de_state(shape = ["n"])), [eq];
+                    index_sets = _de_nset(queries)
+                )
+                ics = Dict("M.x[$i]" => (n / 2 + i - 4.5) for i in 1:queries)
+                fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler, loop_min)
+                fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false, loop_min)
+                @test fo.rhs.rhs_batches.n_batched == queries
+                d, counts, _ = _de_compare(
+                    "batched knot count, n = $n, queries = $queries, loop_min = $loop_min",
+                    fo, fi!, p, [(u0, 0.0)]; census = true
+                )
+                @test get(d.stats, :count_fold, 0) == 1
+                push!(ops, counts)
+            end
+            # The affine lookup: the same operations however many knots or lanes.
+            @test get(ops[1], "compare", 0) > 0
+            @test ops[1] == ops[2] == ops[3]
+        end
+    end
+
+    @testset "small observed-fill batches do not plan the whole map" begin
+        # `m` materialized observeds of two cells, each one batch that reads two
+        # donors in descending order and writes back to the map it read. The
+        # literal exponent keeps the batches apart.
         compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
-        queries = 8
-        comparisons = Int[]
-        for n in (64, 128)
-            knots = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
-            table = Dict("op" => "const", "args" => Any[], "value" => collect(0.0:n))
-            rank = Dict(
-                "op" => "faq", "args" => Any[], "output_idx" => Any[],
-                "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
-                "expr" => _de_o("ifelse", _de_o("<", _de_ix(knots, "k"), _de_ix("x", "i")), 1, 0)
-            )
-            eq = Dict(
-                "lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))),
-                "rhs" => _de_ao(_de_ix(table, _de_o("+", 1, rank)))
-            )
-            doc = _de_doc(
-                "BatchedCountSelectors", Dict("x" => _de_state(shape = ["n"])), [eq];
-                index_sets = _de_nset(queries)
-            )
-            ics = Dict("M.x[$i]" => (n / 2 + i - 4.5) for i in 1:queries)
+        steps = Int[]
+        for m in (16, 32)
+            vars = Dict{String, Any}("u" => _de_state(shape = ["n"]))
+            eqs = Dict{String, Any}[]
+            total = 0
+            for e in 1:m
+                w = "w$e"
+                vars[w] = _de_state(shape = ["pair"])
+                cell = _de_o("^", _de_ix("u", _de_o("-", 2e + 1, "i")), e + 1)
+                over = Dict("i" => Dict("from" => "pair"))
+                faq(expr) = Dict("op" => "faq", "args" => Any[], "output_idx" => ["i"], "ranges" => over, "expr" => expr)
+                push!(eqs, Dict("lhs" => w, "rhs" => faq(cell)))
+                total = _de_o("+", total, _de_o("*", _de_ix(w, 1), _de_ix(w, 2)))
+            end
+            push!(eqs, Dict("lhs" => _de_ao(_de_Dt(_de_ix("u", "i"))), "rhs" => _de_ao(_de_o("*", _de_ix("u", "i"), total))))
+            sets = merge(_de_nset(2m), Dict("pair" => Dict("kind" => "interval", "size" => 2)))
+            doc = _de_doc("SmallFills", vars, eqs; index_sets = sets)
+            ics = Dict("M.u[$i]" => 1 + 0.01i for i in 1:(2m))
             fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
             fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
-            @test fo.rhs.rhs_batches.n_batched == queries
-            d, counts, _ = _de_compare("batched knot count, n = $n", fo, fi!, p, [(u0, 0.0)]; census = true)
-            @test get(d.stats, :count_fold, 0) == queries
-            push!(comparisons, get(counts, "compare", 0))
+            @test sum(length(b.groups) for b in fo.rhs.mat_batches; init = 0) == m
+            options = EXT_DE.DirectEmitOptions(; read = :always)
+            d, _ = _de_compare("small fills, m = $m", fo, fi!, p, [(u0, 0.0)]; census = false, options)
+            push!(steps, get(d.stats, :plan_steps, 0))
         end
-        @test 0 < comparisons[1] == comparisons[2]
+        @test 0 < steps[2] <= 2.5steps[1]
+    end
+
+    @testset "a masked box over scalar producers plans one base" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = false, stencil = false)
+        steps, bases = Int[], Int[]
+        for n in (48, 96)
+            faq(idx, ranges, expr) = Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => idx, "ranges" => ranges, "expr" => expr
+            )
+            donor = Dict("op" => "const", "args" => Any[], "value" => collect((n - 1):-1:1))
+            term = _de_o("ifelse", _de_o("<", "k", n), _de_ix("w", _de_ix(donor, "k")), 0)
+            rhs = merge(faq(Any[], Dict("k" => [1, n]), term), Dict("semiring" => "sum_product"))
+            over = Dict("j" => [1, n])
+            doc = _de_doc(
+                "MaskedProducers",
+                Dict("u" => _de_state(shape = ["j"]), "w" => _de_state(shape = ["j"]), "y" => _de_state()),
+                [
+                    Dict("lhs" => "w", "rhs" => faq(["j"], over, _de_o("sin", _de_ix("u", "j")))),
+                    Dict("lhs" => faq(["j"], over, _de_Dt(_de_ix("u", "j"))), "rhs" => faq(["j"], over, 0)),
+                    Dict("lhs" => _de_Dt("y"), "rhs" => rhs),
+                ]
+            )
+            ics = Dict("M.u[$j]" => 0.1j for j in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test sum(length(b.rest) for b in fo.rhs.mat_batches; init = 0) == n
+            d, _ = _de_compare("masked producers, n = $n", fo, fi!, p, [(u0, 0.0)]; census = false)
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+            push!(steps, get(d.stats, :plan_steps, 0)); push!(bases, get(d.stats, :canon_base, 0))
+        end
+        @test bases[1] == bases[2] > 0
+        @test 0 < steps[2] <= 2steps[1]
     end
 
     @testset "scalar contraction with a computed constant gather" begin

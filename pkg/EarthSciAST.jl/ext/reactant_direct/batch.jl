@@ -314,23 +314,6 @@ function _de_batch_guarded(
     return _de_merge_lanes(ctx, collect(parts))
 end
 
-# Keep selectors that need scalar-only lowering on the scalar walk, including
-# knot counts and host control flow that must discard an invalid branch.
-function _de_batch_selector(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::Bool
-    k = nd.kind
-    k === _E._NK_CONST_GATHER && return _de_static(ctx, nd)
-    k === _E._NK_STATE_GATHER && return true
-    k === _E._NK_CONTRACTION && _de_count(ctx, fr, nd) !== nothing && return false
-    k in (_E._NK_OP, _E._NK_CONTRACTION) || return isempty(nd.children)
-    if k === _E._NK_OP
-        op = nd.op
-        op === :ifelse && (length(nd.children) != 3 || _de_static(ctx, nd.children[1])) && return false
-        op in (:and, :or) && _de_static(ctx, nd) && return false
-        op === :+ && _de_count(ctx, fr, nd) !== nothing && return false
-    end
-    return all(ch -> _de_batch_selector(ctx, fr, ch), nd.children)
-end
-
 function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
     first_node = first(lanes)
     cg = first_node.payload::_E._ConstGatherArray
@@ -343,7 +326,6 @@ function _de_batch_cgather_plan(ctx::_DECtx, lanes, fr::_DEScalarFrame)
         T = exact ? Float64 : ctx.precision
         wrap = :none
         for nd in nodes
-            exact || _de_batch_selector(ctx, fr, nd) || return nothing
             r = _de_subrange(ctx, fr, nd, 0, T)
             r === nothing && return nothing
             if !_de_cg_inside(r, n)
@@ -399,7 +381,7 @@ function _de_batch_cgather(
     end
 
     # Prove all groups before emission. If a proof fails, the scalar walk
-    # retains its diagnostic order and can use its specialized lowerings.
+    # retains its diagnostic order.
     fr = _DEScalarFrame(cache, nothing)
     plans = [_de_batch_cgather_plan(ctx, b.nodes[group], fr) for group in groups]
     any(isnothing, plans) && return nothing
@@ -410,6 +392,26 @@ function _de_batch_cgather(
         push!(parts, (group, _de_batch_cgather_emit(ctx, plan, length(group), cache)))
     end
     return _de_merge_lanes(ctx, parts)
+end
+
+# ---- the count over lanes ----------------------------------------------------
+#
+# The comparison count (closed.jl) of a whole group: every lane counts over the
+# same keys, each with its own query, so the group is one count at a lane vector
+# of queries. Lanes whose keys differ lower as a generic fold.
+
+function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int)
+    ctx.opts.count_fold && ctx.precision === Float64 || return nothing
+    keyval(x) = _de_lane_keyval(ctx, x, L)
+    b.kind === _E._NK_CONTRACTION_LOOP && return _de_count_loop(ctx, b, keyval)
+    return _de_count_unrolled(b, keyval, _de_same_node)
+end
+
+# The host value every lane agrees on, or `nothing`.
+function _de_lane_keyval(ctx::_DECtx, b::_E._OopBatchNode, L::Int)
+    _de_bstatic(ctx, b) || return nothing
+    v = _de_bhostval(ctx, b, 1)
+    return all(l -> isequal(_de_bhostval(ctx, b, l), v), 2:L) ? v : nothing
 end
 
 # ---- the walk over lanes -----------------------------------------------------
@@ -424,6 +426,8 @@ function _de_batch(
     )::_DEVal
     folded = _de_btry_fold(ctx, b, L)
     folded === nothing || return folded
+    cnt = _de_batch_count(ctx, b, L)
+    cnt === nothing || return _de_emit_count(ctx, cnt, _de_batch(ctx, cnt.query, L, cache))
     k = b.kind
     if k === _E._NK_LITERAL
         return isempty(b.lanes_f) ? _de_const(ctx, b.literal) :
@@ -469,10 +473,7 @@ function _de_batch(
                 d -> _de_index_int(ctx, nd.children[d])
             )
         end
-        # A small read during an observed fill should plan from its own
-        # producers. The next write invalidates a freshly rebuilt full map.
-        build_base = ctx.site !== :mat_scalar || L >= cld(length(ctx.ue.m), 2)
-        return _de_gather(ctx, ctx.ue, slots; build_base)
+        return _de_gather(ctx, ctx.ue, slots)
     elseif k === _E._NK_CONTRACTION_LOOP
         rectangular = _de_batch_counted(ctx, b, L, cache)
         rectangular === nothing || return rectangular

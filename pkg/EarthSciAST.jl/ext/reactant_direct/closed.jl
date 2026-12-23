@@ -370,13 +370,24 @@ function _de_count_unrolled(nd, keyval::F, same::G, resolve::H = identity) where
     return _DECount(keys, rel, neg, q)
 end
 
-# A counted loop over the scalar spine: the query must not read the counter,
-# and the key side must be host data at every counter value.
-function _de_count_loop(ctx::_DECtx, nd::_E._Node)
+# A counted loop's range, its counter in each lane, and whether a subtree of its
+# body reads that counter. A scalar node is one lane.
+_de_loop_range(nd::_E._Node) = (s = nd.payload::_E._ContractLoop; s.lo:s.step:s.hi)
+_de_loop_range(b::_E._OopBatchNode) = b.lo:b.step:b.hi
+_de_loop_refs(nd::_E._Node) = ((nd.payload::_E._ContractLoop).ref,)
+_de_loop_refs(b::_E._OopBatchNode) = b.refs
+_de_reads_counter(nd::_E._Node, refs) = _E._reads_counter(nd, only(refs))
+_de_reads_counter(b::_E._OopBatchNode, refs) =
+    (b.kind === _E._NK_LOOPVAR && any(splat(===), zip(b.refs, refs))) ||
+    any(splat(_E._reads_counter), zip(b.nodes, refs)) ||
+    any(ch -> _de_reads_counter(ch, refs), b.children)
+
+# A counted loop: the query must not read the counter, and `hostkey` must give
+# the key side's host value at every counter value.
+function _de_count_loop(ctx::_DECtx, nd, hostkey::F) where {F}
     (nd.kind === _E._NK_CONTRACTION_LOOP && nd.op === :+ && nd.literal === 0.0) ||
         return nothing
-    spec = nd.payload::_E._ContractLoop
-    rng = spec.lo:spec.step:spec.hi
+    rng, refs = _de_loop_range(nd), _de_loop_refs(nd)
     length(rng) >= 2 || return nothing
     body = nd.children[1]
     (body.kind === _E._NK_OP && body.op === :ifelse && length(body.children) == 3) ||
@@ -384,15 +395,16 @@ function _de_count_loop(ctx::_DECtx, nd::_E._Node)
     cond = body.children[1]
     (cond.kind === _E._NK_OP && length(cond.children) == 2) || return nothing
     l, r = cond.children
-    lk, rk = _E._reads_counter(l, spec.ref), _E._reads_counter(r, spec.ref)
+    lk, rk = _de_reads_counter(l, refs), _de_reads_counter(r, refs)
     lk == rk && return nothing
     a = lk ? l : r
-    _de_static(ctx, a) || return nothing
-    keyval(x) = x === a ? _de_hostval(ctx, a) : nothing
+    keyval(x) = x === a ? hostkey(a) : nothing
     keys = Float64[]
     rel = :none; neg = false; q = nothing
     for kk in rng
-        _de_set_counter!(ctx, spec.ref, kk)
+        for ref in refs
+            _de_set_counter!(ctx, ref, kk)
+        end
         m = _de_count_term(body, keyval)
         m === nothing && return nothing
         push!(keys, m[1]); rel = m[2]; neg = m[3]; q = m[4]
@@ -455,6 +467,22 @@ function _de_same_node(a::_E._Node, b::_E._Node)::Bool
     else
         return false
     end
+    return all(i -> _de_same_node(a.children[i], b.children[i]), eachindex(a.children))
+end
+
+# The same of two lane-batched subtrees, in every lane.
+function _de_same_node(a::_E._OopBatchNode, b::_E._OopBatchNode)::Bool
+    a === b && return true
+    (
+        a.kind === b.kind && a.op === b.op && a.sym === b.sym && a.idx == b.idx &&
+            a.payload === b.payload && isequal(a.literal, b.literal) &&
+            isequal(a.lanes_f, b.lanes_f) && a.slots == b.slots &&
+            length(a.children) == length(b.children)
+    ) || return false
+    a.kind in (
+        _E._NK_LITERAL, _E._NK_STATE, _E._NK_PARAM, _E._NK_TIME, _E._NK_CACHED,
+        _E._NK_PARAM_GATHER, _E._NK_OP,
+    ) || return false
     return all(i -> _de_same_node(a.children[i], b.children[i]), eachindex(a.children))
 end
 

@@ -67,10 +67,9 @@ end
 # table — is written once here.
 #
 # The lane-batched surface (batch.jl) walks a different node type
-# (`_OopBatchNode`, whose literals and loop counters vary per lane) and
-# recognises neither the count nor the computed-subscript read, so it keeps its
-# own walk; it shares the fold, the operator table and the host const-fold's
-# operator set.
+# (`_OopBatchNode`, whose literals and loop counters vary per lane), so it keeps
+# its own walk; it shares the fold, the operator table, the host const-fold's
+# operator set, the count recognisers and the computed-subscript read.
 
 abstract type _DEFrame end
 
@@ -265,7 +264,8 @@ end
 _de_kindname(k::UInt8) = _E._node_kind_name(k)
 
 function _de_contraction_loop(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
-    cnt = ctx.opts.count_fold && ctx.precision === Float64 ? _de_count_loop(ctx, nd) : nothing
+    cnt = ctx.opts.count_fold && ctx.precision === Float64 ?
+        _de_count_loop(ctx, nd, x -> _de_scalar_keyval(ctx, x)) : nothing
     cnt === nothing ||
         return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
     if fr isa _DEScalarFrame
