@@ -78,7 +78,34 @@ impl EwRoles {
     }
 }
 
-type CellwiseMap = Rc<HashMap<String, String>>;
+/// The parameters a cellwise variant adds to its definition's.
+#[derive(Debug, Default)]
+struct CellMap {
+    /// A name read at the cell to the parameter that stands for its value
+    /// there.
+    names: HashMap<String, String>,
+    /// An axis of the arrays the body computes, as the body names it
+    /// ([`EwContext::body_axes`]), to the parameter that stands for the cell's
+    /// position along it. Empty when the body computes none.
+    axes: IndexMap<String, String>,
+}
+
+impl CellMap {
+    /// The same names, where no array is read at the cell: in a subscript, or
+    /// in the body of a reduction.
+    fn names_only(&self) -> CellMap {
+        CellMap {
+            names: self.names.clone(),
+            axes: IndexMap::new(),
+        }
+    }
+}
+
+type CellwiseMap = Rc<CellMap>;
+
+/// The index sets of each array an expression computes, in the order the
+/// array has them.
+type Spans = Vec<Vec<String>>;
 
 /// A definition's parameters and typed body.
 type ParamsBody = Rc<(Vec<String>, Expr)>;
@@ -91,7 +118,12 @@ pub(crate) struct EwContext<'r> {
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
-    cellwise: HashMap<(String, Vec<String>), (String, CellwiseMap)>,
+    cellwise: HashMap<(String, Vec<String>, bool), (String, CellwiseMap)>,
+    body_axes: HashMap<String, Rc<Spans>>,
+    /// Whether a lift also reads the arrays a definition's body computes at
+    /// the cell ([`place_misaligned_references`]). The elementwise lift, whose
+    /// equations a flattened system carries, leaves them to that step.
+    reads_computed: bool,
 }
 
 /// Whether `node` is a `faq` with no output index (a reduction to a scalar).
@@ -134,6 +166,8 @@ impl<'r> EwContext<'r> {
             roles: HashMap::new(),
             names: HashMap::new(),
             cellwise: HashMap::new(),
+            body_axes: HashMap::new(),
+            reads_computed: false,
         }
     }
 
@@ -164,6 +198,66 @@ impl<'r> EwContext<'r> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The index sets of every `faq` over named index sets that `name`'s body
+    /// computes in elementwise position, through the references it makes, each
+    /// as the body names it: a parameter that names an index set stays a
+    /// parameter. Empty when one names an index set twice, which has no axis
+    /// to align by (memoized per definition).
+    fn body_axes(&mut self, name: &str) -> Rc<Spans> {
+        if let Some(hit) = self.body_axes.get(name) {
+            return Rc::clone(hit);
+        }
+        let mut out = Spans::new();
+        if let Some(t) = self.template(name) {
+            self.computed_axes(&t.1, &mut out);
+        }
+        if out
+            .iter()
+            .any(|s| (1..s.len()).any(|d| s[..d].contains(&s[d])))
+        {
+            out.clear();
+        }
+        let out = Rc::new(out);
+        self.body_axes.insert(name.to_string(), Rc::clone(&out));
+        out
+    }
+
+    /// The index sets of every `faq` over named index sets that `e` computes
+    /// in elementwise position, through references and their bindings.
+    fn computed_axes(&mut self, e: &Expr, out: &mut Spans) {
+        let Expr::Operator(node) = e else { return };
+        if let Some(axes) = self.faq_axes(node) {
+            out.push(axes);
+        } else if node.op == APPLY_OP {
+            let Some(name) = node.name.as_deref() else {
+                return;
+            };
+            let Some(roles) = self.roles(Some(name)) else {
+                return;
+            };
+            for axes in self.body_axes(name).iter() {
+                out.push(axes.iter().map(|a| axis_at_call(node, a)).collect());
+            }
+            self.bound_axes(node, &roles, out);
+        } else if crate::op_registry::is_elementwise_node(node) {
+            for a in &node.args {
+                self.computed_axes(a, out);
+            }
+        }
+    }
+
+    /// [`Self::computed_axes`] of each binding of the reference `node` whose
+    /// parameter the definition, of roles `roles`, reads per element.
+    fn bound_axes(&mut self, node: &ExpressionNode, roles: &EwRoles, out: &mut Spans) {
+        let mut bindings: Vec<_> = node.bindings.iter().flatten().collect();
+        bindings.sort_by_key(|(k, _)| *k);
+        for (k, v) in bindings {
+            if matches!(roles.of(k), Role::Value | Role::Mixed) {
+                self.computed_axes(v, out);
+            }
+        }
     }
 
     /// The parameters and typed body of `name`.
@@ -423,8 +517,13 @@ impl<'r> EwContext<'r> {
     /// references the body makes. Registered once per `(name, split)` under a
     /// placeholder name ([`cw_placeholder`]); [`name_cellwise_variants`] names
     /// it `<name>.cellwise<k>` once every lift is done.
-    fn cellwise(&mut self, name: &str, split: &[String]) -> (String, CellwiseMap) {
-        let key = (name.to_string(), split.to_vec());
+    ///
+    /// With `at_axes`, a body that computes arrays ([`Self::body_axes`]) has
+    /// each read at the cell too: a fresh `a_at` per axis `a` is the cell's
+    /// position along it, and each array is gathered at the positions of its
+    /// own axes, so arrays in different orders align by name (§4.3.4).
+    fn cellwise(&mut self, name: &str, split: &[String], at_axes: bool) -> (String, CellwiseMap) {
+        let key = (name.to_string(), split.to_vec(), at_axes);
         if let Some(hit) = self.cellwise.get(&key) {
             return hit.clone();
         }
@@ -434,14 +533,24 @@ impl<'r> EwContext<'r> {
         let (params, body) = &*t;
         let mut taken: HashSet<String> = params.iter().cloned().collect();
         taken.extend(self.template_names(name).iter().cloned());
-        let mut m: HashMap<String, String> = HashMap::new();
-        for x in split {
-            let mut c = format!("{x}_cell");
+        let mut fresh = |x: &str, suffix: &str| {
+            let mut c = format!("{x}{suffix}");
             while taken.contains(&c) {
                 c.push('_');
             }
             taken.insert(c.clone());
-            m.insert(x.clone(), c);
+            c
+        };
+        let mut m = CellMap::default();
+        for x in split {
+            m.names.insert(x.clone(), fresh(x, "_cell"));
+        }
+        if at_axes {
+            for a in self.body_axes(name).iter().flatten() {
+                if !m.axes.contains_key(a) {
+                    m.axes.insert(a.clone(), fresh(a, "_at"));
+                }
+            }
         }
         let nbody = self.cell_subst(body, true, &BTreeSet::new(), &m);
         let mut decl = self.registry[name].as_object().cloned().unwrap_or_default();
@@ -451,7 +560,8 @@ impl<'r> EwContext<'r> {
         // reached by its references only (esm-spec §9.6.1)
         decl.insert("reference_only".to_string(), Value::Bool(true));
         let mut ps: Vec<Value> = params.iter().cloned().map(Value::String).collect();
-        ps.extend(split.iter().map(|x| Value::String(m[x].clone())));
+        ps.extend(split.iter().map(|x| Value::String(m.names[x].clone())));
+        ps.extend(m.axes.values().cloned().map(Value::String));
         decl.insert("params".to_string(), Value::Array(ps));
         decl.insert(
             "body".to_string(),
@@ -479,18 +589,12 @@ impl<'r> EwContext<'r> {
 
     /// `e` with each name of `m` replaced by its cellwise parameter in its
     /// value positions (`val`), through nested references by their roles.
-    fn cell_subst(
-        &mut self,
-        e: &Expr,
-        val: bool,
-        bound: &BTreeSet<String>,
-        m: &HashMap<String, String>,
-    ) -> Expr {
+    fn cell_subst(&mut self, e: &Expr, val: bool, bound: &BTreeSet<String>, m: &CellMap) -> Expr {
         let node = match e {
             Expr::Variable(n) => {
                 if val
                     && !bound.contains(n)
-                    && let Some(c) = m.get(n)
+                    && let Some(c) = m.names.get(n)
                 {
                     return Expr::Variable(c.clone());
                 }
@@ -501,6 +605,11 @@ impl<'r> EwContext<'r> {
         };
         if !val {
             return e.clone();
+        }
+        if !m.axes.is_empty()
+            && let Some(axes) = self.faq_axes(node)
+        {
+            return index_at(e, axes.iter().map(|a| m.axes[a].clone()));
         }
         if node.op == APPLY_OP {
             let Some(r) = self.roles(node.name.as_deref()) else {
@@ -536,11 +645,15 @@ impl<'r> EwContext<'r> {
                 if bound.contains(n) {
                     continue;
                 }
-                let Some(c) = m.get(n) else { continue };
+                let Some(c) = m.names.get(n) else {
+                    continue;
+                };
                 split.push(n.clone());
                 cellb.insert(n.clone(), Expr::Variable(c.clone()));
             }
-            if split.is_empty() {
+            let name = node.name.clone().unwrap_or_default();
+            let at_axes = !m.axes.is_empty() && !self.body_axes(&name).is_empty();
+            if split.is_empty() && !at_axes {
                 if nb == *b {
                     return e.clone();
                 }
@@ -549,10 +662,16 @@ impl<'r> EwContext<'r> {
                 return Expr::operator(out);
             }
             split.sort();
-            let name = node.name.clone().unwrap_or_default();
-            let (vn, im) = self.cellwise(&name, &split);
+            let (vn, im) = self.cellwise(&name, &split, at_axes);
             for x in &split {
-                nb.insert(im[x].clone(), cellb.remove(x).expect("a cell binding"));
+                nb.insert(
+                    im.names[x].clone(),
+                    cellb.remove(x).expect("a cell binding"),
+                );
+            }
+            for (a, at) in &im.axes {
+                let here = m.axes[&axis_at_call(node, a)].clone();
+                nb.insert(at.clone(), Expr::Variable(here));
             }
             let mut out = ExpressionNode::clone(node);
             out.name = Some(vn);
@@ -562,6 +681,7 @@ impl<'r> EwContext<'r> {
         let mut out = ExpressionNode::clone(node);
         let mut changed = false;
         if node.op == "index" {
+            let m = &m.names_only();
             for a in out.args.iter_mut().skip(1) {
                 let r = self.cell_subst(a, true, bound, m);
                 changed |= r != *a;
@@ -572,6 +692,7 @@ impl<'r> EwContext<'r> {
                 return e.clone();
             }
             let inner = reduction_bound(node, bound);
+            let m = &m.names_only();
             if let Some(b) = &node.expr {
                 let r = self.cell_subst(b, true, &inner, m);
                 changed |= r != **b;
@@ -820,30 +941,7 @@ pub(crate) fn lift_elementwise_applications_with(
         let loops = fresh_loops(&mut ctx, rhs, axes.len());
         let mut l = Lift::new(&mut ctx, &axes, &loops, &shapes, &lhs);
         let body = intern_tree(&l.at_cell(rhs, &BTreeSet::new(), false)?);
-        let ranges: HashMap<String, RangeSpec> = loops
-            .iter()
-            .zip(&axes)
-            .map(|(l, a)| {
-                (
-                    l.clone(),
-                    RangeSpec::IndexSetRef {
-                        from: a.clone(),
-                        of: None,
-                    },
-                )
-            })
-            .collect();
-        rewritten.push((
-            k,
-            Expr::operator(ExpressionNode {
-                op: "faq".to_string(),
-                args: Vec::new(),
-                output_idx: Some(loops),
-                ranges: Some(ranges),
-                expr: Some(Box::new(body)),
-                ..Default::default()
-            }),
-        ));
+        rewritten.push((k, faq_over(body, &axes, loops)));
     }
     for (k, rhs) in rewritten {
         model.equations[k].rhs = rhs;
@@ -1176,6 +1274,15 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         found
     }
 
+    /// Whether `v` computes an array this lift reads at the cell.
+    fn computes(&mut self, v: &Expr) -> bool {
+        let mut spans = Spans::new();
+        if self.ctx.reads_computed {
+            self.ctx.computed_axes(v, &mut spans);
+        }
+        !spans.is_empty()
+    }
+
     /// The reference `expr` read at the cell: each binding by its
     /// parameter's role, a mixed parameter bound to an array and a shaped
     /// free name through the cellwise variant.
@@ -1206,7 +1313,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     let c = self.at_cell(v, bound, true)?;
                     nb.insert(k.clone(), c);
                 }
-                Role::Mixed if self.reads_shaped(v, bound) => {
+                Role::Mixed if self.reads_shaped(v, bound) || self.computes(v) => {
                     nb.insert(k.clone(), v.clone());
                     split.push(k.clone());
                     let c = self.at_cell(v, bound, true)?;
@@ -1226,12 +1333,20 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             cellb.insert(n.clone(), c);
         }
         let mut out = ExpressionNode::clone(node);
-        if !split.is_empty() {
+        let name = node.name.clone().unwrap_or_default();
+        let at_axes = self.ctx.reads_computed && !self.ctx.body_axes(&name).is_empty();
+        if !split.is_empty() || at_axes {
             split.sort();
-            let name = node.name.clone().unwrap_or_default();
-            let (vn, m) = self.ctx.cellwise(&name, &split);
+            let (vn, m) = self.ctx.cellwise(&name, &split, at_axes);
             for x in &split {
-                nb.insert(m[x].clone(), cellb.remove(x).expect("a cell binding"));
+                nb.insert(m.names[x].clone(), cellb.remove(x).expect("a cell binding"));
+            }
+            for (a, at) in &m.axes {
+                let axis = axis_at_call(node, a);
+                let l = self
+                    .loop_over(&axis)
+                    .ok_or_else(|| self.misaligned(expr, std::slice::from_ref(&axis), &axis))?;
+                nb.insert(at.clone(), Expr::Variable(l));
             }
             out.name = Some(vn);
         }
@@ -1244,34 +1359,299 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
     /// result's index sets replicates along the rest (§4.3.4). A shape that
     /// repeats an index set, or the result's own shape, is read positionally.
     fn gather(&self, expr: &Expr, shape: &[String]) -> Result<Expr, String> {
-        let mut args = Vec::with_capacity(shape.len() + 1);
-        args.push(expr.clone());
         let repeats = (1..shape.len()).any(|d| shape[..d].contains(&shape[d]));
         if repeats || shape == self.axes {
-            args.extend(self.loops.iter().map(|l| Expr::Variable(l.clone())));
-        } else {
-            for axis in shape {
-                let p = self.axes.iter().position(|a| a == axis);
-                let unique = self.axes.iter().filter(|a| *a == axis).count() == 1;
-                match p {
-                    Some(p) if unique => args.push(Expr::Variable(self.loops[p].clone())),
-                    _ => {
-                        return Err(format!(
-                            "array_shape_mismatch: '{}': '{expr}' (shape {shape:?}) is an array \
-                             argument of an elementwise application over {:?}, which is not \
-                             shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, \
-                             §4.3.4)",
-                            self.lhs, self.axes
-                        ));
-                    }
-                }
+            return Ok(index_at(expr, self.loops.iter().cloned()));
+        }
+        let at: Vec<String> = shape
+            .iter()
+            .map(|axis| {
+                self.loop_over(axis)
+                    .ok_or_else(|| self.misaligned(expr, shape, axis))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(index_at(expr, at))
+    }
+
+    /// The loop over the index set `axis`, when the result has exactly one.
+    fn loop_over(&self, axis: &str) -> Option<String> {
+        let mut at = (0..self.axes.len()).filter(|&d| self.axes[d] == axis);
+        let d = at.next()?;
+        at.next().is_none().then(|| self.loops[d].clone())
+    }
+
+    /// The refusal of `expr`, over `shape`, whose index set `axis` the result
+    /// is not shaped over exactly once.
+    fn misaligned(&self, expr: &Expr, shape: &[String], axis: &str) -> String {
+        format!(
+            "array_shape_mismatch: '{}': '{expr}' (shape {shape:?}) is an array argument of an \
+             elementwise application over {:?}, which is not shaped over its index set '{axis}' \
+             exactly once (esm-spec §9.6.11, §4.3.4)",
+            self.lhs, self.axes
+        )
+    }
+}
+
+/// `index(expr, at…)`.
+fn index_at(expr: &Expr, at: impl IntoIterator<Item = String>) -> Expr {
+    let mut args = vec![expr.clone()];
+    args.extend(at.into_iter().map(Expr::Variable));
+    Expr::operator(ExpressionNode {
+        op: "index".to_string(),
+        args,
+        ..Default::default()
+    })
+}
+
+/// The axis `a` of an array the body of `call`'s definition computes, as the
+/// call's own scope names it: a parameter is the name bound to it.
+fn axis_at_call(call: &ExpressionNode, a: &str) -> String {
+    match call.bindings.as_ref().and_then(|b| b.get(a)) {
+        Some(Expr::Variable(n)) => n.clone(),
+        _ => a.to_string(),
+    }
+}
+
+/// `body`, read at the cell, as a `faq` over the index sets `axes`, one loop of
+/// `loops` over each.
+fn faq_over(body: Expr, axes: &[String], loops: Vec<String>) -> Expr {
+    let ranges: HashMap<String, RangeSpec> = loops
+        .iter()
+        .zip(axes)
+        .map(|(l, a)| {
+            (
+                l.clone(),
+                RangeSpec::IndexSetRef {
+                    from: a.clone(),
+                    of: None,
+                },
+            )
+        })
+        .collect();
+    Expr::operator(ExpressionNode {
+        op: "faq".to_string(),
+        args: Vec::new(),
+        output_idx: Some(loops),
+        ranges: Some(ranges),
+        expr: Some(Box::new(body)),
+        ..Default::default()
+    })
+}
+
+// ============================================================================
+// References whose arrays name the target's axes in another order (§4.3.4)
+// ============================================================================
+
+/// Read each array that a reference in an equation of `model` computes by the
+/// array's own index sets, where the reference is in elementwise position of the
+/// right-hand side or of the body of a `faq` that is the right-hand side.
+///
+/// In the body of a `faq`, which is evaluated once per index tuple, the
+/// reference is read at the cell of the `faq`'s output indices. On a right-hand
+/// side it is put in the frame of the equation's target, when an array it
+/// computes or reads per element does not have the target's index sets in the
+/// target's order, or when it binds an array it computes to a parameter its
+/// definition reads per element.
+///
+/// A reference is computed whole and then read by position, so its arrays must
+/// already be in the target's order. One that is not becomes a `faq` over the
+/// target's index sets whose body reads the reference at the cell by those
+/// arrays' own index sets: transposed where the order differs, replicated along
+/// a set an array lacks (§4.3.4). The reference stays a reference. One whose
+/// arrays all have the target's index sets in order is left exactly as it is,
+/// as is one with an array over an axis that is no index set of `index_sets`,
+/// which has no name to align by.
+///
+/// # Errors
+///
+/// `array_shape_mismatch` when an array is over an index set the target, or the
+/// `faq`'s output, is not shaped over.
+pub(crate) fn place_misaligned_references(
+    model: &mut Model,
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+    registry: &mut IndexMap<String, Value>,
+) -> Result<(), String> {
+    if !model
+        .equations
+        .iter()
+        .any(|e| crate::operator_refs::has_reference(&e.rhs))
+    {
+        return Ok(());
+    }
+    let shapes = crate::structural::promoted_var_shapes(model);
+    let mut ctx = EwContext::new(registry);
+    ctx.reads_computed = true;
+    for eq in &mut model.equations {
+        let target = match &eq.lhs {
+            Expr::Variable(name) => name.clone(),
+            Expr::Operator(d) if d.op == "D" && d.args.len() == 1 => match &d.args[0] {
+                Expr::Variable(name) => name.clone(),
+                _ => continue,
+            },
+            other => match crate::flatten::extract_ic_target(other) {
+                Some(name) => name,
+                None => continue,
+            },
+        };
+        if !crate::operator_refs::has_reference(&eq.rhs) {
+            continue;
+        }
+        let body_of = match &eq.rhs {
+            Expr::Operator(node) => named_output(node).map(|axes| (node, axes)),
+            _ => None,
+        };
+        let axes = match &body_of {
+            Some((_, axes)) => axes,
+            None => match shapes.get(&target) {
+                Some(axes) => axes,
+                None => continue,
+            },
+        };
+        if axes.is_empty() || (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
+            continue;
+        }
+        let mut place = Place {
+            ctx: &mut ctx,
+            target: &target,
+            axes,
+            loops: body_of
+                .as_ref()
+                .and_then(|(node, _)| node.output_idx.as_deref()),
+            shapes: &shapes,
+            index_sets,
+        };
+        let placed = match &body_of {
+            Some((node, _)) => place.body_placed(node)?,
+            None => place.placed(&eq.rhs)?,
+        };
+        if let Some(rhs) = placed {
+            eq.rhs = rhs;
+        }
+    }
+    Ok(())
+}
+
+/// The index sets the output indices of the `faq` `node` range over, or `None`
+/// when one ranges over anything else, or a contracted index over one of them,
+/// which leaves two loops an array over that set could be read at.
+fn named_output(node: &ExpressionNode) -> Option<Vec<String>> {
+    if !crate::faq::is_faq_op(&node.op) || is_reduction(node) {
+        return None;
+    }
+    let axes = crate::structural::producer_index_sets(node)?;
+    let loops = node.output_idx.as_ref()?;
+    let ambiguous = node.ranges.iter().flatten().any(|(l, r)| {
+        !loops.contains(l)
+            && matches!(r, RangeSpec::IndexSetRef { from, .. } if axes.contains(from))
+    });
+    (!ambiguous).then_some(axes)
+}
+
+/// The equation [`place_misaligned_references`] is at.
+struct Place<'c, 'r, 'a> {
+    ctx: &'c mut EwContext<'r>,
+    target: &'a str,
+    axes: &'a [String],
+    /// The loops over `axes`, inside the body of a `faq` that has them.
+    loops: Option<&'a [String]>,
+    shapes: &'a HashMap<String, Vec<String>>,
+    index_sets: &'a HashMap<String, crate::types::IndexSet>,
+}
+
+impl Place<'_, '_, '_> {
+    /// The `faq` `node` with the references in its body and filter that compute
+    /// arrays read at the cell, or `None` when it has none.
+    fn body_placed(&mut self, node: &ExpressionNode) -> Result<Option<Expr>, String> {
+        let mut at_cell = |e: &Option<Box<Expr>>| match e {
+            Some(e) => self.placed(e),
+            None => Ok(None),
+        };
+        let (expr, filter) = (at_cell(&node.expr)?, at_cell(&node.filter)?);
+        if expr.is_none() && filter.is_none() {
+            return Ok(None);
+        }
+        let mut out = node.clone();
+        if let Some(e) = expr {
+            out.expr = Some(Box::new(e));
+        }
+        if let Some(f) = filter {
+            out.filter = Some(Box::new(f));
+        }
+        Ok(Some(Expr::operator(out)))
+    }
+
+    /// `e` with its misaligned references placed, or `None` when it has none.
+    fn placed(&mut self, e: &Expr) -> Result<Option<Expr>, String> {
+        let Expr::Operator(node) = e else {
+            return Ok(None);
+        };
+        if node.op == APPLY_OP {
+            if !self.misaligned(e) {
+                return Ok(None);
+            }
+            if let Some(loops) = self.loops {
+                return Lift::new(self.ctx, self.axes, loops, self.shapes, self.target)
+                    .at_cell(e, &loops.iter().cloned().collect(), false)
+                    .map(Some);
+            }
+            let loops = fresh_loops(self.ctx, e, self.axes.len());
+            let body = Lift::new(self.ctx, self.axes, &loops, self.shapes, self.target).at_cell(
+                e,
+                &BTreeSet::new(),
+                false,
+            )?;
+            return Ok(Some(faq_over(body, self.axes, loops)));
+        }
+        if !crate::op_registry::is_elementwise_node(node) {
+            return Ok(None);
+        }
+        let mut args: Option<Vec<Expr>> = None;
+        for (k, a) in node.args.iter().enumerate() {
+            if let Some(p) = self.placed(a)? {
+                args.get_or_insert_with(|| node.args.clone())[k] = p;
             }
         }
-        Ok(Expr::operator(ExpressionNode {
-            op: "index".to_string(),
-            args,
-            ..Default::default()
+        Ok(args.map(|args| {
+            let mut out = ExpressionNode::clone(node);
+            out.args = args;
+            Expr::operator(out)
         }))
+    }
+
+    /// Whether the reference `e` has an array to place: every one over named
+    /// index sets, each once, and, outside a `faq`'s body, one not over the
+    /// target's in order or one it computes and binds.
+    fn misaligned(&mut self, e: &Expr) -> bool {
+        let mut spans = Spans::new();
+        self.ctx.computed_axes(e, &mut spans);
+        if self.loops.is_some() {
+            return !spans.is_empty() && spans.iter().all(|s| self.named(s));
+        }
+        for (operand, _) in reads_of(self.ctx, e) {
+            spans.extend(operand.axes(self.shapes).map(<[String]>::to_vec));
+        }
+        spans.retain(|s| !s.is_empty());
+        spans.iter().all(|s| self.named(s))
+            && (spans.iter().any(|s| s != self.axes) || self.binds_computed(e))
+    }
+
+    /// Whether the reference `e` binds an array it computes to a parameter its
+    /// definition reads per element.
+    fn binds_computed(&mut self, e: &Expr) -> bool {
+        let mut spans = Spans::new();
+        if let Expr::Operator(node) = e
+            && let Some(roles) = self.ctx.roles(node.name.as_deref())
+        {
+            self.ctx.bound_axes(node, &roles, &mut spans);
+        }
+        !spans.is_empty()
+    }
+
+    /// Whether every axis of an array over `axes` is an index set, each once.
+    fn named(&self, axes: &[String]) -> bool {
+        axes.iter()
+            .enumerate()
+            .all(|(d, a)| self.index_sets.contains_key(a) && !axes[..d].contains(a))
     }
 }
 
@@ -1602,6 +1982,104 @@ mod tests {
         assert_eq!(
             shaped(reads_of(&mut ctx, &parse(r#"{"op":"*","args":[2,"lev"]}"#))),
             vec![("lev".to_string(), false)]
+        );
+    }
+
+    /// `rhs` in a model whose `x`, `[lev, sp]`, it defines, after
+    /// [`place_misaligned_references`], and the registry with it.
+    fn placed_in_x(rhs: &Value, ops: Value) -> (Result<Expr, String>, IndexMap<String, Value>) {
+        let mut model: Model = serde_json::from_value(json!({
+            "variables": {"x": {"type": "unknown", "shape": ["lev", "sp"]},
+                "w": {"type": "parameter", "shape": ["sp", "lev"]}},
+            "equations": [{"lhs": "x", "rhs": rhs}]}))
+        .unwrap();
+        let sets = serde_json::from_value(json!({"lev": {"kind": "interval", "size": 3},
+            "sp": {"kind": "interval", "size": 2}, "other": {"kind": "interval", "size": 2}}))
+        .unwrap();
+        let mut reg = registry(ops);
+        let r = place_misaligned_references(&mut model, &sets, &mut reg);
+        (r.map(|()| model.equations[0].rhs.clone()), reg)
+    }
+
+    /// `faq` over the index sets `sets`, with the symbols `syms`.
+    fn faq_of(syms: &[&str], sets: &[&str]) -> Value {
+        let ranges: serde_json::Map<_, _> = syms
+            .iter()
+            .zip(sets)
+            .map(|(s, f)| (s.to_string(), json!({"from": f})))
+            .collect();
+        json!({"op": "faq", "args": [], "output_idx": syms, "ranges": ranges, "expr": syms[0]})
+    }
+
+    fn call(name: &str, bindings: Value) -> Value {
+        json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings})
+    }
+
+    #[test]
+    fn a_reference_in_another_order_is_read_at_the_cell() {
+        let ops = json!({"across": {"params": [], "body": faq_of(&["s", "k"], &["sp", "lev"])}});
+        let (rhs, reg) = placed_in_x(&call("across", json!({})), ops.clone());
+        let want = json!({"op": "faq", "args": [], "output_idx": ["_p0", "_p1"],
+            "ranges": {"_p0": {"from": "lev"}, "_p1": {"from": "sp"}},
+            "expr": {"op": "index", "args": [call("across", json!({})), "_p1", "_p0"]}});
+        assert_eq!(rhs.unwrap(), parse(&want.to_string()));
+        // The reference stands as written: no definition is added or changed.
+        assert_eq!(json!(reg), ops);
+    }
+
+    #[test]
+    fn a_reference_in_the_order_of_its_target_is_left_as_it_is() {
+        let ops = json!({"along": {"params": [], "body": faq_of(&["k", "s"], &["lev", "sp"])},
+            "minus": {"params": [], "body": {"op": "-", "args": [call("along", json!({}))]}}});
+        for name in ["along", "minus"] {
+            let rhs = call(name, json!({}));
+            let (got, reg) = placed_in_x(&rhs, ops.clone());
+            assert_eq!(got.unwrap(), parse(&rhs.to_string()));
+            assert_eq!(json!(reg), ops);
+        }
+    }
+
+    #[test]
+    fn arrays_in_two_orders_in_one_body_are_each_read_by_their_own_axes() {
+        let ops = json!({"both": {"params": ["v"], "body": {"op": "+", "args": ["v",
+            faq_of(&["s", "k"], &["sp", "lev"]), faq_of(&["k"], &["lev"])]}}});
+        let (rhs, reg) = placed_in_x(&call("both", json!({"v": "w"})), ops);
+        let Expr::Operator(node) = rhs.unwrap() else {
+            panic!("a faq")
+        };
+        let Some(Expr::Operator(at)) = node.expr.as_deref() else {
+            panic!("a reference")
+        };
+        assert_eq!(at.op, APPLY_OP);
+        let want = json!({"v": {"op": "index", "args": ["w", "_p1", "_p0"]},
+            "sp_at": "_p1", "lev_at": "_p0"});
+        assert_eq!(serde_json::to_value(&at.bindings).unwrap(), want);
+        let body = &reg[at.name.as_deref().unwrap()]["body"]["args"];
+        let at = |k: usize| body[k]["args"].as_array().unwrap()[1..].to_vec();
+        assert_eq!(at(1), [json!("sp_at"), json!("lev_at")]);
+        assert_eq!(at(2), [json!("lev_at")]);
+    }
+
+    #[test]
+    fn a_reference_in_the_body_of_a_reduction_is_read_at_its_cell() {
+        let ops = json!({"across": {"params": [], "body": faq_of(&["s", "k"], &["sp", "lev"])}});
+        let mut rhs = faq_of(&["i", "j"], &["lev", "sp"]);
+        rhs["expr"] = json!({"op": "+", "args": [call("across", json!({})), "i"]});
+        let mut want = rhs.clone();
+        want["expr"]["args"][0] =
+            json!({"op": "index", "args": [call("across", json!({})), "j", "i"]});
+        let (got, _) = placed_in_x(&rhs, ops);
+        assert_eq!(got.unwrap(), parse(&want.to_string()));
+    }
+
+    #[test]
+    fn a_reference_over_a_set_its_target_lacks_is_refused() {
+        let ops = json!({"off": {"params": [], "body": faq_of(&["o"], &["other"])}});
+        let (got, _) = placed_in_x(&call("off", json!({})), ops);
+        let e = got.unwrap_err();
+        assert!(
+            e.starts_with("array_shape_mismatch") && e.contains("off") && e.contains("'other'"),
+            "{e}"
         );
     }
 
