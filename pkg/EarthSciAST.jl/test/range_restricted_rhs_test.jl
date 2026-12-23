@@ -2358,6 +2358,48 @@ end
         lp = agrees(program("t", terms; write, plus = ix("S", 1)), 4; tsf = _ -> 0.75)
         @test lp.tshared == ["M.S"]
     end
+    # The same sum as the value of a `makearray`'s regions, and of a `faq` with
+    # an axis of one cell written as a literal, has a lane form too.
+    windowed(lo, hi, f = "t"; outs = ["p"]) = _rrt_faq(
+        outs, Dict("i" => Any["p", op("+", "p", 1)], "p" => Any[lo, hi]), op("*", f, ix("q", "i"))
+    )
+    regions(cuts...) = Dict(
+        "op" => "makearray", "args" => Any[], "regions" => [Any[Any[c...]] for c in cuts],
+        "values" => [windowed(c...) for c in cuts]
+    )
+    # The same with a filter that makes the second region's sum a reverse window.
+    downward = regions((1, 2), (3, 5))
+    downward["values"][2] = merge(
+        _rrt_faq(["p"], Dict("i" => Dict("from" => "src"), "p" => Any[3, 5]), op("*", "t", ix("q", "i"))),
+        Dict("filter" => op(">=", "i", "p"))
+    )
+    literal = _rrt_faq(["j"], jr, ix(windowed(1, 5; outs = [1, "p"]), 1, "j"))
+    function shaped(def; offcell = false)
+        vars = Dict{String, Any}(
+            "u" => _rrt_st(["x"]), "F" => unk("x"),
+            "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src")
+        )
+        read = offcell ? op("+", ix("F", "j"), ix("F", 1)) : ix("F", "j")
+        return _rrt_doc_of(
+            "laneshape", sets, vars, Any[
+                Dict("lhs" => "F", "rhs" => def), dudt(_rrt_faq(["j"], jr, op("-", read, ix("u", "j")))),
+            ]
+        )
+    end
+    for def in (regions((1, 5)), regions((1, 2), (3, 5)), downward, literal)
+        prob = shaped(def)
+        for chunk in (1, 4)
+            lp = lanes(rhs_program(prob), kind, ["x"]; chunk)
+            @test isempty(lp.tshared)
+            for gathered in (false, true)
+                @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets; gathered, tsf = l -> 0.1 + 0.25l) == (5, 0)
+            end
+        end
+        def === downward && continue
+        prog = rhs_program(shaped(def; offcell = true))
+        @test_throws "the range of 'i' depends on the lane index" lanes(prog, kind, ["x"]; chunk = 1)
+        @test_throws "the range of 'i' depends on the lane index" cell_program(prog, ["x"]; chunk = 1)
+    end
     # Moving F itself to the whole domain would refold every cell at each time.
     joined = rhs_program(program("t", keyed; offcell = true))
     @test_throws "a `join` matches on the lane index" lanes(joined, kind, ["x"]; chunk = 1)
@@ -2395,8 +2437,8 @@ end
     end
     reads = chain.((1, 2, 4))
     @test 0 < reads[1] && reads[2] <= 2reads[1] && reads[3] <= 4reads[1]
-    reads = [chain(K; first = "k") for K in (1, 2, 4)]
-    @test 0 < reads[1] && reads[2] <= 2reads[1] && reads[3] <= 4reads[1]
+    reads = [chain(K; first = "k") for K in (1, 2, 4, 8)]
+    @test 0 < reads[1] && all(reads[2:4] .<= [2, 4, 8] .* reads[1])
 end
 
 @testset "lanes preserve pointwise join admission and signed zero" begin
@@ -2425,6 +2467,46 @@ end
         rhs!(du, lp, rhs_workspace(lp), ones(2), Float64[], prob.p, 0.0, default_forcing_set(lp), cells, 2)
         @test isequal(du, [0.0, indexed ? 1.0 : -0.0])
         @test _rrt_lanes_vs_whole(prob, lp, ["x", "y"], Dict("M.u" => ["x", "y"]), sets; t = 0.0) == (4, 0)
+    end
+end
+
+# A subscript that has no value where a join rejects the cell, or where the cell
+# has no terms, is not evaluated there: the read is not gathered ahead of the
+# program. One with a value at every cell still is.
+@testset "lanes evaluate no subscript of a term the cell leaves out ($name)" for (name, throws) in
+    (("quotient by zero", true), ("defined everywhere", false))
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 4, "y" => 3, "src" => 5)
+    from(s) = Dict("from" => s)
+    par(v, sh) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh])
+    vars = Dict{String, Any}(
+        "u" => _rrt_st(["x", "y"]), "q" => par([1.5, 2.5, 3.5, 4.5, 5.5], "src"),
+        # No key matches the first cell's.
+        "kx" => par([9, 2, 3, 1], "x"), "ky" => par([1, 2, 3], "y"), "ks" => par([2, 2, 3, 1, 1], "src")
+    )
+    # `q` at a subscript that divides by zero at `j = 1`.
+    at(j) = ix("q", op("+", 1, op("floor", op("/", 2, throws ? op("-", j, 1) : j))))
+    out = Dict("j" => from("x"), "k" => from("y"))
+    on(l, r) = Dict("join" => Any[Dict("on" => Any[Any[l, r]])])
+    term = op("*", at("j"), op("+", "t", ix("u", "j", "k")))
+    cases = (
+        merge(faq(["j", "k"], out, term), on("kx", "ky")),
+        merge(faq(["j", "k"], out, term), on("kx", "ky"), Dict("filter" => op(">", "k", 1))),
+        merge(faq(["j", "k"], merge(out, Dict("i" => from("src"))), op("*", term, ix("q", "i"))), on("ks", "kx")),
+        faq(["j", "k"], merge(out, Dict("i" => Any[2, "j"])), op("*", term, ix("q", "i"))),
+    )
+    lhs = faq(["j", "k"], out, Dict("op" => "D", "args" => Any[ix("u", "j", "k")], "wrt" => "t"))
+    for rhs in cases
+        prob = _rrt_doc_of("lanerejected", sets, vars, [Dict("lhs" => lhs, "rhs" => rhs)])
+        for chunk in (1, 4)
+            lp = lanes(rhs_program(prob), :cells, ["x", "y"]; chunk)
+            @test any(g -> g.name == "M.q", lp.gathers) == !throws
+            for gathered in (false, true)
+                @test _rrt_lanes_vs_whole(
+                    prob, lp, ["x", "y"], Dict("M.u" => ["x", "y"]), sets; gathered, tsf = l -> 0.1 + 0.25l
+                ) == (12, 0)
+            end
+        end
     end
 end
 
@@ -2540,6 +2622,14 @@ end
             )
         elseif write === :window
             faq(["p"], Dict("i" => near, "p" => Dict("from" => "x")), term)
+        elseif write === :literal
+            faq(["j"], jr, ix(faq([1, "p"], Dict("i" => near, "p" => Dict("from" => "x")), term), 1, "j"))
+        elseif write in (:region, :regions)
+            cuts = write === :region ? [1:n] : [1:3, 4:n]
+            Dict(
+                "op" => "makearray", "args" => Any[], "regions" => [Any[Any[first(c), last(c)]] for c in cuts],
+                "values" => [faq(["p"], Dict("i" => near, "p" => Any[first(c), last(c)]), term) for c in cuts]
+            )
         else
             faq(["j"], jr, ix(faq(["p"], Dict("i" => near, "p" => Dict("from" => "x")), term), "j"))
         end
@@ -2562,9 +2652,10 @@ end
             _RRT_OPS[]
         end
     end
-    for write in (:joined, :window, :indexed), factor in ("t", ix("u", write === :window ? "p" : "j"))
-        # `u` read inside the indexed sum would name the outer index.
-        write === :indexed && factor != "t" && continue
+    inner = (:window, :region, :regions)
+    for write in (:joined, :indexed, :literal, inner...), factor in ("t", ix("u", write in inner ? "p" : "j"))
+        # `u` read inside an indexed sum would name the outer index.
+        write in (:indexed, :literal) && factor != "t" && continue
         few, many = ops(8, factor, write), ops(512, factor, write)
         @test 0 < few[1] <= 12 && many == few
     end
