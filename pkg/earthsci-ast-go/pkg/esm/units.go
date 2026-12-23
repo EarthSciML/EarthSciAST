@@ -2455,8 +2455,9 @@ func derivativeTimeMismatch(state, rhs *Unit) error {
 // validateModelUnits runs dimensional analysis over a model's declared units,
 // its equations, and its observed-variable expressions, appending every finding
 // to the result. Findings are CODED (see the UnitFinding* constants); the caller
-// promotes the promotable ones to structural errors.
-func validateModelUnits(modelName string, model *Model, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
+// promotes the promotable ones to structural errors. component is the model's
+// full path, for messages; modelName is its own key.
+func validateModelUnits(component, modelName string, model *Model, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
 	env, bad := buildModelUnitEnv(model)
 	// A scoped reference — into a subsystem or a top-level component, mounted
 	// by {ref} or written inline — has the units its target declares (esm-spec
@@ -2504,7 +2505,7 @@ func validateModelUnits(modelName string, model *Model, basePath string, scoped 
 			result.UnitWarnings = append(result.UnitWarnings, *w)
 		}
 	}
-	validateObservedVariableUnitsScoped(model, env, basePath, scoped, result)
+	validateObservedVariableUnitsScoped(component, model, env, basePath, scoped, result)
 	checkConversionFactorConsistency(modelName, model, result)
 	checkPhysicalConstantUnits(modelName, model, result)
 	checkDefaultUnits(modelName, model, result)
@@ -2512,7 +2513,7 @@ func validateModelUnits(modelName string, model *Model, basePath string, scoped 
 	// (esm-spec §4.8.4), at their own pointers.
 	for _, k := range sortedKeys(model.Subsystems) {
 		if sub, ok := decodeSubsystemAs[Model](model.Subsystems[k]); ok {
-			validateModelUnits(k, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
+			validateModelUnits(scopedName(component, k), k, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
 		}
 	}
 }
@@ -2535,7 +2536,7 @@ func validateModelUnits(modelName string, model *Model, basePath string, scoped 
 //
 // A definition whose references reach a unit-bearing definition is typed from
 // its reference-preserving form (esm-spec §9.6.12 "Units"); scoped may be nil.
-func validateObservedVariableUnitsScoped(model *Model, env map[string]Unit, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
+func validateObservedVariableUnitsScoped(component string, model *Model, env map[string]Unit, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
 	for _, name := range sortedKeys(model.Variables) {
 		v := model.Variables[name]
 		def, isObserved := ObservedDefinition(model, name)
@@ -2562,7 +2563,7 @@ func validateObservedVariableUnitsScoped(model *Model, env map[string]Unit, base
 			result.UnitWarnings = append(result.UnitWarnings, UnitWarning{
 				Path:     path,
 				Code:     findingCode(err),
-				Message:  fmt.Sprintf("dimensional analysis failed on observed variable %q: %v", name, err),
+				Message:  fmt.Sprintf("dimensional analysis failed on observed variable %q: %v", scopedName(component, name), err),
 				LHSUnits: declaredDimString(v.Units),
 				RHSUnits: "error",
 			})
@@ -2585,16 +2586,16 @@ func validateObservedVariableUnitsScoped(model *Model, env map[string]Unit, base
 			result.UnitWarnings = append(result.UnitWarnings, UnitWarning{
 				Path:     path,
 				Code:     UnitFindingDimensionalMismatch,
-				Message:  fmt.Sprintf("observed variable %q is declared %s but its expression has dimension %s", name, declared.Dim, got.Dim),
+				Message:  fmt.Sprintf("observed variable %q is declared %s but its expression has dimension %s", scopedName(component, name), declared.Dim, got.Dim),
 				LHSUnits: declared.Dim.String(),
 				RHSUnits: got.Dim.String(),
 			})
 		} else if !declaredMet.Exact.Equal(gotMet.Exact) {
 			// Same dimension, different scale (esm-spec §4.8.3): the number the
 			// expression produces is not in the unit the variable declares.
-			msg := fmt.Sprintf("observed variable %q is declared at scale %s but its expression has scale %s", name, declared.Exact, got.Exact)
+			msg := fmt.Sprintf("observed variable %q is declared at scale %s but its expression has scale %s", scopedName(component, name), declared.Exact, got.Exact)
 			if declaredMet != declared || gotMet != got {
-				msg = fmt.Sprintf("observed variable %q: %s", name,
+				msg = fmt.Sprintf("observed variable %q: %s", scopedName(component, name),
 					angleMeetsNumberScaleMessage("declared", declared, "expression", got))
 			}
 			result.UnitWarnings = append(result.UnitWarnings, UnitWarning{

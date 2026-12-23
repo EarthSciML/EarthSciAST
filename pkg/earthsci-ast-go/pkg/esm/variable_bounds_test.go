@@ -198,8 +198,8 @@ func TestVariableBoundsInvalidFixtures(t *testing.T) {
 
 	file, _ := LoadPath(boundsFixture(t, "invalid", "variable_bound_circular_observed.esm"))
 	for _, e := range ValidateStructuralWithCodes(file).StructuralErrors {
-		if e.Code == CodeVariableBoundCircular && !strings.Contains(e.Message, "a -> b -> x") {
-			t.Errorf("the circular finding must name the chain a -> b -> x: %s", e.Message)
+		if e.Code == CodeVariableBoundCircular && !strings.Contains(e.Message, "M.a -> M.b -> M.x") {
+			t.Errorf("the circular finding must name the chain M.a -> M.b -> M.x: %s", e.Message)
 		}
 	}
 }

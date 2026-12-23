@@ -48,6 +48,7 @@ function validate_recurrence_semantics(file::EsmFile; views = nothing, tables = 
     for model_name in sort!(collect(keys(file.models)))
         model = _units_view(file, model_name, file.models[model_name], views)
         templates = _tpl_component_table(file, "models", model_name, tables)
+        model_path = _pointer("", "models", model_name)
         # An array-shaped variable is the only thing a causal self-reference can
         # define: a scalar has no axis to fold along. The declared TYPE is
         # deliberately not consulted — the reference implementation keys on the
@@ -69,7 +70,7 @@ function validate_recurrence_semantics(file::EsmFile; views = nothing, tables = 
             group = (g === nothing || g == 0) ? nothing : groups[g]
             frame = _check_recurrence_equation!(
                 errors, file, eq, i,
-                _pointer("", "models", model_name, "equations", i, "rhs"),
+                _pointer(model_path, "equations", i, "rhs"),
                 array_shaped; group = group, templates = templates
             )
             (frame !== nothing && group !== nothing) && push!(frames, frame)
@@ -80,15 +81,16 @@ function validate_recurrence_semantics(file::EsmFile; views = nothing, tables = 
             v.ref === nothing && continue
             if v.mismatch !== nothing
                 f = members[v.mismatch]
-                var, first_var = f.var, members[v.ref].var
+                var = _qualified_name(model_path, f.var)
+                first_var = _qualified_name(model_path, members[v.ref].var)
                 _report!(
                     errors, ERROR_CODES.RECURRENCE_GROUP_AXIS_MISMATCH,
-                    _pointer("", "models", model_name, "equations", f.eq, "rhs"),
+                    _pointer(model_path, "equations", f.eq, "rhs"),
                     "'$var' and '$first_var' read each other as a recurrence group, but " *
                         "'$var' does not sweep the same frame: every member shares one " *
                         "cell frame — the same `output_idx`, the same ranges — and one " *
                         "recurrence axis (esm-spec §4.3.1.2).",
-                    Dict{String, Any}("variable" => var, "group" => sort!(collect(g)))
+                    Dict{String, Any}("variable" => f.var, "group" => sort!(collect(g)))
                 )
                 continue
             end
@@ -96,11 +98,12 @@ function validate_recurrence_semantics(file::EsmFile; views = nothing, tables = 
             cycle = v.cycle
             if cycle !== nothing
                 at = members[findfirst(f -> f.var in cycle, members)]
+                named = join((_qualified_name(model_path, n) for n in cycle), " -> ")
                 _report!(
                     errors, ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-                    _pointer("", "models", model_name, "equations", at.eq, "rhs"),
+                    _pointer(model_path, "equations", at.eq, "rhs"),
                     "the members of a recurrence group read one another at the cell being " *
-                        "written in a cycle (" * join(cycle, " -> ") * "), so no order " *
+                        "written in a cycle ($named), so no order " *
                         "within the cell satisfies them. Reads between members at the same " *
                         "position must be acyclic (esm-spec §4.3.1.2 rule 1).",
                     Dict{String, Any}("variable" => at.var, "cycle" => cycle)
@@ -347,7 +350,9 @@ function _recurrence_read_lag(
 end
 
 # The message of a lag defect in the definition of `var`.
-function _lag_defect_message(d::_LagDefect, var::AbstractString)::String
+function _lag_defect_message(
+        d::_LagDefect, var::AbstractString, written::AbstractString = var
+    )::String
     k = d.kind
     i = d.index - 1
     if k === :arity
@@ -364,7 +369,7 @@ function _lag_defect_message(d::_LagDefect, var::AbstractString)::String
             "predecessor is the preceding position and the lag is the constant 1, or " *
             "range a contracted index `a` over the lag's bounds and select the matching " *
             "term with `ifelse(index(lag, $sym) == a, " *
-            "<term reading index($var, $sym - a)>, 0)`."
+            "<term reading index($written, $sym - a)>, 0)`."
     elseif k === :coefficient
         return "index $i of a causal self-read of '$var' carries its frame symbol " *
             "'$(d.sym)' with coefficient $(d.coef), not 1, so it does not name a position " *
@@ -798,8 +803,12 @@ function _recurrence_equation_frame(
 end
 
 # The validator's message for problem `p` in the definition of `var`, and the
-# `recurrence_axis` detail it reports.
-function _recurrence_problem_message(p::_RecurrenceProblem, var::AbstractString)
+# `recurrence_axis` detail it reports. `named` spells a variable in the prose; a
+# code snippet keeps the name the author writes.
+function _recurrence_problem_message(
+        p::_RecurrenceProblem, var::AbstractString, named = identity
+    )
+    written, var = var, named(var)
     k = p.kind
     idx_names = p.idx_names
     if k === :bare
@@ -817,22 +826,22 @@ function _recurrence_problem_message(p::_RecurrenceProblem, var::AbstractString)
         return "the definition of '$var' reads '$var' at another position, but the equation " *
             "declares no cell frame to sweep: its RHS is not a `faq` over the " *
             "variable's axes and its LHS is not the indexed-`faq` form " *
-            "`faq{expr: index($var, k…)}` (esm-spec §4.3.1.1).", nothing
+            "`faq{expr: index($written, k…)}` (esm-spec §4.3.1.1).", nothing
     elseif k === :no_symbolic_index
         return "the recurrence definition of '$var' has no symbolic output index to fold " *
             "along ($(idx_names)); a literal singleton dimension cannot be a recurrence " *
             "axis (esm-spec §4.3.1.1).", nothing
     elseif k === :lag
         lag = p.lag::_LagDefect
-        return _lag_defect_message(lag, var), _lag_defect_axis(lag)
+        return _lag_defect_message(lag, var, written), _lag_defect_axis(lag)
     elseif k === :same_cell
-        return "a causal read of '$(p.target)' in the definition of '$var' is at the same " *
+        return "a causal read of '$(named(p.target))' in the definition of '$var' is at the same " *
             "cell on every axis, so it defines '$var' in terms of a value at the cell " *
             "being written rather than of an earlier position (esm-spec §4.3.1.1, " *
             "§4.3.1.2).", nothing
     elseif k === :peer_unproven
         ax = idx_names[p.axis]
-        return "the read of '$(p.target)' in the definition of '$var' — a peer in its " *
+        return "the read of '$(named(p.target))' in the definition of '$var' — a peer in its " *
             "recurrence group — is not provably strictly earlier on axis " *
             "'$ax'. A read of a PEER must be strictly earlier for every " *
             "value of its lag (esm-spec §4.3.1.2): unlike a self-read, whose same-cell " *
@@ -867,7 +876,7 @@ function _check_recurrence_equation!(
     group === nothing || append!(vars, sort!([g for g in group if g != var]))
     r = _recurrence_equation_frame(eq, i, var, lhs_idx, vars, file.index_sets; templates)
     if r isa _RecurrenceProblem
-        msg, axis = _recurrence_problem_message(r, var)
+        msg, axis = _recurrence_problem_message(r, var, n -> _qualified_name(field_path, n))
         _report!(
             errors, _recurrence_problem_code(r), field_path, msg,
             Dict{String, Any}("variable" => var, "recurrence_axis" => axis)

@@ -591,7 +591,18 @@ unsafe fn run_task(cx: &Cx, t: &Task, scratch: &mut Scratch, call_split: usize) 
     let ins = &cx.env.prog.instrs[pc];
     if matches!(ins, Instr::Call { .. }) {
         let funcs = &mut scratch.funcs;
-        unsafe { exec_calls(cx.env, cx.slab, pc, t.calls as usize, funcs, call_split) };
+        let keep = super::interp::keeps_frames(cx.env.prog, pc);
+        unsafe {
+            exec_calls(
+                cx.env,
+                cx.slab,
+                pc,
+                t.calls as usize,
+                funcs,
+                call_split,
+                keep,
+            )
+        };
     } else {
         unsafe { exec_straight(cx, ins, scratch, call_split) };
     }

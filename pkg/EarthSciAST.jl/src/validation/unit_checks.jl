@@ -42,7 +42,7 @@ function validate_model_unit_consistency(
     toplevel === nothing && (toplevel = _toplevel_scoped_units(file))
     errors = StructuralError[]
     _foreach_component(model, path; sorted = true) do c, p, _
-        for f in model_unit_findings(c; toplevel, indep)
+        for f in model_unit_findings(c; toplevel, indep, pointer = p)
             _report!(
                 errors, f.code,
                 "$p/$(f.subpath)",
@@ -220,7 +220,7 @@ function _check_reaction_rate_units!(errors, rs::ReactionSystem, path::String, t
             _report!(
                 errors, ERROR_CODES.UNIT_INCONSISTENCY,
                 _pointer(path, "reactions", i),
-                "Reaction $(reaction.id) rate '$rate_name' units '$rate_units_str' " *
+                "Reaction $(reaction.id) rate '$(_qualified_name(path, rate_name, keys(rs.subsystems)))' units '$rate_units_str' " *
                     "incompatible with order-$order_str reaction for species units " *
                     "'$first_sp_units' (expected rate*substrates to have dimensions of species/time)"
             )
@@ -309,7 +309,7 @@ function _check_physical_constant_units!(errors, model::Model, path::String)
             errors, ERROR_CODES.UNIT_INCONSISTENCY,
             _pointer(path, "variables", target),
             "Physical constant used with incorrect dimensional analysis " *
-                "(constant '$constant_name' ($description) declared with units '$declared_str', " *
+                "(constant '$(_qualified_name(path, constant_name))' ($description) declared with units '$declared_str', " *
                 "expected dimensions compatible with '$canonical')"
         )
     end
@@ -395,7 +395,7 @@ function _check_conversion_factors!(errors, model::Model, path::String)
             errors, ERROR_CODES.UNIT_INCONSISTENCY,
             _pointer(path, "variables", vname),
             "Unit conversion factor is incorrect for specified unit transformation " *
-                "(variable '$vname', declared_units='$lhs_units', source_units='$src_units', " *
+                "(variable '$(_qualified_name(path, vname))', declared_units='$lhs_units', source_units='$src_units', " *
                 "declared_factor=$numeric, expected_factor=$factor)"
         )
     end

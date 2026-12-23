@@ -97,7 +97,7 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-use fused::FCHUNK;
+pub(super) use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
@@ -417,6 +417,8 @@ unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
+        #[cfg(test)]
+        FRAME_CREATIONS.with(|count| count.set(count.get() + 1));
         let by_instr = frames_by_instr(prog);
         // How wide an execution of the body splits is its caller's choice,
         // made for each execution ([`interp::exec_calls`]).
@@ -446,6 +448,16 @@ impl FuncFrames {
             .as_ptr()
             .wrapping_add(k * self.frame_len + exec.slot_off[result as usize])
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FRAME_CREATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_frame_creations() -> usize {
+    FRAME_CREATIONS.with(|count| count.replace(0))
 }
 
 /// Whether the function body can run one instruction at a time across frames.

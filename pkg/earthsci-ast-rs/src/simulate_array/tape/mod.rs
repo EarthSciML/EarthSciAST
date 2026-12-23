@@ -64,6 +64,7 @@ mod batch_tests;
 mod census;
 #[cfg(test)]
 mod closed_template_tests;
+mod const_pool;
 #[cfg(test)]
 mod data_gather_tests;
 mod dedup;
@@ -96,6 +97,8 @@ mod prepared;
 mod prune;
 #[cfg(test)]
 mod refexec;
+#[cfg(test)]
+mod repeat_reads_tests;
 mod reroll;
 mod scan_shift;
 #[cfg(test)]

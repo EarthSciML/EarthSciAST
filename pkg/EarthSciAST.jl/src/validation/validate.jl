@@ -157,7 +157,7 @@ function _check_declarations!(errors, ctx)
     _check_reserved_file_names!(errors, ctx.file)
     append!(errors, _component_key_errors(_serialized(ctx)))
     for (name, model) in _sorted_models(ctx.file)
-        _check_array_defaults!(errors, ctx.file, model, _pointer("", "models", name), "Model '$name'")
+        _check_array_defaults!(errors, ctx.file, model, _pointer("", "models", name))
     end
     return errors
 end
