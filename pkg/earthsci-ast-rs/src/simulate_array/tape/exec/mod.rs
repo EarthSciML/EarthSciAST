@@ -93,6 +93,8 @@ pub(super) use rows::{RowStats, force_rows, take_row_stats};
 #[cfg(test)]
 mod simd_tests;
 
+pub(super) use fused::FCHUNK;
+
 // Re-exported at the `exec` boundary for the test-only reference executor
 // (`super::refexec`), which shares the micro-op scalar semantics so the two
 // executors cannot drift.

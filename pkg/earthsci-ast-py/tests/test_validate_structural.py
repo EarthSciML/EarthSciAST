@@ -363,7 +363,7 @@ class TestStructuralValidation:
         }
         with pytest.raises(SchemaValidationError) as exc_info:
             load_string(json.dumps(bad))
-        assert "Variable 'typo_missing' referenced in equation is not declared" in str(
+        assert "Variable 'Advection.typo_missing' referenced in equation is not declared" in str(
             exc_info.value
         )
 
@@ -732,7 +732,7 @@ class TestValidationWithFixtures:
         ]
         msg = errors[0].message
         assert "Physical constant used with incorrect dimensional analysis" in msg
-        assert "'R'" in msg
+        assert "'ConstantUnitsModel.R'" in msg
         assert "ideal gas constant" in msg
         assert errors[0].details["constant_name"] == "R"
 
@@ -1752,7 +1752,7 @@ class TestReferencesInsideAComponent:
     def test_flatten_refuses_an_undeclared_bare_name_in_a_subsystem(self):
         from earthsci_ast.flatten import UndefinedVariableError, flatten
 
-        with pytest.raises(UndefinedVariableError, match="'zzz'") as exc:
+        with pytest.raises(UndefinedVariableError, match=r"'A\.S\.zzz'") as exc:
             flatten(self._subsystem_reading("zzz"))
         assert exc.value.code == "undefined_variable"
         assert exc.value.pointer == "/models/A/subsystems/S/equations/0/rhs"
@@ -2156,7 +2156,7 @@ class TestReferenceIntegrityEveryExpressionBearingField:
         "undefined_variable_in_observed_expression.esm": {
             "path": "/models/TestModel/equations/1/rhs",
             "code": "undefined_variable",
-            "message": "Variable 'undefined_xyz' referenced in equation is not declared",
+            "message": "Variable 'TestModel.undefined_xyz' referenced in equation is not declared",
             "details": {
                 "variable": "undefined_xyz",
                 "equation_index": 1,
@@ -2218,6 +2218,67 @@ class TestReferenceIntegrityEveryExpressionBearingField:
         )
         assert matches[0].message == expected["message"]
         assert matches[0].details == expected["details"]
+
+
+class TestMessagesNameVariablesByQualifiedName:
+    """CONFORMANCE_SPEC §7.2: a message names a component's variable by the
+    component path, a ``.`` and the name; ``details`` keeps the name as
+    written."""
+
+    @pytest.mark.parametrize(
+        ("outer_lhs", "inner_lhs", "written"),
+        [("S.p", None, "S.p"), ("A.S.p", None, "A.S.p"), (None, "p", "p")],
+    )
+    def test_a_subsystem_variable_is_named_by_its_full_path_once(
+        self, outer_lhs, inner_lhs, written
+    ):
+        def model(lhs, name, **more):
+            return {
+                "variables": {name: {"type": "parameter", "default": 1.0}},
+                "equations": [{"lhs": lhs, "rhs": 1.0}] if lhs else [],
+                **more,
+            }
+
+        sub = model(inner_lhs, "p")
+        doc = _document(models={"A": model(outer_lhs, "k", subsystems={"S": sub})})
+        (error,) = [
+            e
+            for e in validate_text(json.dumps(doc)).structural_errors
+            if e.code == "equation_defines_parameter"
+        ]
+        assert "defines 'A.S.p'," in error.message
+        assert error.details == {"variable": written}
+
+    def test_a_reaction_system_event_names_its_owner(self):
+        doc = _document(
+            reaction_systems={
+                "R": {
+                    "species": {"X": {"default": 1.0}},
+                    "parameters": {"k": {"default": 1.0}},
+                    "reactions": [
+                        {
+                            "id": "R1",
+                            "substrates": [{"species": "X", "stoichiometry": 1}],
+                            "products": None,
+                            "rate": "k",
+                        }
+                    ],
+                    "continuous_events": [
+                        {
+                            "conditions": [{"op": "-", "args": ["X", 1.0]}],
+                            "affects": [{"lhs": "nope", "rhs": 0.0}],
+                        }
+                    ],
+                }
+            }
+        )
+        (error,) = [
+            e
+            for e in validate_text(json.dumps(doc)).structural_errors
+            if e.code == "event_var_undeclared"
+        ]
+        assert "'R.nope'" in error.message
+        assert error.details["variable"] == "nope"
 
 
 class TestInlineTestStaticChecks:

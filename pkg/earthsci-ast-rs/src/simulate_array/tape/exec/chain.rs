@@ -678,8 +678,7 @@ unsafe fn cell_window(
             Window {
                 lo: c0,
                 hi: c1,
-                period: 0,
-                node_elems: g.node_elems,
+                ..Window::all(g.node_elems)
             },
         );
     }

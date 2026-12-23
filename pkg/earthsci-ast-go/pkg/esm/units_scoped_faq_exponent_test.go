@@ -119,13 +119,13 @@ func TestValidateModelUnitsScopedReference(t *testing.T) {
 	}
 	model.Variables["t"] = ModelVariable{Type: "parameter", Units: s("s")}
 	result := &StructuralValidationResult{}
-	validateModelUnits("M", &model, "/models/M", nil, result)
+	validateModelUnits("M", "M", &model, "/models/M", nil, result)
 	if len(result.UnitWarnings) != 0 {
 		t.Fatalf("consistent scoped reference flagged: %+v", result.UnitWarnings)
 	}
 	model.Variables["p"] = ModelVariable{Type: "unknown", Units: s("m")}
 	result = &StructuralValidationResult{}
-	validateModelUnits("M", &model, "/models/M", nil, result)
+	validateModelUnits("M", "M", &model, "/models/M", nil, result)
 	if len(result.UnitWarnings) != 1 || result.UnitWarnings[0].Code != UnitFindingDimensionalMismatch {
 		t.Fatalf("want one dimensional mismatch through Leaf.q, got %+v", result.UnitWarnings)
 	}

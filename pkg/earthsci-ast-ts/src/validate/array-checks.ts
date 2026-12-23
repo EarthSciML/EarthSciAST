@@ -24,6 +24,7 @@
 
 import { isExprNode, forEachChild } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
+import { qualifiedName } from '../json-pointer.js'
 import { checkBroadcastFn, isElementwiseNode } from '../op-registry.js'
 import type { Model, ReactionSystem, Expression, ExpressionNode } from '../types.js'
 import type { Expr } from '../expression.js'
@@ -191,12 +192,13 @@ function checkOperandAxes(
     if (operandAxes === undefined) continue
     const missing = operandAxes.find((axis) => !targetAxes.includes(axis))
     if (missing === undefined) continue
+    const result = qualifiedName(path, target)
     errors.push({
       path,
       code: ERROR_CODES.ARRAY_SHAPE_MISMATCH,
       message:
-        `Operand '${operand}' of the array-level expression for '${target}' is declared ` +
-        `over index set '${missing}', which '${target}' is not shaped over`,
+        `Operand '${qualifiedName(path, operand)}' of the array-level expression for '${result}' is declared ` +
+        `over index set '${missing}', which '${result}' is not shaped over`,
       details: {
         variable: target,
         operand,
@@ -329,7 +331,7 @@ export function validateFaqBareArrayOperands(
             path,
             code: ERROR_CODES.FAQ_BARE_ARRAY_OPERAND,
             message:
-              `faq \`${field}\` reads '${name}', declared over [${axes.join(', ')}], by bare ` +
+              `faq \`${field}\` reads '${qualifiedName(path, name)}', declared over [${axes.join(', ')}], by bare ` +
               `name. A faq names its axes by its range symbols, and its \`${field}\` is ` +
               `evaluated once per index tuple, so a whole array there does not say which ` +
               `symbol each of its axes is. Read it through \`index\`, e.g. ` +
