@@ -541,7 +541,9 @@ end
             # Lanes whose guards switch at different counters. The branch a guard
             # discards reads past the end of the table, which the native program
             # never evaluates.
-            past_end(m, name) = _op("ifelse", _op("<", "k", m), _ix("K", _op("+", "k", n + 1 - m)), name)
+            past_end(m, name) = _op(
+                "ifelse", _op("<", _op("+", "k", 0.25), m), _ix("K", _op("+", "k", n + 1 - m)), name
+            )
             compare(
                 scalar_program(["a" => past_end(4, "a"), "b" => past_end(7, "b")]),
                 ([1.0, 2.0], [-3.0, 0.5]), [2]

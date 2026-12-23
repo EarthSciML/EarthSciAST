@@ -147,6 +147,14 @@ function _de_batch_term_entries(
     return out
 end
 
+# A discarded entry can contain an out-of-range table read or a host-folded
+# op that raises a domain error. State values can be selected after emission.
+function _de_rectangular_needs_mask(ctx::_DECtx, b::_E._OopBatchNode)::Bool
+    b.kind === _E._NK_CONST_GATHER && return true
+    b.kind === _E._NK_OP || return false
+    return _de_bstatic(ctx, b) || any(child -> _de_rectangular_needs_mask(ctx, child), b.children)
+end
+
 # `live` marks the entries whose value the program uses: a host-static guard
 # discards the others, and the interpreter never evaluates them, so a table read
 # there may be out of range.
@@ -175,17 +183,29 @@ function _de_batch_rectangular_body(
         isempty(b.slots) && return b
         return _E._mkbatch(kind = k, payload = b.payload, slots = repeat(b.slots, length(terms)))
     elseif k === _E._NK_OP
-        lives = Any[live for _ in b.children]
-        if b.op === :ifelse && length(b.children) == 3 && _de_bstatic(ctx, b.children[1])
-            taken = _de_batch_term_entries(Bool, ctx, loop, L, terms, live) do l
-                _de_bhostval(ctx, b.children[1], l) != 0
+        if b.op === :ifelse && length(b.children) == 3
+            cond, yes, no = b.children
+            if _de_bstatic(ctx, cond) &&
+                    (_de_rectangular_needs_mask(ctx, yes) || _de_rectangular_needs_mask(ctx, no))
+                column = _de_batch_rectangular_body(ctx, cond, loop, L, terms, live)
+                taken = if !isempty(column.lanes_f)
+                    map(!iszero, column.lanes_f)
+                elseif live !== nothing && !iszero(column.literal)
+                    live
+                else
+                    fill(!iszero(column.literal), L * length(terms))
+                end
+                other = live === nothing ? map(!, taken) : map((lv, tk) -> lv && !tk, live, taken)
+                children = _E._OopBatchNode[
+                    column,
+                    _de_batch_rectangular_body(ctx, yes, loop, L, terms, taken),
+                    _de_batch_rectangular_body(ctx, no, loop, L, terms, other),
+                ]
+                return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
             end
-            lives[2] = taken
-            lives[3] = live === nothing ? map(!, taken) : map((lv, tk) -> lv && !tk, live, taken)
         end
         children = _E._OopBatchNode[
-            _de_batch_rectangular_body(ctx, child, loop, L, terms, lv)
-                for (child, lv) in zip(b.children, lives)
+            _de_batch_rectangular_body(ctx, child, loop, L, terms, live) for child in b.children
         ]
         return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
     end

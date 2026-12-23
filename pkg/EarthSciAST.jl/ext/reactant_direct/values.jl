@@ -563,10 +563,11 @@ function _de_runs_as_gather(
         needzero::Bool
     )
     prods = _DEVal[]
+    at = Dict{_MLIR.IR.Value, Int}()
     for r in runs
-        sv = r[1]
-        sv === nothing && continue
-        any(q -> q.v == (sv::_DEVal).v, prods) || push!(prods, sv::_DEVal)
+        r[1] === nothing && continue
+        sv = r[1]::_DEVal
+        haskey(at, sv.v) || (push!(prods, sv); at[sv.v] = length(prods))
     end
     # All zeros: the slice path already emits exactly one constant for that.
     isempty(prods) && return nothing
@@ -579,8 +580,7 @@ function _de_runs_as_gather(
             pos[i] = zpos
         else
             sv, q = e::Tuple{_DEVal, Int}
-            k = findfirst(x -> x.v == sv.v, prods)::Int
-            pos[i] = offs[k] + q
+            pos[i] = offs[at[sv.v]] + q
         end
     end
     return _de_gather_op(ctx, base, pos)

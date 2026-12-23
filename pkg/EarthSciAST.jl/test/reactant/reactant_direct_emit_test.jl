@@ -1268,28 +1268,58 @@ end
         @test get(d.stats, :const_gather_computed, 0) > 0
     end
 
+    @testset "a scalar batch reads more tables than the read planner's run cap" begin
+        n = 12
+        names = ["x$i" for i in 1:(2n)]
+        tables = ["K$i" for i in 1:n]
+        vars = Dict{String, Any}(
+            (name => _de_state() for name in names)...,
+            (name => _de_param([2.0i, -3.0i]) for (i, name) in enumerate(tables))...
+        )
+        eqs = [
+            Dict(
+                "lhs" => _de_Dt(name),
+                "rhs" => _de_ix(table, _de_o("ifelse", _de_o(">", name, 0), 1, 2))
+            ) for (name, table) in zip(names, repeat(tables, 2))
+        ]
+        for name in tables
+            vars[name]["shape"] = ["n"]
+        end
+        doc = _de_doc("ManyTables", vars, eqs; index_sets = _de_nset(2))
+        ics = Dict("M.$name" => (i <= n ? 1.0 : -1.0) for (i, name) in enumerate(names))
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test [length(g.slots) for g in fo.rhs.rhs_batches.groups] == [2n]
+        d, _ = _de_compare("many interleaved table groups", fo, fi!, p, [(u0, 0.0), (-u0, 0.0)])
+        @test get(d.stats, :const_gather_computed, 0) == n
+        @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
+    end
+
     # A counted sum past `reduce_min` is one term box, whose table is built
     # ahead of the guard that discards some of its entries.
     @testset "a counted box skips table reads its guard discards" begin
         n = 48
         table = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
-        tail(m) = Dict{String, Any}(
-            "op" => "faq", "args" => Any[], "output_idx" => Any[],
-            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
-            "expr" => _de_o("ifelse", _de_o("<", "k", m), _de_ix(table, _de_o("+", "k", n + 1 - m)), "x")
-        )
-        for bounds in ((20,), (20, 31))
+        function tail(m, guarded)
+            yes = guarded ? _de_ix(table, _de_o("+", "k", n + 1 - m)) : _de_o("neg", "x")
+            return Dict{String, Any}(
+                "op" => "faq", "args" => Any[], "output_idx" => Any[],
+                "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+                "expr" => _de_o("ifelse", _de_o("<", "k", m), yes, "x")
+            )
+        end
+        for (bounds, guarded) in (((20,), true), ((20, 31), true), ((20, 31), false))
             names = ["y$i" for i in eachindex(bounds)]
             doc = _de_doc(
                 "GuardedBox", Dict("x" => _de_state(), (y => _de_state() for y in names)...),
                 [
                     Dict("lhs" => _de_Dt("x"), "rhs" => 0.0);
-                    [Dict("lhs" => _de_Dt(y), "rhs" => tail(m)) for (y, m) in zip(names, bounds)]
+                    [Dict("lhs" => _de_Dt(y), "rhs" => tail(m, guarded)) for (y, m) in zip(names, bounds)]
                 ]
             )
             fo, u0, p, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5))
             fi!, _, _, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5); form = :inplace, batch = false)
-            d, _ = _de_compare("guarded box, $(length(bounds)) lanes", fo, fi!, p, [(u0, 0.0)])
+            d, _ = _de_compare("counted select, $(length(bounds)) lanes, table = $guarded", fo, fi!, p, [(u0, 0.0)])
             @test get(d.stats, :counted_reduce_box, 0) == 1
         end
     end
