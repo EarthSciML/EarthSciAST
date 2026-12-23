@@ -588,6 +588,16 @@ exported, and every instruction that reads it reads it through an operand or
 a source (not as a raw slot of a lane program, a region base, a scatter or a
 `dy` write). Values are unchanged: the reads see the same elements.
 
+A gather of such a payload (or of a slot another such gather defines) whose
+value is no larger than the table it comes from — a slice, a reshape, a
+permutation, such as `narrow`'s narrow copy of a broadcast table — is
+evaluated at build time into a payload of its own, held once on the program,
+and read the same way; a value equal to a payload the program already holds
+shares it. A gather that broadcasts a table into a larger box stays: fusion
+reads it with stride 0, or, for a read that repeats (`ChunkGather::repeat`),
+lays one period out per window in the worker's own chunk registers, whatever
+the number of execution contexts.
+
 The pass is for the tape only. The XLA emitter can still emit a payload
 operand as a literal, but the pass does not run for it.
 

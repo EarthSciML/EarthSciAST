@@ -128,3 +128,78 @@ fn a_long_period_or_a_short_box_is_gathered_by_chunk() {
     assert!(short.iter().all(|&(_, r)| r == 0), "{short:?}");
     assert!(short.iter().any(|&(p, _)| p.is_some()), "{short:?}");
 }
+
+/// [`doc`] with `w[k]` and `a[j]` constant tables instead of variables the
+/// build computes.
+fn const_doc(nk: i64, nj: i64) -> Value {
+    let table = |n: i64, base: f64| {
+        let v: Vec<f64> = (1..=n).map(|x| base + 0.013 * x as f64).collect();
+        json!({"op": "const", "args": [], "value": v})
+    };
+    let (wt, at) = (table(nk, 0.25), table(nj, 0.5));
+    let mut d = doc(nk, nj);
+    let model = &mut d["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("w");
+    model["variables"].as_object_mut().unwrap().remove("a");
+    let eqs = model["equations"].as_array().unwrap().clone();
+    let w = super::test_support::idx(wt, &[json!("k")]);
+    let a = super::test_support::idx(at, &[json!("j")]);
+    // Swap every read of `w[k]` and `a[j]` for its table.
+    fn swap(v: &mut Value, w: &Value, a: &Value) {
+        if *v == ix("w", vec![json!("k")]) {
+            *v = w.clone();
+        } else if *v == ix("a", vec![json!("j")]) {
+            *v = a.clone();
+        } else if let Some(xs) = v.as_array_mut() {
+            xs.iter_mut().for_each(|x| swap(x, w, a));
+        } else if let Some(o) = v.as_object_mut() {
+            o.values_mut().for_each(|x| swap(x, w, a));
+        }
+    }
+    let mut kept: Vec<Value> = eqs
+        .into_iter()
+        .filter(|e| e["lhs"] != "w" && e["lhs"] != "a")
+        .collect();
+    kept.iter_mut().for_each(|e| swap(e, &w, &a));
+    model["equations"] = json!(kept);
+    d
+}
+
+/// A repeating read of a constant table is laid out from the table where
+/// the program holds it: nothing is copied into the slab, the layout is the
+/// worker's own chunk registers (one period and a chunk, whatever the number
+/// of contexts), and the bits are the oracle's and the copying build's.
+#[test]
+fn a_repeating_read_of_a_constant_table_reads_it_in_place() {
+    use super::test_support::{compile, fast_dy, scratch_with, seeded_state, superop_cfg};
+    use std::collections::HashSet;
+
+    let (nk, nj) = (59, 20);
+    let prog = ab_check(const_doc(nk, nj), 0.1, 2.0);
+    let repeating: Vec<usize> = prog
+        .fused
+        .iter()
+        .flat_map(|f| &f.inputs)
+        .filter(|i| matches!(i.src, SrcRef::Const(_)))
+        .filter_map(|i| i.gather.as_deref().map(|g| g.repeat))
+        .filter(|&r| r != 0)
+        .collect();
+    // `w[k]`'s narrow copy (`super::narrow`) is a payload of its own, laid
+    // out per window from where the program holds it.
+    assert!(repeating.contains(&(nk as usize)), "{repeating:?}");
+    let run = |switches: &str| {
+        let mut compiled = compile(const_doc(nk, nj));
+        compiled.passes = switches.parse().unwrap();
+        let prog = super::taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        let n = compiled.state_variable_names().len();
+        let state = seeded_state(n, 7, 0.1, 2.0);
+        let params = compiled.debug_resolve_params(&Default::default());
+        let mut scratch = scratch_with(&compiled, prog);
+        super::exec::measure_frames(|| fast_dy(&compiled, &mut scratch, &state, 0.0, &params))
+    };
+    let (want, off) = run("shared_constants=off");
+    let (got, on) = run("");
+    super::test_support::assert_bits_eq(&got, &want, "repeating constant reads");
+    assert!(off.const_copied >= (nk + nj) as usize, "{off:?}");
+    assert_eq!(on.const_copied, 0, "{on:?}");
+}

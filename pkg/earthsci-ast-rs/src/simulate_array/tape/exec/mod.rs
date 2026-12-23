@@ -1553,3 +1553,21 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     run_continuous(&env, prime_end..end, exec, dy);
 }
 
+/// Gather `plan` from the row-major values `src` of box `src_shape`, at
+/// build time: the elements the executor's [`Instr::Gather`] writes, `+0.0`
+/// in a ghost.
+pub(super) fn gather_values(plan: &GatherPlan, src: &[f64], src_shape: &[usize]) -> Vec<f64> {
+    assert_eq!(&plan.src_shape[..], src_shape, "a gather's source box");
+    assert_eq!(src.len(), src_shape.iter().product::<usize>());
+    let mut out = vec![0.0; plan.shape.iter().product()];
+    let strides = resolve::rm_strides(src_shape);
+    let sv = resolve::SrcView {
+        ptr: src.as_ptr(),
+        shape: src_shape,
+        strides: &strides,
+    };
+    // SAFETY: `src` holds the plan's whole source box and `out` its output
+    // box.
+    unsafe { kernels::exec_gather(plan, &sv, out.as_mut_ptr(), false) };
+    out
+}
