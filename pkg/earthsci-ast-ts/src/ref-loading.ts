@@ -1786,12 +1786,21 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
     }
     // A one-component document carrying just what the rewrite pass consults: the
     // version it gates on, the registry `where` constraints resolve against, and
-    // the component with its rules attached. Coupling and sibling components
-    // are left out; the pass is per component and must not re-check them here.
+    // the component with its rules attached. Sibling components are left out;
+    // the pass is per component and must not re-check them here. The coupling
+    // transforms the component receives resolve against its registry too
+    // (esm-spec §10.4), which for a top-level mount exists only now.
+    const received = (file.coupling ?? []).filter(
+      (entry) =>
+        entry.type === 'variable_map' &&
+        isPlainObject(entry.transform) &&
+        entry.to?.split('.', 1)[0] === name,
+    ) as { transform: unknown }[]
     const single: Record<string, unknown> = {
       esm: root.esm,
       index_sets: root.index_sets,
       [section]: { [name]: work },
+      coupling: received,
     }
     const lowered = lowerExpressionTemplates(single, { owners: new Map([[key, owners]]) })
     // The registry the component now carries, when mounted definitions joined
@@ -1814,6 +1823,8 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
       delete out.operators
       comps[name] = out
     }
+    const transforms = expanded.coupling as { transform: unknown }[]
+    received.forEach((entry, i) => (entry.transform = transforms[i]!.transform))
   }
 }
 

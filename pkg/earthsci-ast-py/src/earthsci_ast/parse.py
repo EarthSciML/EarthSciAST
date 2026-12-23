@@ -2287,6 +2287,27 @@ def _graft_rule_rewrites_into_mounts(pre: dict[str, Any], lowered: Any, esm_file
                 _graft_mounted_rewrites(comp, (expanded.get(section) or {}).get(name), t)
 
 
+def _graft_mounted_receiver_transforms(pre: dict[str, Any], lowered: Any, esm_file: Any) -> None:
+    """Take each ``variable_map`` transform whose receiving component is a
+    top-level ``{ref}`` mount of the root document ``pre`` from the Expand image of
+    ``lowered``, the fixpoint run with the mounts spliced in: the transform resolves
+    against the receiving component's definitions (esm-spec §10.4), which the
+    document's own fixpoint ran without."""
+    from .lower_expression_templates import _variable_map_transforms, expand_document
+
+    receivers = {**(pre.get("reaction_systems") or {}), **(pre.get("models") or {})}
+    mounted = [
+        idx
+        for idx, _entry, name in _variable_map_transforms(pre)
+        if _is_ref_entry(receivers.get(name))
+    ]
+    if not mounted:
+        return
+    expanded = expand_document(lowered)["coupling"]
+    for idx in mounted:
+        esm_file.coupling[idx].transform = _parse_expression(expanded[idx]["transform"])
+
+
 def _iter_mounted_states(esm_file: Any) -> Iterator[dict[str, Any]]:
     """The attribute dicts of every component of ``esm_file``, subsystems at
     any depth, that carry a mounted form (computed or deferred)."""
@@ -3956,6 +3977,7 @@ def _load_data(
             # mounts (esm-spec §9.6.3), which the typed mounts above took from
             # each leaf's own Expand image.
             _graft_rule_rewrites_into_mounts(_pre_lower, _lowered_shadow, esm_file)
+            _graft_mounted_receiver_transforms(_pre_lower, _lowered_shadow, esm_file)
             # The esm-2.4.0 floor of an `operators` block (see above), now that
             # the mounts' definitions have joined the registries.
             if esm_file.component_templates:

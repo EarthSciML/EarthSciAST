@@ -2311,6 +2311,12 @@ export function expandLoadedDocument<T extends object>(loaded: T): T {
   return expandComponents(loaded, true)
 }
 
+/** Whether the component `name` of the `models` / `reaction_systems` block is a `{ref}` mount. */
+function hasOwnRef(comps: unknown, name: string): boolean {
+  const comp = isObject(comps) ? comps[name] : undefined
+  return isObject(comp) && 'ref' in comp
+}
+
 function expandComponents<T extends object>(loaded: T, mark: boolean): T {
   if (!isObject(loaded)) return loaded
   const root = deepClone(loaded) as Record<string, unknown>
@@ -2355,6 +2361,8 @@ function expandComponents<T extends object>(loaded: T, mark: boolean): T {
         compNamed.get(`models\u0000${receiver}`) ??
         compNamed.get(`reaction_systems\u0000${receiver}`)
       if (!named) continue
+      // A `{ref}` mount has no registry yet: the transform resolves with it.
+      if (COMP_KINDS.some((k) => hasOwnRef(root[k], receiver))) continue
       entry.transform = expandAllNode(entry.transform, named, `coupling[${i}].transform`)
     }
   }

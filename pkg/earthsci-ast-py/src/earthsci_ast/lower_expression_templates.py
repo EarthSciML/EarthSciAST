@@ -1876,7 +1876,9 @@ def _lower_expression_templates_kept(file: dict) -> dict:
         li = by_name.get(comp_name)
         if li is None:
             continue
-        _comp, L, transforms = lowerings[li]
+        comp, L, transforms = lowerings[li]
+        if "ref" in comp:
+            continue  # a `{ref}` mount: resolves once the mount does
         entry["transform"], _ = _rewrite_to_fixpoint(
             entry["transform"], L, f"coupling[{idx}].transform"
         )
@@ -1978,21 +1980,23 @@ def expand_document(loaded: Any) -> Any:
                 _COMPONENT_SHAPES.reset(shapes)
             comp.pop("operators", None)
 
-    coupling = root.get("coupling")
     # A coupling transform is not a component expression: its expansions are
     # not marked (the Julia reference expands them at load the same way).
     unmark = _MARK_TEMPLATE_ORIGINS.set(False)
     try:
-        _expand_coupling_transforms(coupling, comp_named)
+        _expand_coupling_transforms(root, comp_named)
     finally:
         _MARK_TEMPLATE_ORIGINS.reset(unmark)
 
     return root
 
 
-def _expand_coupling_transforms(coupling: Any, comp_named: dict) -> None:
-    """Expand every ``variable_map`` transform reference of ``coupling`` against
-    the receiving component's registry, in place."""
+def _expand_coupling_transforms(root: dict, comp_named: dict) -> None:
+    """Expand every ``variable_map`` transform reference of ``root``'s coupling
+    against the receiving component's registry, in place. A receiver that is
+    still a ``{ref}`` mount has no registry yet: its transforms stay as written."""
+    coupling = root.get("coupling")
+    components = {**(root.get("reaction_systems") or {}), **(root.get("models") or {})}
     if _is_array(coupling):
         for i, entry in enumerate(coupling):
             if not _is_object(entry) or entry.get("type") != "variable_map":
@@ -2007,7 +2011,7 @@ def _expand_coupling_transforms(coupling: Any, comp_named: dict) -> None:
             named = comp_named.get(("models", comp_name)) or comp_named.get(
                 ("reaction_systems", comp_name)
             )
-            if named is None:
+            if named is None or "ref" in (components.get(comp_name) or {}):
                 continue
             entry["transform"] = _expand_all(tr, named, f"coupling[{i}].transform")
 

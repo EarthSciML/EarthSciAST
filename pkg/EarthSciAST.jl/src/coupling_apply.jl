@@ -1231,12 +1231,13 @@ function _apply_variable_map!(
         entry::CouplingVariableMap;
         observeds::Union{OrderedDict{String, ModelVariable}, Nothing} = nothing,
         index::Int,
+        components::Vector{String},
         shapeless::AbstractSet{String} = Set{String}(),
         replaced::Dict{String, Tuple{String, ASTExpr}},
         independent::AbstractString = "t"
     )
     if entry.transform isa ASTExpr
-        _apply_expression_transform!(pool, params, observeds, entry, index, independent)
+        _apply_expression_transform!(pool, params, observeds, entry, index, components, independent)
         return nothing
     end
     if entry.from == entry.to && (entry.factor === nothing || entry.factor == 1.0)
@@ -1315,6 +1316,7 @@ function _apply_expression_transform!(
         observeds::Union{OrderedDict{String, ModelVariable}, Nothing},
         entry::CouplingVariableMap,
         index::Int,
+        components::Vector{String},
         independent::AbstractString = "t"
     )
     from = entry.from
@@ -1357,8 +1359,12 @@ function _apply_expression_transform!(
     # The defining equation (`to ~ transform`) is what MAKES `to` an observed
     # unknown — the declaration carries no expression, so this
     # push is the whole definition rather than a duplicate of one. The coupling
-    # entry wrote that expression, so it is the definition's only author.
-    push!(pool, _FlatEq(Equation(VarExpr(to), transform), _authored(transform, _coupling_origin(index))))
+    # entry wrote that expression, so it is the definition's only author. It
+    # joins the equations of the component that declares `to`.
+    definition = _FlatEq(
+        Equation(VarExpr(to), transform), _authored(transform, _coupling_origin(index)), _component_root(to)
+    )
+    _insert_into_component_blocks!(pool, [definition], components)
     return
 end
 

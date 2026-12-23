@@ -38,9 +38,9 @@ running the pass.
 
 `pending_mount.esm` is a JSON-only case. Its receiver supplies `read_cell`
 through a file reference, so the pass must keep the computed argument intact
-until mounting and resolution. The Python typed loader currently leaves the
-call unresolved, and Julia's tree-walk compiler rejects the computed array
-binding in this transform.
+until mounting and resolution. Julia's tree-walk compiler rejects the computed
+array binding in this transform. The flatten corpus pins how every binding
+resolves the call (`transform_for_a_mounted_receiver`).
 
 Runners: Rust `pkg/earthsci-ast-rs/tests/simplification_conformance.rs`,
 Julia `pkg/EarthSciAST.jl/test/conformance_simplification_test.jl`, Python

@@ -38,7 +38,7 @@ import {
   VariableMapShapeConflictError,
 } from './flatten.js'
 import { updateRules } from './classification.js'
-import { canonicalJson, loadFixture, numberKinds, readFixture } from './test-helpers.js'
+import { canonicalJson, loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
 import type {
   AffectEquation,
   ContinuousEvent,
@@ -130,11 +130,6 @@ interface Corpus {
 }
 
 const corpus: Corpus = JSON.parse(readFixture('conformance', 'flatten', 'cases.json')) as Corpus
-
-/** Load a corpus fixture by its `tests/`-relative path. */
-function load(relative: string) {
-  return loadFixture(...relative.split('/'))
-}
 
 // --- the TS side of the record, in the corpus's language-neutral form --------
 
@@ -250,8 +245,12 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // unmatched with no bare-name fallback (esm-libraries-spec §4.7.1), plus
     // five that pin one rule each: bare coordinates, a declared `shape: []`,
     // the loop symbols of a per-cell definition and of a `makearray`, and the
-    // conflict check's exemption.
-    expect(corpus.cases.length).toBe(78)
+    // conflict check's exemption, plus seven for the rulings of 2026-12-23: a
+    // stepped cover, the loop of a left-hand `faq` read as a number, a definition
+    // by the component's own dotted name, the lift reading through references, an
+    // elementwise application in a derivative and one that cannot be lifted, and
+    // a transform a mount receives.
+    expect(corpus.cases.length).toBe(85)
     // 25 = template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),
@@ -272,7 +271,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // array cover gaps and overlaps (Q-149), and unresolved bound and equation
     // references (esm-spec §4.6, §6.3.2), and an explicit derivative that
     // conflicts with a reaction (esm-libraries-spec §4.7.5).
-    expect(corpus.refusals.length).toBe(25)
+    expect(corpus.refusals.length).toBe(27)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -283,7 +282,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // tests instead of aborting the collection of the whole file.
     let flat!: FlattenedSystem
     beforeAll(() => {
-      flat = flatten(load(expected.fixture))
+      flat = flatten(loadMountedFixture(expected.fixture))
     })
 
     // --- the ordered maps, WITH their per-variable metadata -----------------
@@ -442,7 +441,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     //
     // This keeps the corpus-INDEPENDENT half: `model_only.esm` declares Float32,
     // so the pass-through stays pinned even if no corpus fixture declares it.
-    const flat = flatten(load('valid/model_only.esm'))
+    const flat = flatten(loadMountedFixture('valid/model_only.esm'))
     expect(flat.domain?.element_type).toBe('Float32')
   })
 
@@ -453,7 +452,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(entry).toBeDefined()
     // The oracle raises `ValueError`; TypeScript's equivalent is `FlattenError`
     // (both are "this document cannot be flattened", not a diagnostic finding).
-    expect(() => flatten(load(entry!.fixture))).toThrow(/no models or reaction systems/)
+    expect(() => flatten(loadMountedFixture(entry!.fixture))).toThrow(
+      /no models or reaction systems/,
+    )
   })
 
   it.each(corpus.refusals.filter((r) => r.code !== undefined).map((r) => [r.fixture, r] as const))(
@@ -461,7 +462,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     (_fixture, entry) => {
       let caught: unknown
       try {
-        flatten(load(entry.fixture))
+        flatten(loadMountedFixture(entry.fixture))
       } catch (e) {
         caught = e
       }
@@ -501,7 +502,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       .filter((r) => r.code === undefined && REFUSAL_CODES[r.error] !== undefined)
       .map((r) => [r.fixture, r] as const),
   )('refuses %s with the code its class maps to', (_fixture, entry) => {
-    expect(() => flatten(load(entry.fixture))).toThrow(
+    expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(
       expect.objectContaining({ code: REFUSAL_CODES[entry.error] }),
     )
   })
@@ -509,7 +510,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   it('refuses a transform that reads a bare unscoped name (esm-spec §10.4)', () => {
     let caught: unknown
     try {
-      flatten(load('invalid/variable_map_transform_unscoped_reference.esm'))
+      flatten(loadMountedFixture('invalid/variable_map_transform_unscoped_reference.esm'))
     } catch (e) {
       caught = e
     }
@@ -521,7 +522,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   it('refuses a connector expression that reads a bare unscoped name (esm-spec §10.3)', () => {
     let caught: unknown
     try {
-      flatten(load('invalid/undefined_variable_in_connector_expression.esm'))
+      flatten(loadMountedFixture('invalid/undefined_variable_in_connector_expression.esm'))
     } catch (e) {
       caught = e
     }
@@ -532,13 +533,15 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       variable: 'k',
     })
     // The independent variable stays legal bare.
-    expect(() => flatten(load('valid/coupling_connector_independent_variable.esm'))).not.toThrow()
+    expect(() =>
+      flatten(loadMountedFixture('valid/coupling_connector_independent_variable.esm')),
+    ).not.toThrow()
   })
 
   it('adds an additive connector term that reads the renamed clock', () => {
     // `B.v` has the tendency `D(v, clock) ~ 0`, so the connector term is appended
     // to it (esm-spec §10.3).
-    const file = load('valid/coupling_connector_renamed_clock.esm')
+    const file = loadMountedFixture('valid/coupling_connector_renamed_clock.esm')
     const result = flatten(file as unknown as EsmFile)
     expect(result.equations).toHaveLength(2)
     expect(result.equations[1]).toMatchObject({ lhs: { op: 'D', args: ['B.v'] } })
@@ -599,7 +602,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   })
 
   it('names an undeclared species by its qualified name (CONFORMANCE_SPEC §7.2)', () => {
-    const doc = load('invalid/undefined_species.esm')
+    const doc = loadMountedFixture('invalid/undefined_species.esm')
     expect(() => flatten(doc)).toThrow(/'TestReactions\.NO2'/)
   })
 
@@ -616,13 +619,13 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   })
 
   it('refuses an undeclared bare name in a top-level model too', () => {
-    expect(() => flatten(load('invalid/undefined_variable_in_rhs.esm'))).toThrow(
+    expect(() => flatten(loadMountedFixture('invalid/undefined_variable_in_rhs.esm'))).toThrow(
       expect.objectContaining({ code: 'undefined_variable' }),
     )
   })
 
   it('refuses a missing top-level scoped reference in an equation', () => {
-    const doc = load('invalid/undefined_variable_in_rhs.esm')
+    const doc = loadMountedFixture('invalid/undefined_variable_in_rhs.esm')
     const model = Object.values(doc.models ?? {})[0]!
     if ('ref' in model) throw new Error('expected an inline model')
     model.equations[0]!.rhs = 'Missing.k'
@@ -811,7 +814,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
 
     it('flattens tests/fixtures/native_probes/offset_origin_observed.esm', () => {
       // `g` is written over [3, 6] only, on an undeclared axis.
-      expect(() => flatten(load('fixtures/native_probes/offset_origin_observed.esm'))).not.toThrow()
+      expect(() =>
+        flatten(loadMountedFixture('fixtures/native_probes/offset_origin_observed.esm')),
+      ).not.toThrow()
     })
 
     it('checks a two-axis cover without enumerating it', () => {
@@ -853,13 +858,18 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     })
 
     it('does not check the cover of an unknown with an unanalysable region', () => {
-      // A strided range is not one of the analysable forms, so the overlap at
-      // u[1] is not looked for; the unknown still counts once.
-      const strided = faqLhs('i', [1, 2, 9])
-      expect(() => flatten(rod([strided, Di(1)]))).not.toThrow()
-      // A subscript the forms do not cover (`2 * i`) likewise.
+      // `2 * i` is not one of the analysable subscripts, so the overlap at u[2]
+      // is not looked for; the unknown still counts once.
       const scaled = faqLhs({ op: '*', args: [2, 'i'] }, [1, 5])
       expect(() => flatten(rod([scaled, Di(2)]))).not.toThrow()
+    })
+
+    it('checks the cover of stepped regions', () => {
+      const odd = faqLhs('i', [1, 2, 9])
+      expect(() => flatten(rod([odd, faqLhs('i', [2, 2, 10])]))).not.toThrow()
+      expect(() => flatten(rod([odd, Di(1)]))).toThrow(
+        expect.objectContaining({ code: 'equation_count_mismatch' }),
+      )
     })
 
     it('counts an arrayed unknown no equation writes as missing', () => {
@@ -882,8 +892,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
         region: {
           kind: 'box',
           box: [
-            [1, 2],
-            [i + 1, i + 1],
+            [1, 2, 1],
+            [i + 1, i + 1, 1],
           ],
         },
       }))
@@ -894,7 +904,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       ['cover_gap', [9], 'gap'],
       ['cover_overlap', [9], 'overlap'],
     ])('refuses tests/conformance/array_region_cover/fixtures/%s.esm', (name, element, cover) => {
-      const run = () => flatten(load(`conformance/array_region_cover/fixtures/${name}.esm`))
+      const run = () =>
+        flatten(loadMountedFixture(`conformance/array_region_cover/fixtures/${name}.esm`))
       expect(run).toThrow(
         expect.objectContaining({
           code: 'equation_count_mismatch',
@@ -913,7 +924,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
         '19_einsum_1d_stencil',
       ].map((name) => `fixtures/faq/${name}.esm`),
     ])('flattens the exact cover of tests/%s', (fixture) => {
-      expect(() => flatten(load(fixture))).not.toThrow()
+      expect(() => flatten(loadMountedFixture(fixture))).not.toThrow()
     })
 
     it.each([
@@ -925,7 +936,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
       'scoping/nested_subsystems.esm',
       'scoping/scoped_reference_resolution.esm',
     ])('still flattens tests/%s', (fixture) => {
-      expect(() => flatten(load(fixture))).not.toThrow()
+      expect(() => flatten(loadMountedFixture(fixture))).not.toThrow()
     })
   })
 
@@ -935,7 +946,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     ) as Refusal
     expect(entry.error).toBe('DimensionPromotionError')
     // esm-libraries-spec §4.7.5, "Pointwise lift: index sets".
-    expect(() => flatten(load(entry.fixture))).toThrow(DimensionPromotionError)
+    expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(DimensionPromotionError)
   })
 
   it('refuses a component whose lift candidates name different index sets', () => {
@@ -944,7 +955,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // esm-libraries-spec §4.7.5, "Pointwise lift: which states are lifted": the
     // whole component lifts onto one grid, so `Box.x` on [lev] and `Box.y` on
     // [lat] cannot both be candidates.
-    const run = (): unknown => flatten(load(entry.fixture))
+    const run = (): unknown => flatten(loadMountedFixture(entry.fixture))
     expect(run).toThrow(DimensionPromotionError)
     expect(run).toThrow(/component 'Box' would be lifted onto two grids/)
   })
@@ -955,8 +966,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     ) as Refusal
     expect(entry.error).toBe('ConflictingDerivativeError')
     // esm-libraries-spec §4.7.5 step 4: `field_ics` holds at most one entry per state.
-    expect(() => flatten(load(entry.fixture))).toThrow(ConflictingDerivativeError)
-    expect(() => flatten(load(entry.fixture))).toThrow(/more than one initial condition.*Chem\.c/)
+    expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(ConflictingDerivativeError)
+    expect(() => flatten(loadMountedFixture(entry.fixture))).toThrow(
+      /more than one initial condition.*Chem\.c/,
+    )
   })
 
   it.each([
@@ -973,7 +986,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     expect(entry.error).toBe('VariableMapShapeConflictError')
     // esm-libraries-spec §4.7.3: the source survives as declared, so a shape
     // that differs from the shaped target's is refused, never adopted.
-    const run = (): unknown => flatten(load(entry.fixture))
+    const run = (): unknown => flatten(loadMountedFixture(entry.fixture))
     expect(run).toThrow(VariableMapShapeConflictError)
     expect(run).toThrow(FlattenError)
     expect(run).toThrow(msg)
@@ -982,7 +995,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
   it('leaves a state that already declares a shape unlifted', () => {
     const expected = corpus.cases.find((c) => c.id === 'lift_skips_shaped_state')
     expect(expected).toBeDefined()
-    const flat = flatten(load(expected!.fixture))
+    const flat = flatten(loadMountedFixture(expected!.fixture))
     // `Chem.m` declares `shape: ["cell"]`: its equation stays un-lifted and its
     // declared shape is not overwritten; only the scalar `Chem.c` is lifted.
     expect(flat.stateVariables['Chem.m'].shape).toEqual(['cell'])
@@ -998,7 +1011,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // esm-spec §9.6.3: the fixpoint bound rejects it before flatten ever sees it,
     // so the refusal belongs to LOAD. Recorded here so a binding that reaches
     // flatten with this document knows which pass is wrong.
-    expect(() => load(entry.fixture)).toThrow()
+    expect(() => loadMountedFixture(entry.fixture)).toThrow()
   })
 })
 
@@ -1008,7 +1021,7 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
 
 describe('document order is observable (esm-libraries-spec §4.7.5 step 4)', () => {
   it('ornstein_uhlenbeck keeps declaration order, which is NOT sorted order', () => {
-    const flat = flatten(loadFixture('fixtures', 'sde', 'ornstein_uhlenbeck.esm'))
+    const flat = flatten(loadMountedFixture('fixtures/sde/ornstein_uhlenbeck.esm'))
 
     // The document declares x, theta, sigma, Bw — deliberately not alphabetical.
     expect(Object.keys(flat.parameters)).toEqual(['OU.theta', 'OU.sigma', 'OU.Bw'])

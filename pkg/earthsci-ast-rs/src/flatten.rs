@@ -1550,6 +1550,9 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         &merged_variable_renames,
         &parameter_sources,
     )?;
+    // An expression transform appended an observed to the table; it belongs at
+    // the end of its component's (§4.7.5 step 4).
+    parts.sort_observed_by_component();
 
     // The document-scoped index-set registry, which the pointwise lift extends
     // with any `_liftdim<d>_<extent>` set it has to name.
@@ -1630,6 +1633,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         initialization_origins,
         guesses,
         equations,
+        block_ends: _,
         continuous_events,
         discrete_events,
         lifted_shapes,
@@ -3115,12 +3119,40 @@ struct AssembledParts {
     initialization_origins: Vec<TermOrigin>,
     guesses: IndexMap<String, Expr>,
     equations: Vec<FlatEq>,
+    /// Each block's name and the end of its equations in `equations`, as
+    /// assembled.
+    block_ends: Vec<(String, usize)>,
     continuous_events: Vec<ContinuousEvent>,
     discrete_events: Vec<DiscreteEvent>,
     lifted_shapes: IndexMap<String, Vec<i64>>,
 }
 
 impl AssembledParts {
+    /// Order the observed variables by component, keeping each component's order.
+    fn sort_observed_by_component(&mut self) {
+        let blocks = &self.block_ends;
+        let rank = |name: &str| {
+            let root = name.split('.').next().unwrap_or(name);
+            blocks.iter().position(|(block, _)| block == root)
+        };
+        self.observed_variables
+            .sort_by_cached_key(|name, _| rank(name));
+    }
+
+    /// Insert `equation` after the last equation of the component that
+    /// declares `variable`.
+    fn push_to_component(&mut self, variable: &str, equation: FlatEq) {
+        let root = variable.split('.').next().unwrap_or(variable);
+        let Some(k) = self.block_ends.iter().position(|(name, _)| name == root) else {
+            self.equations.push(equation);
+            return;
+        };
+        self.equations.insert(self.block_ends[k].1, equation);
+        for (_, end) in &mut self.block_ends[k..] {
+            *end += 1;
+        }
+    }
+
     /// Rewrite every expression site of the system under construction through
     /// `f`: the initialization equations, the field initial conditions, every
     /// event's conditions, trigger and affect right-hand sides, and every
@@ -3192,6 +3224,7 @@ fn assemble_output(per_system: Vec<SystemBlock>) -> AssembledParts {
         initialization_origins: Vec::new(),
         guesses: IndexMap::new(),
         equations: Vec::new(),
+        block_ends: Vec::new(),
         continuous_events: Vec::new(),
         discrete_events: Vec::new(),
         lifted_shapes: IndexMap::new(),
@@ -3208,6 +3241,7 @@ fn assemble_output(per_system: Vec<SystemBlock>) -> AssembledParts {
             parts.observed_variables.insert(name, var);
         }
         parts.equations.extend(block.equations);
+        parts.block_ends.push((block.name, parts.equations.len()));
         parts.guesses.extend(block.guesses);
         parts.continuous_events.extend(block.continuous_events);
         parts.discrete_events.extend(block.discrete_events);
@@ -3438,14 +3472,15 @@ fn apply_variable_map_removals(
                         .collect();
                     let rhs = rename_names(&Expr::operator(node.clone()), &subs, merged_renames);
                     // The coupling entry wrote this definition itself.
-                    parts.equations.push(FlatEq::authored(
+                    let definition = FlatEq::authored(
                         Equation {
                             comment: None,
                             lhs: Expr::Variable(to.clone()),
                             rhs,
                         },
                         TermOrigin::Coupling { coupling: index },
-                    ));
+                    );
+                    parts.push_to_component(to, definition);
                 }
                 VariableMapTransform::Named(_) => {
                     parts.parameters.shift_remove(to);
