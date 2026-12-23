@@ -608,6 +608,37 @@ function _bound_index_symbols(op::OpExpr)::Vector{String}
     return syms
 end
 
+# Whether template `name` reads its binding `k` only in a subscript.
+function _binding_is_subscript(templates, name, k)
+    return try
+        _tpl_binding_sentinel(k) in _tpl_index_reads(templates, name)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        false
+    end
+end
+
+# The free loop symbols of a `makearray` with no `output_idx` (esm-spec §4.3.2):
+# every bare name in a subscript of an `index` inside its `values`, a subscript
+# binding of a template reference included. Such a name is the loop wherever the
+# values read it, so `i * index(u, i)` reads no undeclared variable.
+function _collect_makearray_loops!(syms::Vector{String}, ma::OpExpr, templates)
+    ma.output_idx === nothing || isempty(ma.output_idx) || return syms
+    foreach_subexpr_once(ma) do e
+        e isa OpExpr || return
+        if e.op == "index"
+            for i in 2:length(e.args)
+                _collect_index_names!(syms, e.args[i])
+            end
+        elseif templates !== nothing && _tpl_is_call(e) && e.bindings !== nothing
+            for (k, b) in e.bindings
+                _binding_is_subscript(templates, e.name, k) && _collect_index_names!(syms, b)
+            end
+        end
+    end
+    return syms
+end
+
 # The in-scope names at one node of the reference walk: the caller's set plus
 # the symbols each enclosing node binds, as a chain (no copy of the set per
 # binding node).
@@ -702,14 +733,8 @@ function _check_expression_references!(
                 end
                 # A binding the expansion reads only in a subscript: its names
                 # are index space there (`_bound_index_symbols`).
-                if sc !== nothing
-                    only_idx = try
-                        _tpl_binding_sentinel(k) in _tpl_index_reads(templates, expr.name)
-                    catch err
-                        err isa ExpressionTemplateError || rethrow()
-                        false
-                    end
-                    only_idx && (sc = _RefScope(sc.base, sc, _collect_index_names!(String[], b[k])))
+                if sc !== nothing && _binding_is_subscript(templates, expr.name, k)
+                    sc = _RefScope(sc.base, sc, _collect_index_names!(String[], b[k]))
                 end
                 _check_expression_references!(errors, file, b[k], path, anchor, sc, templates)
             end
@@ -720,6 +745,7 @@ function _check_expression_references!(
         child_scope = scope
         if scope !== nothing
             bound = _bound_index_symbols(expr)
+            expr.op == "makearray" && _collect_makearray_loops!(bound, expr, templates)
             isempty(bound) || (child_scope = _RefScope(scope.base, scope, bound))
         end
 
