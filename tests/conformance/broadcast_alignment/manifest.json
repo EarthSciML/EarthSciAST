@@ -555,7 +555,16 @@
           "native"
         ]
       },
-      "named_exclusions": []
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The Lean static adapter rejects model-local operators used by every observation and tendency here. The state assertions also require integration."
+        }
+      ]
     },
     {
       "id": "reference_foreign_index_set",
