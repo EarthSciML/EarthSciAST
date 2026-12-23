@@ -300,6 +300,21 @@ def _iter_region_children(regions: Any) -> Iterator[Any]:
             yield item
 
 
+def replace_child_values(node: dict[str, Any], fn: Callable[[Any], Any]) -> None:
+    """Replace every Expression child of a raw-dict ``node`` by ``fn`` of it, in
+    place: the rewriting counterpart of :func:`iter_child_values`, over the same
+    field set without ``regions``, which holds bounds rather than Expressions."""
+    for k in DICT_SINGLE_CHILD_FIELDS:
+        if k in node:
+            node[k] = fn(node[k])
+    for k in DICT_LIST_CHILD_FIELDS:
+        if isinstance(node.get(k), list):
+            node[k] = [fn(child) for child in node[k]]
+    for k in DICT_MAP_CHILD_FIELDS:
+        if isinstance(node.get(k), dict):
+            node[k] = {name: fn(child) for name, child in node[k].items()}
+
+
 def iter_child_values(node: Any) -> Iterator[tuple[str, Any]]:
     """Yield ``(field_name, child_value)`` for every child-bearing field of a
     raw-dict expression ``node``, driven by the ONE canonical field set above.

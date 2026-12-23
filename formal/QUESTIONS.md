@@ -392,7 +392,7 @@ with a pending question among its own clauses.
 - Found by: inventory
 - Problem: Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant.
 - Ruling: Editorial (2026-12-16): rule 2 now says substitution descends into every Expression-valued child, including the values of an `apply_operator`'s `bindings` map. Rule 3 lists only fields that hold no Expression. The editorial correction is done in this PR. Substitution under loop binders is ruled separately as Q-117.
-- Binding follow-up: Python's public `substitute` skips map-valued child fields in raw expression dictionaries. With `{"x": 2}`, an `apply_operator` call with `bindings: {"f": "x"}` keeps `"x"` in Python and substitutes `2` in TypeScript. Align the bindings and add a shared `tests/substitution/` case for template-call operands.
+- Binding follow-up: DONE. All five bindings substitute in a template call's operands; `tests/substitution/template_operands.json`.
 
 ## Q-48 esm-spec.md §6.6.6: standalone undeclared index set
 - Clauses: `spec.6.6.6.standalone-undeclared-index-set`
