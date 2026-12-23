@@ -475,8 +475,11 @@ func (q *shapeRetries) Pop() any {
 	return x
 }
 
-// inferShapes returns the number of equation visits.
-func (l mountLift) inferShapes(equations []mountLiftEquation) int {
+type shapeWork struct {
+	visits, nodes, dependencies int
+}
+
+func (l mountLift) inferShapes(equations []mountLiftEquation) shapeWork {
 	defines := map[string]bool{}
 	for _, eq := range equations {
 		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
@@ -494,14 +497,14 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 	waiting := map[string][]int{}
 	pending := make([]int, len(equations))
 	var retries shapeRetries
-	visits := 0
-	for visits < len(equations) || len(retries) > 0 {
-		pass, i := 0, visits
+	var work shapeWork
+	for work.visits < len(equations) || len(retries) > 0 {
+		pass, i := 0, work.visits
 		if i >= len(equations) {
 			retry := heap.Pop(&retries).(shapeRetry)
 			pass, i = retry.pass, retry.index
 		}
-		visits++
+		work.visits++
 		eq := equations[i]
 		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
 		key, ok := l.shapes.resolve(eq.scope, name)
@@ -509,13 +512,16 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 			continue
 		}
 		walk := spanWalk{axes: []string{}, nodes: map[uintptr]bool{}, awaited: map[string]bool{}}
-		if !l.span(eq.raw["rhs"], eq.scope, &walk) {
+		valid := l.span(eq.raw["rhs"], eq.scope, &walk)
+		work.nodes += len(walk.nodes)
+		if !valid {
 			continue
 		}
 		if len(walk.missing) > 0 {
 			pending[i] = len(walk.missing)
 			for _, input := range walk.missing {
 				waiting[input] = append(waiting[input], i)
+				work.dependencies++
 			}
 			continue
 		}
@@ -531,7 +537,7 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 			}
 		}
 	}
-	return visits
+	return work
 }
 
 func (l mountLift) system(system map[string]any, scope string) error {

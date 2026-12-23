@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -469,9 +468,9 @@ func TestSiblingReverseChainWork(t *testing.T) {
 		lift.shapes[name] = nil
 		equations = append(equations, mountLiftEquation{map[string]any{"lhs": name, "rhs": fmt.Sprint("y", i-1)}, ""})
 	}
-	visits := lift.inferShapes(equations)
+	work := lift.inferShapes(equations)
 	require.Equal(t, []string{"lev"}, lift.shapes["y100"])
-	require.LessOrEqual(t, visits, 2*n)
+	require.LessOrEqual(t, work.visits, 2*n)
 }
 
 func TestSiblingDistinctReads(t *testing.T) {
@@ -531,7 +530,7 @@ func TestLiftedReadOfAShadowedFreeArrayIsRefused(t *testing.T) {
 // An expanded definition repeats its argument by sharing it, so an expression
 // nested n deep has n nodes and 2^n paths. Inference must follow the nodes.
 func TestLiftedShapeWorkFollowsSharedNodes(t *testing.T) {
-	infer := func(depth int) (bytes uint64) {
+	for _, depth := range []int{6, 12, 18, 60} {
 		var rhs any = "x"
 		for i := 0; i < depth; i++ {
 			rhs = spanCall("double", map[string]any{"a": rhs})
@@ -550,17 +549,9 @@ func TestLiftedShapeWorkFollowsSharedNodes(t *testing.T) {
 		lift := mountLift{shapes: mountLiftVariables{}}
 		var equations []mountLiftEquation
 		collectMountLift(component, "", lift.shapes, &equations)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		lift.inferShapes(equations)
-		runtime.ReadMemStats(&after)
+		work := lift.inferShapes(equations)
 		require.Nil(t, lift.shapes["y"])
-		return after.TotalAlloc - before.TotalAlloc
+		// Each equation walks the shared chain once and waits only on x.
+		require.Equal(t, shapeWork{visits: 2, nodes: 2 * depth, dependencies: 2}, work)
 	}
-	shallow := infer(6)
-	for _, depth := range []int{12, 18} {
-		require.Less(t, infer(depth), 8*shallow, "depth %d", depth)
-	}
-	// 2^60 paths: this ends only if no shared node is walked twice.
-	infer(60)
 }
