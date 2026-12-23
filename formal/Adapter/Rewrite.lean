@@ -206,6 +206,32 @@ body reads in value positions. It is not part of the document format, and
 `Adapter.Flatten` removes it. -/
 def valueArgumentsField : String := "$value_arguments"
 
+/-- The operator that wraps an argument the body reads nowhere, in
+`valueArgumentsField` only. -/
+def unreadOp : String := "$unread"
+
+/-- An entry of `valueArgumentsField` for an argument the body reads nowhere. It
+makes no application elementwise, but a lift reads it at the cell like every
+scalar-role argument (§9.6.11). -/
+private def unreadArgument (value : Json) : Json :=
+  .obj [("op", .str unreadOp), ("args", .arr [value])]
+
+/-- The entries of `valueArgumentsField` on `tree`: the arguments its body reads in
+value positions, and those it reads nowhere. -/
+def applicationArguments (tree : Json) : List Json × List Json :=
+  let entries := match field tree valueArgumentsField with | some (.arr entries) => entries | _ => []
+  entries.foldr (init := ([], [])) fun entry (read, unread) =>
+    match field entry "op", field entry "args" with
+    | some (.str op), some (.arr [value]) =>
+      if op == unreadOp then (read, value :: unread) else (entry :: read, unread)
+    | _, _ => (entry :: read, unread)
+
+private partial def textsOf : Json → List String
+  | .str name => [name]
+  | .arr items => items.flatMap textsOf
+  | .obj fields => fields.flatMap fun (_, value) => textsOf value
+  | _ => []
+
 /-- The bare names a definition body reads in a value position (§9.6.11): through
 an elementwise operator, the `expr` and `filter` of a `faq` with no output index,
 and the subscripts of an `index`. A nested reference is its own application. -/
@@ -285,7 +311,11 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       if mode == .applied then
         if let .obj expansion := view.tree then
           let read := valueNames lowered.tree
-          let valueArguments := (views.filter fun (param, _) => read.contains param).map (·.2.tree)
+          let named := textsOf body ++ (fields (rule.constraints.getD .null)).map (·.1)
+          let valueArguments := views.filterMap fun (param, view) =>
+            if read.contains param then some view.tree
+            else if named.contains param then none
+            else some (unreadArgument view.tree)
           if !valueArguments.isEmpty then
             return { view with tree := .obj (putField expansion valueArgumentsField (.arr valueArguments)) }
       return if materialize then view else ⟨tree, targets⟩

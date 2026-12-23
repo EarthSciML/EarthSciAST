@@ -301,6 +301,8 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) (tree : Json)
     if name == "const" then
       unless args.isEmpty && (get tree "value").isSome do throw (invalid "const requires a value and no args")
       return tree
+    if name == Rewrite.unreadOp then
+      return set tree "args" (.arr (← args.mapM (mapExpr f context · bound)))
     if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
     -- §11.4.3: an initialization equation may read a starting value anywhere.
     if name == "ic" && context == .initialization then

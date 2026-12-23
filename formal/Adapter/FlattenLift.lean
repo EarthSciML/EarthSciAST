@@ -72,6 +72,10 @@ partial def cell (system : Shapes.System) (grid : Grid) (operator : Bool) (bound
     let args := match get tree "args" with | some (.arr args) => args | _ => []
     let bare := Json.obj (fields.filter (·.1 != Rewrite.valueArgumentsField))
     let inner := Esm.Rewrite.loopNames fields ++ bound
+    -- An argument the body reads nowhere leaves no trace in the expansion, and must
+    -- still be readable at the cell.
+    for argument in (Rewrite.applicationArguments tree).2 do
+      let _ ← cell system grid operator bound argument
     match op, args with
     | "makearray", _ =>
       unless operator do throw (unsupported "lift of a makearray operand")
