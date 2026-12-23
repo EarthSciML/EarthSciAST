@@ -775,7 +775,7 @@ function _check_bare_variable!(
         _report!(
             errors, ERROR_CODES.UNDEFINED_VARIABLE,
             path,
-            "Variable '$name' referenced in equation is not declared",
+            "Variable '$(_qualified_name(path, name))' referenced in equation is not declared",
             Dict{String, Any}("variable" => name)
         )
     end

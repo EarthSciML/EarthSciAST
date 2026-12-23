@@ -502,7 +502,7 @@ fn test_event_variable_undeclared() {
         include_str!("../../../tests/invalid/event_var_undeclared.esm"),
         &[
             "[event_var_undeclared] /models/TestModel/continuous_events/0/affects/0/lhs",
-            "'undefined_velocity'",
+            "'TestModel.undefined_velocity'",
         ],
     );
     assert_fixture_load_rejected(
@@ -510,7 +510,7 @@ fn test_event_variable_undeclared() {
         include_str!("../../../tests/invalid/event_var_undeclared_affects.esm"),
         &[
             "[event_var_undeclared] /models/TestModel/discrete_events/0/affects/0/lhs",
-            "'undefined_parameter'",
+            "'TestModel.undefined_parameter'",
         ],
     );
 }

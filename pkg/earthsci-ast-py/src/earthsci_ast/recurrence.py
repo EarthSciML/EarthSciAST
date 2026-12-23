@@ -574,6 +574,7 @@ def analyze_recurrence(
     symbol_bounds: Callable[[Any], tuple[int, int] | None],
     require_static_axis: bool = False,
     peers: Iterable[str] = (),
+    qualify: Callable[[str], str] = str,
 ) -> Recurrence | None:
     """Recognize and check a recurrence definition of ``var``.
 
@@ -591,15 +592,19 @@ def analyze_recurrence(
     ``peers`` names the other members of ``var``'s recurrence group (esm-spec
     §4.3.1.2): their ``index`` reads count as causal reads too, under one extra
     rule — a peer read must be PROVABLY strictly earlier.
+
+    ``qualify`` gives the qualified name a message writes for a variable
+    (CONFORMANCE_SPEC §7.2); a caller whose names are already flat omits it.
     """
     peer_set = {p for p in peers if p != var}
     reads, bare = find_self_reads(rhs, [var, *sorted(peer_set)], symbol_bounds)
     if not reads:
         return None
+    named = qualify(var)
 
     if bare:
         raise _not_wellfounded(
-            f"a member of '{var}'s recurrence is read bare inside the definition of '{var}' "
+            f"a member of '{named}'s recurrence is read bare inside the definition of '{named}' "
             f"as well as through `index`. A bare read names the whole array, which does not "
             f"exist while the recurrence sweeps it; read every causal reference through "
             f"`index` at a strictly earlier position (esm-spec §4.3.1.1, §4.3.1.2)."
@@ -607,7 +612,7 @@ def analyze_recurrence(
 
     if any(r.unsequenceable for r in reads):
         raise _unsupported_form(
-            f"a causal self-read of '{var}' is reached only through a construct that "
+            f"a causal self-read of '{named}' is reached only through a construct that "
             f"evaluates its operand whole — a `makearray` region value, or a "
             f"`reshape`/`transpose`/`concat`/`broadcast` operand — so no cell-by-cell sweep "
             f"can supply it. A `makearray`'s region order fixes which write WINS, not the "
@@ -619,17 +624,17 @@ def analyze_recurrence(
     idx_names_raw = _field(frame, "output_idx") if frame is not None else None
     if not idx_names_raw:
         raise _unsupported_form(
-            f"the definition of '{var}' reads '{var}' at another position, but the equation "
+            f"the definition of '{named}' reads '{named}' at another position, but the equation "
             f"declares no cell frame to sweep: its RHS is not an `aggregate` over the "
             f"variable's axes and its LHS is not the indexed-`faq` form "
-            f"`aggregate{{expr: index({var}, k…)}}` (esm-spec §4.3.1.1)."
+            f"`aggregate{{expr: index({named}, k…)}}` (esm-spec §4.3.1.1)."
         )
     idx_names = [str(s) for s in idx_names_raw]
     # A literal entry in `output_idx` is a pinned singleton dimension, not a
     # symbol, so it names no axis the sweep could advance along.
     if any(_int_literal(s) is not None for s in idx_names_raw):
         raise _unsupported_form(
-            f"the recurrence definition of '{var}' has no symbolic output index to fold "
+            f"the recurrence definition of '{named}' has no symbolic output index to fold "
             f"along ({idx_names}); a literal singleton dimension cannot be a recurrence axis "
             f"(esm-spec §4.3.1.1)."
         )
@@ -643,7 +648,7 @@ def analyze_recurrence(
             frame_env[name] = bounds
         elif require_static_axis:
             raise _not_wellfounded(
-                f"axis '{name}' of the recurrence definition of '{var}' is not a static "
+                f"axis '{name}' of the recurrence definition of '{named}' is not a static "
                 f"unit-step ascending interval. A ragged, derived, strided or unresolved axis "
                 f"carries no total order to fold along (esm-spec §4.3.1.1)."
             )
@@ -655,7 +660,7 @@ def analyze_recurrence(
     for read in reads:
         if len(read.args) != len(idx_names):
             raise _not_wellfounded(
-                f"a causal self-read of '{var}' supplies {len(read.args)} indices but its "
+                f"a causal self-read of '{named}' supplies {len(read.args)} indices but its "
                 f"frame has {len(idx_names)} axes ({idx_names}); every causal self-read "
                 f"indexes every axis (esm-spec §4.3.1.1)."
             )
@@ -672,7 +677,7 @@ def analyze_recurrence(
                 if _int_literal(arg) is not None:
                     continue
                 raise _not_wellfounded(
-                    f"a read of the stacked recurrence group '{var}' does not select a member "
+                    f"a read of the stacked recurrence group '{named}' does not select a member "
                     f"with a constant (esm-spec §4.3.1.2)."
                 )
             kind, proven, hi = _classify_self_index(arg, sym, env)
@@ -680,14 +685,14 @@ def analyze_recurrence(
                 continue
             if kind == _FORWARD:
                 raise _not_wellfounded(
-                    f"index {d} of a causal self-read of '{var}' names the cell being "
+                    f"index {d} of a causal self-read of '{named}' names the cell being "
                     f"written, or a LATER one, on axis '{sym}'. A causal self-reference "
                     f"reads strictly EARLIER positions; no sweep order can satisfy a "
                     f"same-cell or forward read (esm-spec §4.3.1.1)."
                 )
             if kind == _BAD:
                 raise _not_wellfounded(
-                    f"index {d} of a causal self-read of '{var}' is not an offset of the "
+                    f"index {d} of a causal self-read of '{named}' is not an offset of the "
                     f"frame symbol '{sym}' with coefficient 1. A self-read names a position "
                     f"RELATIVE to the cell being written (`{sym} - 1`, `{sym} - a`, "
                     f"`{sym} - a - 2`), which is what makes the recurrence axis and its "
@@ -698,11 +703,11 @@ def analyze_recurrence(
                     f"predecessor is the preceding position and the lag is the constant 1, or "
                     f"range a contracted index `a` over the lag's bounds and select the matching "
                     f"term with `ifelse(index(lag, {sym}) == a, "
-                    f"<term reading index({var}, {sym} - a)>, 0)`."
+                    f"<term reading index({named}, {sym} - a)>, 0)`."
                 )
             if lagged is not None:
                 raise _not_wellfounded(
-                    f"a causal self-read of '{var}' is offset on more than one axis. A "
+                    f"a causal self-read of '{named}' is offset on more than one axis. A "
                     f"recurrence folds along exactly ONE axis; every other index must be the "
                     f"bare frame symbol (esm-spec §4.3.1.1)."
                 )
@@ -724,14 +729,14 @@ def analyze_recurrence(
             continue
         if lagged is None:
             raise _not_wellfounded(
-                f"a causal read of '{read.target or var}' in the definition of '{var}' is at the "
-                f"same cell on every axis, so it defines '{var}' in terms of a value at the cell "
+                f"a causal read of '{qualify(read.target or var)}' in the definition of '{named}' is at the "
+                f"same cell on every axis, so it defines '{named}' in terms of a value at the cell "
                 f"being written rather than of an earlier position. A causal read must be "
                 f"strictly earlier along one axis (esm-spec §4.3.1.1, §4.3.1.2)."
             )
         if read.target in peer_set and not read_proven:
             raise _not_wellfounded(
-                f"the read of '{read.target}' in the definition of '{var}' — a peer in its "
+                f"the read of '{qualify(read.target)}' in the definition of '{named}' — a peer in its "
                 f"recurrence group — is not provably strictly earlier on axis "
                 f"'{idx_names[lagged]}'. A read of a PEER must be strictly earlier for every "
                 f"value of its lag (esm-spec §4.3.1.2): unlike a self-read, whose same-cell "
@@ -742,7 +747,7 @@ def analyze_recurrence(
             axis = lagged
         elif axis != lagged:
             raise _not_wellfounded(
-                f"the causal self-reads of '{var}' disagree on the recurrence axis: one folds "
+                f"the causal self-reads of '{named}' disagree on the recurrence axis: one folds "
                 f"along '{idx_names[axis]}' and another along '{idx_names[lagged]}'. A "
                 f"definition folds along exactly one axis (esm-spec §4.3.1.1)."
             )

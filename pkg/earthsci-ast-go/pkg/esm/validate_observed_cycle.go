@@ -95,7 +95,7 @@ func (s *structuralScan) validateObservedCycles(modelName string, model *Model, 
 		Message: fmt.Sprintf("Observed definition cycle in model '%s': %s. Each observed "+
 			"on the cycle is defined by an equation whose right-hand side reads the next, so "+
 			"no evaluation order satisfies every definition (esm-spec §4.9.6).",
-			modelName, strings.Join(cycle, " -> ")),
+			modelName, strings.Join(qualifiedNames(modelName, cycle), " -> ")),
 		// `cycle` is a PATH — ordered semantically, entry node repeated to close
 		// it — not one of the §7.1.0 lexicographically-ordered name lists.
 		// `dependency_type` distinguishes this payload from
@@ -385,6 +385,35 @@ func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]an
 	}
 }
 
+// scopedName is name under the component path scope; an empty scope leaves it
+// bare.
+func scopedName(scope, name string) string {
+	if scope == "" {
+		return name
+	}
+	return scope + "." + name
+}
+
+// qualifiedName is how a message names a variable read or declared in the
+// component whose path is component (CONFORMANCE_SPEC §7.2): `M.Sub.x`. A name
+// already written from a top-level component is not prefixed again, and a name
+// a coupling entry holds (component "") is left as written.
+func (s *structuralScan) qualifiedName(component, name string) string {
+	if name == "" {
+		return ""
+	}
+	return s.scopedNameIndex().resolve(component, name)
+}
+
+// qualifiedNames is every name of one component joined to its path.
+func qualifiedNames(component string, names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = scopedName(component, name)
+	}
+	return out
+}
+
 // resolve returns the full scoped name ref denotes when read inside the
 // component whose scoped name is prefix. A bare name is the component's own;
 // a dotted name whose first segment is a subsystem key of the component is
@@ -394,11 +423,8 @@ func (ix *scopedNameIndex) addSubsystems(prefix string, subsystems map[string]an
 // index resolves bare names only, leaving dotted ones as written.
 func (ix *scopedNameIndex) resolve(prefix, ref string) string {
 	head, _, dotted := strings.Cut(ref, ".")
-	if !dotted {
-		return prefix + "." + ref
-	}
-	if ix != nil && ix.subsystems[prefix+"."+head] {
-		return prefix + "." + ref
+	if !dotted || (ix != nil && ix.subsystems[prefix+"."+head]) {
+		return scopedName(prefix, ref)
 	}
 	return ref
 }

@@ -82,7 +82,7 @@ func TestValidateModelWithUnknownVariable(t *testing.T) {
 	result := ValidateStructural(esmFile)
 	assert.False(t, result.Valid)
 	assert.Len(t, result.Messages, 1)
-	assert.Contains(t, result.Messages[0].Message, "Unknown variable 'unknown_var'")
+	assert.Contains(t, result.Messages[0].Message, "Unknown variable 'TestModel.unknown_var'")
 	assert.Equal(t, "error", result.Messages[0].Level)
 }
 
@@ -258,7 +258,7 @@ func TestValidateReactionWithUnknownSpecies(t *testing.T) {
 	result := ValidateStructural(esmFile)
 	assert.False(t, result.Valid)
 	assert.Len(t, result.Messages, 1)
-	assert.Contains(t, result.Messages[0].Message, "Unknown species 'UnknownSpecies'")
+	assert.Contains(t, result.Messages[0].Message, "Unknown species 'TestReactions.UnknownSpecies'")
 }
 
 func TestValidateComplexExpression(t *testing.T) {

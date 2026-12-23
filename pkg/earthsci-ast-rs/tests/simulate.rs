@@ -1187,7 +1187,7 @@ fn test_error_unknown_variable_in_array_model_rejected() {
             err,
             CompileError::Flatten(ref e)
                 if e.code() == Some("undefined_variable")
-                    && e.to_string().contains("'undefined_var'")
+                    && e.to_string().contains("'Model.undefined_var'")
         ),
         "expected the flatten to refuse 'undefined_var' as undefined_variable, got: {err}"
     );

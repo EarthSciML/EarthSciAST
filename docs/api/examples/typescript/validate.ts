@@ -21,7 +21,7 @@ assert.equal(bad.schema_errors.length, 0)
 const [err] = bad.structural_errors
 assert.equal(err.code, 'undefined_variable')
 assert.equal(err.path, '/models/Broken/equations/0/rhs')
-assert.match(err.message, /Variable "k" referenced in equation is not declared/)
+assert.match(err.message, /Variable "Broken\.k" referenced in equation is not declared/)
 
 // Loading a structurally invalid document still succeeds. Unit warnings found
 // while loading go to `console.warn` unless you collect them yourself.
