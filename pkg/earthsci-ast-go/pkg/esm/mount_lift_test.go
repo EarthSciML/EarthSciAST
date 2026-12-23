@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -337,23 +338,118 @@ func TestLiftedSiblingLocation(t *testing.T) {
 	}
 }
 
-func TestSiblingShapesFollowOnlyReadDefinitions(t *testing.T) {
-	operators := map[string]any{}
-	call := func(i int, arg string) any {
-		return map[string]any{"op": "apply_operator", "name": fmt.Sprint("f", i), "bindings": map[string]any{"x": arg}}
+// spanCall is a reference to the operator definition name.
+func spanCall(name string, bindings map[string]any) map[string]any {
+	return map[string]any{"op": "apply_operator", "args": []any{}, "name": name, "bindings": bindings}
+}
+
+// selfDependentChain is D(x) = -x, y1 = add(x, x), y2 = add(y1, y1), and so on.
+// The state x has no shape to infer, so neither has any y.
+func selfDependentChain(n int) (component map[string]any, last string) {
+	variables := map[string]any{"x": map[string]any{"type": "unknown", "units": "1", "default": 1}}
+	equations := []any{map[string]any{
+		"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"},
+		"rhs": map[string]any{"op": "-", "args": []any{"x"}},
+	}}
+	last = "x"
+	for i := 1; i <= n; i++ {
+		y := fmt.Sprint("y", i)
+		variables[y] = map[string]any{"type": "unknown", "units": "1"}
+		equations = append(equations, map[string]any{"lhs": y, "rhs": spanCall("add", map[string]any{"a": last, "b": last})})
+		last = y
 	}
-	var body any = "x"
-	for i := 0; i < 24; i++ {
-		operators[fmt.Sprint("f", i)] = map[string]any{"params": []any{"x"}, "body": body}
-		body = map[string]any{"op": "+", "args": []any{call(i, "x"), call(i, "x")}}
+	return map[string]any{
+		"variables": variables, "equations": equations,
+		"operators": map[string]any{"add": map[string]any{
+			"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}},
+		}},
+	}, last
+}
+
+// operandChain has n definitions that each call the one before twice, with one
+// parameter bound to another scalar: 2^n tuples of names reach the innermost.
+func operandChain(n int) (component map[string]any, last string) {
+	params := make([]any, n)
+	forward, outer := map[string]any{}, map[string]any{}
+	for i := range params {
+		p := fmt.Sprint("p", i)
+		params[i], forward[p], outer[p] = p, p, "u"
 	}
-	s := newSiblingShapes(map[string]any{
+	operators := map[string]any{"s0": map[string]any{"params": params, "body": map[string]any{"op": "+", "args": params}}}
+	for i, p := range params {
+		other := maps.Clone(forward)
+		other[p.(string)] = "v"
+		operators[fmt.Sprint("s", i+1)] = map[string]any{"params": params, "body": map[string]any{"op": "+", "args": []any{
+			spanCall(fmt.Sprint("s", i), forward), spanCall(fmt.Sprint("s", i), other),
+		}}}
+	}
+	scalar := map[string]any{"type": "parameter", "units": "1", "default": 1}
+	return map[string]any{
+		"variables": map[string]any{"u": scalar, "v": scalar, "out": map[string]any{"type": "unknown", "units": "1"}},
+		"equations": []any{map[string]any{"lhs": "out", "rhs": spanCall(fmt.Sprint("s", n), outer)}},
 		"operators": operators,
-		"variables": map[string]any{"c": map[string]any{}, "a": map[string]any{"shape": []any{"lev"}}, "out": map[string]any{}},
-		"equations": []any{map[string]any{"lhs": "out", "rhs": call(23, "a")}},
-	})
-	require.Empty(t, s.shape("c"))
-	require.Empty(t, s.calls)
-	require.Equal(t, []string{"lev"}, s.shape("out"))
-	require.Len(t, s.calls, 24)
+	}, "out"
+}
+
+// The check of a sibling's shape must not do twice the work for each further
+// link of a chain. Allocations stand for the work: they do not vary with the
+// load of the machine.
+func TestSiblingShapeWorkDoesNotDoubleAlongAChain(t *testing.T) {
+	for name, chain := range map[string]func(int) (map[string]any, string){
+		"self-dependent": selfDependentChain, "operands": operandChain,
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := func(n int) float64 {
+				shared, last := chain(n)
+				models := map[string]any{"Shared": shared, "Reader": map[string]any{
+					"equations": []any{map[string]any{"lhs": "r", "rhs": "Shared." + last}},
+				}}
+				return testing.AllocsPerRun(1, func() {
+					require.NoError(t, refuseLiftedSiblingReads(models, map[string]bool{"Reader": true}))
+				})
+			}
+			// Linear work grows 2 times and quadratic work 4; doubling grows 64.
+			require.Less(t, work(12), 8*work(6))
+		})
+	}
+}
+
+func TestSiblingShapesThroughReferences(t *testing.T) {
+	lev := map[string]any{"shape": []any{"lev"}}
+	table := map[string]any{"op": "faq", "output_idx": []any{"k"}, "ranges": map[string]any{"k": map[string]any{"from": "set"}}, "expr": 1}
+	operators := map[string]any{
+		"add":   map[string]any{"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}}},
+		"first": map[string]any{"params": []any{"a", "b"}, "body": "a"},
+		"table": map[string]any{"params": []any{"set"}, "body": table},
+		"outer": map[string]any{"params": []any{"s"}, "body": spanCall("table", map[string]any{"set": "s"})},
+		"free":  map[string]any{"params": []any{}, "body": "q"},
+		"loop":  map[string]any{"params": []any{}, "body": spanCall("loop", nil)},
+	}
+	for name, test := range map[string]struct {
+		rhs  any
+		want []string
+	}{
+		"an array argument":                      {spanCall("add", map[string]any{"a": "q", "b": "c"}), []string{"lev"}},
+		"a nested reference":                     {spanCall("add", map[string]any{"a": "c", "b": spanCall("free", nil)}), []string{"lev"}},
+		"an argument that is not read":           {spanCall("first", map[string]any{"a": "c", "b": "x"}), []string{}},
+		"a range named by a parameter":           {spanCall("outer", map[string]any{"s": "lev"}), []string{"lev"}},
+		"a range bound to an expression":         {spanCall("table", map[string]any{"set": spanCall("free", nil)}), nil},
+		"an unknown argument":                    {spanCall("add", map[string]any{"a": "q", "b": "x"}), nil},
+		"a definition of itself":                 {spanCall("loop", nil), nil},
+		"a cycle that another equation resolves": {spanCall("add", map[string]any{"a": "z", "b": "c"}), []string{"lev"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shapes := siblingShapes(map[string]any{
+				"operators": operators,
+				"variables": map[string]any{"q": lev, "c": map[string]any{}, "x": map[string]any{}, "z": map[string]any{}, "out": map[string]any{}},
+				"equations": []any{
+					map[string]any{"lhs": map[string]any{"op": "D", "args": []any{"x"}, "wrt": "t"}, "rhs": "x"},
+					map[string]any{"lhs": "z", "rhs": "out"},
+					map[string]any{"lhs": "z", "rhs": spanCall("free", nil)},
+					map[string]any{"lhs": "out", "rhs": test.rhs},
+				},
+			})
+			require.Equal(t, test.want, shapes["out"])
+		})
+	}
 }

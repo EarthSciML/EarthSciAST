@@ -271,128 +271,139 @@ func collectMountLift(system map[string]any, scope string, shapes mountLiftVaria
 	}
 }
 
-// A sibling may still contain operator references. Follow only definitions
-// needed by a bare read, stopping at declared shapes and recursive reads.
-type siblingShapes struct {
-	lift      mountLift
-	equations map[string][]mountLiftEquation
-	operators map[string]any
-	calls     map[string][]string
-}
-
-func newSiblingShapes(component map[string]any) *siblingShapes {
-	s := &siblingShapes{lift: mountLift{shapes: mountLiftVariables{}}, equations: map[string][]mountLiftEquation{}, calls: map[string][]string{}}
-	s.operators, _ = component["operators"].(map[string]any)
-	var equations []mountLiftEquation
-	collectMountLift(component, "", s.lift.shapes, &equations)
+// siblingShapes gives the shape of each variable of a component that is not
+// lifted. Its equations may still hold operator references: each is reduced to
+// what its shape depends on before the shapes are inferred.
+func siblingShapes(component map[string]any) mountLiftVariables {
+	lift := mountLift{shapes: mountLiftVariables{}}
+	var equations, undeclared []mountLiftEquation
+	collectMountLift(component, "", lift.shapes, &equations)
+	operators, _ := component["operators"].(map[string]any)
+	definitions := spanDefinitions{operators, map[string]*spanReads{}}
 	for _, eq := range equations {
 		target, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
-		if key, ok := s.lift.shapes.resolve(eq.scope, target); ok {
-			s.equations[key] = append(s.equations[key], eq)
+		if key, ok := lift.shapes.resolve(eq.scope, target); !ok || lift.shapes[key] != nil {
+			continue
 		}
+		var reads spanReads
+		definitions.collect(eq.raw["rhs"], &reads)
+		undeclared = append(undeclared, mountLiftEquation{map[string]any{"lhs": target, "rhs": reads.expression()}, eq.scope})
 	}
-	return s
+	lift.inferShapes(undeclared)
+	return lift.shapes
 }
 
-func (s *siblingShapes) shape(key string) []string {
-	if shape, ok := s.lift.shapes[key]; !ok || shape != nil {
-		return shape
-	}
-	equations, defined := s.equations[key]
-	if !defined {
-		s.lift.shapes[key] = []string{}
-		return s.lift.shapes[key]
-	}
-	// A cycle has no inferred shape until some equation supplies one.
-	s.equations[key] = nil
-	defer func() { s.equations[key] = equations }()
-	for _, eq := range equations {
-		axes := []string{}
-		if s.lift.span(eq.raw["rhs"], eq.scope, &axes, s, nil) {
-			s.lift.shapes[key] = axes
-			break
-		}
-	}
-	return s.lift.shapes[key]
+// spanReads is what the shape of an expression depends on: the names whose
+// shapes it takes, and the index sets its `faq`s range over. An empty axis
+// leaves the shape unknown.
+type spanReads struct {
+	names, axes []string
 }
 
-// A bare argument can also supply a literal range name in a faq.
-type spanArgument struct {
-	name string
-	axes []string
+func addName(names *[]string, name string) {
+	if !slices.Contains(*names, name) {
+		*names = append(*names, name)
+	}
 }
 
-func (l mountLift) span(raw any, scope string, axes *[]string, s *siblingShapes, params map[string]spanArgument) bool {
-	add := func(names []string) {
-		for _, name := range names {
-			if !slices.Contains(*axes, name) {
-				*axes = append(*axes, name)
+// expression is an expression with the same span, without references.
+func (r spanReads) expression() map[string]any {
+	ranges := map[string]any{}
+	loops := make([]any, len(r.axes))
+	for i, axis := range r.axes {
+		loop := strconv.Itoa(i)
+		loops[i], ranges[loop] = loop, map[string]any{"from": axis}
+	}
+	args := append(liftJSONStrings(r.names), map[string]any{"op": "faq", "output_idx": loops, "ranges": ranges})
+	return map[string]any{"op": "+", "args": args}
+}
+
+// spanDefinitions collects each definition's reads once, in terms of its
+// parameters, so the work does not grow with the number of calls that reach it.
+type spanDefinitions struct {
+	operators map[string]any
+	reads     map[string]*spanReads
+}
+
+func (d spanDefinitions) of(name string) *spanReads {
+	if reads, ok := d.reads[name]; ok {
+		return reads
+	}
+	// A definition that reaches itself has no known shape.
+	d.reads[name] = &spanReads{axes: []string{""}}
+	decl, _ := d.operators[name].(map[string]any)
+	reads := &spanReads{}
+	d.collect(decl["body"], reads)
+	d.reads[name] = reads
+	return reads
+}
+
+// collect adds what the span of raw depends on. It follows mountLift.span.
+func (d spanDefinitions) collect(raw any, out *spanReads) {
+	if name, ok := raw.(string); ok {
+		addName(&out.names, name)
+		return
+	}
+	node, _ := raw.(map[string]any)
+	op, _ := node["op"].(string)
+	switch {
+	case op == applyExpressionTemplateOp:
+		name, _ := node["name"].(string)
+		bindings, _ := node["bindings"].(map[string]any)
+		callee := d.of(name)
+		for _, read := range callee.names {
+			if argument, bound := bindings[read]; bound {
+				d.collect(argument, out)
+			} else {
+				addName(&out.names, read)
 			}
 		}
+		for _, axis := range callee.axes {
+			if argument, bound := bindings[axis]; bound {
+				// Only a bare name can stand for an index set.
+				axis, _ = argument.(string)
+			}
+			addName(&out.axes, axis)
+		}
+	case op == "faq":
+		for _, output := range liftStrings(node["output_idx"]) {
+			addName(&out.axes, liftRangeAxis(node, output))
+		}
+	case isScalarOperator(op):
+		args, _ := node["args"].([]any)
+		for _, arg := range args {
+			d.collect(arg, out)
+		}
 	}
+}
+
+func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 	switch node := raw.(type) {
 	case string:
-		if arg, ok := params[node]; ok {
-			add(arg.axes)
-			return arg.axes != nil
-		}
 		if key, ok := l.shapes.resolve(scope, node); ok {
 			shape := l.shapes[key]
-			if s != nil {
-				shape = s.shape(key)
-			}
 			if shape == nil {
 				return false
 			}
-			add(shape)
+			for _, axis := range shape {
+				addName(axes, axis)
+			}
 		}
 	case map[string]any:
 		op, _ := node["op"].(string)
-		if s != nil && op == applyExpressionTemplateOp {
-			name, _ := node["name"].(string)
-			decl, _ := s.operators[name].(map[string]any)
-			bindings, _ := node["bindings"].(map[string]any)
-			args := map[string]spanArgument{}
-			for k, v := range bindings {
-				literal, _ := v.(string)
-				if outer, ok := params[literal]; ok {
-					args[k] = outer
-					continue
-				}
-				shape := []string{}
-				if !l.span(v, scope, &shape, s, params) {
-					shape = nil
-				}
-				args[k] = spanArgument{literal, shape}
-			}
-			key := fmt.Sprintf("%q %q %#v", scope, name, args)
-			shape, ok := s.calls[key]
-			if !ok {
-				shape = []string{}
-				if !l.span(decl["body"], scope, &shape, s, args) {
-					return false
-				}
-				s.calls[key] = shape
-			}
-			add(shape)
-			return true
-		}
 		if op == "faq" {
 			for _, output := range liftStrings(node["output_idx"]) {
 				axis := liftRangeAxis(node, output)
-				if arg, ok := params[axis]; ok {
-					axis = arg.name
-				}
 				if axis == "" {
 					return false
 				}
-				add([]string{axis})
+				addName(axes, axis)
 			}
 		}
 		if isScalarOperator(op) {
 			args, _ := node["args"].([]any)
 			for _, arg := range args {
-				if !l.span(arg, scope, axes, s, params) {
+				if !l.span(arg, scope, axes) {
 					return false
 				}
 			}
@@ -423,7 +434,7 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) {
 				continue
 			}
 			axes := []string{}
-			if l.span(eq.raw["rhs"], eq.scope, &axes, nil, nil) {
+			if l.span(eq.raw["rhs"], eq.scope, &axes) {
 				l.shapes[key] = axes
 				changed = true
 			}
@@ -879,7 +890,7 @@ func refuseLiftedReads(component map[string]any, name string, lifted map[string]
 // stand whole in an equation for one element. applyMountLiftOver refuses a read
 // of a lifted one.
 func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) error {
-	siblings := map[string]*siblingShapes{}
+	siblings := map[string]mountLiftVariables{}
 	for _, name := range sortedKeys(lifted) {
 		component, _ := models[name].(map[string]any)
 		own, _ := component["subsystems"].(map[string]any)
@@ -902,9 +913,9 @@ func refuseLiftedSiblingReads(models map[string]any, lifted map[string]bool) err
 					continue
 				}
 				if siblings[other] == nil {
-					siblings[other] = newSiblingShapes(sibling)
+					siblings[other] = siblingShapes(sibling)
 				}
-				if len(siblings[other].shape(variable)) != 0 {
+				if len(siblings[other][variable]) != 0 {
 					return refuse("the whole array %q by its bare name; read it through `index`, or map it to a parameter with a `variable_map`", read)
 				}
 			}
