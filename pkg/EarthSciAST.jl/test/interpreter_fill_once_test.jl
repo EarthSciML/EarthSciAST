@@ -125,41 +125,56 @@ end
     end
 end
 
-# A body is a graph: a scalar observed inlined at each of its reads is one node
-# with several parents. In `s1 = 0.5 (x + x)`, `s2 = 0.5 (s1 + s1)`, … the
-# paths to `x` double with each observed while the nodes grow by two, and the
-# fill's one body must be resolved and compiled per node, not per path.
+# A scalar observed inlines as one shared node at its two reads in the next
+# observed. The nodes grow linearly while the paths to the seed double.
+function _ifo_chain(depth; lookup_subscript)
+    vars = Dict{String, Any}(
+        "x" => Dict{String, Any}("type" => "unknown", "default" => 1.0),
+        "a" => Dict{String, Any}("type" => "unknown", "shape" => Any["lev", "bin"])
+    )
+    table = Dict("op" => "const", "args" => Any[], "value" => [1.25, 2.0, 5.0, 7.0])
+    seed = lookup_subscript ? "x" : _ifo_idx(table, "x")
+    eqs = Any[]
+    for j in 1:depth
+        vars["s$j"] = Dict{String, Any}("type" => "unknown")
+        read = j == 1 ? seed : "s$(j - 1)"
+        doubled = _ifo_op("+", read, read)
+        rhs = lookup_subscript ? _ifo_op("min", 4, doubled) : _ifo_op("*", 0.5, doubled)
+        push!(eqs, Dict{String, Any}("lhs" => "s$j", "rhs" => rhs))
+    end
+    value = lookup_subscript ? _ifo_idx(table, "s$depth") : "s$depth"
+    push!(
+        eqs, Dict{String, Any}("lhs" => "a", "rhs" => _ifo_faq(_ifo_op("*", value, _ifo_op("+", "i", "k")))),
+        Dict{String, Any}(
+            "lhs" => _ifo_op("D", "x") |> d -> (d["wrt"] = "t"; d),
+            "rhs" => _ifo_idx("a", 1, 1)
+        )
+    )
+    doc = _ifo_doc(4)
+    doc["models"]["M"] = Dict{String, Any}("variables" => vars, "equations" => eqs)
+    return doc
+end
+
+_ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :interpreter)
+
 @testset "a fill's shared sub-expressions are compiled once" begin
-    function chain(depth)
-        vars = Dict{String, Any}(
-            "x" => Dict{String, Any}("type" => "unknown", "default" => 1.25),
-            "a" => Dict{String, Any}("type" => "unknown", "shape" => Any["lev", "bin"])
-        )
-        eqs = Any[]
-        for j in 1:depth
-            vars["s$j"] = Dict{String, Any}("type" => "unknown")
-            read = j == 1 ? "x" : "s$(j - 1)"
-            push!(eqs, Dict{String, Any}("lhs" => "s$j", "rhs" => _ifo_op("*", 0.5, _ifo_op("+", read, read))))
+    @testset "$case" for (case, lookup_subscript, expected) in
+            (("scalar body", false, 2.5), ("lookup subscript", true, 14.0))
+        sizes = map((8, 16)) do depth
+            doc = _ifo_chain(depth; lookup_subscript)
+            b = ESM_IFO.Internal.build(doc; compiler = :interpreter)
+            @test _ifo_count(b.report.tally, :fill_once) == 1
+            du = similar(b.u0)
+            b.f!(du, b.u0, b.p, 0.0)
+            @test du == [expected]
+            return (kept = Base.summarysize(b), allocated = _ifo_build_bytes(doc))
         end
-        push!(
-            eqs, Dict{String, Any}("lhs" => "a", "rhs" => _ifo_faq(_ifo_op("*", "s$depth", _ifo_op("+", "i", "k")))),
-            Dict{String, Any}(
-                "lhs" => _ifo_op("D", "x") |> d -> (d["wrt"] = "t"; d),
-                "rhs" => _ifo_idx("a", 1, 1)
-            )
-        )
-        doc = _ifo_doc(4)
-        doc["models"]["M"] = Dict{String, Any}("variables" => vars, "equations" => eqs)
-        return doc
+        small, large = sizes
+        @test large.kept <= 3 * small.kept
+        # The body case resolves a lookup at the seed, so without the resolver
+        # memo it rebuilds the ancestors on each path even with a compiler memo.
+        # The subscript case allocates per path during normalization without
+        # the subscript memo, even though the normalized nodes are unchanged.
+        @test large.allocated <= 3 * small.allocated
     end
-    kept = map((8, 16)) do depth
-        b = ESM_IFO.Internal.build(chain(depth); compiler = :interpreter)
-        @test _ifo_count(b.report.tally, :fill_once) == 1
-        du = similar(b.u0)
-        b.f!(du, b.u0, b.p, 0.0)
-        @test du == [2.5]
-        Base.summarysize(b)
-    end
-    # About 36 and 54 KB; 131 KB and 25 MB when each path had its own nodes.
-    @test kept[2] <= 3 * kept[1]
 end
