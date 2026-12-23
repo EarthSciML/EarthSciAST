@@ -265,4 +265,18 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT
         @test err !== nothing
         @test occursin("ircular", sprint(showerror, err))
     end
+
+    # The leaf declares `lev`, and a component it mounts declares a deep-equal
+    # one. §4.7's merge made them one axis, so the rename covers the whole
+    # resolved leaf: the registry holds `soil_lev` alone, and the nested
+    # component's `shape` follows it.
+    @testset "the rename reaches a component the leaf mounts by ref: $name" for name in (
+            "rename_scope_shared_axis.esm", "rename_scope_shared_axis_toplevel.esm",
+        )
+        path = joinpath(repo_root, "tests", "fixtures", "mount_edge_rename_nested_scope", name)
+        file = EarthSciAST.load_path(path)
+        @test collect(keys(file.index_sets)) == ["soil_lev"]
+        @test file.index_sets["soil_lev"].size == 4
+        @test !occursin("\"lev\"", JSON3.write(serialize_esm_file(file)))
+    end
 end

@@ -371,3 +371,36 @@ def test_toplevel_reaction_system_ref_runs_the_edge_pipeline(tmp_path):
     assert load({"bindings": {"N": 5}}).index_sets["x"]["size"] == 5
     renamed = load({"index_set_rename": {"x": "y"}}).index_sets
     assert "x" not in renamed and renamed["y"]["size"] == 2
+
+
+@pytest.mark.parametrize(
+    "name", ["rename_scope_shared_axis.esm", "rename_scope_shared_axis_toplevel.esm"]
+)
+def test_a_rename_reaches_a_component_the_leaf_mounts_by_ref(name):
+    # The leaf declares `lev`, and a component it mounts declares a deep-equal
+    # one. §4.7's merge made them one axis, so the rename covers the whole
+    # resolved leaf: the registry holds `soil_lev` alone, and the nested
+    # component's `shape` follows it.
+    doc = load_path(_fixture(f"fixtures/mount_edge_rename_nested_scope/{name}"))
+    assert {axis: spec["size"] for axis, spec in doc.index_sets.items()} == {"soil_lev": 4}
+    assert _shapes(doc) == {("soil_lev",)}
+
+
+@pytest.mark.parametrize(
+    "name", ["rename_scope_nested_only_axis.esm", "rename_scope_nested_only_axis_toplevel.esm"]
+)
+def test_a_rename_of_an_axis_only_a_nested_mount_declares_is_refused(name):
+    # That axis is renamed at its own edge (esm-spec §4.7).
+    with pytest.raises(ExpressionTemplateError, match="index_set_rename_unknown_name"):
+        load_path(_fixture(f"fixtures/mount_edge_rename_nested_scope/{name}"))
+
+
+def _shapes(doc) -> set[tuple[str, ...]]:
+    """Every declared shape of the document's models, at any depth."""
+    out: set[tuple[str, ...]] = set()
+    pending = list(doc.models.values())
+    while pending:
+        model = pending.pop()
+        out |= {tuple(v.shape) for v in model.variables.values() if v.shape}
+        pending += model.subsystems.values()
+    return out
