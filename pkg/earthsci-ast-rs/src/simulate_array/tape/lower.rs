@@ -3117,7 +3117,7 @@ impl<'m> TapeBuilder<'m> {
     /// ones the gather would copy, so either definition gives the same
     /// bits; this one leaves `base` unread, so it is never materialized
     /// when nothing else reads it whole.
-    pub(super) fn gathers_known(&self, base: &LV) -> bool {
+    fn gathers_known(&self, base: &LV) -> bool {
         self.defer_consts
             || matches!(base, LV::Arr(s) if matches!(self.known.get(s), Some(Known::Deferred { .. })))
     }
