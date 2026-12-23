@@ -159,7 +159,7 @@ _ifo_build_bytes(doc) = @allocated ESM_IFO.Internal.build(doc; compiler = :inter
 
 @testset "a fill's shared sub-expressions are compiled once" begin
     @testset "$case" for (case, lookup_subscript, expected) in
-            (("scalar body", false, 2.5), ("lookup subscript", true, 14.0))
+        (("scalar body", false, 2.5), ("lookup subscript", true, 14.0))
         sizes = map((8, 16)) do depth
             doc = _ifo_chain(depth; lookup_subscript)
             b = ESM_IFO.Internal.build(doc; compiler = :interpreter)
