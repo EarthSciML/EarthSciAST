@@ -588,6 +588,31 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         end
     end
 
+    @testset "definitions that read one over mixed ranges have its axes" begin
+        pair = Dict(
+            "lhs" => "pair", "rhs" => _cp_faq(
+                ["k", "e"], Dict("k" => Dict("from" => "lev"), "e" => Any[1, 4]),
+                Dict("op" => "*", "args" => Any[_cp_ix("x", "k"), "e"])
+            )
+        )
+        times(a, b) = Dict("op" => "*", "args" => Any[a, b])
+        for (chain, scale) in (
+                (["scaled" => times(2, "pair")], 2), (["scaled" => times(2, "pair"), "twice" => times("scaled", 3)], 6),
+            )
+            vars = Dict{String, Any}("x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0))
+            foreach(n -> vars[n] = Dict("type" => "unknown"), ["pair"; first.(chain)])
+            doc = _cp_model(
+                ["lev" => _CP_NLEV], vars, Any[
+                    pair, (Dict("lhs" => n, "rhs" => e) for (n, e) in chain)...,
+                    _cp_deq("x", ["k"], from("k" => "lev"), _cp_ix(first(last(chain)), "k", 3)),
+                ]
+            )
+            whole = _cp_check_levels(doc)
+            u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(_CP_NLEV - 1)]
+            @test whole ≈ 3 * scale .* u
+        end
+    end
+
     @testset "an inline loop named like the level set remains independent" begin
         for column in 1:_CP_NLEV
             doc = _cp_model(

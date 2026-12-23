@@ -2493,6 +2493,7 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
             spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape,
             n, index_sets
         )
+        r === nothing && (r = _range_lift_downstream(model, n, model.equations[defs[n]].rhs, axes, found))
         r === nothing && continue
         axes[n] = r[1]
         found[n] = r
@@ -2506,6 +2507,24 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eqs[defs[n]] = Equation(eq.lhs, F; _comment = eq._comment)
     end
     return reconstruct(model; variables = vars, equations = eqs)
+end
+
+# The shape and lifted definition of the unshaped observed `n` whose
+# elementwise definition `rhs` reads an observed the pass has just shaped
+# (`found`), or `nothing`. Shape promotion saw that observed without a shape,
+# so it could neither shape nor lift what reads it.
+function _range_lift_downstream(model, n, rhs, axes, found)
+    model.variables[n].shape === nothing || return nothing
+    any(r -> haskey(found, r), _referenced_var_names(rhs)) || return nothing
+    _contains_template_reference(rhs) && return nothing
+    shapes = Dict{String, Vector{String}}(
+        k => String[v.shape...] for (k, v) in model.variables if _is_array_shape(v.shape)
+    )
+    merge!(shapes, axes)
+    shape = _infer_expr_shape(rhs, shapes)
+    isempty(shape) && return nothing
+    lifted = _lift_to_faq(rhs, shape, Set{String}(keys(shapes)), shapes)
+    return shape, lifted
 end
 
 # The index set of each output axis of the array `faq` `body` and the `faq`
