@@ -3930,7 +3930,8 @@ from the same declaration its `units` and `default` come from.
 `ub` on any variable, or one declaring `esm` below `2.7.0` that writes a bound
 in the expression form (an object), is rejected with
 `variable_bounds_version_too_old`, before schema validation, at the pointer of
-the first such field. The number and reference forms need only 2.1.0. The gate
+the first such field in document order (a model's own variables before its
+subsystems', a variable's `lb` before its `ub`). The number and reference forms need only 2.1.0. The gate
 reads each file's own declared version (§4.7 "Each file is held to its own
 declared `esm` version"), and saving raises the version to the floor (§4.7,
 "Save-time version floors").

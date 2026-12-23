@@ -844,7 +844,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 		// version"): its content is about to be spliced into a document that
 		// may declare an older one, and is not gated again there. The `faq`
 		// gate already ran on these bytes, in loadRefBytes.
-		if err := mountedContentVersionGates(view); err != nil {
+		if err := mountedContentVersionGates(view, string(data)); err != nil {
 			return err
 		}
 

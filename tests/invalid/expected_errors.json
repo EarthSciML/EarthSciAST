@@ -5528,5 +5528,13 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a74.8.4 with CONFORMANCE_SPEC \u00a77.1.3: each unreadable unit string is reported at its declaration's JSON Pointer, whose tokens escape '/' and '~' (RFC 6901)."
+  },
+  "variable_bounds_version_first_in_document_order.esm": {
+    "resolver_only": true,
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": false,
+    "resolver_error_code": "variable_bounds_version_too_old",
+    "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/b/ub` (esm-spec \u00a76.3.2, version gate): `b` is declared before `a`, so its bound is the first such field in document order."
   }
 }
