@@ -1731,7 +1731,8 @@ All libraries (including Core tier) must implement the flattening algorithm. Fla
      component's declared local names, so a loop symbol or a document-scoped index set named
      by an `on` column is left alone. Normative statement and rationale:
      **CONFORMANCE_SPEC §5.5.6**. Loop-index symbols (`output_idx`, `ranges` keys, an
-     `integral`'s `int_var`) are resolved positionally and are NOT namespaced — and a join
+     `integral`'s `int_var`, the free loop symbols of an operator `makearray`, esm-spec
+     §4.3.2) are resolved positionally and are NOT namespaced — and a join
      name that is one of the clause-bearing node's OWN binders stays a loop symbol even when
      a local variable of that name is declared, a shadowing esm-spec §4.3.1 permits.
    - The same shadowing holds for a loop symbol's **occurrences** in expression position,

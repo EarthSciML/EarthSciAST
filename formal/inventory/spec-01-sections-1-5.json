@@ -491,6 +491,15 @@
       "note": "An ill-founded self-read in an array-shaped candidate yields a recurrence_* code, never observed_cycle."
     },
     {
+      "id": "spec.4.3.2.free-loops-stay-bare",
+      "section": "4.3.2",
+      "quote": "Flattening MUST leave such a loop symbol as written.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "flatten",
+      "note": "A bare, undeclared, unbound name in an index subscript inside a makearray's values is a loop symbol the pointwise lift binds; flattening does not prefix it. A declared name is the variable."
+    },
+    {
       "id": "spec.4.3.2.makearray-region-inverted",
       "section": "4.3.2",
       "quote": "A pair with `stop < start − 1` is **inverted** and MUST be rejected at load time with `makearray_region_inverted` (§9.6.6)",
