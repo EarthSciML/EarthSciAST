@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::structural::{LoadTimeExtents, independent_variable};
+use crate::structural::{LoadTimeExtents, independent_variable, message_name};
 use crate::types::HasSubsystems;
 use crate::validate::{StructuralError, StructuralErrorCode};
 use crate::{EsmFile, Expr, Model, ModelTest};
@@ -328,7 +328,7 @@ fn check_tests(
                                 variable,
                                 &shape,
                                 path,
-                                &format!("{label} '{key}'"),
+                                &format!("{label} '{key}' for variable '{target}'"),
                                 "§6.6.2",
                             )
                         {
@@ -368,12 +368,13 @@ fn check_tests(
             if bare.contains('.') {
                 continue;
             }
+            let named = message_name(file, owner, bare);
             let Some(shape) = shapes.get(bare) else {
                 errors.push(StructuralError {
                     path: format!("{pointer}/variable"),
                     code: StructuralErrorCode::UndefinedVariable,
                     message: format!(
-                        "Variable \"{bare}\" referenced in assertion variable but not declared"
+                        "Variable \"{named}\" referenced in assertion variable but not declared"
                     ),
                     details: serde_json::json!({ "variable": bare }),
                 });
@@ -388,7 +389,7 @@ fn check_tests(
                     path: pointer,
                     code: StructuralErrorCode::AssertionRankMismatch,
                     message: format!(
-                        "Assertion on shaped variable \"{bare}\" selects no scalar (give coords, reduce, or an element name)"
+                        "Assertion on shaped variable \"{named}\" selects no scalar (give coords, reduce, or an element name)"
                     ),
                     details: serde_json::json!({ "variable": bare, "shape": shape }),
                 });
@@ -397,7 +398,7 @@ fn check_tests(
                     path: pointer,
                     code: StructuralErrorCode::AssertionRankMismatch,
                     message: format!(
-                        "Assertion on scalar variable \"{bare}\" carries coords or reduce"
+                        "Assertion on scalar variable \"{named}\" carries coords or reduce"
                     ),
                     details: serde_json::json!({ "variable": bare, "shape": [] }),
                 });
@@ -407,7 +408,7 @@ fn check_tests(
                 errors.push(StructuralError {
                     path: pointer,
                     code: StructuralErrorCode::AssertionCoordsInvalid,
-                    message: format!("Assertion on \"{bare}\": {fault} (esm-spec §6.6.5)"),
+                    message: format!("Assertion on \"{named}\": {fault} (esm-spec §6.6.5)"),
                     details: serde_json::json!({ "variable": bare, "shape": shape, "axis": axis }),
                 });
             }

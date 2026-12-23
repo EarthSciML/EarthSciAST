@@ -311,7 +311,7 @@ end
 
 # ---- shape plumbing ----------------------------------------------------------
 
-function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int)::_DEVal
+function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int, T::Type = ctx.precision)::_DEVal
     a.len == L && return a
     a.len == 1 || _de_refuse(
         ctx,
@@ -323,7 +323,7 @@ function _de_bcast(ctx::_DECtx, a::_DEVal, L::Int)::_DEVal
     )
     _de_tally!(ctx, :broadcast_in_dim)
     op = _hlo.broadcast_in_dim(
-        a.v; result_0 = _de_ty(ctx, L),
+        a.v; result_0 = _de_ty(L, T),
         broadcast_dimensions = _MLIR.IR.DenseArrayAttribute(Int64[0]),
         location = _de_loc()
     )
@@ -804,12 +804,12 @@ _de_read(ctx::_DECtx, M::_DEMap, s::Int, why::Symbol = :read1)::_DEVal =
 )
 
 # Slot 0 reads a structural zero: a ghost cell, or an entry a guard discards.
-function _de_gather(ctx::_DECtx, M::_DEMap, slots::Vector{Int})::_DEVal
+function _de_gather(ctx::_DECtx, M::_DEMap, slots::Vector{Int}; build_base::Bool = true)::_DEVal
     isempty(slots) &&
         _de_refuse(ctx, "an empty read", "a read of zero positions reached the emitter.")
     srcs = _DESlot[s == 0 ? nothing : _de_src(ctx, M, s) for s in slots]
     runs, nzero = _de_run_decompose(srcs)
-    if _de_canon_worth(ctx.opts, length(runs))
+    if (build_base || M.base[] !== nothing) && _de_canon_worth(ctx.opts, length(runs))
         cb = _de_canon_base(ctx, M)
         # On a base in slot order the SAME read decomposes over plain slot
         # indices, so it re-enters the cost model one level down: affine slots

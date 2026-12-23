@@ -98,6 +98,7 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
+pub(super) use fused::FCHUNK;
 use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1551,3 +1552,4 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     };
     run_continuous(&env, prime_end..end, exec, dy);
 }
+

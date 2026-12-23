@@ -43,21 +43,20 @@ function _de_exact_compare(ctx::_DECtx, nd)
         if ch.kind === _E._NK_PARAM && haskey(keys.slots, ch.sym)
             slot = keys.slots[ch.sym]
             _de_tally!(ctx, :param_input)
-            return _de_res(
-                _hlo.slice(
-                    keys.p.v; result_0 = _de_ty(1, Float64),
-                    start_indices = _MLIR.IR.DenseArrayAttribute(Int64[slot - 1]),
-                    limit_indices = _MLIR.IR.DenseArrayAttribute(Int64[slot]),
-                    strides = _MLIR.IR.DenseArrayAttribute(Int64[1]), location = _de_loc()
-                )
+            slice = _hlo.slice(
+                keys.p.v; result_0 = _de_ty(1, Float64),
+                start_indices = _MLIR.IR.DenseArrayAttribute(Int64[slot - 1]),
+                limit_indices = _MLIR.IR.DenseArrayAttribute(Int64[slot]),
+                strides = _MLIR.IR.DenseArrayAttribute(Int64[1]), location = _de_loc()
             )
-        elseif ch.kind === _E._NK_LITERAL && _de_lanes_uniform(ch)
-            return _de_res(
-                _hlo.constant(;
-                    output = _de_ty(1, Float64),
-                    value = _MLIR.IR.DenseElementsAttribute([ch.literal]), location = _de_loc()
-                )
+            return _DEVal(_de_res(slice), 1)
+        elseif ch.kind === _E._NK_LITERAL
+            literals = _de_lanes_uniform(ch) ? [ch.literal] : ch.lanes_f
+            constant = _hlo.constant(;
+                output = _de_ty(length(literals), Float64),
+                value = _MLIR.IR.DenseElementsAttribute(literals), location = _de_loc()
             )
+            return _DEVal(_de_res(constant), length(literals))
         end
         return _de_refuse(
             ctx, "an exact comparison of a binary64 key with a computed operand",
@@ -65,15 +64,17 @@ function _de_exact_compare(ctx::_DECtx, nd)
                 "or a literal, so the comparison can run in binary64 (esm-spec §11.3.3 P8)."
         )
     end
+    L = maximum(v -> v.len, operands)
+    lhs, rhs = map(v -> _de_bcast(ctx, v, L, Float64), operands)
     _de_tally!(ctx, :compare)
     pred = _hlo.compare(
-        operands[1], operands[2]; result_0 = _de_ty_i1(1),
+        lhs.v, rhs.v; result_0 = _de_ty_i1(L),
         comparison_direction = _MLIR.API.stablehloComparisonDirectionAttrGet(
             _MLIR.IR.current_context(), _DE_COMPARE[nd.op]
         ),
         location = _de_loc()
     )
-    return _de_select(ctx, _de_res(pred), 1, _de_const(ctx, 1.0), _de_const(ctx, 0.0))
+    return _de_select(ctx, _de_res(pred), L, _de_const(ctx, 1.0), _de_const(ctx, 0.0))
 end
 
 struct _StableHLOFragment{T, I, B} <: Function
@@ -293,13 +294,16 @@ function _fragment_index_node(nd::_E._Node, inputs, L, valid::Ref)
         return ifelse.(c, a, b)
     elseif op === :floor || op === :ceil
         a = only(args)
-        if a.kind === _E._NK_OP && a.op === :/ && length(a.children) == 2
-            x, y = ev(a.children[1]), ev(a.children[2])
+        parts = _E._subscript_quotient_parts(a, _E._subscript_operator)
+        if parts !== nothing
+            operands, negated = parts
+            x, y = ev(operands[1]), ev(operands[2])
             q, r = div.(x, y), rem.(x, y)
             same_sign = (r .< Int32(0)) .== (y .< Int32(0))
-            round_up = op === :ceil
+            round_up = (op === :ceil) != negated
             needs_adjustment = (r .!= Int32(0)) .& (same_sign .== round_up)
-            return q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
+            rounded = q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
+            return negated ? .-rounded : rounded
         end
         return ev(a)
     elseif op === :neg || (op === :- && length(args) == 1)

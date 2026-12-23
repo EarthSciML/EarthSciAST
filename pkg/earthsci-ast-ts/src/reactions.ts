@@ -110,8 +110,13 @@ export function deriveOdes(system: ReactionSystem): Model {
  *
  * This binding's numbers carry no integer/float distinction, so the integer
  * literal the specification asks for is simply the number.
+ *
+ * `shown` spells a species for a message; flatten passes its qualified name.
  */
-export function lowerReactionsToEquations(system: ReactionSystem): Equation[] {
+export function lowerReactionsToEquations(
+  system: ReactionSystem,
+  shown: (species: string) => string = (species) => species,
+): Equation[] {
   const speciesNames = Object.keys(system.species ?? {})
   const terms: Record<string, Expression[]> = {}
   for (const name of speciesNames) terms[name] = []
@@ -133,7 +138,7 @@ export function lowerReactionsToEquations(system: ReactionSystem): Equation[] {
         if (!Object.hasOwn(terms, entry.species)) {
           throw new EsmDiagnosticError(
             ERROR_CODES.UNDEFINED_SPECIES,
-            `reaction '${reaction.id}' names species '${entry.species}', which the reaction system does not declare`,
+            `reaction '${reaction.id}' names species '${shown(entry.species)}', which the reaction system does not declare`,
             { species: entry.species, reaction_id: reaction.id },
           )
         }

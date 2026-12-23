@@ -416,7 +416,7 @@ def test_data_valued_lag_refusal_names_the_contraction() -> None:
     messages = [msg for code, msg in findings if code == RECURRENCE_NOT_WELLFOUNDED]
     assert len(messages) == 1, findings
     assert "If the offset is read from data" in messages[0]
-    assert "index(s, k - a)" in messages[0]
+    assert "index(R.s, k - a)" in messages[0]
 
 
 def test_self_read_offset_on_two_axes_is_rejected() -> None:

@@ -4,6 +4,24 @@ using EarthSciAST
 include("testutils.jl")  # TESTUTILS_REPO_ROOT
 
 @testset "Reaction System ODE Derivation Tests" begin
+    @testset "Undeclared species under a local subsystem head" begin
+        missing = [EarthSciAST.StoichiometryEntry("Pool.missing", 1)]
+        declared = [EarthSciAST.StoichiometryEntry("A", 1)]
+        for (substrates, products) in ((missing, declared), (declared, missing))
+            pool = ReactionSystem([Species("A")], Reaction[])
+            chem = ReactionSystem(
+                [Species("A")], [Reaction("transfer", substrates, products, IntExpr(1))];
+                subsystems = Dict("Pool" => pool)
+            )
+            file = EsmFile("2.7.0", Metadata("Scoped species"); reaction_systems = Dict("Chem" => chem))
+
+            finding = only(filter(e -> e.error_type == "undefined_species", validate(file).structural_errors))
+            @test finding.message == "Species 'Chem.Pool.missing' not declared"
+            @test finding.details["species"] == "Pool.missing"
+            @test_throws r"names species 'Chem\.Pool\.missing'" flatten(file)
+        end
+    end
+
 
     @testset "Stoichiometric Matrix Tests" begin
         # Test simple reaction A + B -> C

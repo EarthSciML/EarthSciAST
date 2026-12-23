@@ -333,7 +333,7 @@ fn drive(with_nan: bool) {
                 lo,
                 hi,
                 period,
-                node_elems: &ne,
+                ..Window::all(&ne)
             };
             match wider {
                 0 => unsafe {

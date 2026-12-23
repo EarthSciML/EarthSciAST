@@ -276,7 +276,7 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 								Details: map[string]any{"key": key, "field": field.name},
 							})
 						case !isElement:
-							s.checkInlineArrayShape(value, axes, key, fmt.Sprintf("%s '%s'", field.label, key), path, "§6.6.2")
+							s.checkInlineArrayShape(value, axes, key, fmt.Sprintf("%s '%s' for variable '%s'", field.label, key, target), path, "§6.6.2")
 						}
 					}
 				}
@@ -288,6 +288,7 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 			}
 			bare, isElement := stripElementSuffix(assertion.Variable)
 			pointer := fmt.Sprintf("%s/assertions/%d", base, ai)
+			qualified := s.qualifiedName(owner, bare)
 			if referenceMentionsTime(assertion.Reference, s.indep) {
 				axes, found := declaredShapeOf(s.file, owner+"."+bare)
 				if !found && strings.Contains(bare, ".") {
@@ -310,7 +311,7 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 				s.addErr(StructuralError{
 					Path:    pointer + "/variable",
 					Code:    ErrorUndefinedVariable,
-					Message: fmt.Sprintf("Variable %q referenced in assertion variable but not declared", bare),
+					Message: fmt.Sprintf("Variable %q referenced in assertion variable but not declared", qualified),
 					Details: map[string]any{"variable": bare},
 				})
 				continue
@@ -324,18 +325,18 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 				s.addErr(StructuralError{
 					Path:    pointer,
 					Code:    ErrorAssertionRankMismatch,
-					Message: fmt.Sprintf("Assertion on shaped variable %q selects no scalar (give coords, reduce, or an element name)", bare),
+					Message: fmt.Sprintf("Assertion on shaped variable %q selects no scalar (give coords, reduce, or an element name)", qualified),
 					Details: map[string]any{"variable": bare, "shape": shape},
 				})
 			case len(shape) == 0 && selects:
 				s.addErr(StructuralError{
 					Path:    pointer,
 					Code:    ErrorAssertionRankMismatch,
-					Message: fmt.Sprintf("Assertion on scalar variable %q carries coords or reduce", bare),
+					Message: fmt.Sprintf("Assertion on scalar variable %q carries coords or reduce", qualified),
 					Details: map[string]any{"variable": bare, "shape": []string{}},
 				})
 			case len(shape) > 0 && assertion.Coords != nil:
-				s.checkAssertionCoords(assertion.Coords, shape, bare, pointer)
+				s.checkAssertionCoords(assertion.Coords, shape, bare, qualified, pointer)
 			}
 		}
 	}
@@ -455,12 +456,12 @@ func (s *structuralScan) checkInlineArrayShape(value []any, shape []string, vari
 // convention 1): a key that is not an index set of shape (always decided), or —
 // when that axis has a load-time extent — a position whose resolved index
 // ceil(c − 1/2) lies outside 1..size, or an unpinned axis of extent > 1.
-func (s *structuralScan) checkAssertionCoords(coords map[string]float64, shape []string, variable, pointer string) {
+func (s *structuralScan) checkAssertionCoords(coords map[string]float64, shape []string, variable, qualified, pointer string) {
 	report := func(axis, fault string) {
 		s.addErr(StructuralError{
 			Path:    pointer,
 			Code:    ErrorAssertionCoordsInvalid,
-			Message: fmt.Sprintf("Assertion on %q: %s (esm-spec §6.6.5)", variable, fault),
+			Message: fmt.Sprintf("Assertion on %q: %s (esm-spec §6.6.5)", qualified, fault),
 			Details: map[string]any{"variable": variable, "shape": shape, "axis": axis},
 		})
 	}

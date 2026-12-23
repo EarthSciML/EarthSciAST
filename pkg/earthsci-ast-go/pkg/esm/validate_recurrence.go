@@ -129,7 +129,7 @@ type recurrenceFinding struct {
 //
 // It runs for every model, coupled or not: a self-read is decidable from the one
 // equation that carries it, so nothing about it waits on flattening.
-func (s *structuralScan) validateRecurrences(model *Model, basePath string) {
+func (s *structuralScan) validateRecurrences(modelName string, model *Model, basePath string) {
 	arrayShaped := arrayShapedUnknowns(model)
 	if len(arrayShaped) == 0 {
 		return
@@ -186,7 +186,7 @@ func (s *structuralScan) validateRecurrences(model *Model, basePath string) {
 					Message: fmt.Sprintf("'%s' and '%s' read each other as a recurrence group, but "+
 						"'%s' does not sweep the same frame: every member shares one cell frame — "+
 						"the same `output_idx`, the same ranges — and one recurrence axis "+
-						"(esm-spec §4.3.1.2).", m.name, first.name, m.name),
+						"(esm-spec §4.3.1.2).", scopedName(modelName, m.name), scopedName(modelName, first.name), scopedName(modelName, m.name)),
 					Details: map[string]any{"variable": m.name, "group": sortedKeysOfSet(g)},
 				})
 				break
@@ -226,7 +226,7 @@ func (s *structuralScan) validateRecurrences(model *Model, basePath string) {
 					Message: fmt.Sprintf("the members of a recurrence group read one another at the "+
 						"cell being written in a cycle (%s), so no order within the cell satisfies "+
 						"them. Reads between members at the same position must be acyclic "+
-						"(esm-spec §4.3.1.2 rule 1).", strings.Join(cycle, " -> ")),
+						"(esm-spec §4.3.1.2 rule 1).", strings.Join(qualifiedNames(modelName, cycle), " -> ")),
 					Details: map[string]any{"variable": at.name, "cycle": cycle},
 				})
 			}
@@ -241,7 +241,7 @@ func (s *structuralScan) validateRecurrences(model *Model, basePath string) {
 				}
 			}
 		}
-		_, finding, frame := analyzeRecurrenceEquationIn(eq, s.file, arrayShaped, group)
+		_, finding, frame := analyzeRecurrenceEquationIn(modelName, eq, s.file, arrayShaped, group)
 		if finding == nil {
 			if group != nil && frame != "" {
 				frames = append(frames, memberFrame{i, recurrenceFindingVariable(eq), frame})
@@ -362,7 +362,7 @@ func recurrenceCandidateVars(model *Model, file *ESMFile) map[string]bool {
 // the construct — including one whose RHS mentions its LHS without a single
 // `index(V, …)` read, which is an ordinary self-cycle rather than a recurrence.
 func analyzeRecurrenceEquation(eq Equation, file *ESMFile, arrayShaped map[string]bool) (bool, *recurrenceFinding) {
-	candidate, finding, _ := analyzeRecurrenceEquationIn(eq, file, arrayShaped, nil)
+	candidate, finding, _ := analyzeRecurrenceEquationIn("", eq, file, arrayShaped, nil)
 	return candidate, finding
 }
 
@@ -372,13 +372,14 @@ func analyzeRecurrenceEquation(eq Equation, file *ESMFile, arrayShaped map[strin
 // The third return is the member's frame signature — output indices, each axis's
 // range as the validator resolves it, and the recurrence axis — which every
 // member of a group must share; empty when the equation is no well-founded
-// recurrence.
-func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[string]bool, group map[string]bool) (bool, *recurrenceFinding, string) {
+// recurrence. modelName qualifies the names in a finding's message.
+func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, arrayShaped map[string]bool, group map[string]bool) (bool, *recurrenceFinding, string) {
 	varName, lhsIdx, lhsIdxPresent, ok := recurrenceLHSTarget(eq.LHS)
 	if !ok || !arrayShaped[varName] {
 		return false, nil, ""
 	}
 
+	shown := scopedName(modelName, varName)
 	names := map[string]bool{varName: true}
 	for g := range group {
 		names[g] = true
@@ -399,7 +400,7 @@ func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[str
 			code: codeRecurrenceNotWellfounded,
 			message: fmt.Sprintf("'%s' is read bare inside its own defining equation as well as "+
 				"through `index`. A bare read names the whole array, which does not exist while "+
-				"the recurrence sweeps it (esm-spec §4.3.1.1).", varName),
+				"the recurrence sweeps it (esm-spec §4.3.1.1).", shown),
 		}, ""
 	}
 
@@ -414,7 +415,7 @@ func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[str
 				"`reshape`/`transpose`/`concat`/`broadcast` operand — so no cell-by-cell sweep can "+
 				"supply it. A `makearray`'s region order fixes which write WINS, not the order "+
 				"cells are EVALUATED in (esm-spec §4.3.1.1, §4.3.2); write the recurrence as one "+
-				"`faq` with the base case as an `ifelse` guard in the body.", varName),
+				"`faq` with the base case as an `ifelse` guard in the body.", shown),
 		}, ""
 	}
 
@@ -431,7 +432,7 @@ func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[str
 			message: fmt.Sprintf("the definition of '%s' reads '%s' at another position, but the "+
 				"equation declares no cell frame to sweep: its RHS is not a `faq` over the "+
 				"variable's axes and its LHS is not the indexed-`faq` form "+
-				"`faq{expr: index(%s, k…)}` (esm-spec §4.3.1.1).", varName, varName, varName),
+				"`faq{expr: index(%s, k…)}` (esm-spec §4.3.1.1).", shown, shown, varName),
 		}, ""
 	}
 
@@ -441,12 +442,12 @@ func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[str
 			code: codeRecurrenceUnsupportedForm,
 			message: fmt.Sprintf("the recurrence definition of '%s' has no symbolic output index "+
 				"to fold along (%v); a literal singleton dimension cannot be a recurrence axis "+
-				"(esm-spec §4.3.1.1).", varName, idxNames),
+				"(esm-spec §4.3.1.1).", shown, idxNames),
 		}, ""
 	}
 
 	frameEnv := aggregateRangeBounds(eq.RHS, file)
-	axis, sameCell, finding := checkRecurrenceReadsGroup(varName, frameSyms, frameEnv, reads)
+	axis, sameCell, finding := checkRecurrenceReadsGroup(modelName, varName, frameSyms, frameEnv, reads)
 	if finding != nil {
 		return true, finding, ""
 	}
@@ -483,7 +484,8 @@ func analyzeRecurrenceEquationIn(eq Equation, file *ESMFile, arrayShaped map[str
 // written (esm-spec §4.3.1.2 rule 1), which are admitted here and checked for a
 // cycle by the group check. The axis is -1 when every causal read is such a
 // peer read.
-func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[string]symBounds, reads []recurrenceSelfRead) (int, []string, *recurrenceFinding) {
+func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, frameEnv map[string]symBounds, reads []recurrenceSelfRead) (int, []string, *recurrenceFinding) {
+	shown := scopedName(modelName, varName)
 	var sameCell []string
 	axis := -1
 	for _, read := range reads {
@@ -492,7 +494,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 				code: codeRecurrenceNotWellfounded,
 				message: fmt.Sprintf("a causal self-read of '%s' supplies %d indices but its frame "+
 					"has %d axes; every self-read indexes every axis (esm-spec §4.3.1.1).",
-					varName, len(read.args), len(frameSyms)),
+					shown, len(read.args), len(frameSyms)),
 			}
 		}
 
@@ -525,7 +527,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 						"the preceding position and the lag is the constant 1, or range a contracted "+
 						"index `a` over the lag's bounds and select the matching term with "+
 						"`ifelse(index(lag, %s) == a, <term reading index(%s, %s - a)>, 0)`.",
-						d, varName, sym, sym, sym, sym, sym, sym, sym, varName, sym),
+						d, shown, sym, sym, sym, sym, sym, sym, sym, varName, sym),
 				}
 			}
 			// The MANDATORY half of the proof: coefficient exactly 1. Without it
@@ -537,7 +539,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 					message: fmt.Sprintf("index %d of a causal self-read of '%s' carries its frame "+
 						"symbol '%s' with coefficient %d, not 1, so it does not name a position "+
 						"relative to the cell being written (esm-spec §4.3.1.1).",
-						d, varName, sym, affine.coef),
+						d, shown, sym, affine.coef),
 				}
 			}
 			// The OPTIONAL half: an unbounded constant part is a lag of unknown
@@ -553,7 +555,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 						axis: sym,
 						message: fmt.Sprintf("a causal self-read of '%s' is offset on more than "+
 							"one axis. A recurrence folds along exactly ONE axis; every other "+
-							"index must be the bare frame symbol (esm-spec §4.3.1.1).", varName),
+							"index must be the bare frame symbol (esm-spec §4.3.1.1).", shown),
 					}
 				}
 				lagged = d
@@ -574,7 +576,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 					message: fmt.Sprintf("index %d of a causal self-read of '%s' names the cell "+
 						"being written, or a later one, on axis '%s'. A causal self-reference reads "+
 						"strictly EARLIER positions; no sweep order can satisfy a same-cell or "+
-						"forward read (esm-spec §4.3.1.1).", d, varName, sym),
+						"forward read (esm-spec §4.3.1.1).", d, shown, sym),
 				}
 			}
 			if lagged >= 0 {
@@ -583,7 +585,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 					axis: sym,
 					message: fmt.Sprintf("a causal self-read of '%s' is offset on more than one "+
 						"axis. A recurrence folds along exactly ONE axis; every other index must be "+
-						"the bare frame symbol (esm-spec §4.3.1.1).", varName),
+						"the bare frame symbol (esm-spec §4.3.1.1).", shown),
 				}
 			}
 			lagged = d
@@ -602,7 +604,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 				message: fmt.Sprintf("a causal read of '%s' in the definition of '%s' is at the "+
 					"same cell on every axis, so it defines '%s' in terms of a value at the cell "+
 					"being written rather than of an earlier position (esm-spec §4.3.1.1, "+
-					"§4.3.1.2).", readTarget(read, varName), varName, varName),
+					"§4.3.1.2).", scopedName(modelName, readTarget(read, varName)), shown, shown),
 			}
 		}
 		if readTarget(read, varName) != varName && !proven {
@@ -614,7 +616,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 					"PEER must be strictly earlier for every value of its lag (esm-spec §4.3.1.2): "+
 					"unlike a self-read, whose same-cell values simply have not been published, a "+
 					"same-position read of another variable would make the result depend on which "+
-					"member is evaluated first.", read.target, varName, frameSyms[lagged]),
+					"member is evaluated first.", scopedName(modelName, read.target), shown, frameSyms[lagged]),
 			}
 		}
 		switch {
@@ -628,7 +630,7 @@ func checkRecurrenceReadsGroup(varName string, frameSyms []string, frameEnv map[
 				axis: frameSyms[lagged],
 				message: fmt.Sprintf("the causal self-reads of '%s' disagree on the recurrence "+
 					"axis: one folds along '%s' and another along '%s'. A definition folds along "+
-					"exactly one axis (esm-spec §4.3.1.1).", varName, frameSyms[axis], frameSyms[lagged]),
+					"exactly one axis (esm-spec §4.3.1.1).", shown, frameSyms[axis], frameSyms[lagged]),
 			}
 		}
 	}

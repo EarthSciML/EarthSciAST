@@ -257,7 +257,7 @@ describe('cycles through DISTINCT variables are still rejected (§5.19.5)', () =
     const finding = result.structural_errors.find((e) => e.code === 'observed_cycle')!
     expect(finding.path).toBe('/models/M')
     expect(finding.details).toMatchObject({ cycle: ['a', 'b', 'a'] })
-    expect(finding.message).toContain('a -> b -> a')
+    expect(finding.message).toContain('M.a -> M.b -> M.a')
   })
 
   it('seeds a legal recurrence instead of throwing on its self-edge', () => {

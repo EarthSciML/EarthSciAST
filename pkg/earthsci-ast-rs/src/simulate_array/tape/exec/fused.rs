@@ -20,7 +20,7 @@ use super::*;
 /// Chunk length of the strip-mined fused executor: intermediates live in a
 /// small register file (`n_regs × FCHUNK` doubles, L1-resident) instead of
 /// round-tripping ~55 KB slab arrays between every op.
-pub(super) const FCHUNK: usize = 1024;
+pub(in crate::simulate_array::tape) const FCHUNK: usize = 1024;
 
 /// A micro-op operand resolved for one chunk: a pointer to `c` contiguous
 /// values, or a constant broadcast over the chunk.
@@ -699,6 +699,7 @@ impl FusedScratch {
                 most(|f| f.schedule.depth),
                 most(n_shifted),
                 most(n_scans),
+                most_inputs,
             ),
             whole: if keep_reads {
                 vec![
@@ -791,6 +792,8 @@ pub(super) struct Window<'a> {
     pub(super) hi: usize,
     /// 0 for a plain window.
     pub(super) period: usize,
+    /// A pre-reduction whose result is ready only in this tile's columns.
+    pub(super) tiled_pre_out: Option<SlotId>,
     /// [`node_elems`](crate::simulate_array::tape::prepared::node_elems) of the
     /// group's schedule.
     pub(super) node_elems: &'a [usize],
@@ -803,7 +806,16 @@ impl<'a> Window<'a> {
             lo: 0,
             hi: usize::MAX,
             period: 0,
+            tiled_pre_out: None,
             node_elems,
+        }
+    }
+
+    /// How many of the group's `n` elements the window holds.
+    fn len(&self, n: usize) -> usize {
+        match n.checked_div(self.period) {
+            None => self.hi.min(n).saturating_sub(self.lo),
+            Some(rows) => rows * self.hi.min(self.period).saturating_sub(self.lo),
         }
     }
 
@@ -838,9 +850,9 @@ pub(super) const PAD_BYTES: usize = 128;
 
 /// The executor's position in a [`RunSchedule`]: one frame per open
 /// [`RunNode::Repeat`], the offsets the open repetitions have stepped so far,
-/// and the current run's shifted-input offsets with them applied. Sized for
-/// the program's deepest schedule and widest group, so walking never
-/// allocates.
+/// and the current run's shifted-input offsets with them applied. Also holds
+/// the chunk gather operands. Sized for the program's deepest schedule and
+/// widest group, so walking never allocates.
 pub(super) struct RunCursor {
     frames: Vec<RepeatFrame>,
     in_delta: Vec<i64>,
@@ -848,6 +860,30 @@ pub(super) struct RunCursor {
     /// Each absorbed scan's running value, carried from one chunk to the
     /// next.
     carries: Vec<f64>,
+    reads: Vec<ChunkRead>,
+}
+
+/// A chunk gather's eligible repeat period (zero for an ordinary gather)
+/// and the input pointer shared by all micro-ops in the current chunk.
+struct ChunkRead {
+    period: usize,
+    ptr: *const f64,
+}
+
+fn repeat_period(
+    inp: &FusedInput,
+    g: &ChunkGather,
+    n_win: usize,
+    tiled_pre_out: Option<SlotId>,
+) -> usize {
+    if g.repeat != 0
+        && n_win >= g.repeat + FCHUNK
+        && !matches!(inp.src, SrcRef::Slot(s) if Some(s) == tiled_pre_out)
+    {
+        g.repeat
+    } else {
+        0
+    }
 }
 
 /// An open repetition: the `Repeat` node, its body's node range, and the
@@ -860,12 +896,18 @@ struct RepeatFrame {
 }
 
 impl RunCursor {
-    pub(super) fn with_room(depth: usize, n_shifted: usize, n_scans: usize) -> Self {
+    pub(super) fn with_room(
+        depth: usize,
+        n_shifted: usize,
+        n_scans: usize,
+        n_inputs: usize,
+    ) -> Self {
         RunCursor {
             frames: Vec::with_capacity(depth),
             in_delta: Vec::with_capacity(n_shifted),
             in_off: Vec::with_capacity(n_shifted),
             carries: Vec::with_capacity(n_scans),
+            reads: Vec::with_capacity(n_inputs),
         }
     }
 
@@ -874,7 +916,12 @@ impl RunCursor {
     /// never shares a cache line with the next allocation (another worker's
     /// cursor or registers).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn for_worker(depth: usize, n_shifted: usize, n_scans: usize) -> Self {
+    pub(super) fn for_worker(
+        depth: usize,
+        n_shifted: usize,
+        n_scans: usize,
+        n_inputs: usize,
+    ) -> Self {
         fn room<T>(n: usize) -> Vec<T> {
             Vec::with_capacity(n + PAD_BYTES.div_ceil(std::mem::size_of::<T>().max(1)))
         }
@@ -883,12 +930,18 @@ impl RunCursor {
             in_delta: room(n_shifted),
             in_off: room(n_shifted),
             carries: room(n_scans),
+            reads: room(n_inputs),
         }
     }
 
     #[cfg(test)]
     pub(super) fn for_spec(fs: &FusedSpec) -> Self {
-        Self::with_room(fs.schedule.depth, n_shifted(fs), n_scans(fs))
+        Self::with_room(
+            fs.schedule.depth,
+            n_shifted(fs),
+            n_scans(fs),
+            fs.inputs.len(),
+        )
     }
 }
 
@@ -1271,6 +1324,7 @@ pub(super) unsafe fn run_pre_tiled(
                     lo: a,
                     hi: b,
                     period,
+                    tiled_pre_out: Some(pre.out),
                     node_elems: g.node_elems,
                 },
             );
@@ -1505,8 +1559,7 @@ pub(super) unsafe fn exec_fused(spec: usize, cx: &Cx, scratch: &mut FusedScratch
             let win = Window {
                 lo: r * len,
                 hi: (r + 1) * len,
-                period: 0,
-                node_elems: g.node_elems,
+                ..Window::all(g.node_elems)
             };
             unsafe { run_fused_window(&g, g.red, fregs, cursor, win) };
         }
@@ -1973,6 +2026,7 @@ unsafe fn exec_fused_runs(
         in_delta,
         in_off,
         carries,
+        reads,
     } = cursor;
     // Every scan restarts at the first element of a lane the walk visits,
     // so the carries need no reset here; size them only. A group that visits
@@ -1982,6 +2036,29 @@ unsafe fn exec_fused_runs(
     if carries.len() != n_carries {
         carries.clear();
         carries.resize(n_carries, 0.0);
+    }
+    // The reads whose box repeats (`ChunkGather::repeat`) laid out once, a
+    // period past a chunk's length, so that every chunk is a window of the
+    // layout; when the window is too short to pay for it they are gathered
+    // chunk by chunk like any other.
+    let n_win = win.len(fs.n_elems());
+    reads.clear();
+    for (i, inp) in fs.inputs.iter().enumerate() {
+        let mut read = ChunkRead {
+            period: 0,
+            ptr: std::ptr::null(),
+        };
+        if let Some(g) = inp.gather.as_deref().filter(|g| !g.whole) {
+            let dst = unsafe { rp.add(inp.load_reg as usize * cs) };
+            read.ptr = dst;
+            read.period = repeat_period(inp, g, n_win, win.tiled_pre_out);
+            if read.period != 0 {
+                // SAFETY: the whole source is ready, and the input holds two
+                // dedicated registers (at least one period plus a chunk).
+                unsafe { g.fill_repeated(bases[i], read.period + cs, dst) };
+            }
+        }
+        reads.push(read);
     }
     // One chunk: `c` elements at flat box offset `at`, `done` elements
     // into a run whose shifted inputs start at `in_off`.
@@ -1998,7 +2075,12 @@ unsafe fn exec_fused_runs(
                 if let Some(g) = inp.gather.as_deref()
                     && !g.whole
                 {
-                    unsafe { g.fill(bases[i], at, c, rp.add(inp.load_reg as usize * cs)) };
+                    let read = &mut reads[i];
+                    if read.period == 0 {
+                        unsafe { g.fill(bases[i], at, c, read.ptr.cast_mut()) };
+                    } else {
+                        read.ptr = unsafe { rp.add(inp.load_reg as usize * cs + at % read.period) };
+                    }
                     continue;
                 }
                 // A folded data-subscript gather: one random read per element,
@@ -2080,10 +2162,11 @@ unsafe fn exec_fused_runs(
                     MRef::In(i) => {
                         let inp = &fs.inputs[*i as usize];
                         match inp.shifted_ix {
-                            None if inp.index.is_some()
-                                || inp.gather.as_deref().is_some_and(|g| !g.whole) =>
-                            {
-                                MSrc::P(unsafe { rp.add(inp.load_reg as usize * cs) as *const f64 })
+                            None if inp.gather.as_deref().is_some_and(|g| !g.whole) => {
+                                MSrc::P(reads[*i as usize].ptr)
+                            }
+                            None if inp.index.is_some() => {
+                                MSrc::P(unsafe { rp.add(inp.load_reg as usize * cs) })
                             }
                             None => MSrc::P(unsafe { bases[*i as usize].add(at) }),
                             Some(s) => {
@@ -3609,4 +3692,61 @@ fn split_call_plan_does_not_keep_gather_boxes() {
         assert!(scratch.fscratch.kept.iter().all(Vec::is_empty));
     }
     assert_bits_eq(&got, &want, "split whole reads");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn split_repeating_reads_only_gather_ready_pre_reduction_columns() {
+    use super::super::test_support::{ab_check_at_times, d_eq_over, faq, ix, op};
+    use serde_json::json;
+
+    let (cols, rows) = (48, 1024);
+    let ranges = json!({"c": [1, cols], "r": [1, rows]});
+    let u = ix("u", vec![json!("c"), json!("r")]);
+    let sum = ix("H", vec![json!("c")]);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "split_repeating_pre_reduce"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["c", "r"]},
+                "H": {"type": "unknown", "shape": ["c"]}
+            },
+            "equations": [
+                {"lhs": "H", "rhs": faq(&["c"], ranges.clone(), u.clone())},
+                d_eq_over("u", &["c", "r"], ranges, op("/", vec![u, sum]))
+            ]
+        }}
+    });
+    let prog = super::pool::with_test_pool(|| {
+        let before = super::pool::dispatches();
+        let prog = ab_check_at_times(doc, 0.1, 2.0, &[0.0]);
+        assert!(super::pool::dispatches() > before, "expected a split");
+        prog
+    });
+    let (fs, pre) = prog
+        .fused
+        .iter()
+        .find_map(|fs| fs.pre.as_ref().map(|pre| (fs, pre)))
+        .expect("the group absorbs the column sum");
+    let inp = fs
+        .inputs
+        .iter()
+        .find(|inp| matches!(inp.src, SrcRef::Slot(s) if s == pre.out))
+        .expect("the group reads the sum");
+    let gather = inp.gather.as_deref().expect("the sum is broadcast");
+    assert_eq!(gather.repeat, cols);
+    let win = Window {
+        lo: 0,
+        hi: pre_cols(rows),
+        period: cols,
+        tiled_pre_out: Some(pre.out),
+        node_elems: &[],
+    };
+    let n_win = win.len(fs.n_elems());
+    // This tile is long enough to pay for a repeat but owns only part of it.
+    // Checking the chosen period catches the out-of-tile read even when the
+    // numerical results happen to match.
+    assert!(win.hi < cols && n_win >= cols + FCHUNK);
+    assert_eq!(repeat_period(inp, gather, n_win, win.tiled_pre_out), 0);
 }

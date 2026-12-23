@@ -756,7 +756,7 @@ mod tests {
         assert!(
             result.structural_errors[0]
                 .message
-                .contains("Variable 'undefined_var' referenced in equation is not declared")
+                .contains("Variable 'test.undefined_var' referenced in equation is not declared")
         );
         assert!(matches!(
             result.structural_errors[0].code,

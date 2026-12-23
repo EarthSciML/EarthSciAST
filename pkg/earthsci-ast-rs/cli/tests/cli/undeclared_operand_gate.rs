@@ -11,9 +11,10 @@
 /// The phrase both routes must produce. Pinned as a substring rather than
 /// a whole message so the two are held to naming the SAME variable in the SAME
 /// words (the build refuses it by the validator's `undefined_variable`, the
-/// pipeline by its free-variable gate; both say "'<name>' referenced in") — an error that says only "build failed" would let the routes drift
+/// pipeline by its free-variable gate; both say
+/// "'<name>' referenced in", by its qualified name) — an error that says only "build failed" would let the routes drift
 /// apart again while both looked red.
-const NAMED: &str = "'undeclaredFloor' referenced in";
+const NAMED: &str = "'UndeclaredOperand.undeclaredFloor' referenced in";
 
 /// `esm simulate` on the fixture must EXIT NON-ZERO and name the operand.
 ///
