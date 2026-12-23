@@ -40,6 +40,10 @@ _COMPARISONS = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<
 # condition can also contain the nullary true and false operators.
 _ELEMENTWISE = frozenset(scalar_fn_names() | {"ifelse"})
 _FAULT_FREE = _ELEMENTWISE | {"true", "false"}
+# The rounding operators whose quotient operand an integer subscript reads as
+# one rounded division: `floor(a / b)` is `fld(a, b)`, while a bare quotient in
+# a subscript must be exact.
+_ROUNDING = frozenset({"floor", "ceil"})
 
 
 def _is_literal(x: Any) -> bool:
@@ -87,6 +91,17 @@ class _Tree:
     def equal(self, a: Any, b: Any) -> bool: ...
     def map_operands(self, e: Any, fn: Callable[[Any, str, int], Any]) -> Any:
         """``e`` with ``fn(child, field, position)`` applied to every child."""
+
+    def binds(self, e: Any) -> frozenset[str]:
+        """The names node ``e`` binds for its subtree: a ``faq`` or
+        ``makearray`` loop symbol (``output_idx``, a ``ranges`` key) and an
+        ``integral``'s integration variable."""
+        if isinstance(e, dict):
+            output_idx, ranges, var = e.get("output_idx"), e.get("ranges"), e.get("var")
+        else:
+            output_idx, ranges, var = e.output_idx, e.ranges, getattr(e, "var", None)
+        names = [*(output_idx or []), *(ranges or {}), var if self.op(e) == "integral" else None]
+        return frozenset(n for n in names if isinstance(n, str))
 
 
 def _literal_equal(a: Any, b: Any) -> bool:
@@ -166,17 +181,27 @@ class _TypedTree(_Tree):
             return False
         return e.id is not None or any(recurse(c) for c in iter_children(e))
 
-    def equal(self, a, b):
+    def equal(self, a, b, matched: set[tuple[int, int]] | None = None):
         if a is b:
             return True
         if _is_literal(a) or _is_literal(b):
             return _literal_equal(a, b)
         if isinstance(a, ExprNode) and isinstance(b, ExprNode):
-            return all(self.equal(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+            # Power lowering can reuse a node at several positions. Compare
+            # each pair once while the two input trees keep the nodes alive.
+            if matched is None:
+                matched = set()
+            pair = (id(a), id(b))
+            if pair not in matched:
+                for f in fields(a):
+                    if not self.equal(getattr(a, f.name), getattr(b, f.name), matched):
+                        return False
+                matched.add(pair)
+            return True
         if isinstance(a, dict) and isinstance(b, dict):
-            return a.keys() == b.keys() and all(self.equal(a[k], b[k]) for k in a)
+            return a.keys() == b.keys() and all(self.equal(a[k], b[k], matched) for k in a)
         if isinstance(a, (tuple, list)) and type(a) is type(b):
-            return len(a) == len(b) and all(self.equal(x, y) for x, y in zip(a, b))
+            return len(a) == len(b) and all(self.equal(x, y, matched) for x, y in zip(a, b))
         return type(a) is type(b) and a == b
 
     def map_operands(self, e, fn):
@@ -206,31 +231,44 @@ class _Simplifier:
         self.memo: dict[tuple[int, bool, bool], tuple[Any, Any]] = {}
         self.ids: dict[int, tuple[Any, bool]] = {}
         self.faults: dict[int, tuple[Any, bool]] = {}
+        # The loop symbols and integration variables enclosing nodes bind
+        # around the node being simplified: each is one number.
+        self.scope: frozenset[str] = frozenset()
+        self.scalars: dict[tuple[int, frozenset[str]], tuple[Any, bool]] = {}
 
     # ---- the walk ----
-    def walk(self, e: Any, shape_required: bool, gather_base: bool = False) -> Any:
+    def walk(
+        self, e: Any, shape_required: bool, gather_base: bool = False, rounded: bool = False
+    ) -> Any:
         t = self.t
         if not t.is_node(e):
             return e
-        key = (id(e), shape_required, gather_base)
+        key = (id(e), shape_required, gather_base, rounded, self.scope)
         hit = self.memo.get(key)
         if hit is not None and hit[0] is e:
             return hit[1]
         op = t.op(e)
+        outer = self.scope
+        inner = outer | t.binds(e)
 
         def child(c, field, position):
             scalar = (op == "faq" and field in ("expr", "filter")) or (
                 not shape_required and op in _ELEMENTWISE and field == "args"
             )
             base = (op == "index" and field == "args" and position == 0) or field == "bindings"
-            return self.walk(c, not scalar, base)
+            rounds = op in _ROUNDING and field == "args"
+            self.scope = inner
+            try:
+                return self.walk(c, not scalar, base, rounds)
+            finally:
+                self.scope = outer
 
         mapped = t.map_operands(e, child)
-        out = self.at(mapped, shape_required, gather_base)
+        out = self.at(mapped, shape_required, gather_base, rounded)
         self.memo[key] = (e, out)
         return out
 
-    def at(self, e: Any, value_path: bool, gather_base: bool = False) -> Any:
+    def at(self, e: Any, value_path: bool, gather_base: bool = False, rounded: bool = False) -> Any:
         """The rules at ``e``, whose operands are simplified, until none applies."""
         t = self.t
         while t.plain(e):
@@ -242,9 +280,39 @@ class _Simplifier:
             if gather_base and (not t.is_node(r) or t.op(r) == "const" or not _is_core_op(t.op(r))):
                 self.fired = fired
                 break
+            # `floor(a / b)` and `ceil(a / b)` round the exact quotient as one
+            # operation in an integer subscript, where a bare quotient must be
+            # exact. Keep the quotient or a representable integer literal, or
+            # drop a divisor of literal 1.
+            # Check the original operands for precision loss before accepting
+            # a binary64 fold in a position that can evaluate exact integers.
+            if (
+                rounded
+                and t.op(e) == "/"
+                and not (t.is_node(r) and t.op(r) == "/")
+                and not self.unit_divisor(e)
+                and not self.rounded_fold(e, r)
+            ):
+                self.fired = fired
+                break
             self.fired += 1
             e = r
         return e
+
+    def unit_divisor(self, e: Any) -> bool:
+        """A computed dividend over literal 1, which is the dividend exactly."""
+        a = self.t.args(e)
+        return len(a) == 2 and not _is_literal(a[0]) and _is_literal(a[1]) and a[1] == 1
+
+    def rounded_fold(self, e: Any, r: Any) -> bool:
+        return (
+            _is_literal(r)
+            and -(2**63) <= r < 2**63
+            and int(r) == r
+            and all(
+                _is_literal(x) and -(2**63) <= x < 2**63 and float(x) == x for x in self.t.args(e)
+            )
+        )
 
     def node(self, op: str, args: list, value_path: bool) -> Any:
         """A node a rule builds, simplified."""
@@ -450,12 +518,37 @@ class _Simplifier:
         self.faults[id(e)] = (e, result)
         return result
 
+    def scalar(self, e: Any) -> bool:
+        """Whether ``e`` is one number wherever it is evaluated: a literal, a
+        name an enclosing node binds as a loop symbol or integration
+        variable, or an elementwise operator, ``true`` or ``false`` over such
+        operands alone."""
+        t = self.t
+        if _is_literal(e):
+            return True
+        if isinstance(e, str):
+            return e in self.scope
+        if not t.plain(e):
+            return False
+        key = (id(e), self.scope)
+        hit = self.scalars.get(key)
+        if hit is not None and hit[0] is e:
+            return hit[1]
+        op, a = t.op(e), t.args(e)
+        result = (op in ("true", "false") and not a) or (
+            op in _ELEMENTWISE and bool(a) and all(self.scalar(x) for x in a)
+        )
+        self.scalars[key] = (e, result)
+        return result
+
     def ifelse(self, a: list, vp: bool) -> Any:
         t = self.t
         c, x, y = a
         if t.plain(c) and t.op(c) == "not" and len(t.args(c)) == 1:  # rule 8
             return t.make("ifelse", [t.args(c)[0], y, x])
-        if not vp:
+        # Rules 9-11 drop operands: in a scalar FAQ position, or where the
+        # conditional is one number whatever it keeps.
+        if not vp or (self.scalar(c) and self.scalar(x) and self.scalar(y)):
             truth = self.truth(c)  # rule 9
             if truth is not None and not self.has_id(y if truth else x):
                 return x if truth else y
@@ -611,9 +704,17 @@ def simplify_flattened(flat: Any) -> int:
 
     def equation(eq: Any) -> Any:
         contributions = _authoritative_contributions(eq)
-        return _equation_from(
-            eq, [Contribution(f(c.expr), c.origins) for c in contributions], lhs=f(eq.lhs)
-        )
+        lhs = f(eq.lhs)
+        outer = s.scope
+        if eq.lifted:
+            s.scope = outer | s.t.binds(eq.rhs)
+        try:
+            contributions = [
+                Contribution(s.walk(c.expr, not eq.lifted), c.origins) for c in contributions
+            ]
+        finally:
+            s.scope = outer
+        return _equation_from(eq, contributions, lhs=lhs)
 
     flat.equations = [equation(eq) for eq in flat.equations]
     flat.initialization_equations = [equation(eq) for eq in flat.initialization_equations]

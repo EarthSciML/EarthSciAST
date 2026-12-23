@@ -415,7 +415,7 @@ end
 #   `(:reject,)`                  — both gated symbols are already bound and the
 #                                   pair is not a candidate: NO leaf is admitted.
 #   `(:pairs, sym_l, sym_r, ps)`  — both gated symbols are free: bind them from
-#                                   the candidate pairs `ps`, product the rest.
+#                                   the unordered candidate set `ps` in the caller’s loop order.
 #   `(:restrict, sym, vals)`      — one gated symbol is free and the other is
 #                                   bound: the free one enumerates only `vals`.
 #
@@ -433,7 +433,7 @@ function _overlap_drive_plan(gate, free_syms, bound, valuesof)
     l == r && return (:none,)
     lf = l in free_syms; rf = r in free_syms
     if lf && rf
-        return (:pairs, l, r, _overlap_sorted_pairs(oi))
+        return (:pairs, l, r, oi.pairs)
     elseif lf || rf
         free = lf ? l : r
         fixed = lf ? r : l

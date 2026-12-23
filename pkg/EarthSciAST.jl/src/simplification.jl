@@ -36,13 +36,73 @@ const _SIMP_FAULT_FREE = union(_SIMP_ELEMENTWISE, Set(["true", "false"]))
 
 mutable struct _Simplifier{T}
     fired::Int
-    # (operand site, value path) => (node => result)
-    memos::Dict{Tuple{Symbol, Bool}, IdDict{Any, Any}}
+    # (site, value path, scope) => (node => result); the site is `:plain`,
+    # `:base` (a gather base or binding) or `:rounded` (the operand of `floor`
+    # or `ceil`), and the value path says whether shape may be required.
+    memos::Dict{Tuple{Symbol, Bool, Int}, IdDict{Any, Any}}
     fault_free::IdDict{Any, Bool}
+    # The loop symbols and integration variables enclosing nodes bind around
+    # the node being simplified (each one number), as an index into `scopes`.
+    scope::Int
+    scopes::Vector{Set{String}}
+    scope_ids::Dict{Vector{String}, Int}
+    scalars::Dict{Int, IdDict{Any, Bool}} # scope => (node => one number)
 end
 _Simplifier{T}() where {T} = _Simplifier{T}(
-    0, Dict{Tuple{Symbol, Bool}, IdDict{Any, Any}}(), IdDict{Any, Bool}()
+    0, Dict{Tuple{Symbol, Bool, Int}, IdDict{Any, Any}}(), IdDict{Any, Bool}(),
+    1, [Set{String}()], Dict(String[] => 1), Dict{Int, IdDict{Any, Bool}}()
 )
+
+# The names node `e` binds for its subtree: a `faq` or `makearray` loop symbol
+# (`output_idx`, a `ranges` key) and an `integral`'s integration variable.
+function _simp_binds(s::_Simplifier{:json}, e)
+    names = String[]
+    oi = get(e, "output_idx", nothing)
+    oi isa AbstractVector && append!(names, String(x) for x in oi if x isa AbstractString)
+    r = get(e, "ranges", nothing)
+    r isa AbstractDict && append!(names, String(k) for k in keys(r))
+    v = get(e, "var", nothing)
+    _simp_op(s, e) == "integral" && v isa AbstractString && push!(names, String(v))
+    return names
+end
+function _simp_binds(::_Simplifier{:typed}, e::OpExpr)
+    names = String[]
+    e.output_idx === nothing || append!(names, String(x) for x in e.output_idx if x isa AbstractString)
+    e.ranges === nothing || append!(names, keys(e.ranges))
+    e.int_var === nothing || push!(names, e.int_var)
+    return names
+end
+
+# The scope `names` adds to the current one.
+function _simp_scope_with(s::_Simplifier, names)
+    cur = s.scopes[s.scope]
+    all(n -> n in cur, names) && return s.scope
+    set = union(cur, names)
+    key = sort!(collect(set))
+    return get!(s.scope_ids, key) do
+        push!(s.scopes, set)
+        length(s.scopes)
+    end
+end
+
+_simp_name(::_Simplifier{:json}, e) = e isa AbstractString ? String(e) : nothing
+_simp_name(::_Simplifier{:typed}, e) = e isa VarExpr ? e.name : nothing
+
+# Whether `e` is one number wherever it is evaluated: a literal, a name an
+# enclosing node binds as a loop symbol or integration variable, or an
+# elementwise operator, `true` or `false` over such operands alone.
+function _simp_scalar(s::_Simplifier, e)
+    _simp_lit(s, e) === nothing || return true
+    name = _simp_name(s, e)
+    name === nothing || return name in s.scopes[s.scope]
+    _simp_plain(s, e) || return false
+    memo = get!(() -> IdDict{Any, Bool}(), s.scalars, s.scope)
+    return get!(memo, e) do
+        op, a = _simp_op(s, e), _simp_args(s, e)
+        (op in ("true", "false") && isempty(a)) ||
+            (op in _SIMP_ELEMENTWISE && !isempty(a) && all(x -> _simp_scalar(s, x), a))
+    end
+end
 
 # ---- the exact fold of two literals ----
 
@@ -136,28 +196,35 @@ end
 
 # ---- the walk ----
 
+# The site of an operand: `:base` for a gather base or binding (its
+# computed-array category decides out-of-extent reads, so it never becomes a
+# bare name or a `const`), `:rounded` for the operand of `floor` or `ceil` (an
+# integer subscript reads `floor(a / b)` as one rounded division and a bare
+# quotient there must be exact, so a quotient stays a quotient, folds to a
+# representable integer literal, or drops a divisor of literal 1), and `:plain`
+# otherwise.
 function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     _simp_isnode(s, e) || return e
-    memo = get!(() -> IdDict{Any, Any}(), s.memos, (site, vp))
+    memo = get!(() -> IdDict{Any, Any}(), s.memos, (site, vp, s.scope))
     return get!(memo, e) do
         op = _simp_op(s, e)
         args_vp = vp || !(op in _SIMP_ELEMENTWISE)
-        arg_site = if op == "index"
-            :base
-        elseif op in ("floor", "ceil") ||
-                (site === :rounded && op in ("-", "neg") && length(_simp_args(s, e)) == 1)
-            # The integer subscript walkers recognize quotients under unary negation.
-            :rounded
-        else
-            :plain
+        outer = s.scope
+        s.scope = _simp_scope_with(s, _simp_binds(s, e))
+        mapped = try
+            arg_site = op == "index" ? :base : op in ("floor", "ceil") ? :rounded : :plain
+            _simp_map_operands(s, e, args_vp, op == "faq", arg_site)
+        finally
+            s.scope = outer
         end
-        mapped = _simp_map_operands(s, e, args_vp, op == "faq", arg_site)
         _simp_at(s, mapped, vp, site)
     end
 end
 
-# The first operand of an index is its array base. Its subscripts are ordinary operands.
-_simp_arg_site(site::Symbol, i::Int) = site === :base && i != 1 ? :plain : site
+# The site of argument `i` of a node whose arguments have site `arg_site`: an
+# `index`'s base is its first argument alone.
+_simp_arg_site(arg_site::Symbol, i::Int) =
+    arg_site === :base ? (i == 1 ? :base : :plain) : arg_site
 
 function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, arg_site)
     out = OrderedDict{String, Any}(e)
@@ -206,16 +273,13 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
         fired = s.fired
         r = _simp_rule(s, e, vp)
         r === nothing && break
-        # Integer subscripts round a direct quotient with fld/cld. Preserve the
-        # quotient except for division by one or a fold to an exact integer.
         if (
                 site === :base && _simp_op(s, e) != "const" &&
                     (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
             ) || (
                 site === :rounded && _simp_op(s, e) == "/" &&
-                    _simp_lit(s, _simp_args(s, e)[2]) != 1 &&
                     !(_simp_isnode(s, r) && _simp_op(s, r) == "/") &&
-                    !_simp_integral_quotient_fold(s, e, r)
+                    !_simp_unit_divisor(s, e) && !_simp_rounded_fold(s, e, r)
             )
             s.fired = fired
             break
@@ -226,12 +290,20 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
     return e
 end
 
-function _simp_integral_quotient_fold(s::_Simplifier, e, r)
+# A computed dividend over literal 1, which is the dividend exactly.
+function _simp_unit_divisor(s::_Simplifier, e)
+    a = _simp_args(s, e)
+    return length(a) == 2 && _simp_lit(s, a[1]) === nothing && _simp_lit(s, a[2]) == 1
+end
+
+# A binary64 fold must preserve the original literal operands' precision
+# here because a subscript can evaluate them as exact integers.
+function _simp_rounded_fold(s::_Simplifier, e, r)
     value = _simp_lit(s, r)
     value !== nothing && isinteger(value) && typemin(Int) <= value <= typemax(Int) || return false
     return all(_simp_args(s, e)) do arg
         x = _simp_lit(s, arg)
-        x !== nothing && Float64(x) == x
+        x !== nothing && typemin(Int) <= x <= typemax(Int) && Float64(x) == x
     end
 end
 
@@ -432,7 +504,9 @@ function _simp_ifelse(s::_Simplifier, a, vp::Bool)
     if _simp_plain(s, c) && _simp_op(s, c) == "not" && length(_simp_args(s, c)) == 1  # rule 8
         return _simp_make(s, "ifelse", Any[_simp_args(s, c)[1], y, x])
     end
-    if !vp  # rules that drop operands require a scalar FAQ position
+    # Rules 9-11 drop operands: in a scalar FAQ position, or where the
+    # conditional is one number whatever it keeps.
+    if !vp || (_simp_scalar(s, c) && _simp_scalar(s, x) && _simp_scalar(s, y))
         truth = _simp_truth(s, c)  # rule 9
         truth !== nothing && !_simp_has_id(s, truth ? y : x) && return truth ? x : y
         for k in (2, 3)  # rule 10

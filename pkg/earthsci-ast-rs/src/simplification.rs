@@ -19,7 +19,7 @@
 //! over a document's JSON, which the conformance corpus
 //! (`tests/conformance/simplification/`) pins.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -129,8 +129,27 @@ fn elementwise(op: &str) -> bool {
     crate::op_registry::is_scalar_operator(op)
 }
 
+/// The function [`Tree::map_operands`] applies to each child: the child, its
+/// field and its position in that field.
 type OperandMapper<'a, E> = dyn FnMut(&E, &str, usize) -> E + 'a;
-type MemoKey = (usize, bool, bool);
+
+/// Where an operand sits, for the rules whose result depends on its parent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Site {
+    Plain,
+    /// An `index`'s base or a binding: its computed-array category decides
+    /// out-of-extent reads, so it never becomes a bare name or a `const`.
+    GatherBase,
+    /// The operand of `floor` or `ceil`: an integer subscript reads
+    /// `floor(a / b)` as one rounded division and a bare quotient there must
+    /// be exact, so a quotient stays a quotient, folds to a representable
+    /// integer literal, or drops a divisor of literal 1.
+    Rounded,
+}
+
+/// A walk's memo key: the node, whether it is on the value path, its site,
+/// and its scope.
+type MemoKey = (usize, bool, Site, usize);
 
 /// How the rules read and build the nodes of one representation.
 trait Tree {
@@ -147,15 +166,28 @@ trait Tree {
     fn memo_key(e: &Self::E) -> Option<usize>;
     /// `e` with `f(child, field, position)` applied to every child expression.
     fn map_operands(e: &Self::E, f: &mut OperandMapper<'_, Self::E>) -> Self::E;
+    /// The name `e` is, when it is a bare name.
+    fn name(e: &Self::E) -> Option<&str>;
+    /// The names node `e` binds for its subtree: a `faq` or `makearray` loop
+    /// symbol (`output_idx`, a `ranges` key) and an `integral`'s integration
+    /// variable.
+    fn binds(e: &Self::E) -> Vec<String>;
 }
 
 struct Simplifier<T: Tree> {
     fired: usize,
-    /// Per node, value-path flag, and gather-base flag: the node (kept alive
-    /// so its address is not reused) and its result.
+    /// Per node and value-path flag: the node (kept alive so its address is
+    /// not reused) and its result.
     memo: HashMap<MemoKey, (T::E, T::E)>,
     ids: HashMap<usize, (T::E, bool)>,
     faults: HashMap<usize, (T::E, bool)>,
+    /// The loop symbols and integration variables enclosing nodes bind around
+    /// the node being simplified (each one number), as an index into `scopes`.
+    scope: usize,
+    scopes: Vec<BTreeSet<String>>,
+    scope_ids: HashMap<BTreeSet<String>, usize>,
+    /// Per node and scope: the node and whether it is one number.
+    scalars: HashMap<(usize, usize), (T::E, bool)>,
 }
 
 impl<T: Tree> Simplifier<T> {
@@ -165,30 +197,62 @@ impl<T: Tree> Simplifier<T> {
             memo: HashMap::new(),
             ids: HashMap::new(),
             faults: HashMap::new(),
+            scope: 0,
+            scopes: vec![BTreeSet::new()],
+            scope_ids: HashMap::from([(BTreeSet::new(), 0)]),
+            scalars: HashMap::new(),
         }
     }
 
-    fn walk(&mut self, e: &T::E, vp: bool) -> T::E {
-        self.walk_operand(e, vp, false)
+    /// The scope `names` adds to the current one.
+    fn scope_with(&mut self, names: Vec<String>) -> usize {
+        if names.iter().all(|n| self.scopes[self.scope].contains(n)) {
+            return self.scope;
+        }
+        let mut set = self.scopes[self.scope].clone();
+        set.extend(names);
+        if let Some(&id) = self.scope_ids.get(&set) {
+            return id;
+        }
+        let id = self.scopes.len();
+        self.scopes.push(set.clone());
+        self.scope_ids.insert(set, id);
+        id
     }
 
-    fn walk_operand(&mut self, e: &T::E, vp: bool, gather_base: bool) -> T::E {
+    fn walk(&mut self, e: &T::E, vp: bool) -> T::E {
+        self.walk_operand(e, vp, Site::Plain)
+    }
+
+    fn walk_operand(&mut self, e: &T::E, vp: bool, site: Site) -> T::E {
         let Some(op) = T::op(e) else {
             return e.clone();
         };
-        let key = T::memo_key(e).map(|k| (k, vp, gather_base));
+        let key = T::memo_key(e).map(|k| (k, vp, site, self.scope));
         if let Some(k) = key
             && let Some((_, out)) = self.memo.get(&k)
         {
             return out.clone();
         }
+        let outer = self.scope;
+        let inner = self.scope_with(T::binds(e));
         let mapped = T::map_operands(e, &mut |c, field, position| {
             let scalar = (op == "faq" && matches!(field, "expr" | "filter"))
                 || (!vp && elementwise(op) && field == "args");
-            let base = (op == "index" && field == "args" && position == 0) || field == "bindings";
-            self.walk_operand(c, !scalar, base)
+            let site = if (op == "index" && field == "args" && position == 0) || field == "bindings"
+            {
+                Site::GatherBase
+            } else if matches!(op, "floor" | "ceil") && field == "args" {
+                Site::Rounded
+            } else {
+                Site::Plain
+            };
+            self.scope = inner;
+            let out = self.walk_operand(c, !scalar, site);
+            self.scope = outer;
+            out
         });
-        let out = self.at(mapped, vp, gather_base);
+        let out = self.at(mapped, vp, site);
         if let Some(k) = key {
             self.memo.insert(k, (e.clone(), out.clone()));
         }
@@ -196,14 +260,19 @@ impl<T: Tree> Simplifier<T> {
     }
 
     /// The rules at `e`, whose operands are simplified, until none applies.
-    fn at(&mut self, mut e: T::E, vp: bool, gather_base: bool) -> T::E {
+    fn at(&mut self, mut e: T::E, vp: bool, site: Site) -> T::E {
         while T::plain(&e) {
             let fired = self.fired;
             match self.rule(&e, vp) {
                 Some(ref r)
-                    if gather_base
+                    if (site == Site::GatherBase
                         && T::op(&e) != Some("const")
-                        && matches!(T::op(r), None | Some("const")) =>
+                        && matches!(T::op(r), None | Some("const")))
+                        || (site == Site::Rounded
+                            && T::op(&e) == Some("/")
+                            && T::op(r) != Some("/")
+                            && !Self::unit_divisor(&e)
+                            && !Self::rounded_fold(&e, r)) =>
                 {
                     self.fired = fired;
                     break;
@@ -218,9 +287,29 @@ impl<T: Tree> Simplifier<T> {
         e
     }
 
+    /// A computed dividend over literal 1, which is the dividend exactly.
+    fn unit_divisor(e: &T::E) -> bool {
+        matches!(T::args(e), [a, b] if T::literal(a).is_none()
+            && T::literal(b).is_some_and(|b| b.value() == 1.0))
+    }
+
+    /// A binary64 fold must preserve the original literal operands' precision
+    /// here because a subscript can evaluate them as exact integers.
+    fn rounded_fold(e: &T::E, r: &T::E) -> bool {
+        // [-2^63, 2^63): the signed 64-bit integers, both ends exact in binary64.
+        const I64_RANGE: std::ops::Range<f64> =
+            -9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0;
+        T::literal(r).is_some_and(|r| I64_RANGE.contains(&r.value()) && r.value().fract() == 0.0)
+            && T::args(e).iter().all(|arg| match T::literal(arg) {
+                Some(Lit::Int(i)) => (i as f64) as i128 == i as i128,
+                Some(Lit::Float(x)) => I64_RANGE.contains(&x),
+                None => false,
+            })
+    }
+
     /// A node a rule builds, simplified.
     fn node(&mut self, op: &str, args: Vec<T::E>, vp: bool) -> T::E {
-        self.at(T::make(op, args), vp, false)
+        self.at(T::make(op, args), vp, Site::Plain)
     }
 
     fn neg(&mut self, x: T::E, vp: bool) -> T::E {
@@ -514,6 +603,35 @@ impl<T: Tree> Simplifier<T> {
         result
     }
 
+    /// Whether `e` is one number wherever it is evaluated: a literal, a name
+    /// an enclosing node binds as a loop symbol or integration variable, or an
+    /// elementwise operator, `true` or `false` over such operands alone.
+    fn scalar(&mut self, e: &T::E) -> bool {
+        if T::literal(e).is_some() {
+            return true;
+        }
+        if let Some(name) = T::name(e) {
+            return self.scopes[self.scope].contains(name);
+        }
+        if !T::plain(e) {
+            return false;
+        }
+        let Some(op) = T::op(e) else {
+            return false;
+        };
+        let key = T::memo_key(e).map(|k| (k, self.scope));
+        if let Some(hit) = key.and_then(|k| self.scalars.get(&k)) {
+            return hit.1;
+        }
+        let args = T::args(e);
+        let result = (matches!(op, "true" | "false") && args.is_empty())
+            || (elementwise(op) && !args.is_empty() && args.iter().all(|x| self.scalar(x)));
+        if let Some(k) = key {
+            self.scalars.insert(k, (e.clone(), result));
+        }
+        result
+    }
+
     /// Rules 8 to 12.
     fn ifelse(&mut self, a: &[T::E], vp: bool) -> Option<T::E> {
         let (c, x, y) = (&a[0], &a[1], &a[2]);
@@ -523,7 +641,9 @@ impl<T: Tree> Simplifier<T> {
                 vec![T::args(c)[0].clone(), y.clone(), x.clone()],
             ));
         }
-        if !vp {
+        // Rules 9 to 11 drop operands: in a scalar FAQ position, or where the
+        // conditional is one number whatever it keeps.
+        if !vp || (self.scalar(c) && self.scalar(x) && self.scalar(y)) {
             if let Some(truth) = Self::truth(c)
                 && !self.has_id(if truth { y } else { x })
             {
@@ -698,6 +818,20 @@ impl Tree for Typed {
         }
     }
 
+    fn name(e: &Expr) -> Option<&str> {
+        match e {
+            Expr::Variable(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn binds(e: &Expr) -> Vec<String> {
+        match e {
+            Expr::Operator(n) => node_binds(n),
+            _ => Vec::new(),
+        }
+    }
+
     fn map_operands(e: &Expr, f: &mut OperandMapper<'_, Expr>) -> Expr {
         let Expr::Operator(node) = e else {
             return e.clone();
@@ -744,6 +878,17 @@ impl Tree for Typed {
         out.bindings = bindings;
         Expr::operator(out)
     }
+}
+
+/// The names `n` binds for its subtree ([`Tree::binds`]).
+fn node_binds(n: &ExpressionNode) -> Vec<String> {
+    n.output_idx
+        .iter()
+        .flatten()
+        .chain(n.ranges.iter().flat_map(|r| r.keys()))
+        .chain(n.int_var.iter())
+        .cloned()
+        .collect()
 }
 
 // ---- the JSON tree ----
@@ -843,6 +988,30 @@ impl Tree for Json {
         None
     }
 
+    fn name(e: &Value) -> Option<&str> {
+        e.as_str()
+    }
+
+    fn binds(e: &Value) -> Vec<String> {
+        let names = |v: Option<&Value>| -> Vec<String> {
+            match v {
+                Some(Value::Array(xs)) => xs
+                    .iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect(),
+                Some(Value::Object(m)) => m.keys().cloned().collect(),
+                Some(Value::String(s)) => vec![s.clone()],
+                _ => Vec::new(),
+            }
+        };
+        let mut out = names(e.get("output_idx"));
+        out.extend(names(e.get("ranges")));
+        if Self::op(e) == Some("integral") {
+            out.extend(names(e.get("var")));
+        }
+        out
+    }
+
     fn map_operands(e: &Value, f: &mut OperandMapper<'_, Value>) -> Value {
         let Some(map) = e.as_object() else {
             return e.clone();
@@ -911,22 +1080,21 @@ fn scan_document<'a>(
                 }
                 match k.as_str() {
                     "match" if !x.is_null() => return true,
-                    "models" | "reaction_systems" | "subsystems" => {
-                        // A mount can supply definitions for load-time rewrites.
+                    // A mount can supply definitions for load-time rewrites.
+                    "models" | "reaction_systems" | "subsystems"
                         if x.as_object().is_some_and(|components| {
                             components
                                 .values()
                                 .any(|c| c.get("ref").is_some_and(Value::is_string))
-                        }) {
-                            return true;
-                        }
+                        }) =>
+                    {
+                        return true;
                     }
-                    "operator_imports" | "expression_template_imports" => {
+                    "operator_imports" | "expression_template_imports"
                         if x.as_array().is_some_and(|xs| !xs.is_empty())
-                            || x.as_object().is_some_and(|xs| !xs.is_empty())
-                        {
-                            return true;
-                        }
+                            || x.as_object().is_some_and(|xs| !xs.is_empty()) =>
+                    {
+                        return true;
                     }
                     "operators" | "expression_templates" => {
                         if let Some(defs) = x.as_object() {
@@ -1037,8 +1205,13 @@ pub(crate) fn simplify_flattened(flat: &mut FlattenedSystem) -> usize {
             .get(i)
             .filter(|cs| !cs.is_empty() && crate::flatten::fold_contributions(cs) == *body);
         let rhs = if let Some(cs) = contributions {
-            // A lifted body is its `faq`'s scalar `expr`.
+            // A lifted body is its `faq`'s scalar `expr`, in the scope of its
+            // loop symbols.
             let vp = wrapper.is_none();
+            let outer = s.scope;
+            if let Some(node) = wrapper {
+                s.scope = s.scope_with(node_binds(node));
+            }
             let cs: Vec<_> = cs
                 .iter()
                 .map(|c| crate::flatten::Contribution {
@@ -1046,6 +1219,7 @@ pub(crate) fn simplify_flattened(flat: &mut FlattenedSystem) -> usize {
                     origins: c.origins.clone(),
                 })
                 .collect();
+            s.scope = outer;
             let rhs = crate::flatten::rebuild_body(
                 wrapper.cloned(),
                 crate::flatten::fold_contributions(&cs),

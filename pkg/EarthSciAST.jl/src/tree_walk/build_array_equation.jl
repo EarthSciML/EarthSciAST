@@ -1186,11 +1186,13 @@ function _offer(::_ScatterTier, a::_FaqEq, sc::_FaqScope, st::_FaqRun)
         a.gates, a.filter, a.oplus
     )
     spec === nothing && return nothing
-    pieces = _scatter_shift_pieces(
-        spec, a.eq, a.rhs_expr::OpExpr, a.lhs_body, a.idx_names, a.range_iters,
-        a.contract_names, a.contract_ranges, a.contract_const, a.rhs_body,
-        a.oplus, a.zerobar
-    )
+    # The shift form substitutes the pinned contracted index away, which a
+    # gate on it reads; a gated node takes the table (scatter.jl).
+    pieces = a.gates !== nothing ? nothing : _scatter_shift_pieces(
+            spec, a.eq, a.rhs_expr::OpExpr, a.lhs_body, a.idx_names, a.range_iters,
+            a.contract_names, a.contract_ranges, a.contract_const, a.rhs_body,
+            a.oplus, a.zerobar
+        )
     if pieces !== nothing
         _tally_cascade!(:equality_scatter_shift)
         return _SplitProduct(

@@ -522,29 +522,29 @@ _de_halo_build(doc, ics; form = :oop, batch = true, compiler = batch ? :native :
     )
 end
 
-function _de_counted_box_doc(n; lanes = 4, guarded = false)
+function _de_counted_box_doc(n)
     faq(indices, ranges, expr) = Dict{String, Any}(
         "op" => "faq", "args" => Any[], "output_idx" => indices,
         "ranges" => ranges, "expr" => expr
     )
-    out = Dict("i" => [1, lanes])
+    out = Dict("i" => [1, 4])
     src = Dict("j" => [1, n])
     # Include a ghost read at (i, k) = (1, 1) and at the high end
     # of the other lanes. Every output sees different weights.
     weight = Dict(
         "op" => "const", "args" => Any[], "value" => [
-            [Float64(mod(i + 2k, 7) + 1) for k in 1:n] for i in 1:lanes
+            [Float64(mod(i + 2k, 7) + 1) for k in 1:n] for i in 1:4
         ]
     )
-    weight_read = _de_ix(weight, "i", guarded ? _de_o("-", "k", 1) : "k")
-    if guarded
-        # The first term must skip the table read at k - 1 = 0.
-        weight_read = _de_o("ifelse", _de_o(">", "k", 1), weight_read, 0.0)
-    end
     donor = _de_o("-", _de_o("+", "k", "i"), 2)
     terms = faq(
         ["i"], merge(out, Dict("k" => [1, n])),
-        _de_o("*", weight_read, _de_ix("q", donor))
+        Dict(
+            "op" => "*", "args" => Any[
+                Dict("op" => "index", "args" => Any[weight, "i", "k"]),
+                Dict("op" => "index", "args" => Any["q", donor]),
+            ]
+        )
     )
     terms["semiring"] = "sum_product"
     return Dict{String, Any}(
@@ -1218,42 +1218,91 @@ end
         @test operation_counts[1] == operation_counts[2]
     end
 
-    @testset "host-guarded table weights keep counted state reads batched" begin
-        n = 48
-        for lanes in (4, 8)
-            doc = _de_counted_box_doc(n; lanes, guarded = true)
-            ics = Dict{String, Any}(
-                ["M.q[$j]" => sin(j) for j in 1:n]...,
-                ["M.y[$i]" => 0.0 for i in 1:lanes]...
+    @testset "host-guarded table reads keep state reads batched" begin
+        faq(idx, ranges, expr) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => [idx],
+            "ranges" => ranges, "expr" => expr
+        )
+        n = 32
+        slices = Int[]
+        for lanes in (8, 16)
+            # Lanes choose different branches at the same k, and the table
+            # has no entry for the final k (inactive in every lane).
+            weights = Dict("op" => "const", "args" => Any[], "value" => Float64.(1:(n - 1)))
+            weight = _de_o("ifelse", _de_o("<=", "k", _de_o("+", 8, "i")), _de_ix(weights, "k"), 0)
+            donor = _de_o("+", _de_o("*", _de_o("-", "i", 1), n), "k")
+            src = Dict("j" => [1, n * lanes])
+            out = Dict("i" => [1, lanes])
+            rhs = faq("i", merge(out, Dict("k" => [1, n])), _de_o("*", _de_ix("q", donor), weight))
+            rhs["semiring"] = "sum_product"
+            doc = _de_doc(
+                "GuardedBatch", Dict("q" => _de_state(shape = ["j"]), "y" => _de_state(shape = ["i"])),
+                [
+                    Dict("lhs" => faq("j", src, _de_Dt(_de_ix("q", "j"))), "rhs" => faq("j", src, 0)),
+                    Dict("lhs" => faq("i", out, _de_Dt(_de_ix("y", "i"))), "rhs" => rhs),
+                ]
             )
+            ics = Dict("M.q[$j]" => Float64(j) for j in 1:(n * lanes))
             fo, u0, p, _, _ = _de_halo_build(doc, ics)
             fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
-            d, _ = _de_compare("guarded weights, lanes = $lanes", fo, fi!, p, [(u0, 0.0)])
-            @test get(d.stats, :counted_reduce_box, 0) == 1
-            @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
-            @test get(d.stats, Symbol("slice1@rhs_scalar.state"), 0) == 0
-            @test get(d.stats, Symbol("slice1@rhs_scalar.stategather"), 0) == 0
+            @test fo.rhs.rhs_batches.n_batched == lanes
+            # The term box, then the ordinary lane walk.
+            for reduce_min in (n, n + 1)
+                options = EXT_DE.DirectEmitOptions(; reduce_min)
+                d, _ = _de_compare(
+                    "guarded table, lanes = $lanes, reduce_min = $reduce_min", fo, fi!, p, [(u0, 0.0)];
+                    census = false, options
+                )
+                @test get(d.stats, :scalar_batch, 0) == 1
+                @test get(d.stats, :counted_reduce_box, 0) == (reduce_min == n ? 1 : 0)
+                reduce_min == n || push!(slices, get(d.stats, :slice, 0))
+            end
         end
+        @test slices[1] == slices[2]
     end
 
-    @testset "simplification preserves rounded negated quotient subscripts" begin
-        for (rounding, expected) in (("floor", [10.0, 20.0]), ("ceil", [20.0, 30.0]))
-            sub = _de_o("+", "i", 2, _de_o(rounding, _de_o("-", _de_o("/", 3, 2))))
-            table = Dict("op" => "const", "args" => Any[], "value" => [10.0, 20.0, 30.0])
-            eq = Dict(
-                "lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))),
-                "rhs" => _de_ao(_de_ix(table, sub)),
+    @testset "host guards skip inactive state-gather subscripts" begin
+        faq(idx, ranges, expr) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => [idx],
+            "ranges" => ranges, "expr" => expr
+        )
+        n, lanes = 32, 8
+        enabled = Dict("op" => "const", "args" => Any[], "value" => [isodd(k) ? 1 : 0 for k in 1:16])
+        donor = Dict("op" => "const", "args" => Any[], "value" => collect(16:-1:1))
+        # Lane i has 17 - i donors. At k = 16 lane 1 reads its last donor, and
+        # every other lane's lookup is past the table and discarded.
+        flag = _de_o("ifelse", _de_o("<=", "k", _de_o("-", 17, "i")), _de_ix(enabled, "k"), 0)
+        subscript = _de_o(
+            "+", _de_o("*", _de_o("-", "i", 1), 16), _de_ix(donor, _de_o("+", "k", _de_o("-", "i", 1)))
+        )
+        term = _de_o("ifelse", _de_o(">", flag, 0), _de_ix("q", subscript), 0)
+        src = Dict("j" => [1, 16 * lanes])
+        out = Dict("i" => [1, lanes])
+        rhs = faq("i", merge(out, Dict("k" => [1, n])), term)
+        rhs["semiring"] = "sum_product"
+        doc = _de_doc(
+            "GuardedStateGather", Dict("q" => _de_state(shape = ["j"]), "y" => _de_state(shape = ["i"])),
+            [
+                Dict("lhs" => faq("j", src, _de_Dt(_de_ix("q", "j"))), "rhs" => faq("j", src, 0)),
+                Dict("lhs" => faq("i", out, _de_Dt(_de_ix("y", "i"))), "rhs" => rhs),
+            ]
+        )
+        ics = Dict("M.q[$j]" => Float64(j) for j in 1:(16 * lanes))
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test fo.rhs.rhs_batches.n_batched == lanes
+        for reduce_min in (n, n + 1)
+            options = EXT_DE.DirectEmitOptions(; reduce_min)
+            d, _ = _de_compare(
+                "guarded state gather, reduce_min = $reduce_min", fo, fi!, p, [(u0, 0.0)];
+                census = false, options
             )
-            doc = _de_doc(
-                "RoundedLookup", Dict("x" => _de_state(shape = ["n"])), [eq];
-                index_sets = _de_nset(2)
-            )
-            for passes in ("simplification=off", "simplification=on")
-                prob = esm_problem(doc, (0.0, 1.0); passes)
-                du = similar(prob.u0)
-                prob.f!(du, prob.u0, prob.p, 0.0)
-                @test du == expected
-            end
+            @test get(d.stats, :scalar_batch, 0) == 1
+            @test get(d.stats, :counted_reduce_box, 0) == (reduce_min == n ? 1 : 0)
+            # The box reads discarded entries as zeros off the state's one
+            # shared base, beside the base the output assembly builds. It does
+            # not plan a read over each producer.
+            @test get(d.stats, :canon_base, 0) == (reduce_min == n ? 2 : 1)
         end
     end
 
@@ -1377,6 +1426,161 @@ end
         end
     end
 
+    @testset "batched counts share one knot lookup per axis" begin
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        # The equation `D(x) = rhs(i, x)` in each of `queries` cells. As scalar
+        # equations their counts stay counted loops, one per lane; in one arrayed
+        # equation the build unrolls them.
+        function build_counts(rhs, queries, n, looped)
+            # Padded, so the states lie in lane order.
+            names = ["x$(lpad(i, 2, '0'))" for i in 1:queries]
+            vars = looped ? Dict{String, Any}(name => _de_state() for name in names) :
+                Dict{String, Any}("x" => _de_state(shape = ["n"]))
+            eqs = looped ? [Dict("lhs" => _de_Dt(name), "rhs" => rhs(i, name)) for (i, name) in enumerate(names)] :
+                [Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(rhs("i", _de_ix("x", "i"))))]
+            doc = _de_doc("BatchedCounts", vars, eqs; index_sets = _de_nset(queries))
+            ics = Dict((looped ? "M.$(names[i])" : "M.x[$i]") => (n / 2 + i - 4.5) for i in 1:queries)
+            compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test fo.rhs.rhs_batches.n_batched == queries
+            has_loop(b) = b.kind === ESM_DE._NK_CONTRACTION_LOOP || any(has_loop, b.children) ||
+                any(nd -> any(ch -> occursin("cl(", ESM_DE._oop_batch_sig(ch)), nd.children), b.nodes)
+            @test has_loop(only(fo.rhs.rhs_batches.groups).root) == looped
+            return fo, u0, p, fi!
+        end
+        count_below(knot, x, ranges) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => ranges,
+            "semiring" => "sum_product", "expr" => _de_o("ifelse", _de_o("<", knot, x), 1, 0)
+        )
+
+        @testset "selectors, looped = $looped, axes = $naxes" for looped in (true, false), naxes in (1, 2)
+            ops = Dict{String, Int}[]
+            for (n, queries) in ((64, 8), (128, 8), (128, 16))
+                # Lanes alternate between `naxes` shifted uniform axes of one table.
+                shift = cst([i % naxes for i in 1:queries])
+                knots, table = cst(collect(1.0:(n + 1))), cst(collect(0.0:n))
+                fo, u0, p, fi! = build_counts(queries, n, looped) do i, x
+                    knot = _de_ix(knots, _de_o("+", "k", _de_ix(shift, i)))
+                    _de_ix(table, _de_o("+", 1, count_below(knot, x, Dict("k" => [1, n]))))
+                end
+                d, counts, _ = _de_compare(
+                    "batched knot count, looped = $looped, axes = $naxes, n = $n, queries = $queries",
+                    fo, fi!, p, [(u0, 0.0)]; census = true
+                )
+                @test get(d.stats, :count_fold, 0) == naxes
+                looped && @test get(d.stats, :count_plan_steps, 0) == queries + naxes * n
+                push!(ops, counts)
+            end
+            # The affine lookup: the same operations however many knots or lanes.
+            @test get(ops[1], "compare", 0) > 0
+            @test ops[1] == ops[2] == ops[3]
+        end
+
+        # Each lane owns its counter of the loop around the count too.
+        @testset "an enclosing loop picks the axis" begin
+            n, queries = 64, 16
+            knots = cst(collect(1.0:(n + 1)))
+            fo, u0, p, fi! = build_counts(queries, n, true) do _, x
+                count_below(_de_ix(knots, _de_o("+", "k", "m")), x, Dict("k" => [1, n], "m" => [0, 1]))
+            end
+            d, _ = _de_compare("nested count", fo, fi!, p, [(u0, 0.0)]; census = false)
+            @test get(d.stats, :count_fold, 0) == 2
+            @test get(d.stats, :count_plan_steps, 0) == 2 * (queries + n)
+        end
+    end
+
+    @testset "an axis key names inner counters by depth, enclosing ones by value" begin
+        node = ESM_DE._mknode
+        # A key counted over `k`: the sum over `j` of `j * k`, `k * k`, or `m * k` with
+        # `m` an enclosing loop's counter.
+        value(r) = r[]
+        function key(pick; inner = 3, enclosing = 3)
+            k, j, m = Ref(1), Ref(inner), Ref(enclosing)
+            read(r) = node(kind = ESM_DE._NK_LOOPVAR, payload = r)
+            factor = (inner = j, counted = k, enclosing = m)[pick]
+            body = node(kind = ESM_DE._NK_OP, op = :*, children = [read(factor), read(k)])
+            loop = node(
+                kind = ESM_DE._NK_CONTRACTION_LOOP, op = :+, payload = ESM_DE._ContractLoop(j, 1, 4, 1),
+                children = [body]
+            )
+            batch = ESM_DE._oop_batch_lower([loop])
+            return EXT_DE._de_axis_key(value, loop, (k,)), EXT_DE._de_axis_key(value, batch, 1, (k,))
+        end
+        # Each call makes its own counters, as each lane does.
+        @test key(:inner) == key(:inner; inner = 4)
+        @test all(key(:inner) .!= key(:counted))
+        @test key(:enclosing) == key(:enclosing)
+        @test all(key(:enclosing) .!= key(:enclosing; enclosing = 4))
+        # The inner counter's leftover value equals the enclosing one's here.
+        @test all(key(:inner) .!= key(:enclosing))
+    end
+
+    @testset "small observed-fill batches do not plan the whole map" begin
+        # `m` materialized observeds of two cells, each one batch that reads two
+        # donors in descending order and writes back to the map it read. The
+        # literal exponent keeps the batches apart.
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+        steps = Int[]
+        for m in (16, 32)
+            vars = Dict{String, Any}("u" => _de_state(shape = ["n"]))
+            eqs = Dict{String, Any}[]
+            total = 0
+            for e in 1:m
+                w = "w$e"
+                vars[w] = _de_state(shape = ["pair"])
+                cell = _de_o("^", _de_ix("u", _de_o("-", 2e + 1, "i")), e + 1)
+                over = Dict("i" => Dict("from" => "pair"))
+                faq(expr) = Dict("op" => "faq", "args" => Any[], "output_idx" => ["i"], "ranges" => over, "expr" => expr)
+                push!(eqs, Dict("lhs" => w, "rhs" => faq(cell)))
+                total = _de_o("+", total, _de_o("*", _de_ix(w, 1), _de_ix(w, 2)))
+            end
+            push!(eqs, Dict("lhs" => _de_ao(_de_Dt(_de_ix("u", "i"))), "rhs" => _de_ao(_de_o("*", _de_ix("u", "i"), total))))
+            sets = merge(_de_nset(2m), Dict("pair" => Dict("kind" => "interval", "size" => 2)))
+            doc = _de_doc("SmallFills", vars, eqs; index_sets = sets)
+            ics = Dict("M.u[$i]" => 1 + 0.01i for i in 1:(2m))
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test sum(length(b.groups) for b in fo.rhs.mat_batches; init = 0) == m
+            options = EXT_DE.DirectEmitOptions(; read = :always)
+            d, _ = _de_compare("small fills, m = $m", fo, fi!, p, [(u0, 0.0)]; census = false, options)
+            push!(steps, get(d.stats, :plan_steps, 0))
+        end
+        @test 0 < steps[2] <= 2.5steps[1]
+    end
+
+    @testset "a masked box over scalar producers plans one base" begin
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = false, stencil = false)
+        steps, bases = Int[], Int[]
+        for n in (48, 96)
+            faq(idx, ranges, expr) = Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => idx, "ranges" => ranges, "expr" => expr
+            )
+            donor = Dict("op" => "const", "args" => Any[], "value" => collect((n - 1):-1:1))
+            term = _de_o("ifelse", _de_o("<", "k", n), _de_ix("w", _de_ix(donor, "k")), 0)
+            rhs = merge(faq(Any[], Dict("k" => [1, n]), term), Dict("semiring" => "sum_product"))
+            over = Dict("j" => [1, n])
+            doc = _de_doc(
+                "MaskedProducers",
+                Dict("u" => _de_state(shape = ["j"]), "w" => _de_state(shape = ["j"]), "y" => _de_state()),
+                [
+                    Dict("lhs" => "w", "rhs" => faq(["j"], over, _de_o("sin", _de_ix("u", "j")))),
+                    Dict("lhs" => faq(["j"], over, _de_Dt(_de_ix("u", "j"))), "rhs" => faq(["j"], over, 0)),
+                    Dict("lhs" => _de_Dt("y"), "rhs" => rhs),
+                ]
+            )
+            ics = Dict("M.u[$j]" => 0.1j for j in 1:n)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test sum(length(b.rest) for b in fo.rhs.mat_batches; init = 0) == n
+            d, _ = _de_compare("masked producers, n = $n", fo, fi!, p, [(u0, 0.0)]; census = false)
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+            push!(steps, get(d.stats, :plan_steps, 0)); push!(bases, get(d.stats, :canon_base, 0))
+        end
+        @test bases[1] == bases[2] > 0
+        @test 0 < steps[2] <= 2steps[1]
+    end
+
     @testset "scalar contraction with a computed constant gather" begin
         n = 8
         subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)
@@ -1403,6 +1607,84 @@ end
         )
         @test get(d.stats, :counted_reduce_box, 0) == 0
         @test get(d.stats, :const_gather_computed, 0) > 0
+    end
+
+    @testset "a scalar batch reads more tables than the read planner's run cap" begin
+        n = 12
+        names = ["x$i" for i in 1:(2n)]
+        tables = ["K$i" for i in 1:n]
+        vars = Dict{String, Any}(
+            (name => _de_state() for name in names)...,
+            (name => _de_param([2.0i, -3.0i]) for (i, name) in enumerate(tables))...
+        )
+        eqs = [
+            Dict(
+                "lhs" => _de_Dt(name),
+                "rhs" => _de_ix(table, _de_o("ifelse", _de_o(">", name, 0), 1, 2))
+            ) for (name, table) in zip(names, repeat(tables, 2))
+        ]
+        for name in tables
+            vars[name]["shape"] = ["n"]
+        end
+        doc = _de_doc("ManyTables", vars, eqs; index_sets = _de_nset(2))
+        ics = Dict("M.$name" => (i <= n ? 1.0 : -1.0) for (i, name) in enumerate(names))
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test [length(g.slots) for g in fo.rhs.rhs_batches.groups] == [2n]
+        d, _ = _de_compare("many interleaved table groups", fo, fi!, p, [(u0, 0.0), (-u0, 0.0)])
+        @test get(d.stats, :const_gather_computed, 0) == n
+        @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
+    end
+
+    # A counted sum past `reduce_min` is one term box, whose table is built
+    # ahead of the guard that discards some of its entries.
+    @testset "a counted box skips table reads its guard discards" begin
+        n = 48
+        table = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:n))
+        function tail(m, guarded)
+            yes = guarded ? _de_ix(table, _de_o("+", "k", n + 1 - m)) : _de_o("neg", "x")
+            return Dict{String, Any}(
+                "op" => "faq", "args" => Any[], "output_idx" => Any[],
+                "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+                "expr" => _de_o("ifelse", _de_o("<", "k", m), yes, "x")
+            )
+        end
+        for (bounds, guarded) in (((20,), true), ((20, 31), true), ((20, 31), false))
+            names = ["y$i" for i in eachindex(bounds)]
+            doc = _de_doc(
+                "GuardedBox", Dict("x" => _de_state(), (y => _de_state() for y in names)...),
+                [
+                    Dict("lhs" => _de_Dt("x"), "rhs" => 0.0);
+                    [Dict("lhs" => _de_Dt(y), "rhs" => tail(m, guarded)) for (y, m) in zip(names, bounds)]
+                ]
+            )
+            fo, u0, p, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5))
+            fi!, _, _, _, _ = _de_halo_build(doc, Dict("M.x" => 0.5); form = :inplace, batch = false)
+            d, _ = _de_compare("counted select, $(length(bounds)) lanes, table = $guarded", fo, fi!, p, [(u0, 0.0)])
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+        end
+    end
+
+    @testset "scalar counted contraction skips inactive table reads" begin
+        n = 8
+        table = Dict("op" => "const", "args" => Any[], "value" => [2.0, 3.0, 5.0, 7.0])
+        rhs = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+            "expr" => _de_o("ifelse", _de_o("<=", "k", 4), _de_o("*", "x", _de_ix(table, "k")), 0)
+        )
+        doc = _de_doc(
+            "GuardedScalar", Dict("x" => _de_state(), "y" => _de_state()),
+            [Dict("lhs" => _de_Dt("x"), "rhs" => 0.0), Dict("lhs" => _de_Dt("y"), "rhs" => rhs)]
+        )
+        ics = Dict("M.x" => 3.0)
+        fo, u0, p, _, _ = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test any(entry -> last(entry).kind === ESM_DE._NK_CONTRACTION_LOOP, fo.rhs.rhs_list)
+        options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = n)
+        d, _ = _de_compare("scalar guarded table", fo, fi!, p, [(u0, 0.0)]; census = false, options)
+        @test get(d.stats, :counted_reduce_box, 0) == 1
+        @test get(d.stats, :reduce, 0) == 1
     end
 
     @testset "`log10`" begin
