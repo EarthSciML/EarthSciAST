@@ -99,7 +99,9 @@ _oop_batch_enabled() = !_oop_merge_disabled()
 #   _NK_PARAM/_NK_TIME/_NK_CACHED  shared `sym`/`idx` (lane-invariant scalar)
 #   _NK_PARAM_GATHER  `payload` the ONE shared buffer; shared `idx` or `slots`
 #   _NK_CONST_GATHER / _NK_STATE_GATHER  `nodes`: each lane's ORIGINAL node,
-#                     retaining its subscripts for per-lane resolution
+#                     resolved per lane at eval (subscripts are host integer
+#                     arithmetic — `_index_int` — so this is host work; the
+#                     state read is still one whole-array gather)
 #   _NK_LOOPVAR       `refs`: each lane's counter Ref (values read per lane)
 #   _NK_CONTRACTION_LOOP  shared `op`/`literal`/`lo:step:hi`; `refs` all lanes'
 #                     counters; `children[1]` the batched body
@@ -144,7 +146,6 @@ end
 struct _OopScalarBatch
     slots::Vector{Int}
     root::_OopBatchNode
-    nodes::Vector{_Node}
 end
 struct _OopScalarBatches
     groups::Vector{_OopScalarBatch}
@@ -337,10 +338,9 @@ function _oop_batch_scalars(entries::AbstractVector{Tuple{Int, _Node}})
     n_batched = 0
     for idxs in members
         length(idxs) >= 2 || continue
-        nodes = _Node[entries[i][2] for i in idxs]
-        root = _oop_batch_lower(nodes)
+        root = _oop_batch_lower(_Node[entries[i][2] for i in idxs])
         root === nothing && continue
-        push!(groups, _OopScalarBatch(Int[entries[i][1] for i in idxs], root, nodes))
+        push!(groups, _OopScalarBatch(Int[entries[i][1] for i in idxs], root))
         n_batched += length(idxs)
         for i in idxs
             single[i] = false

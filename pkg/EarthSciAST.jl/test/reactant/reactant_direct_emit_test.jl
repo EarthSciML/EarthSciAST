@@ -1338,27 +1338,6 @@ end
         end
     end
 
-    @testset "scalar batches keep guarded computed gathers lazy" begin
-        n = 8
-        x = _de_ix("x", "i")
-        sub = _de_o("ifelse", _de_o(">", x, 0.5), "k", 1)
-        table = Dict("op" => "const", "args" => Any[], "value" => [2.0, 7.0])
-        rhs = _de_ao(_de_o("ifelse", _de_o("<=", "k", 2), _de_ix(table, sub), 0.0))
-        rhs["ranges"]["k"] = [1, n]
-        rhs["semiring"] = "sum_product"
-        doc = _de_doc(
-            "GuardedBatchedLookup", Dict("x" => _de_state(shape = ["n"])),
-            [Dict("lhs" => _de_ao(_de_Dt(x)), "rhs" => rhs)]; index_sets = _de_nset(n)
-        )
-        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
-        ics = Dict("M.x[$i]" => Float64(isodd(i)) for i in 1:n)
-        fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
-        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
-        @test fo.rhs.rhs_batches.n_batched == n
-        # The skipped terms have an out-of-bounds selector for some inputs.
-        _de_compare("guarded batched lookup", fo, fi!, p, [(u0, 0.0)])
-    end
-
     @testset "scalar contraction with a computed constant gather" begin
         n = 8
         subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)

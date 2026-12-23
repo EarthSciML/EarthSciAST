@@ -36,12 +36,13 @@ const _SIMP_FAULT_FREE = union(_SIMP_ELEMENTWISE, Set(["true", "false"]))
 
 mutable struct _Simplifier{T}
     fired::Int
-    # (operand site, value path) => (node => result)
-    memos::Dict{Tuple{Symbol, Bool}, IdDict{Any, Any}}
+    memo::IdDict{Any, Any}        # node => result, shape may be required
+    memo_scalar::IdDict{Any, Any} # node => result, scalar FAQ position
+    memo_base::IdDict{Any, Any}   # node => result, gather base or binding
     fault_free::IdDict{Any, Bool}
 end
 _Simplifier{T}() where {T} = _Simplifier{T}(
-    0, Dict{Tuple{Symbol, Bool}, IdDict{Any, Any}}(), IdDict{Any, Bool}()
+    0, IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Any}(), IdDict{Any, Bool}()
 )
 
 # ---- the exact fold of two literals ----
@@ -136,30 +137,26 @@ end
 
 # ---- the walk ----
 
-function _simp_walk(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
+function _simp_walk(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
     _simp_isnode(s, e) || return e
-    memo = get!(() -> IdDict{Any, Any}(), s.memos, (site, vp))
+    memo = gather_base ? s.memo_base : vp ? s.memo : s.memo_scalar
     return get!(memo, e) do
         op = _simp_op(s, e)
         args_vp = vp || !(op in _SIMP_ELEMENTWISE)
-        arg_site = op == "index" ? :base : op in ("floor", "ceil") ? :rounded : :plain
-        mapped = _simp_map_operands(s, e, args_vp, op == "faq", arg_site)
-        _simp_at(s, mapped, vp, site)
+        mapped = _simp_map_operands(s, e, args_vp, op == "faq", op == "index")
+        _simp_at(s, mapped, vp, gather_base)
     end
 end
 
-# The first operand of an index is its array base. Its subscripts are ordinary operands.
-_simp_arg_site(site::Symbol, i::Int) = site === :base && i != 1 ? :plain : site
-
-function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, arg_site)
+function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, index)
     out = OrderedDict{String, Any}(e)
     for (k, v) in e
         if k == "args" && v isa AbstractVector
-            out[k] = Any[_simp_walk(s, x, args_vp, _simp_arg_site(arg_site, i)) for (i, x) in enumerate(v)]
+            out[k] = Any[_simp_walk(s, x, args_vp, index && i == 1) for (i, x) in enumerate(v)]
         elseif k == "values" && v isa AbstractVector
             out[k] = Any[_simp_walk(s, x, true) for x in v]
         elseif k == "bindings" && v isa AbstractDict
-            out[k] = OrderedDict{String, Any}(name => _simp_walk(s, x, true, :base) for (name, x) in v)
+            out[k] = OrderedDict{String, Any}(name => _simp_walk(s, x, true, true) for (name, x) in v)
         elseif k in ("expr", "filter", "lower", "upper", "key")
             out[k] = _simp_walk(s, v, !(faq && k in ("expr", "filter")))
         end
@@ -167,9 +164,9 @@ function _simp_map_operands(s::_Simplifier{:json}, e, args_vp, faq, arg_site)
     return out
 end
 
-function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, arg_site)
-    args = if arg_site !== :plain
-        mapped = ASTExpr[_simp_walk(s, x, args_vp, _simp_arg_site(arg_site, i)) for (i, x) in enumerate(e.args)]
+function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, index)
+    args = if index
+        mapped = ASTExpr[_simp_walk(s, x, args_vp, i == 1) for (i, x) in enumerate(e.args)]
         all(x === y for (x, y) in zip(mapped, e.args)) ? e.args : mapped
     else
         _map_child_vec(c -> _simp_walk(s, c, args_vp), e.args)
@@ -182,7 +179,7 @@ function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, arg
     expr_body = _simp_walk(s, e.expr_body, !faq)
     filter = _simp_walk(s, e.filter, !faq)
     bindings = e.bindings === nothing ? nothing :
-        typeof(e.bindings)(k => _simp_walk(s, x, true, :base) for (k, x) in e.bindings)
+        typeof(e.bindings)(k => _simp_walk(s, x, true, true) for (k, x) in e.bindings)
     stripped = reconstruct(e; args = ASTExpr[], expr_body = nothing, filter = nothing, bindings = nothing)
     mapped = map_children(c -> _simp_walk(s, c, true), stripped)
     if mapped === stripped && args === e.args && expr_body === e.expr_body && filter === e.filter &&
@@ -193,22 +190,13 @@ function _simp_map_operands(s::_Simplifier{:typed}, e::OpExpr, args_vp, faq, arg
 end
 
 # The rules at `e`, whose operands are simplified, until none applies.
-function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
+function _simp_at(s::_Simplifier, e, vp::Bool, gather_base::Bool = false)
     while _simp_plain(s, e)
         fired = s.fired
         r = _simp_rule(s, e, vp)
         r === nothing && break
-        # Integer subscripts round a direct quotient with fld/cld. Dividing
-        # by positive one is an identity, and exact integer folds are safe.
-        if (
-                site === :base && _simp_op(s, e) != "const" &&
-                    (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
-            ) || (
-                site === :rounded && _simp_op(s, e) == "/" &&
-                    _simp_lit(s, _simp_args(s, e)[2]) != 1 &&
-                    !(_simp_isnode(s, r) && _simp_op(s, r) == "/") &&
-                    !_simp_integral_quotient_fold(s, e, r)
-            )
+        if gather_base && _simp_op(s, e) != "const" &&
+                (!_simp_isnode(s, r) || _simp_op(s, r) == "const")
             s.fired = fired
             break
         end
@@ -216,15 +204,6 @@ function _simp_at(s::_Simplifier, e, vp::Bool, site::Symbol = :plain)
         e = r
     end
     return e
-end
-
-function _simp_integral_quotient_fold(s::_Simplifier, e, r)
-    value = _simp_lit(s, r)
-    value !== nothing && isinteger(value) && typemin(Int) <= value <= typemax(Int) || return false
-    return all(_simp_args(s, e)) do arg
-        x = _simp_lit(s, arg)
-        x !== nothing && Float64(x) == x
-    end
 end
 
 # A node a rule builds, simplified.
