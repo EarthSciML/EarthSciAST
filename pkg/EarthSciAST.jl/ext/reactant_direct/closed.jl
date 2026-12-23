@@ -149,17 +149,23 @@ _de_is_cgather(nd::_E._Node) =
 
 # Integer address arithmetic can rebase a counter that Float32 cannot
 # represent. Fractional selectors still round in the fragment's precision.
-function _de_integral_subscript(nd::_E._Node)::Bool
+function _de_integral_subscript(nd::Union{_E._Node, _E._OopBatchNode})::Bool
     nd.kind === _E._NK_LOOPVAR && return true
-    nd.kind === _E._NK_LITERAL && return isinteger(nd.literal)
+    nd.kind === _E._NK_LITERAL &&
+        return _de_lanes_uniform(nd) ? isinteger(nd.literal) : all(isinteger, nd.lanes_f)
     return nd.kind === _E._NK_OP &&
         nd.op in (:+, :-, :neg, :*, :min, :max, :floor, :ceil) &&
         all(_de_integral_subscript, nd.children)
 end
 
+# A subscript a binary32 fragment resolves on the host in integer arithmetic,
+# beside others that are computed.
+_de_exact_subscript(ctx::_DECtx, nd::_E._Node)::Bool =
+    ctx.precision === Float32 && _de_integral_subscript(nd)
+
 function _de_host_subscript(ctx::_DECtx, nd::_E._Node)::Int
     # Reuse the range proof to stay within safe bounds for integer arithmetic.
-    if ctx.precision === Float32 && _de_integral_subscript(nd) &&
+    if _de_exact_subscript(ctx, nd) &&
             _de_subrange(ctx, nothing, nd, 0, Float64) !== nothing
         return _de_index_int(ctx, nd)
     end
@@ -198,7 +204,7 @@ function _de_cgather(
         ch = nd.children[d]
         n = cg.dims[d]
         pol = cg.boundary[d]
-        if ctx.precision === Float32 && _de_integral_subscript(ch)
+        if _de_exact_subscript(ctx, ch)
             push!(subs, _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch)))
             push!(wraps, :none)
             continue
@@ -228,7 +234,7 @@ function _de_cgather(
                 "outside 1..$n, where the `$(pol)` boundary policy raises at run time; " *
                 "a compiled program has no channel to report it."
         )
-        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(_de_walk(ctx, fr, ch))))
+        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_walk(ctx, fr, ch)))
         push!(wraps, inside ? :none : pol)
     end
     return _de_cg_emit(ctx, cg, subs, wraps, src)
@@ -243,8 +249,8 @@ function _de_cg_emit(ctx::_DECtx, cg::_E._ConstGatherArray, subs, wraps, src = n
     # integers exactly only up to 2^24, so a periodic wrap, a stride multiply
     # or an offset sum done in it would address the wrong element of a larger
     # table.
-    L = maximum(s -> s isa Int ? 1 : s.len, subs)
-    lanes = map(s -> s isa Int ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
+    L = maximum(s -> s isa _DEVal ? s.len : s isa Int ? 1 : length(s), subs)
+    lanes = map(s -> !(s isa _DEVal) ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
     if src !== nothing
         _de_tally!(ctx, :live_gather_traced)
         return _de_untraced(
@@ -282,10 +288,8 @@ function _de_cg_linear(subs, dims, strides, wraps)
     return lin isa Int ? Reactant.Ops.constant([lin]) : lin
 end
 
-_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...) =
+_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, Vector{Int}, TracedRArray{Float64, 1}}...) =
     _rx_take(flat, _de_cg_linear(subs, dims, strides, wraps))
-
-_de_bcast_any(v::_DEVal) = v
 
 function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...)
     lin = _de_cg_linear(subs, dims, strides, wraps)
@@ -296,11 +300,11 @@ end
 
 const _DE_COUNT_MIRROR = Dict{Symbol, Symbol}(:<= => :>=, :< => :>, :>= => :<=, :> => :<)
 
-# One recognised count: the keys (host values, one per term, in term order),
+# One recognised count: the keys (host values or batched key nodes),
 # the relation with the key on the left (`key REL x`), whether the branches are
 # swapped (count where the comparison FAILS), and the query subtree.
-struct _DECount{N}
-    keys::Vector{Float64}
+struct _DECount{N, K}
+    keys::Vector{K}
     rel::Symbol
     neg::Bool
     query::N
@@ -356,7 +360,8 @@ function _de_count_unrolled(nd, keyval::F, same::G, resolve::H = identity) where
     first_t = _de_count_term(resolve(kids[1]), keyval, resolve)
     first_t === nothing && return nothing
     _, rel, neg, q = first_t
-    keys = Float64[first_t[1]]
+    K = nd isa _E._OopBatchNode ? _E._OopBatchNode : Float64
+    keys = K[first_t[1]]
     for t in @view kids[2:end]
         m = _de_count_term(resolve(t), keyval, resolve)
         m === nothing && return nothing
@@ -366,13 +371,23 @@ function _de_count_unrolled(nd, keyval::F, same::G, resolve::H = identity) where
     return _DECount(keys, rel, neg, q)
 end
 
-# A counted loop over the scalar spine: the query must not read the counter,
-# and the key side must be host data at every counter value.
-function _de_count_loop(ctx::_DECtx, nd::_E._Node)
+# A counted loop's range, its counter in each lane, and whether a subtree of its
+# body reads that counter. A scalar node is one lane.
+_de_loop_range(nd::_E._Node) = (s = nd.payload::_E._ContractLoop; s.lo:s.step:s.hi)
+_de_loop_range(b::_E._OopBatchNode) = b.lo:b.step:b.hi
+_de_loop_refs(nd::_E._Node) = ((nd.payload::_E._ContractLoop).ref,)
+_de_loop_refs(b::_E._OopBatchNode) = b.refs
+_de_reads_counter(nd::_E._Node, refs) = _E._reads_counter(nd, only(refs))
+_de_reads_counter(b::_E._OopBatchNode, refs) =
+    (b.kind === _E._NK_LOOPVAR && any(splat(===), zip(b.refs, refs))) ||
+    any(splat(_E._reads_counter), zip(b.nodes, refs)) ||
+    any(ch -> _de_reads_counter(ch, refs), b.children)
+
+# Match once, before evaluating the counter-dependent side.
+function _de_loop_term(nd)
     (nd.kind === _E._NK_CONTRACTION_LOOP && nd.op === :+ && nd.literal === 0.0) ||
         return nothing
-    spec = nd.payload::_E._ContractLoop
-    rng = spec.lo:spec.step:spec.hi
+    rng, refs = _de_loop_range(nd), _de_loop_refs(nd)
     length(rng) >= 2 || return nothing
     body = nd.children[1]
     (body.kind === _E._NK_OP && body.op === :ifelse && length(body.children) == 3) ||
@@ -380,18 +395,22 @@ function _de_count_loop(ctx::_DECtx, nd::_E._Node)
     cond = body.children[1]
     (cond.kind === _E._NK_OP && length(cond.children) == 2) || return nothing
     l, r = cond.children
-    lk, rk = _E._reads_counter(l, spec.ref), _E._reads_counter(r, spec.ref)
+    lk, rk = _de_reads_counter(l, refs), _de_reads_counter(r, refs)
     lk == rk && return nothing
     a = lk ? l : r
-    _de_static(ctx, a) || return nothing
-    keyval(x) = x === a ? _de_hostval(ctx, a) : nothing
+    return _de_count_term(body, x -> x === a ? a : nothing)
+end
+
+function _de_count_loop(ctx::_DECtx, nd::_E._Node, hostkey::F) where {F}
+    term = _de_loop_term(nd)
+    term === nothing && return nothing
+    a, rel, neg, q = term
     keys = Float64[]
-    rel = :none; neg = false; q = nothing
-    for kk in rng
-        _de_set_counter!(ctx, spec.ref, kk)
-        m = _de_count_term(body, keyval)
-        m === nothing && return nothing
-        push!(keys, m[1]); rel = m[2]; neg = m[3]; q = m[4]
+    for kk in _de_loop_range(nd)
+        _de_set_counter!(ctx, only(_de_loop_refs(nd)), kk)
+        v = hostkey(a)
+        v === nothing && return nothing
+        push!(keys, v)
     end
     return _DECount(keys, rel, neg, q)
 end
@@ -451,6 +470,22 @@ function _de_same_node(a::_E._Node, b::_E._Node)::Bool
     else
         return false
     end
+    return all(i -> _de_same_node(a.children[i], b.children[i]), eachindex(a.children))
+end
+
+# The same of two lane-batched subtrees, in every lane.
+function _de_same_node(a::_E._OopBatchNode, b::_E._OopBatchNode)::Bool
+    a === b && return true
+    (
+        a.kind === b.kind && a.op === b.op && a.sym === b.sym && a.idx == b.idx &&
+            a.payload === b.payload && isequal(a.literal, b.literal) &&
+            isequal(a.lanes_f, b.lanes_f) && a.slots == b.slots &&
+            length(a.children) == length(b.children)
+    ) || return false
+    a.kind in (
+        _E._NK_LITERAL, _E._NK_STATE, _E._NK_PARAM, _E._NK_TIME, _E._NK_CACHED,
+        _E._NK_PARAM_GATHER, _E._NK_OP,
+    ) || return false
     return all(i -> _de_same_node(a.children[i], b.children[i]), eachindex(a.children))
 end
 
