@@ -53,10 +53,8 @@ function _de_bstatic_uncached(ctx::_DECtx, b::_E._OopBatchNode)::Bool
         hasproperty(p, b.sym) || return false
         return getfield(p, b.sym) isa Real
     elseif k === _E._NK_CONST_GATHER
-        # Every lane's subscripts are loop-counter / literal integer arithmetic
-        # (`_de_index_int`), which is the property `_NK_CONST_GATHER` carries by
-        # construction — the scalar walk's `_de_static` asks the same of the
-        # per-entry node's children.
+        # Fold only if every lane's subscripts are host data, using the same
+        # test as the scalar walk for each original node.
         return all(nd -> all(ch -> _de_static(ctx, ch), nd.children), b.nodes)
     elseif k === _E._NK_CONTRACTION
         return all(c -> _de_bstatic(ctx, c), b.children)
@@ -264,14 +262,9 @@ function _de_batch(
         all(r -> _de_counter(ctx, r) == v1, refs) && return _de_const(ctx, Float64(v1))
         return _de_arrconst(ctx, Float64[Float64(_de_counter(ctx, r)) for r in refs])
     elseif k === _E._NK_CONST_GATHER
-        # `_de_btry_fold` above already took every case where the subscripts are
-        # host data, which is every case `_NK_CONST_GATHER` can be in.
-        _de_refuse(
-            ctx,
-            "a lane-batched const gather with non-host subscripts",
-            "a `_NK_CONST_GATHER` subscript is loop-counter and literal " *
-                "arithmetic by construction; this one did not resolve on host."
-        )
+        # Computed subscripts can differ in every lane. Use the scalar gather
+        # lowering, including its per-axis bounds proof, for each original node.
+        return _de_concat(ctx, _DEVal[_de_scalar(ctx, nd, cache) for nd in b.nodes])
     elseif k === _E._NK_STATE_GATHER
         # Per-lane slot resolution on host, then ONE read of the slot map.
         # A ghost lane is a STRUCTURAL ZERO in the read (`_DEMap`'s `nothing`),
