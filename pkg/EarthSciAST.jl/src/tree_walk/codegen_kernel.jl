@@ -3008,7 +3008,7 @@ function _cg_embed_call_fns(defs, idx::Dict{Symbol, Int}, heights::Vector{Int})
         name, params, fb = defs[k]
         left = Ref(0)
         def = Expr(:function, Expr(:tuple, params..., _CG_FNS), _cg_calls_by_value(fb, idx, left, embed))
-        embed[name] = only(_cg_subfns(Expr[def], Int[heights[k]]))
+        embed[name] = _cg_subfn_list(Expr[def], Int[heights[k]])[1]
     end
     return embed
 end
@@ -3162,15 +3162,23 @@ end
 
 # The sub-functions of one build, as the tuple a body indexes. `heights[i] > 0`
 # makes entry `i` a call function of that height (`_CGSubFnH`).
-function _cg_subfns(defs::Vector{Expr}, heights::Vector{Int} = zeros(Int, length(defs)))
+_cg_subfns(defs::Vector{Expr}, heights::Vector{Int} = zeros(Int, length(defs))) =
+    Tuple(_cg_subfn_list(defs, heights))
+
+# The same, as a vector of untyped elements. An instance's type is a digest, so
+# a collection typed by its elements, or a function specialized on one, is
+# compiled again for each instance: `Any[...]` here, and the callers that take
+# one instance index this rather than a tuple of it.
+function _cg_subfn_list(defs::Vector{Expr}, heights::Vector{Int})
     ids = UInt128[_cg_subfn_id(d) for d in defs]
     live = _cg_subfn_register!(ids, defs)
-    return Tuple(
-        heights[i] > 0 ?
+    fns = Vector{Any}(undef, length(ids))
+    for i in eachindex(ids)
+        fns[i] = heights[i] > 0 ?
             _CGSubFnH{min(heights[i], _CG_MAX_CALL_HEIGHT), ids[i]}(live[i]) :
             _CGSubFn{ids[i]}(live[i])
-            for i in eachindex(ids)
-    )
+    end
+    return fns
 end
 
 # The height of each inner definition in `defs` (`(name, params, body)`, as

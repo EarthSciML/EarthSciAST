@@ -628,6 +628,10 @@ end
     f3, _, _, t3 = _bs_build(_bs_model(9), Dict("M.u" => 1.0))
     @test t3[:cg_shared_nest] == t1[:cg_shared_nest]
     @test isempty(setdiff(ids(), known))
+    # Making an instance compiles nothing for its type, which is a digest: no
+    # collection of instances is typed by what it holds.
+    compiled = [Base.unwrap_unionall(x.specTypes) for m in methods(Base.collect_to_with_first!) for x in Base.specializations(m)]
+    @test !any(c -> any(T -> T isa Type && T <: ESM._CGSubFnH, c.parameters), compiled)
     GC.@preserve f1 f2 f3 begin
         # Bit-identical to the nests written into the section, and no call boxes.
         fd, _, pd = _bs_build(two(6), Dict("M.u" => 1.0, "M.a" => 1.0); transport = "definition")
