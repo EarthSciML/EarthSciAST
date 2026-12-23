@@ -9,6 +9,22 @@
       "theorem": "Esm.Expr.Recurrence.indexAffine_sound"
     },
     {
+      "id": "P-recurrence-walk-partial-sums-fit",
+      "clauses": ["spec.4.3.1.1.recurrence-walk-partials-fit"],
+      "statement": "When the coefficient walk accepts a `+` node, or a `-` node of two or more operands, its running result has a coefficient and bounds in the signed 64-bit range after every operand from the second on, in operand order. The running product of a `*` node is scored, not proven.",
+      "lean_statement": "∀ {op : String} {first : Esm.Expr.Recurrence.Affine} {rest : List Esm.Expr.Recurrence.Affine} {out : Esm.Expr.Recurrence.Affine}, op = \"+\" ∨ op = \"-\" ∧ rest ≠ [] → Esm.Expr.Recurrence.Affine.combine op (first :: rest) = some out → ∀ n : Nat, 0 < n → n ≤ rest.length → let partialResult := (rest.take n).foldl (if op = \"+\" then Esm.Expr.Recurrence.Affine.add else Esm.Expr.Recurrence.Affine.sub) first; partialResult.checked = some partialResult",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.Affine.combine_partials_fit"
+    },
+    {
+      "id": "P-recurrence-frame-ranges",
+      "clauses": ["spec.4.3.1.1.recurrence-frame-ranges-declared", "spec.4.3.1.1.recurrence-axis-starts-at-one"],
+      "statement": "A definition that passes the well-foundedness checks, alone or as a member of a group, declares a range for every output index, and the range of the axis it folds along is a unit-step interval that starts at 1. Which code a definition that fails gets is scored, not proven.",
+      "lean_statement": "∀ {extent : String → Option Nat} {names : List String} {d : Esm.Expr.Recurrence.Definition} {m : Esm.Expr.Recurrence.Member}, Esm.Expr.Recurrence.checkMember extent names d = .ok m → .undeclared ∉ m.frame.axes ∧ ∀ position, m.axis = some position → ∃ hi, m.frame.axes[position]? = some (.interval 1 hi)",
+      "status": "proven",
+      "theorem": "Esm.Expr.Recurrence.checkMember_ranges"
+    },
+    {
       "id": "P-recurrence-lag-table-sound",
       "clauses": ["spec.4.3.1.1.recurrence-unproven-lag-admitted", "spec.4.3.1.1.reject-unjustified-self-read"],
       "statement": "The row of the admitted-lag table chosen for an index argument is true of k minus the argument for every in-range binding: 0 for the same cell, at most 0 for a rejected lag, from 1 to the reported maximum for a proven lag. So a rejected lag is never strictly earlier and a proven one always is. Same subset as P-recurrence-walk-sound.",

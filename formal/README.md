@@ -97,8 +97,9 @@ Run the `recurrence` manifest and `python3 formal/scripts/test_recurrences.py`
 for recurrences. The test covers what the manifest does not score for Lean: the
 two expected faults, the rejection codes and paths, the reported axes and lags,
 and the cycles that stay an `observed_cycle`. `esm-lean recurrences` reports the
-last three for a JSON array of documents. A recurrence with a `join`, or over a
-range that is not `1 … n`, is refused as unsupported (Q-161).
+last three for a JSON array of documents. A recurrence with a `join`, or whose
+frame has a range other than `1 … n` off the recurrence axis, is refused as
+unsupported.
 
 Static `faq.join.on` gates resolve local loop symbols, interval and categorical
 index sets, and rank-one key columns, including constant computed columns.

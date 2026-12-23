@@ -108,6 +108,9 @@ shape whose first extent is 0 (see `conf.5.28.4.shape-mismatch-rejected`).
 | `spec.4.3.1.1.reject-unjustified-self-read` | A self-read the lag rules cannot justify is rejected, never reinterpreted. | 1 | `admitRead`; `rejections.json` and `test_admission_table`. Proven that the table's row is true of every in-range lag, and that a proven lag never faults in range (P-recurrence-lag-table-sound, P-recurrence-proven-lag-never-faults). |
 | `spec.4.3.1.1.recurrence-coefficient-one` | The frame symbol's coefficient must be provably 1. | 1 | `Lag.ofAffine`; `rejections.json` (`non_affine_self_index`, `scaled_by_parameter`, `negated_frame_symbol`). Soundness proven (P-recurrence-walk-sound). |
 | `spec.4.3.1.1.recurrence-coefficient-walk` | Coefficient 1 is decided by exactly the syntactic walk. | 1 | `Esm/Expr/Recurrence/Affine.lean` `walk`, over the canonical form of `Canonical/Typed.lean`; `recurrence_index_canonical_forms.esm` and `test_admission_table`, including the 64-bit limits (Q-160). Soundness proven for integer arithmetic (P-recurrence-walk-sound). |
+| `spec.4.3.1.1.recurrence-walk-partials-fit` | A partial sum, difference or pinned product outside signed 64 bits is not affine. | 1 | `Affine.running` and `Affine.pinnedProduct`; the three `partial_*` cases of `rejections.json` and `test_admission_table`. Proven (P-recurrence-walk-partial-sums-fit). |
+| `spec.4.3.1.1.recurrence-frame-ranges-declared` | Every output index of a recurrence declares its range. | 1 | `checkRanges`; `axis_range_omitted` and `off_axis_range_omitted`. Proven (P-recurrence-frame-ranges). |
+| `spec.4.3.1.1.recurrence-axis-starts-at-one` | The recurrence axis starts at 1. | 1 | `checkRanges`; `axis_starts_at_two`, `axis_starts_at_zero` and `group_axis_starts_at_two`. Proven (P-recurrence-frame-ranges). |
 | `spec.4.3.1.1.recurrence-unproven-lag-admitted` | A lag that cannot be bounded is admitted; only a provably non-positive lag is rejected. | 1 | `Lag.unproven`; fixtures 04, 08 and 12 and the pinned `inspection` of each recurrence. |
 | `spec.4.3.1.1.recurrence-no-reordered-path` | No vectorized, fused or reordered evaluation of a recurrence. | 1 | As conf.5.19.2.no-reordering-path. The slice batching the clause allows is proven to give the same cells (P-recurrence-slices-agree, P-recurrence-slice-batches-admissible). |
 | `spec.4.3.1.1.recurrence-rejections-table` | Each rejection situation yields its listed code. | 1 | `rejections.json`, and `test_rows_without_a_shared_case` for the rows it has no case for. |
@@ -141,8 +144,8 @@ shape whose first extent is 0 (see `conf.5.28.4.shape-mismatch-rejected`).
 
 - **Not modelled (group 3).** The gated-select pushdown (CONFORMANCE §5.5.7,
   15 clauses) is the one large gap.
-- **Recurrences, open.** A `join` on a recurrence and a frame range other than
-  `1 … n` are refused (Q-161). A Float32 recurrence is evaluated only when it
+- **Recurrences, open.** A `join` on a recurrence, and a frame range other than
+  `1 … n` off the recurrence axis, are refused as unsupported. A Float32 recurrence is evaluated only when it
   exchanges no values with other variables. The sweep theorems do not cover
   array operators or nested array-valued queries in a recurrence body.
 - **Wrong diagnostic codes (group 3).** A bare shaped name in a faq body is

@@ -1,5 +1,5 @@
 import Esm.Expr.Core
-import Esm.Expr.Canonical.Typed
+import Esm.Expr.Canonical.Json
 import Esm.Float64.Decimal
 
 /-!
@@ -8,9 +8,9 @@ import Esm.Float64.Decimal
 An index argument of a causal self-read is put in the canonical form of the
 discretization RFC §5.4 and then walked once. The walk gives a node the integer
 multiple of the frame symbol it carries and integer bounds for the rest, or says
-that it is not affine. Coefficients and bounds outside the signed 64-bit range
-are not affine; the check applies to the value of each node, not to the partial
-sums inside one node (Q-160).
+that it is not affine. Every coefficient and bound is a signed 64-bit integer,
+and so is every partial sum, difference and product inside one node, taken in the
+canonical form's operand order (Q-160).
 
 The canonical form is only the input of the walk. The read itself is evaluated
 as written.
@@ -18,7 +18,7 @@ as written.
 
 namespace Esm.Expr.Recurrence
 
-open Canonical.Typed (Expression Literal canonicalize)
+open Canonical.Typed (Expression Literal canonicalize Expression.render)
 
 /-! ## Canonical form of an index argument -/
 
@@ -53,10 +53,9 @@ def typedList : List Ast → Option (List Expression)
 end
 
 /-- The canonical form, or `none` when it is refused (a non-finite literal,
-`0/0`). The walk adds and multiplies operands, so the order the canonical form
-gives non-leaf operands does not matter and they share one sort key. -/
+`0/0`). It orders the operands of `+` and `*`, which decides their partial results. -/
 def canonicalIndex (e : Ast) : Option Expression := do
-  (canonicalize (fun _ => "") roundFloat "" (← typed e)).toOption
+  (canonicalize Expression.render roundFloat "" (← typed e)).toOption
 
 /-! ## The walk -/
 
@@ -94,21 +93,38 @@ def add (a b : Affine) : Affine :=
 def scale (n : Int) (a : Affine) : Affine :=
   ⟨n * a.coefficient, a.bounds.map fun (lo, hi) => (min (n * lo) (n * hi), max (n * lo) (n * hi))⟩
 
+/-- The left fold of `step` over the operands from the first one, each result in
+the signed 64-bit range. -/
+def running (step : Affine → Affine → Affine) (first : Affine) (rest : List Affine) :
+    Option Affine :=
+  rest.foldlM (fun acc b => (step acc b).checked) first
+
+def sub (a b : Affine) : Affine := a.add (b.scale (-1))
+
+/-- The product of the pinned values, each running product in the signed 64-bit
+range. -/
+def pinnedProduct : List Int → Option Int
+  | [] => some 1
+  | first :: rest => rest.foldlM (fun acc n => if int64 (acc * n) then some (acc * n) else none) first
+
 /-- A product is affine when every operand but at most one is pinned. -/
-def product (operands : List Affine) : Option Affine :=
-  let factor := (operands.filterMap pinned).prod
+def product (operands : List Affine) : Option Affine := do
+  let factor ← pinnedProduct (operands.filterMap pinned)
   match operands.filter (fun a => a.pinned.isNone) with
   | [] => some (constant factor)
   | [a] => some (a.scale factor)
   | _ => none
 
 def combine (op : String) (operands : List Affine) : Option Affine :=
-  if op = "+" then some (operands.foldl add (constant 0))
+  if op = "+" then
+    match operands with
+    | [] => some (constant 0)
+    | a :: rest => running add a rest
   else if op = "-" then
     match operands with
     | [] => none
     | [a] => some (a.scale (-1))
-    | a :: rest => some (rest.foldl (fun acc b => acc.add (b.scale (-1))) a)
+    | a :: rest => running sub a rest
   else if op = "*" then product operands
   else none
 

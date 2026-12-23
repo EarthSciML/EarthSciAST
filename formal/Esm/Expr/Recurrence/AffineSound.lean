@@ -92,24 +92,55 @@ theorem Describes.pinned {a : Affine} {k v : ℝ} {n : Int} (ha : a.Describes k 
       · cases h
     · simp [Affine.pinned, zero] at h
 
-private theorem describes_sum {k : ℝ} : ∀ {operands : List Affine} {values : List ℝ} {acc : Affine} {v : ℝ},
-    acc.Describes k v → List.Forall₂ (fun a v => a.Describes k v) operands values →
-      (operands.foldl Affine.add acc).Describes k (v + values.sum)
-  | _, _, _, _, hacc, .nil => by simpa using hacc
-  | _, _, _, _, hacc, .cons head tail => by
-    have := describes_sum (hacc.add head) tail
-    simpa [add_assoc] using this
-
-private theorem describes_difference {k : ℝ} : ∀ {operands : List Affine} {values : List ℝ} {acc : Affine} {v : ℝ},
-    acc.Describes k v → List.Forall₂ (fun a v => a.Describes k v) operands values →
-      (operands.foldl (fun acc b => acc.add (b.scale (-1))) acc).Describes k (v - values.sum)
-  | _, _, _, _, hacc, .nil => by simpa using hacc
-  | _, w :: rest, _, v, hacc, .cons head tail => by
-    have := describes_difference (hacc.add (head.scale (-1))) tail
-    have eq : v + ((-1 : ℤ) : ℝ) * w - rest.sum = v - (w :: rest).sum := by
-      rw [List.sum_cons]; push_cast; ring
-    rw [eq] at this
+/-- A running result whose every step describes `op` describes the left fold. -/
+private theorem describes_running {k : ℝ} {step : Affine → Affine → Affine} {op : ℝ → ℝ → ℝ}
+    (sound : ∀ {a b : Affine} {v w : ℝ}, a.Describes k v → b.Describes k w →
+      (step a b).Describes k (op v w)) :
+    ∀ {operands : List Affine} {values : List ℝ} {acc out : Affine} {v : ℝ},
+      acc.Describes k v → List.Forall₂ (fun a v => a.Describes k v) operands values →
+        running step acc operands = some out → out.Describes k (values.foldl op v)
+  | _, _, _, _, _, hacc, .nil, ok => by cases ok; exact hacc
+  | _, _, _, _, _, hacc, .cons head tail, ok => by
+    simp only [running, List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at ok
+    obtain ⟨next, one, ok⟩ := ok
+    cases checked_eq one
+    have := describes_running sound (sound hacc head) tail ok
     exact this
+
+theorem Describes.sub {a b : Affine} {k v w : ℝ} (ha : a.Describes k v) (hb : b.Describes k w) :
+    (a.sub b).Describes k (v - w) := by
+  have := ha.add (hb.scale (-1))
+  rwa [show v + ((-1 : ℤ) : ℝ) * w = v - w by push_cast; ring] at this
+
+private theorem foldl_add_eq (values : List ℝ) (v : ℝ) :
+    values.foldl (· + ·) v = v + values.sum := by
+  induction values generalizing v with
+  | nil => simp
+  | cons w rest ih => rw [List.foldl_cons, ih, List.sum_cons, add_assoc]
+
+private theorem foldl_sub_eq (values : List ℝ) (v : ℝ) :
+    values.foldl (· - ·) v = v - values.sum := by
+  induction values generalizing v with
+  | nil => simp
+  | cons w rest ih => rw [List.foldl_cons, ih, List.sum_cons, sub_sub]
+
+private theorem running_product {ns : List Int} {acc out : Int}
+    (ok : ns.foldlM (fun acc n => if int64 (acc * n) then some (acc * n) else none) acc = some out) :
+    out = acc * ns.prod := by
+  induction ns generalizing acc with
+  | nil => cases ok; simp
+  | cons n rest ih =>
+    simp only [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at ok
+    obtain ⟨next, one, ok⟩ := ok
+    split at one
+    · cases one; rw [ih ok, List.prod_cons, mul_assoc]
+    · cases one
+
+private theorem pinnedProduct_eq {ns : List Int} {factor : Int}
+    (ok : pinnedProduct ns = some factor) : factor = ns.prod := by
+  cases ns with
+  | nil => cases ok; rfl
+  | cons n rest => rw [running_product ok, List.prod_cons]
 
 /-- The product of all operands is the pinned factor times the others. -/
 private theorem product_split {k : ℝ} {operands : List Affine} {values : List ℝ}
@@ -135,8 +166,9 @@ theorem describes_product {k : ℝ} {operands : List Affine} {values : List ℝ}
     (h : List.Forall₂ (fun a v => a.Describes k v) operands values)
     (ok : product operands = some a) : a.Describes k values.prod := by
   obtain ⟨others, described, product⟩ := product_split h
-  unfold Affine.product at ok
-  rw [product]
+  simp only [Affine.product, Option.bind_eq_bind, Option.bind_eq_some_iff] at ok
+  obtain ⟨factor, pinnedOk, ok⟩ := ok
+  rw [product, ← pinnedProduct_eq pinnedOk]
   split at ok
   · rename_i none
     rw [none] at described
@@ -152,6 +184,33 @@ theorem describes_product {k : ℝ} {operands : List Affine} {values : List ℝ}
     rw [List.prod_singleton]
     exact head.scale _
   · cases ok
+
+/-- A left fold whose result the walk accepts has every partial result in the
+signed 64-bit range. -/
+private theorem running_prefix {step : Affine → Affine → Affine} : ∀ {rest : List Affine}
+    {first out : Affine}, running step first rest = some out → ∀ n, 0 < n → n ≤ rest.length →
+      ((rest.take n).foldl step first).checked = some ((rest.take n).foldl step first)
+  | [], _, _, _, n, positive, short => by simp at short; omega
+  | b :: rest, first, out, ok, n + 1, _, short => by
+    simp only [running, List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at ok
+    obtain ⟨next, one, ok⟩ := ok
+    cases checked_eq one
+    cases n with
+    | zero => exact one
+    | succ n => exact running_prefix (rest := rest) ok (n + 1) (by omega) (by simpa using short)
+
+/-- **The walk refuses an overflowing partial result.** If the walk accepts a `+`
+or an n-ary `-`, the running result over its operands in order, from the first,
+fits in signed 64 bits at every step. -/
+theorem combine_partials_fit {op : String} {first : Affine} {rest : List Affine} {out : Affine}
+    (operator : op = "+" ∨ op = "-" ∧ rest ≠ []) (ok : combine op (first :: rest) = some out)
+    (n : Nat) (positive : 0 < n) (short : n ≤ rest.length) :
+    let partialResult := (rest.take n).foldl (if op = "+" then add else sub) first
+    partialResult.checked = some partialResult := by
+  obtain rfl | ⟨rfl, more⟩ := operator
+  · exact running_prefix ok n positive short
+  · obtain ⟨second, others, rfl⟩ := List.exists_cons_of_ne_nil more
+    exact running_prefix ok n positive short
 
 end Affine
 
@@ -224,10 +283,15 @@ theorem walk_describes {frame : String} {range : String → Bounds} {values : St
       split at combine
       · rename_i eq
         subst eq
-        cases combine
         rw [polynomialValue_add]
-        have := Affine.describes_sum (Affine.describes_constant 0 (values frame)) described
-        simpa using this
+        generalize args.map (polynomialValue values) = operandValues at described ⊢
+        cases described with
+        | nil =>
+          cases combine
+          simpa using Affine.describes_constant 0 (values frame)
+        | cons head tail =>
+          rw [List.sum_cons, ← Affine.foldl_add_eq]
+          exact Affine.describes_running Affine.Describes.add head tail combine
       · split at combine
         · rename_i eq
           subst eq
@@ -241,8 +305,9 @@ theorem walk_describes {frame : String} {range : String → Bounds} {values : St
               cases combine
               simpa [differenceValue] using head.scale (-1)
             | cons second rest =>
-              cases combine
-              exact Affine.describes_difference head (.cons second rest)
+              have := Affine.describes_running Affine.Describes.sub head (.cons second rest) combine
+              rw [Affine.foldl_sub_eq] at this
+              exact this
         · split at combine
           · rename_i eq
             subst eq
@@ -478,8 +543,8 @@ theorem indexAffine_sound {env : Env Num} {frame : String} {range : String → B
   simp only [indexAffine, canonicalIndex, Option.bind_eq_bind, Option.bind_eq_some_iff] at ok
   obtain ⟨canonical, ⟨t, typedOk, canonicalOk⟩, walked⟩ := ok
   obtain ⟨arithmetic, value⟩ := typed_value arg written typedOk
-  have canonicalOk : canonicalize (fun _ => "") roundFloat "" t = .ok canonical := by
-    cases h : canonicalize (fun _ => "") roundFloat "" t with
+  have canonicalOk : canonicalize Expression.render roundFloat "" t = .ok canonical := by
+    cases h : canonicalize Expression.render roundFloat "" t with
     | error e => rw [h] at canonicalOk; cases canonicalOk
     | ok c => rw [h] at canonicalOk; cases canonicalOk; rfl
   obtain ⟨closed, preserved⟩ :=

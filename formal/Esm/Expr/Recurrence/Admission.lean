@@ -17,7 +17,8 @@ A single recurrence is a group of one member, so there is one check for both.
 
 `Refusal.outsideModel` is not a verdict on the document. It marks two things the
 model does not evaluate: a `join` on a recurrence definition, and a frame range
-that is not `1 … n` in steps of one (Q-161).
+off the recurrence axis that is not `1 … n` in steps of one. On the recurrence
+axis such a range is not well founded (Q-161).
 -/
 
 namespace Esm.Expr.Recurrence
@@ -217,23 +218,25 @@ inductive Axis where
   | dataDependent
   /-- Bounds that are not integer literals. -/
   | unresolved
+  /-- An output index with no declared range. -/
+  | undeclared
   deriving DecidableEq, Repr
 
-def Axis.ofRanges (extent : String → Option Nat) (symbol : String) : Ranges → Option Axis
-  | .nil => none
+def Axis.ofRanges (extent : String → Option Nat) (symbol : String) : Ranges → Axis
+  | .nil => .undeclared
   | .cons k tuple rest =>
     if k = symbol then
       match tuple.map literalInt with
-      | [some lo, some hi] => some (.interval lo hi)
+      | [some lo, some hi] => .interval lo hi
       | [some lo, some step, some hi] =>
-        some (if step = 1 then .interval lo hi else .stepped lo step hi)
-      | _ => some .unresolved
+        if step = 1 then .interval lo hi else .stepped lo step hi
+      | _ => .unresolved
     else ofRanges extent symbol rest
   | .fromSet k set rest =>
     if k = symbol then
-      some (match extent set with | some n => .interval 1 n | none => .dataDependent)
+      match extent set with | some n => .interval 1 n | none => .dataDependent
     else ofRanges extent symbol rest
-  | .fromRagged k _ _ rest => if k = symbol then some .dataDependent else ofRanges extent symbol rest
+  | .fromRagged k _ _ rest => if k = symbol then .dataDependent else ofRanges extent symbol rest
 
 structure Frame where
   symbols : List String
@@ -255,11 +258,8 @@ def cellOf (extent : String → Option Nat) (d : Definition) : Except Refusal Ce
     let symbols := outputNames out
     unless symbols.length = out.length ∧ out.length = d.rank ∧ symbols.Nodup do
       refuse d (some .unsupportedForm) "the right-hand side is not a faq over the variable's frame"
-    let axes ← symbols.mapM fun k => match Axis.ofRanges extent k ranges with
-      | some axis => pure axis
-      | none => refuse d none s!"recurrence whose output index {k} has no declared range"
     return {
-      frame := ⟨symbols, axes⟩
+      frame := ⟨symbols, symbols.map fun k => Axis.ofRanges extent k ranges⟩
       scope := rangeBounds extent ranges
       occurrences := occurrencesInRanges extent [] true ranges ++ occurrencesIn extent [] true parts }
   match d.rhs with
@@ -321,6 +321,22 @@ structure Member where
   /-- `none` for a member that reads its peers at the written cell only. -/
   axis : Option Nat
 
+/-- What the format asks of the frame's ranges: every one is declared and known
+before the sweep, and the recurrence axis is a unit-step interval from 1 (Q-161). -/
+def checkRanges (d : Definition) (axes : List Axis) (axis : Option Nat) : Except Refusal Unit := do
+  if axes.contains .undeclared then
+    refuse d (some .notWellFounded) "an output index has no declared range"
+  if let some position := axis then
+    match axes[position]? with
+    | some (.interval lo _) =>
+      if lo ≠ 1 then refuse d (some .notWellFounded) "the recurrence axis does not start at 1"
+    | some (.stepped ..) =>
+      refuse d (some .notWellFounded) "the recurrence axis is not a unit-step ascending interval"
+    | some .dataDependent => refuse d (some .notWellFounded) "the recurrence axis is ragged or derived"
+    | _ => refuse d (some .unsupportedForm) "the recurrence axis is not statically resolvable"
+  if axes.any fun a => a == .dataDependent || a == .unresolved then
+    refuse d (some .unsupportedForm) "an output range is not statically resolvable"
+
 def checkMember (extent : String → Option Nat) (names : List String) (d : Definition) :
     Except Refusal Member := do
   let cell ← cellOf extent d
@@ -333,21 +349,40 @@ def checkMember (extent : String → Option Nat) (names : List String) (d : Defi
   let axis := axes.head?
   unless axes.all (some · == axis) do
     refuse d (some .notWellFounded) "two causal reads disagree on the recurrence axis"
-  for (range, position) in cell.frame.axes.zipIdx do
-    let onAxis := axis == some position
-    match range with
-    | .interval lo _ =>
-      unless lo = 1 do refuse d none "recurrence over a range that does not start at 1"
-    | .stepped _ _ _ =>
-      if onAxis then
-        refuse d (some .notWellFounded) "the recurrence axis is not a unit-step ascending interval"
-      else refuse d none "recurrence over a stepped range"
-    | .dataDependent =>
-      if onAxis then refuse d (some .notWellFounded) "the recurrence axis is ragged or derived"
-      else refuse d (some .unsupportedForm) "an output range is not statically resolvable"
-    | .unresolved =>
-      refuse d (some .unsupportedForm) "an output range is not statically resolvable"
+  checkRanges d cell.frame.axes axis
   return ⟨d, cell.frame, admitted, axis⟩
+
+private theorem checkRanges_ok {d : Definition} {axes : List Axis} {axis : Option Nat}
+    (ok : checkRanges d axes axis = .ok ()) :
+    .undeclared ∉ axes ∧
+      ∀ position, axis = some position → ∃ hi, axes[position]? = some (.interval 1 hi) := by
+  unfold checkRanges at ok
+  by_cases missing : axes.contains .undeclared = true
+  · rw [ite_eq_left missing] at ok; cases ok
+  · refine ⟨by simpa using missing, ?_⟩
+    rintro position rfl
+    simp only [missing, bind, Except.bind, pure, Except.pure] at ok
+    cases at_ : axes[position]? with
+    | none => simp [at_, refuse] at ok
+    | some range =>
+      cases range with
+      | interval lo hi =>
+        by_cases one : lo = 1
+        · exact ⟨hi, by rw [one]⟩
+        · simp [at_, one, refuse] at ok
+      | _ => simp [at_, refuse] at ok
+
+/-- A member that passes its checks has a declared range for every output index,
+and one that folds along an axis has a unit-step range from 1 on it. -/
+theorem checkMember_ranges {extent : String → Option Nat} {names : List String} {d : Definition}
+    {m : Member} (ok : checkMember extent names d = .ok m) :
+    .undeclared ∉ m.frame.axes ∧
+      ∀ position, m.axis = some position → ∃ hi, m.frame.axes[position]? = some (.interval 1 hi) := by
+  simp only [checkMember, bind, Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | cases ok; done
+    | (cases ok; exact checkRanges_ok (by assumption))
 
 /-! ## Groups -/
 
@@ -393,6 +428,8 @@ def checkGroup (extent : String → Option Nat) (definitions : List Definition) 
   let some ordered := withinCellOrder members.length members |
     refuse ((onSameCellCycle members).getD first).definition (some .notWellFounded)
       "the members read each other in a cycle at one cell"
+  unless leader.frame.axes.all (fun | .interval lo _ => lo == 1 | _ => false) do
+    refuse leader.definition none "recurrence with a frame range off its axis that is not 1 … n"
   return some {
     members := ordered
     extents := leader.frame.axes.map fun

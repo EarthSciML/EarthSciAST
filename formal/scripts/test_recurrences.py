@@ -183,6 +183,25 @@ class Recurrences(unittest.TestCase):
             "scaled by a range": (node("*", "k", "a"), lag, None),
             "other operator": (node("floor", "k"), {}, None),
             "outside 64 bits": (node("+", "k", -huge, -huge, -1), {}, None),
+            "partial sum outside": (node("+", "k", -huge, -huge, -1, huge, huge), {}, None),
+            "partial product outside": (
+                node("-", "k", node("*", 4, huge, "zero"), 1),
+                {"zero": [0, 0]},
+                None,
+            ),
+            # The negated operand is no partial result: 2^63 is outside, -1 + 2^63 is not.
+            "subtraction of -2^63": (
+                node("-", node("-", "k", 1), -2 * huge, huge, huge),
+                {},
+                (1, True),
+            ),
+            # The canonical form orders the two products by their JSON, `[-3,…` before
+            # `[2,…`, so the running sum passes below -2^63 whichever is written first.
+            "order of non-leaf operands": (
+                node("+", node("*", 2, "big"), node("*", -3, "big"), "k", node("*", 1, "big"), -1),
+                {"big": [huge, huge]},
+                None,
+            ),
         }
         documents = [
             document(
@@ -220,6 +239,12 @@ class Recurrences(unittest.TestCase):
         back_k = index("s", node("-", "k", 1), "j")
         back_j = index("s", "k", node("-", "j", 1))
         rows = {
+            "start other than 1 on the second axis": (
+                {**plane(back_j), "ranges": {"k": [2, 4], "j": [0, 3]}},
+                two,
+                ill,
+            ),
+            "omitted off-axis range": ({**plane(back_k), "ranges": {"k": [1, 4]}}, two, ill),
             "strided axis": (ranged([1, 2, 4]), one, ill),
             "descending axis": (ranged([4, -1, 1]), one, ill),
             "derived axis": (ranged({"from": "derived"}), one, ill),
@@ -247,6 +272,18 @@ class Recurrences(unittest.TestCase):
                     (code, "/models/R/equations/0/rhs"),
                     result,
                 )
+
+    def test_unmodelled_off_axis_range_is_not_a_rejection(self):
+        # The format allows it; the model does not evaluate it.
+        read = index("s", node("-", "k", 1), "j")
+        rhs = {
+            **sweep(read),
+            "output_idx": ["k", "j"],
+            "ranges": {"k": [1, 4], "j": [2, 3]},
+        }
+        [result] = analyse([document([("s", rhs)], {"s": ["steps", "steps"]})])
+        self.assertNotIn("recurrences", result, result)
+        self.assertFalse(str(result.get("code")).startswith("recurrence_"), result)
 
     def test_whole_array_carrier(self):
         read = index("s", node("-", "k", 1))
