@@ -179,7 +179,8 @@ function affineInSym(e: Expr, sym: string, env: ReadonlyMap<string, Bounds>): Af
 
 /**
  * The walk itself, in exact `bigint` arithmetic so that the signed 64-bit range
- * the spec bounds it by is checked exactly rather than through doubles.
+ * the spec bounds every partial sum and product by is checked exactly rather
+ * than through doubles.
  */
 interface ExactAffine {
   coef: bigint
@@ -210,8 +211,7 @@ function walkAffine(
     // still affine, the lag's sign unproven rather than illegal (fixture 08).
     const b = env.get(e)
     if (b === undefined) return { coef: 0n }
-    if (!Number.isSafeInteger(b[0]) || !Number.isSafeInteger(b[1])) return { coef: 0n }
-    return { coef: 0n, konst: [BigInt(b[0]), BigInt(b[1])] }
+    return checkedAffine({ coef: 0n, konst: [BigInt(b[0]), BigInt(b[1])] })
   }
   const literal = numericValue(e)
   if (literal !== undefined) {
@@ -1009,21 +1009,46 @@ function checkRecurrenceEquation(
       )
     }
   }
+  // The ranges are the frame-declaring `faq`'s: the indexed-`faq` LHS's own
+  // when the LHS is that form, else the RHS aggregate's.
+  const ranges = ((target.frame !== undefined
+    ? target.frameRanges
+    : isExprNode(rhs) && rhs.op === 'faq'
+      ? rhs.ranges
+      : undefined) ?? {}) as Record<string, unknown>
+  // Every output index declares a range, and the recurrence axis starts at 1. A
+  // start this pass cannot resolve to an integer is not judged.
+  const undeclared = frameNames.find((n) => ranges[n] === undefined || ranges[n] === null)
+  if (undeclared !== undefined) {
+    return finding(
+      ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
+      `axis '${undeclared}' of the recurrence definition of '${shown}' has no declared range. ` +
+        "The sweep's order is read off the frame's ranges, so a recurrence declares one for " +
+        'every output index (esm-spec §4.3.1.1).',
+      undeclared,
+    )
+  }
+  if (axis !== undefined) {
+    const sym = frameNames[axis]
+    const start = symbolBounds(ranges[sym], esmFile)?.[0]
+    if (start !== undefined && start !== 1) {
+      return finding(
+        ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
+        `the recurrence axis '${sym}' of the definition of '${shown}' starts at ${start}, not 1. ` +
+          `A self-read \`index(${varName}, …)\` names a position of the array, counted from 1, ` +
+          `so '${sym}' is the position being written only when its range starts at 1 ` +
+          '(esm-spec §4.3.1.1).',
+        sym,
+      )
+    }
+  }
   if (result !== undefined) {
     // The frame, for the §4.3.1.2 comparison across a group's members: output
     // indices, each axis's range as the validator resolves it, and the axis.
-    // The ranges are the frame-declaring `faq`'s: the indexed-`faq` LHS's own
-    // when the LHS is that form, else the RHS aggregate's.
-    const ranges =
-      target.frame !== undefined
-        ? (target.frameRanges ?? {})
-        : isExprNode(rhs) && rhs.op === 'faq'
-          ? (rhs.ranges ?? {})
-          : {}
     result.frame = JSON.stringify([
       frameNames,
       frameNames.map((n) => {
-        const spec = (ranges as Record<string, unknown>)[n]
+        const spec = ranges[n]
         const b = spec === undefined ? undefined : symbolBounds(spec, esmFile)
         return b ?? JSON.stringify(spec ?? null)
       }),

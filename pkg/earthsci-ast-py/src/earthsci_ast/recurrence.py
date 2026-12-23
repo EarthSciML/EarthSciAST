@@ -30,10 +30,10 @@ The two axes the consumers genuinely differ on are parameters, not code paths:
 * how an index symbol's integer bounds are resolved (``symbol_bounds``) — the
   validator resolves ``{"from": NAME}`` against the document registry, the
   evaluator against the already-resolved ranges in scope;
-* whether the recurrence axis must be a static unit-step ascending interval
-  (``require_static_axis``) — the evaluator needs one to sweep at all; the
-  validator does not enforce it, mirroring the Rust validator, which leaves that
-  rejection to the runtime.
+* whether every frame axis must be a static unit-step ascending interval
+  (``require_static_axis``) — the evaluator needs one to sweep at all. The
+  validator only refuses an axis with no declared range and a recurrence axis
+  known to start anywhere but 1, and leaves the rest to the evaluator.
 """
 
 from __future__ import annotations
@@ -187,7 +187,8 @@ def _affine_in_sym(
     is never defensible.
 
     The procedure is the normative coefficient walk of esm-spec §4.3.1.1, run
-    over the index argument's canonical form.
+    over the index argument's canonical form. Python integers do not overflow,
+    so every partial result is checked against the signed 64-bit range here.
     """
     canonical = _canonical_index(node)
     if canonical is None:
@@ -229,15 +230,19 @@ def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affin
         coef, konst = parts[0]
         return _checked(-coef, (-konst[1], -konst[0]) if konst is not None else None)
     if op in ("+", "-"):
-        coef, konst = parts[0]
+        acc: _Affine | None = parts[0]
         for c, k in parts[1:]:
+            coef, konst = acc
             if op == "+":
                 coef += c
                 konst = (konst[0] + k[0], konst[1] + k[1]) if konst and k else None
             else:
                 coef -= c
                 konst = (konst[0] - k[1], konst[1] - k[0]) if konst and k else None
-        return _checked(coef, konst)
+            acc = _checked(coef, konst)
+            if acc is None:
+                return None
+        return acc
     # `*`: every operand but at most one must be PINNED (coefficient 0, one
     # value); the result is the remaining operand scaled by their product.
     # Otherwise the coefficient, the half that must be provable, is unknown.
@@ -246,6 +251,8 @@ def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affin
     for c, k in parts:
         if c == 0 and k is not None and k[0] == k[1]:
             scale *= k[0]
+            if not _in_i64(scale):
+                return None
         elif rest is None:
             rest = (c, k)
         else:
@@ -755,6 +762,22 @@ def analyze_recurrence(
     # Every read set the axis or raised, except a group member whose every
     # causal read is a same-cell peer read, which folds along no axis itself.
     assert axis is not None or (peer_set and same_cell)
+    for name in idx_names:
+        if frame_ranges.get(name) is None:
+            raise _not_wellfounded(
+                f"axis '{name}' of the recurrence definition of '{named}' has no declared "
+                f"range. The sweep's order is read off the frame's ranges, so a recurrence "
+                f"declares one for every output index (esm-spec §4.3.1.1)."
+            )
+    if axis is not None:
+        bounds = symbol_bounds(frame_ranges.get(idx_names[axis]))
+        if bounds is not None and bounds[0] != 1:
+            raise _not_wellfounded(
+                f"the recurrence axis '{idx_names[axis]}' of the definition of '{named}' starts "
+                f"at {bounds[0]}, not 1. A self-read `index({named}, …)` names a position of "
+                f"the array, counted from 1, so the axis's symbol is the position being "
+                f"written only when its range starts at 1 (esm-spec §4.3.1.1)."
+            )
     return Recurrence(
         var=var,
         idx_names=idx_names,
@@ -764,6 +787,29 @@ def analyze_recurrence(
         lag_proven=lag_proven,
         same_cell=same_cell,
     )
+
+
+def peers_read_at_cell(
+    rhs: Any,
+    peers: list[str],
+    idx_names: list[str],
+    frame_ranges: dict[str, Any],
+    symbol_bounds: Callable[[Any], tuple[int, int] | None],
+) -> set[str]:
+    """The ``peers`` that ``rhs`` reads at exactly the cell being written: a lag
+    of exactly 0 on every axis by the coefficient walk, however the index is
+    spelled (esm-spec §4.3.1.2 rule 1)."""
+    frame_env = {n: b for n in idx_names if (b := symbol_bounds(frame_ranges.get(n))) is not None}
+    reads, _ = find_self_reads(rhs, peers, symbol_bounds)
+    return {
+        read.target
+        for read in reads
+        if len(read.args) == len(idx_names)
+        and all(
+            _classify_self_index(arg, sym, {**frame_env, **read.env})[0] == _IDENTITY
+            for arg, sym in zip(read.args, idx_names)
+        )
+    }
 
 
 def cell_restricted_body(node: Any, idx_names: list[str], make_node: Callable[[dict], Any]) -> Any:

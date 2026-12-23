@@ -33,6 +33,7 @@ from earthsci_ast.error_handling import (
     RECURRENCE_NOT_WELLFOUNDED,
     RECURRENCE_UNSUPPORTED_FORM,
 )
+from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.numpy_interpreter import EvalContext, NumpyInterpreterError, sweep_recurrence
 from earthsci_ast.parse import SchemaValidationError, load_path, load_string
 from earthsci_ast.inline_tests import run_inline_tests
@@ -400,6 +401,74 @@ _MALFORMED_PROBES: dict[str, tuple[dict, str]] = {
 def test_malformed_self_read_is_rejected_with_its_code(probe: str) -> None:
     body, expected_code = _MALFORMED_PROBES[probe]
     assert expected_code in _load_codes(_probe_document(body, tests=False))
+
+
+def test_only_the_running_difference_is_bounded_not_the_negated_operand() -> None:
+    """``(k - 1) - (-2^63) - 2^62 - 2^62`` has lag 1 and every running difference
+    fits in 64 bits, although 2^63 does not (esm-spec §4.3.1.1)."""
+    back = {"op": "-", "args": ["k", 1]}
+    index = {"op": "-", "args": [back, -(2**63), 2**62, 2**62]}
+    assert _load_codes(_probe_document({"op": "index", "args": ["s", index]}, tests=False)) == []
+
+
+@pytest.mark.parametrize(
+    "ranges, expected",
+    [
+        # Only the recurrence axis has to start at 1.
+        ({"k": [1, 4], "j": [2, 3]}, None),
+        ({"k": [2, 5], "j": [1, 2]}, RECURRENCE_NOT_WELLFOUNDED),
+        ({"k": [1, 4]}, RECURRENCE_NOT_WELLFOUNDED),
+    ],
+)
+def test_the_build_checks_the_frame_ranges_as_the_validator_does(
+    ranges: dict, expected: str | None
+) -> None:
+    from earthsci_ast.recurrence import RecurrenceError, analyze_recurrence
+    from earthsci_ast.structural_checks import _recurrence_symbol_bounds
+
+    read = {"op": "index", "args": ["s", {"op": "-", "args": ["k", 1]}, "j"]}
+    rhs = {"op": "faq", "args": [], "output_idx": ["k", "j"], "ranges": ranges, "expr": read}
+    for static in (False, True):
+        try:
+            analyze_recurrence(
+                "s",
+                "s",
+                rhs,
+                symbol_bounds=lambda spec: _recurrence_symbol_bounds(spec, {}),
+                require_static_axis=static,
+            )
+            code = None
+        except RecurrenceError as err:
+            code = err.code
+        assert code == expected
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "k",
+        {"op": "+", "args": ["k", 0]},
+        {"op": "*", "args": [1, "k"]},
+        {"op": "-", "args": [{"op": "+", "args": ["k", 1]}, 1]},
+    ],
+)
+def test_a_peer_at_the_written_cell_is_ordered_first_however_it_is_spelled(spelling) -> None:
+    """``b`` precedes ``a`` in the document and reads it at the cell being
+    written, so the sweep visits ``a`` first (esm-spec §4.3.1.2 rule 1)."""
+    from earthsci_ast.recurrence_group import _order_within_cell
+
+    def member(body: ExprNode) -> ExprNode:
+        return ExprNode(op="faq", args=[], output_idx=["k"], ranges={"k": [1, 4]}, expr=body)
+
+    def node(e):
+        return ExprNode(op=e["op"], args=[node(a) for a in e["args"]]) if isinstance(e, dict) else e
+
+    def read(name: str, index) -> ExprNode:
+        return ExprNode(op="index", args=[name, node(index)])
+
+    back = {"op": "-", "args": ["k", 1]}
+    rhs_of = {"b": member(read("a", spelling)), "a": member(read("b", back))}
+    assert _order_within_cell(["b", "a"], rhs_of, {}) == ["a", "b"]
 
 
 def test_data_valued_lag_refusal_names_the_contraction() -> None:

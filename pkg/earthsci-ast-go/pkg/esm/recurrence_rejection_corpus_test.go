@@ -53,7 +53,7 @@ type recurrenceRejectionCase struct {
 // recurrenceRejectionCaseCount pins the corpus SIZE. Without it a case dropped
 // upstream is a silent reduction in coverage: the sweep would still pass, over
 // fewer documents. Raise it when the corpus grows.
-const recurrenceRejectionCaseCount = 16
+const recurrenceRejectionCaseCount = 24
 
 // recurrencePreemptingCodes are the diagnoses that must NOT come back for any
 // corpus case. Each would mean the recurrence check never got to own the
@@ -128,7 +128,7 @@ func TestRecurrenceRejectionCorpusPinsCodeAndPathOnly(t *testing.T) {
 // Go's trivial-DAE self-edge drop sits on the ApplyDAEContract path, NOT inside
 // validation, so no cycle check can pre-empt the recurrence diagnosis here — the
 // hazard CONFORMANCE_SPEC §5.19.5 "The exemption is gated on CANDIDACY, not on
-// well-foundedness" describes. These eight cases are what would catch a
+// well-foundedness" describes. These cases are what would catch a
 // regression that moved such a check onto the validate path.
 func TestRecurrenceRejectionCorpus(t *testing.T) {
 	corpus := loadRecurrenceRejectionCorpus(t)

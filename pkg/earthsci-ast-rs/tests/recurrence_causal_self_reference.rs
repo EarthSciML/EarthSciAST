@@ -640,7 +640,7 @@ fn the_shared_rejection_corpus_agrees_on_code_and_path() {
     );
 
     let cases = corpus["cases"].as_array().expect("cases is an array");
-    assert_eq!(cases.len(), 16, "the corpus size is itself a pin");
+    assert_eq!(cases.len(), 24, "the corpus size is itself a pin");
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let want_code = case["expected_code"].as_str().expect("expected_code");

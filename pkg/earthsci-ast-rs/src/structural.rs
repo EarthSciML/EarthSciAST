@@ -3179,6 +3179,40 @@ fn check_recurrence_equation(
     } else {
         rhs.as_ref()
     };
+    // Every output index declares a range, and the recurrence axis starts at 1.
+    let declared = |n: &String| match frame_node {
+        crate::Expr::Operator(node) => node.ranges.as_ref().and_then(|m| m.get(n)),
+        _ => None,
+    };
+    let start = |d: usize| declared(&idx_names[d]).and_then(&bounds).map(|b| b.0);
+    let bad_range = if let Some(n) = idx_names.iter().find(|n| declared(n).is_none()) {
+        Some((
+            n,
+            format!(
+                "axis '{n}' of the recurrence definition of '{shown}' has no declared range. \
+                 The sweep's order is read off the frame's ranges, so a recurrence declares one \
+                 for every output index (esm-spec §4.3.1.1)."
+            ),
+        ))
+    } else {
+        fold.axis.and_then(|d| {
+            let lo = start(d).filter(|&lo| lo != 1)?;
+            let n = &idx_names[d];
+            Some((
+                n,
+                crate::causal_self_read::axis_start_message(&shown, n, lo),
+            ))
+        })
+    };
+    if let Some((axis, message)) = bad_range {
+        push(
+            errors,
+            StructuralErrorCode::RecurrenceNotWellfounded,
+            message,
+            Some(axis),
+        );
+        return None;
+    }
     let ranges = match frame_node {
         crate::Expr::Operator(node) if node.op == "faq" => node.ranges.as_ref().map(|m| {
             idx_names

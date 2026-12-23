@@ -79,8 +79,9 @@ pub(crate) struct Affine {
 }
 
 /// The coefficient walk of esm-spec §4.3.1.1, over the canonical form of `e`
-/// (`crate::canonicalize`). An index argument the canonical form refuses, or
-/// whose walk leaves the signed 64-bit range, is not affine.
+/// (`crate::canonicalize`). An index argument the canonical form refuses is not
+/// affine, and neither is one whose walk leaves the signed 64-bit range, at a
+/// partial sum or product of a node as at its result.
 pub(crate) fn affine_in_sym(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
     let canonical = crate::canonicalize::canonicalize(e).ok()?;
     walk_affine(&canonical, sym, env)
@@ -125,9 +126,7 @@ fn walk_affine(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
             .iter()
             .try_fold(args[0].clone(), |acc, a| acc.add(a)),
         ("-", [a]) => a.neg(),
-        ("-", [first, rest @ ..]) => rest
-            .iter()
-            .try_fold(first.clone(), |acc, b| acc.add(&b.neg()?)),
+        ("-", [first, rest @ ..]) => rest.iter().try_fold(first.clone(), |acc, b| acc.sub(b)),
         // Every operand but at most one must be pinned; the remaining one
         // (or `1`) is scaled by the product of the pinned values.
         ("*", [_, ..]) => {
@@ -164,6 +163,17 @@ impl Affine {
         };
         Some(Affine {
             coef: self.coef.checked_add(b.coef)?,
+            konst,
+        })
+    }
+
+    fn sub(self, b: &Affine) -> Option<Affine> {
+        let konst = match self.konst.zip(b.konst) {
+            Some(((la, ha), (lb, hb))) => Some((la.checked_sub(hb)?, ha.checked_sub(lb)?)),
+            None => None,
+        };
+        Some(Affine {
+            coef: self.coef.checked_sub(b.coef)?,
             konst,
         })
     }
@@ -372,6 +382,15 @@ pub(crate) struct Fold {
     pub(crate) same_cell: Vec<String>,
 }
 
+/// Why a recurrence axis whose range starts at `lo`, not 1, is refused.
+pub(crate) fn axis_start_message(var: &str, axis: &str, lo: i64) -> String {
+    format!(
+        "the recurrence axis '{axis}' of the definition of '{var}' starts at {lo}, not 1. A \
+         self-read names a position of the array, counted from 1, so '{axis}' is the position \
+         being written only when its range starts at 1 (esm-spec §4.3.1.1)."
+    )
+}
+
 /// How one index argument of a causal read relates to its frame symbol,
 /// written in terms of the LAG `sym - <index expression>`, so a positive lag is
 /// an earlier position.
@@ -569,6 +588,20 @@ mod tests {
         // Leaving the signed 64-bit range is not affine.
         let big = serde_json::json!({"op": "*", "args": ["k", i64::MAX, 2]});
         assert_eq!(coef_of(big), None);
+    }
+
+    /// Every partial result of a node is bounded, in the canonical form's
+    /// operand order; the negated operand of a `-` is not one of them.
+    #[test]
+    fn partial_results_stay_in_the_signed_64_bit_range() {
+        let half = 1i64 << 62;
+        let sum = serde_json::json!({"op": "+", "args": ["k", -half, -half, -1, half, half]});
+        assert_eq!(coef_of(sum), None);
+        let back = serde_json::json!({"op": "-", "args": ["k", 1]});
+        let difference = serde_json::json!({"op": "-", "args": [back, i64::MIN, half, half]});
+        let e: Expr = serde_json::from_value(difference).expect("expression parses");
+        let a = affine_in_sym(&e, "k", &SymbolBounds::new()).expect("affine");
+        assert_eq!((a.coef, a.konst), (1, Some((-1, -1))));
     }
 
     /// The lag bounds of an n-ary `-` are the left fold's.

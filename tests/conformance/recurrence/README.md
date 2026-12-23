@@ -90,7 +90,7 @@ binding whose cycle detector or trivial-DAE factoring treats a self-read as a
 cycle *rejects a legal document*, which is the same defect as admitting an
 illegal one.
 
-`rejections.json` beside this file is the negative half: eight malformed
+`rejections.json` beside this file is the negative half: malformed
 self-references, each pinned on its `(code, path)` pair and driven by **all
 five** bindings. It pins no message prose, deliberately — see its `pinned` block.
 

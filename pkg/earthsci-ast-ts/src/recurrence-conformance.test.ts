@@ -2,7 +2,7 @@
  * Drives the shared recurrence-rejection corpus
  * (`tests/conformance/recurrence/rejections.json`).
  *
- * The eight malformed causal self-references of esm-spec §4.3.1.1 *Rejections*
+ * The malformed causal self-references of esm-spec §4.3.1.1 *Rejections*
  * that EVERY binding must refuse, executing or not (CONFORMANCE_SPEC §5.19.5).
  * TypeScript evaluates no array numerics, so refusing these — with the right
  * code, at the right pointer — is the whole of its implementation of the
@@ -11,7 +11,7 @@
  * **Why a SHARED corpus and not just this binding's own tests.** Because the
  * failure this pins is invisible locally. Gating the cadence seeder's self-edge
  * exemption on well-foundedness rather than on candidacy silently converts every
- * one of these eight from its specific code into a single `load_error`: the read
+ * one of these from its specific code into a single `load_error`: the read
  * is ill-founded, so it is by definition not a well-founded recurrence, so the
  * exemption misses it, so the cycle check fires and pre-empts the diagnosis. The
  * document is still rejected, so a suite asserting "it failed" still passes, and
@@ -61,11 +61,11 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
     expect(corpus.pinned.message).toBe(false)
   })
 
-  it('carries all sixteen rejection cases', () => {
+  it('carries all 24 rejection cases', () => {
     // A dropped case would otherwise be silent coverage loss: `it.each` over a
     // shortened list still reports all green.
-    expect(corpus.cases).toHaveLength(16)
-    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(16)
+    expect(corpus.cases).toHaveLength(24)
+    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(24)
   })
 
   it.each(corpus.cases.map((c) => [c.id, c] as const))(
