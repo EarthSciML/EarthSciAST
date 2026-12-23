@@ -129,6 +129,9 @@ fn elementwise(op: &str) -> bool {
     crate::op_registry::is_scalar_operator(op)
 }
 
+type OperandMapper<'a, E> = dyn FnMut(&E, &str, usize) -> E + 'a;
+type MemoKey = (usize, bool, bool);
+
 /// How the rules read and build the nodes of one representation.
 trait Tree {
     type E: Clone;
@@ -143,14 +146,14 @@ trait Tree {
     /// A key under which a walk of `e` is memoized (shared sub-trees).
     fn memo_key(e: &Self::E) -> Option<usize>;
     /// `e` with `f(child, field, position)` applied to every child expression.
-    fn map_operands(e: &Self::E, f: &mut dyn FnMut(&Self::E, &str, usize) -> Self::E) -> Self::E;
+    fn map_operands(e: &Self::E, f: &mut OperandMapper<'_, Self::E>) -> Self::E;
 }
 
 struct Simplifier<T: Tree> {
     fired: usize,
-    /// Per node and value-path flag: the node (kept alive so its address is
-    /// not reused) and its result.
-    memo: HashMap<(usize, bool, bool), (T::E, T::E)>,
+    /// Per node, value-path flag, and gather-base flag: the node (kept alive
+    /// so its address is not reused) and its result.
+    memo: HashMap<MemoKey, (T::E, T::E)>,
     ids: HashMap<usize, (T::E, bool)>,
     faults: HashMap<usize, (T::E, bool)>,
 }
@@ -695,7 +698,7 @@ impl Tree for Typed {
         }
     }
 
-    fn map_operands(e: &Expr, f: &mut dyn FnMut(&Expr, &str, usize) -> Expr) -> Expr {
+    fn map_operands(e: &Expr, f: &mut OperandMapper<'_, Expr>) -> Expr {
         let Expr::Operator(node) = e else {
             return e.clone();
         };
@@ -840,7 +843,7 @@ impl Tree for Json {
         None
     }
 
-    fn map_operands(e: &Value, f: &mut dyn FnMut(&Value, &str, usize) -> Value) -> Value {
+    fn map_operands(e: &Value, f: &mut OperandMapper<'_, Value>) -> Value {
         let Some(map) = e.as_object() else {
             return e.clone();
         };
