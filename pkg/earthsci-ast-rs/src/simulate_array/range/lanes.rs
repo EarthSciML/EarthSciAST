@@ -2139,7 +2139,7 @@ impl Rewriter<'_> {
         };
         let mut n = ExpressionNode::clone(f);
         let ranges = n.ranges.get_or_insert_with(HashMap::new);
-        if outs.iter().any(|o| literal(o))
+        if outs.iter().any(&literal)
             && outs
                 .iter()
                 .zip(cover.iter().zip(&bounds).filter(|(c, _)| **c))
