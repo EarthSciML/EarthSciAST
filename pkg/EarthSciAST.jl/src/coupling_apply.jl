@@ -64,60 +64,50 @@ end
 Return the sorted list of fully-qualified species names that appear both as
 the LHS dependent variable of an explicit `D(X, t) = ...` equation in any
 `models[*]` (including subsystems) AND as a substrate or product of a
-reaction in any `reaction_systems[*]` (after namespacing).
+reaction in any `reaction_systems[*]` (after namespacing), except where one
+`operator_compose` entry names both the top-level component that holds the
+equation and the species' top-level reaction system: that entry sums the two
+right-hand sides, so neither shadows the other (esm-libraries-spec §4.7.5,
+"Conflict detection").
 
 Used by `flatten` to throw `ConflictingDerivativeError` before any lowering,
 and by `validate_structural` to catch the same class of error at load time.
 """
 function _find_conflicting_derivatives(file::EsmFile)::Vector{String}
-    explicit_lhs = Set{String}()
-    if file.models !== nothing
-        for (name, model) in file.models
-            _collect_explicit_derivative_lhs!(explicit_lhs, model, name)
-        end
+    (file.models === nothing || file.reaction_systems === nothing) && return String[]
+    # Each explicit derivative: the species it names and its top-level component.
+    explicit = Set{Tuple{String, String}}()
+    for (name, model) in file.models
+        _collect_explicit_derivative_lhs!(explicit, model, name, name)
     end
-
     reaction_species = Set{String}()
-    if file.reaction_systems !== nothing
-        for (name, rsys) in file.reaction_systems
-            _collect_reaction_species!(reaction_species, rsys, name)
-        end
+    for (name, rsys) in file.reaction_systems
+        _collect_reaction_species!(reaction_species, rsys, name)
     end
-
-    conflicting = sort!(collect(intersect(explicit_lhs, reaction_species)))
-
-    # operator_compose is ADDITIVE-merge coupling: a model's explicit `D(X)` for a
-    # reaction species X is an operator CONTRIBUTION that flatten SUMS with the
-    # reaction ODE (per-species / non-generic transport), not an over-determining
-    # redefinition. The generic `_var` operator already relies on this (it just
-    # defers naming X); naming X explicitly is the same additive merge. So a
-    # species whose reaction system participates in an operator_compose coupling is
-    # not a conflict.
-    if !isempty(conflicting) && !isempty(file.coupling)
-        op_systems = Set{String}()
-        for entry in file.coupling
-            entry isa CouplingOperatorCompose || continue
-            for s in entry.systems
-                push!(op_systems, String(s))
-            end
-        end
-        isempty(op_systems) ||
-            filter!(c -> !(String(split(c, '.')[1]) in op_systems), conflicting)
+    composed = [Set{String}(e.systems) for e in file.coupling if e isa CouplingOperatorCompose]
+    conflicting = Set{String}()
+    for (species, holder) in explicit
+        species in reaction_species || continue
+        system = _component_root(species)
+        any(names -> holder in names && system in names, composed) && continue
+        push!(conflicting, species)
     end
-    return conflicting
+    return sort!(collect(conflicting))
 end
 
-function _collect_explicit_derivative_lhs!(acc::Set{String}, model::Model, prefix::String)
+function _collect_explicit_derivative_lhs!(
+        acc::Set{Tuple{String, String}}, model::Model, prefix::String, component::String
+    )
     for eq in model.equations
         raw = differential_lhs_variable(eq.lhs)
         raw === nothing && continue
         # A bare name refers to a variable in this model's scope.
-        push!(acc, occursin('.', raw) ? raw : "$(prefix).$(raw)")
+        push!(acc, (occursin('.', raw) ? raw : "$(prefix).$(raw)", component))
     end
     for (sub_name, sub) in model.subsystems
         # Only Model subsystems contribute explicit-derivative LHS names.
         sub isa Model || continue
-        _collect_explicit_derivative_lhs!(acc, sub, "$(prefix).$(sub_name)")
+        _collect_explicit_derivative_lhs!(acc, sub, "$(prefix).$(sub_name)", component)
     end
     return
 end
