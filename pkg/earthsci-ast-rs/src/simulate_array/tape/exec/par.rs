@@ -986,6 +986,8 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
     let period = geom.period;
     let g = &sh.g;
     let regs = &mut super::regfile::RegFile::take(group_regs_len(g.fs));
+    #[cfg(test)]
+    super::regfile::note_worker_share(regs);
     // The caller's precision is thread-local; carry it over.
     let _p = crate::precision::enter(sh.precision);
     // A leading reduction's cells `[lo, hi)` live in the worker's own
@@ -1086,33 +1088,6 @@ pub(super) fn padded(len: usize) -> Vec<f64> {
 /// The worker states of a split, indexed by share.
 #[derive(Clone, Copy)]
 struct WorkersPtr(*mut FusedWorker);
-
-#[cfg(test)]
-#[test]
-fn fused_workers_lend_the_same_registers_to_different_contexts() {
-    use crate::simulate_array::tape::{taped, template_fixtures, test_support};
-    use std::collections::HashSet;
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-    let compiled = test_support::compile(template_fixtures::argmin_doc());
-    let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
-    let mut first = FusedWorkers::for_program(&prog);
-    let mut second = FusedWorkers::for_program(&prog);
-    let address = AtomicUsize::new(0);
-    pool::with_test_pool(|| {
-        first.run_with_workers(2, 256, &|w, regs, _| {
-            assert!(regs.len() >= 256);
-            if w == 0 {
-                address.store(regs.as_ptr() as usize, Relaxed);
-            }
-        });
-        second.run_with_workers(2, 128, &|w, regs, _| {
-            if w == 0 {
-                assert_eq!(regs.as_ptr() as usize, address.load(Relaxed));
-            }
-        });
-    });
-}
 
 // SAFETY: see the use in `run_split`.
 unsafe impl Send for WorkersPtr {}

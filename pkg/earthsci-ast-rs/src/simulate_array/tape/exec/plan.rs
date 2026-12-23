@@ -591,7 +591,18 @@ unsafe fn run_task(cx: &Cx, t: &Task, scratch: &mut Scratch, call_split: usize) 
     let ins = &cx.env.prog.instrs[pc];
     if matches!(ins, Instr::Call { .. }) {
         let funcs = &mut scratch.funcs;
-        unsafe { exec_calls(cx.env, cx.slab, pc, t.calls as usize, funcs, call_split) };
+        let keep = super::interp::keeps_frames(cx.env.prog, pc);
+        unsafe {
+            exec_calls(
+                cx.env,
+                cx.slab,
+                pc,
+                t.calls as usize,
+                funcs,
+                call_split,
+                keep,
+            )
+        };
     } else {
         unsafe { exec_straight(cx, ins, scratch, call_split) };
     }
@@ -604,7 +615,7 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
         exec.peers.push(Scratch {
             fscratch: super::fused::FusedScratch::for_peer(prog),
             asm_parts: Vec::new(),
-            funcs: FrameCache::default(),
+            funcs: Vec::new(),
         });
     }
     let mut steps = plan.steps.as_slice();

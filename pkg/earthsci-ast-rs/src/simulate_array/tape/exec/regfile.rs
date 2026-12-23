@@ -22,6 +22,34 @@ thread_local! {
     static FREE: RefCell<Vec<Vec<f64>>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static LAST_GREW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The split fused shares run on test-pool workers since the last
+/// [`take_worker_shares`]: per share, its thread, its file and whether the
+/// file had to grow (a new or larger allocation) for it.
+#[cfg(test)]
+static WORKER_SHARES: std::sync::Mutex<Vec<(std::thread::ThreadId, usize, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Note a split fused share's file `regs`, just taken, if a test-pool worker
+/// runs it.
+#[cfg(test)]
+pub(super) fn note_worker_share(regs: &RegFile) {
+    if super::pool::in_test_pool() {
+        let grew = LAST_GREW.get();
+        let mut log = WORKER_SHARES.lock().unwrap_or_else(|e| e.into_inner());
+        log.push((std::thread::current().id(), regs.as_ptr() as usize, grew));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn take_worker_shares() -> Vec<(std::thread::ThreadId, usize, bool)> {
+    std::mem::take(&mut *WORKER_SHARES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// A register file lent by the calling thread's pool (module docs).
 pub(super) struct RegFile(Vec<f64>);
 
@@ -33,6 +61,8 @@ impl RegFile {
             .ok()
             .flatten()
             .unwrap_or_default();
+        #[cfg(test)]
+        LAST_GREW.set(v.len() < len);
         if v.len() < len {
             // Keep register files used by different workers off the same
             // cache line even if the allocator places them next to each other.

@@ -98,9 +98,7 @@ pub(super) use fused::eval_micro_op;
 pub(super) use fused::fold_fused_op;
 
 use super::kept_reach::RefreshTarget;
-#[cfg(test)]
-pub(super) use interp::take_frame_cache_capacity;
-use interp::{FrameCache, run_priming, run_range};
+use interp::run_range;
 // A large block copy splits across the pool on native targets.
 #[cfg(not(target_arch = "wasm32"))]
 use par::copy_strided as copy_strided_maybe_split;
@@ -314,7 +312,7 @@ pub(super) struct Scratch {
     asm_parts: Vec<par::AsmPart>,
     /// This thread's execution contexts of each function the program calls
     /// ([`TapeProgram::funcs`]), made by its first call on this thread.
-    funcs: FrameCache,
+    pub(super) funcs: Vec<Option<Box<FuncFrames>>>,
 }
 
 /// One thread's execution context of one function ([`TapeProgram::funcs`]),
@@ -423,6 +421,11 @@ impl FuncFrames {
         // made for each execution ([`interp::exec_calls`]).
         let ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         let frame_len = ctx.exec.slab.len();
+        #[cfg(test)]
+        FRAME_ELEMS.with(|c| {
+            let (live, peak) = c.get();
+            c.set((live + frame_len, peak.max(live + frame_len)));
+        });
         FuncFrames {
             ctx,
             frame_len,
@@ -457,6 +460,34 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn take_frame_creations() -> usize {
     FRAME_CREATIONS.with(|count| count.replace(0))
+}
+
+// The slab elements of the function contexts alive on this thread, and
+// their peak since the last [`take_peak_frame_elems`].
+#[cfg(test)]
+thread_local! {
+    static FRAME_ELEMS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+impl Drop for FuncFrames {
+    fn drop(&mut self) {
+        FRAME_ELEMS.with(|c| {
+            let (live, peak) = c.get();
+            c.set((live - self.frame_len, peak));
+        });
+    }
+}
+
+/// The most slab elements this thread's function contexts held at once since
+/// the last call (one frame each).
+#[cfg(test)]
+pub(super) fn take_peak_frame_elems() -> usize {
+    FRAME_ELEMS.with(|c| {
+        let (live, peak) = c.get();
+        c.set((live, live));
+        peak
+    })
 }
 
 /// Whether the function body can run one instruction at a time across frames.
@@ -532,7 +563,7 @@ impl TapeExec {
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),
-                funcs: FrameCache::default(),
+                funcs: Vec::new(),
             },
             frame_off: 0,
             idx_tables,
@@ -1069,7 +1100,9 @@ fn run_reached(
         let n: usize = ranges.iter().map(|r| r.len()).sum();
         c.set((c.get().0 + 1, c.get().1 + n as u64));
     });
-    run_priming(env, ranges, exec, dy);
+    for r in ranges {
+        run_range(env, r.clone(), exec, dy);
+    }
     refill_primed(env.prog, exec, PrimedRefresh::Replay(&replay.refresh));
     exec.reach = cache;
 }
@@ -1406,7 +1439,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
             None => {
                 #[cfg(test)]
                 SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
-                run_priming(&env, std::slice::from_ref(&(0..prime_end)), exec, dy);
+                run_range(&env, 0..prime_end, exec, dy);
                 refill_primed(prog, exec, PrimedRefresh::All);
             }
         }
@@ -1434,12 +1467,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
                     run_reached(&env, r, changed, exec, dy);
                 }
                 None => {
-                    run_priming(
-                        &env,
-                        std::slice::from_ref(&(const_end..prime_end)),
-                        exec,
-                        dy,
-                    );
+                    run_range(&env, const_end..prime_end, exec, dy);
                     refill_primed(prog, exec, PrimedRefresh::All);
                 }
             }

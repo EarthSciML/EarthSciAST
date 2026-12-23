@@ -713,103 +713,75 @@ fn priming_scalar_sweep_reuses_frames_until_exit() {
     }
 }
 
+/// Two interleaved passes of priming calls, one function per cell, each
+/// reading its own copy of an `n`-entry table at a run-time index: every
+/// function's context is dropped as its call returns, so at most one table
+/// is held at a time, not all `n` until each function's second call.
 #[test]
-fn priming_many_specialized_sweeps_uses_a_small_frame_cache() {
-    use super::exec::{take_frame_cache_capacity, take_frame_creations};
+fn interleaved_priming_calls_hold_one_context_at_a_time() {
+    use super::exec::{take_frame_creations, take_peak_frame_elems};
     use super::ir::Instr;
 
-    let n = 24;
-    let mut doc = lane_doc(1, 2, json!(0));
+    let n = 48usize;
+    let mut doc = table_sweep_doc(1, 2, n, json!(0));
     let model = &mut doc["models"]["M"];
+    model["variables"].as_object_mut().unwrap().remove("r");
+    model["variables"]["p"] = json!({"type": "parameter", "default": 1.0});
+    let table = json!({"op": "const", "args": [], "value": (1..=n).collect::<Vec<_>>()});
     let mut equations = Vec::new();
-    let mut terms = Vec::new();
-    model["variables"]["seed"] = json!({"type": "parameter", "default": 1.0});
+    let mut sum_a = Vec::new();
+    let mut sum_b = Vec::new();
     for k in 0..n {
-        let var = format!("r{k}");
-        let lookup = format!("lookup{k}");
-        let prev = ix(&var, vec![json!("i"), op("-", vec![json!("j"), json!(1)])]);
-        let body = op(
-            "ifelse",
-            vec![
-                op("==", vec![json!("j"), json!(1)]),
-                json!("seed"),
-                apply(&lookup, json!({"x": prev})),
-            ],
-        );
-        let mut eq = lane_doc(1, 2, body)["models"]["M"]["equations"][0].clone();
-        eq["lhs"] = json!(var);
-        equations.push(eq);
-        model["variables"][&var] = json!({"type": "unknown", "shape": ["i", "j"]});
-        model["operators"][&lookup] = json!({"params": ["x"], "body": idx(
-            json!({"op": "const", "args": [], "value": [k + 1, k + 2]}), &[json!("x")])});
-        terms.push(ix(&var, vec![json!("i"), json!(2)]));
+        let (f, a, b) = (format!("lookup{k}"), format!("a{k}"), format!("b{k}"));
+        // Each body differs (`+ k`), so each is its own function.
+        model["operators"][&f] = json!({"params": ["x"], "body":
+            op("+", vec![idx(table.clone(), &[json!("x")]), json!(k)])});
+        model["variables"][&a] = json!({"type": "unknown"});
+        model["variables"][&b] = json!({"type": "unknown"});
+        equations.push(json!({"lhs": a, "rhs": apply(&f, json!({"x": "p"}))}));
+        sum_a.push(json!(a));
+        sum_b.push(json!(b));
+    }
+    // Every second call reads the sum of all the first calls' results, so
+    // the first pass ends before the second starts. With p = 1 the sum is
+    // n (n + 1) / 2 and each second call reads entry k + 1.
+    let s0 = (n * (n + 1) / 2) as f64;
+    for k in 0..n {
+        let x = op("+", vec![op("-", vec![op("+", sum_a.clone()), json!(s0)]), json!(k + 1)]);
+        equations.push(json!({"lhs": format!("b{k}"), "rhs": apply(&format!("lookup{k}"), json!({"x": x}))}));
     }
     let mut dy = model["equations"][1].clone();
-    dy["rhs"]["expr"] = op("+", terms);
+    dy["rhs"]["expr"] = op("+", sum_b);
     equations.push(dy);
     model["equations"] = json!(equations);
-    model["variables"].as_object_mut().unwrap().remove("r");
     let compiled = compile(doc);
     let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
     assert_eq!(prog.funcs.len(), n);
-    assert_eq!(
-        prog.instrs[..prog.n_const as usize]
-            .iter()
-            .filter(|ins| matches!(ins, Instr::Sweep { .. }))
-            .count(),
-        n
-    );
+    let calls: Vec<usize> = prog.instrs[..prog.n_const as usize]
+        .iter()
+        .enumerate()
+        .filter(|(_, ins)| matches!(ins, Instr::Call { .. }))
+        .map(|(pc, _)| pc)
+        .collect();
+    assert_eq!(calls.len(), 2 * n, "both passes prime");
+    let table_elems = prog.funcs.iter().map(|f| f.slab.total_elems).max().unwrap();
+    assert!(table_elems >= n);
+
     let mut scratch = scratch_with(&compiled, prog);
     let params = compiled.debug_resolve_params(&Default::default());
-    take_frame_cache_capacity();
     take_frame_creations();
+    take_peak_frame_elems();
+    // b_k = (k + 1) + k.
     assert_eq!(
         fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
-        [(1..=n).sum::<usize>() as f64]
+        [(n * n) as f64]
     );
-    assert_eq!(take_frame_creations(), n);
-    assert!(take_frame_cache_capacity() < n);
-}
-
-#[test]
-fn dependent_priming_calls_share_one_function_context() {
-    use super::exec::take_frame_creations;
-    use super::ir::Instr;
-
-    let mut doc = table_sweep_doc(1, 2, 128, json!(0));
-    let model = &mut doc["models"]["M"];
-    model["variables"].as_object_mut().unwrap().remove("r");
-    model["variables"]["p"] = json!({"type": "parameter", "default": 3.0});
-    model["variables"]["a"] = json!({"type": "unknown"});
-    model["variables"]["b"] = json!({"type": "unknown"});
-    let mut dy = model["equations"][1].clone();
-    dy["rhs"]["expr"] = json!("b");
-    model["equations"] = json!([
-        {"lhs": "a", "rhs": apply("lookup", json!({"x": "p"}))},
-        {"lhs": "b", "rhs": apply("lookup", json!({"x": "a"}))},
-        dy
-    ]);
-    let compiled = compile(doc);
-    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
-    assert_eq!(prog.funcs.len(), 1);
-    assert_eq!(
-        prog.instrs[..prog.n_const as usize]
-            .iter()
-            .filter(|ins| matches!(ins, Instr::Call { .. }))
-            .count(),
-        2
+    let peak = take_peak_frame_elems();
+    assert!(
+        peak <= 2 * table_elems,
+        "peak {peak} slab elements for {n} tables of {table_elems}"
     );
-    let mut scratch = scratch_with(&compiled, prog);
-    let mut params = compiled.debug_resolve_params(&Default::default());
-    for seed in [3.0, 7.0] {
-        params[0] = seed;
-        take_frame_creations();
-        assert_eq!(
-            fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &params),
-            [seed]
-        );
-        assert_eq!(take_frame_creations(), 1);
-    }
+    assert_eq!(take_frame_creations(), 2 * n);
 }
 
 #[test]

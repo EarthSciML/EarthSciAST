@@ -2016,10 +2016,6 @@ pub(crate) fn take_fault() -> Option<Fault> {
     CONST_OOB.with(|c| c.borrow_mut().take().map(|l| l.fault))
 }
 
-pub(super) fn fault_pending() -> bool {
-    CONST_OOB.with(|c| c.borrow().is_some())
-}
-
 /// The rule whose ordered fault is currently eligible for replacement.
 #[cfg(feature = "xla")]
 pub(crate) fn latched_fault_rule() -> Option<u32> {
