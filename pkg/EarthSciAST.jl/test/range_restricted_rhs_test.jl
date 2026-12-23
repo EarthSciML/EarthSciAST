@@ -2179,7 +2179,7 @@ end
 # over the set, as Rust's lane program handles it): the lane program computes
 # it over the whole domain once per call, and its reader at each lane's cell. A
 # call at one time equals the whole-domain program; a call at mixed times is
-# refused naming the observed read. An observed of a state that reads other
+# refused naming both. An observed of a state that reads other
 # cells is still refused at build.
 @testset "lane observeds of t that read other cells" begin
     ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
@@ -2228,9 +2228,10 @@ end
     catch e
         e
     end
-    # Only the observed read at other cells: `q` sums it at each lane's cell.
-    @test err isa ArgumentError && occursin("'M.s'", err.msg) &&
-        !occursin("'M.q'", err.msg) && !occursin("'M.r'", err.msg)
+    @test err isa ArgumentError && occursin("'M.q'", err.msg) && occursin("'M.s'", err.msg) &&
+        !occursin("'M.r'", err.msg)
+    # Only `s` is computed over the whole domain: `q` sums it at each lane's cell.
+    @test lp.tshared == ["M.s"]
     # The same read in an observed of the state has no fallback.
     sprob = _rrt_doc_of(
         "lanefall_state", sets, vars, Any[

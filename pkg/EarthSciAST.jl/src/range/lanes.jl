@@ -139,6 +139,9 @@ struct LaneProgram{F}
     # The observeds of `t` evaluated once per call at one time (no lane set),
     # which a call at mixed times refuses.
     tshared::Vector{String}
+    # The observeds of `t` computed per lane that read one of `tshared`, which
+    # the refusal names too.
+    treaders::Vector{String}
     # `:cells` lanes over no index set (`_scalar_lanes`): each lane is the
     # whole 0-d model, evaluated by the operator's own program at the lane's
     # state and time.
@@ -246,13 +249,15 @@ mutable struct _LaneSpec <: _RangeSpec
     # again whenever a lane holds another cell.
     once::Bool
     whole_itself::Bool
+    # The observeds of `t` computed per lane that read one of `tshared`.
+    treaders::Vector{String}
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
-    Set{String}(), Set{String}(), false, false, false
+    Set{String}(), Set{String}(), false, false, false, String[]
 )
 
 # The lane build retries with these observeds computed over the whole domain.
@@ -2163,7 +2168,7 @@ function _lanes(
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
-        ), inst.tbuf, inst.tshared, false, inst.passes,
+        ), inst.tbuf, inst.tshared, inst.treaders, false, inst.passes,
         Vector{NTuple{3, Int}}[e for (_, e) in inst.geos], inst.pad_lanes
     )
 end
@@ -2195,7 +2200,7 @@ function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
         op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Int}[], Vector{Float64}[], Int[],
         uplan, aplan,
-        Dict{String, Int}(), op.shared, nothing, String[], true, op.passes,
+        Dict{String, Int}(), op.shared, nothing, String[], String[], true, op.passes,
         Vector{NTuple{3, Int}}[], false
     )
 end
@@ -2288,6 +2293,7 @@ function _lane_instance(
     return (;
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
+        treaders = spec.treaders,
         passes = vcat(_document_records(op.passes), passes),
         geos = spec.geos, lepoch = spec.lepoch, pad_lanes = spec.pad_lanes,
     )
@@ -2718,10 +2724,12 @@ function _lane_check_times(lp::LaneProgram, ts, n, L)
         ArgumentError("rhs!: this lane program was built without a time per lane")
     )
     if !isempty(lp.tshared) && any(l -> ts[l] != ts[1], 2:n)
+        quoted(names) = join(("'$x'" for x in names), ", ")
+        readers = isempty(lp.treaders) ? "" : " (read by $(quoted(lp.treaders)))"
         throw(
             ArgumentError(
                 "rhs!: the lanes' times differ, but the observed(s) " *
-                    join(("'$x'" for x in lp.tshared), ", ") * " depend on `t` and have " *
+                    quoted(lp.tshared) * readers * " depend on `t` and have " *
                     "no per-lane form (no lane set, or a read of another cell), so the lane " *
                     "program evaluates them once per call at one time; give every lane the " *
                     "same time"
@@ -2990,6 +2998,12 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
         end
     end
     spec.tshared = sort!([n for n in tdep if n in reach && !(n in P) && !laned(n)])
+    spec.treaders = sort!(
+        [
+            n for n in tdep if n in reach && !(n in spec.tshared) &&
+                any(in(spec.tshared), _referenced_var_names(defs[n]))
+        ]
+    )
     spec.tnames = union!(Set{String}(["t"]), tdep)
     isempty(P) && isempty(init_only) && return model
     spec.promoted = P

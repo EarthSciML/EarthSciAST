@@ -2109,7 +2109,8 @@ keep their global 1-based values.
   such as `q[i] = Σ_m s[m]/(i+m)`) does not stop the build: it, and every
   observed of `t` it reads, is computed over the whole domain once per call;
   a binding may instead compute the reader per lane and only the observed read
-  at other cells (`s`) over the whole domain, as Julia does;
+  at other cells (`s`) over the whole domain, as Julia does, and its mixed-times
+  error names both;
   the one-time call is unchanged, and a call whose lanes `1..n` have different
   times is an error naming those observeds (Rust `RhsError::MixedTimes`,
   Julia `ArgumentError`).
