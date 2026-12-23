@@ -2057,11 +2057,13 @@ keep their global 1-based values.
   literal (an elementwise observed a build inlines, read at one element,
   `index(faq{…}, k, 2)`). A value that
   does not fit, a computed subscript, a nested binder that would capture a
-  renamed index, and an array `faq` carrying a `key`, a `join`, `distinct`, or
+  renamed index, and an array `faq` carrying a `key`, `distinct`, or
   an `args` list holding anything but the names of its operand arrays are
   refused. An `args` list of operand names (esm-spec §4.3.1, the form the
   planner writes for a time-blended data field) carries no meaning of its own
-  and does not stop the lane form.
+  and does not stop the lane form. Rust also refuses indexed joins. Julia
+  evaluates an indexed join with no contracted indices at the requested cell.
+  It returns the term directly on a match and the reducer identity on a miss.
 - **Terms chosen by the cell.** A lane's loop index is its position in the
   batch, not its cell. A contraction whose terms the cell chooses (a `join`
   that matches on an output index along a lane set, or a range whose bounds
@@ -2110,9 +2112,10 @@ keep their global 1-based values.
   observed of `t` it reads, is computed over the whole domain once per call;
   a binding may instead compute the reader per lane and only the observed read
   at other cells (`s`) over the whole domain, as Julia does, and its mixed-times
-  error names both;
-  the one-time call is unchanged, and a call whose lanes `1..n` have different
-  times is an error naming those observeds (Rust `RhsError::MixedTimes`,
+  error names both. Julia refuses the build when a whole-domain time fill
+  would evaluate a sum whose terms are chosen by the cell. For builds that
+  use a whole-domain time fill, a call whose lanes `1..n` have different
+  times raises an error naming those observeds (Rust `RhsError::MixedTimes`,
   Julia `ArgumentError`).
 - **Cost.** Lane work is proportional to the active lanes, or to the padded
   chunk widths when a Julia section has fixed bounds.

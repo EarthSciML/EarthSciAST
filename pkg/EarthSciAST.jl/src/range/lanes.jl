@@ -1153,8 +1153,13 @@ function _lane_faq_read(
     contracted = Dict{String, Any}(String(k) => v for (k, v) in F.ranges if !(String(k) in outs))
     any(k -> k in names, keys(contracted)) &&
         _lane_refuse(rule, "an array faq's contraction rebinds a subscript")
-    if isempty(contracted) && F.filter === nothing
-        return _lane_rewrite(spec, ctx, _lane_rename(F.expr_body, renames, rule), sc, rule)
+    if isempty(contracted)
+        if gates !== nothing
+            _, zerobar = _aggregate_oplus_identity(F.semiring, F.reduce)
+            return _lane_pointwise_join(spec, ctx, F, zerobar, sc, rule; renames)
+        elseif F.filter === nothing
+            return _lane_rewrite(spec, ctx, _lane_rename(F.expr_body, renames, rule), sc, rule)
+        end
     end
     # The filter identifies a reverse window while the output indices are
     # still bound. Encode its fold order in the range after the scope rewrite.
@@ -1169,7 +1174,6 @@ function _lane_faq_read(
         ]
         any(g -> isempty(g.sym_l) || isempty(g.sym_r), named) &&
             _lane_refuse(rule, "a joined array faq is read at a fixed element")
-        isempty(contracted) && _lane_refuse(rule, "a joined array faq with no contraction is read")
         G = reconstruct(G; join_gates = named)
     end
     _lane_chosen_terms(G, sc) &&
@@ -1313,6 +1317,9 @@ function _lane_span_sum(
         ranges[String(k)] = collect(Any, b)
     end
     names = _contracted_index_names(ranges, outs)
+    if isempty(names) && o.join_gates !== nothing
+        return _lane_pointwise_join(spec, ctx, o, zerobar, sc, rule)
+    end
     specs = Vector{Any}[ranges[n] for n in names]
     gates = o.join_gates
     body = o.filter === nothing ? o.expr_body :
@@ -1343,6 +1350,52 @@ function _lane_span_sum(
     )
 end
 
+# A pointwise join admits at most one term. The admitted term is returned
+# directly, including its sign of zero, and the rejected term is never read.
+function _lane_pointwise_join(
+        spec::_LaneSpec, ctx, o::OpExpr, zerobar, sc::_LaneScope, rule::String;
+        renames = Dict{String, ASTExpr}()
+    )
+    sides = sort!(collect(Set(s for g in o.join_gates for s in (g.sym_l, g.sym_r))))
+    coords = ASTExpr[get(renames, s, VarExpr(s)) for s in sides]
+    vars = unique(String[c.name for c in coords if c isa VarExpr])
+    iters = [_lane_span_axis(spec, sc, n, rule) for n in vars]
+    slots = [c isa VarExpr ? something(findfirst(==(c.name), vars)) : 0 for c in coords]
+    binding = Dict{String, Int}()
+    admitted = map(Iterators.product(iters...)) do cell
+        for (s, c, slot) in zip(sides, coords, slots)
+            binding[s] = slot == 0 ? (c::IntExpr).value : cell[slot]
+        end
+        Float64(_join_admits(o.join_gates, binding))
+    end
+    identity = NumExpr(zerobar)
+    any(isone, admitted) || return identity
+    body = o.filter === nothing ? o.expr_body :
+        OpExpr("ifelse", ASTExpr[o.filter, o.expr_body, identity])
+    body = _lane_rename(body, renames, rule)
+    if !all(isone, admitted)
+        name = "__span_$(length(ctx.consts) + 1)_admitted"
+        ctx.consts[name] = ctx.arrays[name] = admitted
+        at = _lane_span_subscripts(vars, iters)
+        pred = OpExpr("index", ASTExpr[VarExpr(name), at...])
+        body = OpExpr("ifelse", ASTExpr[pred, body, identity])
+    end
+    return _lane_rewrite(spec, ctx, body, sc, rule)
+end
+
+function _lane_span_axis(spec::_LaneSpec, sc::_LaneScope, n, rule)
+    haskey(sc.lanevars, n) && return 1:spec.ext[sc.lanevars[n]]
+    b = _lane_range_bounds(spec, sc.ranges[n])
+    b === nothing &&
+        _lane_refuse_terms(spec, rule, "the range of '$n', which they also depend on, is not constant")
+    return b[1]:b[2]
+end
+
+_lane_span_subscripts(vars, iters) = ASTExpr[
+    first(it) == 1 ? VarExpr(v) : OpExpr("-", ASTExpr[VarExpr(v), IntExpr(first(it) - 1)])
+        for (v, it) in zip(vars, iters)
+]
+
 # The term table of `_lane_span_sum` as const arrays: the entry counter's name,
 # its bounds at the cell, and what each contracted index is at an entry.
 function _lane_span_table(
@@ -1359,16 +1412,9 @@ function _lane_span_table(
     iters = UnitRange{Int}[]
     for n in sort!(collect(used))
         n in names && continue
-        if haskey(sc.lanevars, n)
-            push!(vars, n)
-            push!(iters, 1:spec.ext[sc.lanevars[n]])
-        elseif haskey(sc.ranges, n)
-            b = _lane_range_bounds(spec, sc.ranges[n])
-            b === nothing &&
-                _lane_refuse_terms(spec, rule, "the range of '$n', which they also depend on, is not constant")
-            push!(vars, n)
-            push!(iters, b[1]:b[2])
-        end
+        (haskey(sc.lanevars, n) || haskey(sc.ranges, n)) || continue
+        push!(vars, n)
+        push!(iters, _lane_span_axis(spec, sc, n, rule))
     end
     fold = try
         _array_contraction_table(
@@ -1388,10 +1434,7 @@ function _lane_span_table(
         return VarExpr(name)
     end
     dims = Tuple(length.(iters))
-    at = ASTExpr[
-        first(it) == 1 ? VarExpr(v) : OpExpr("-", ASTExpr[VarExpr(v), IntExpr(first(it) - 1)])
-            for (v, it) in zip(vars, iters)
-    ]
+    at = _lane_span_subscripts(vars, iters)
     seg = fold.seg
     lo = reshape(Float64[seg[c] for c in 1:(length(seg) - 1)], dims)
     hi = reshape(Float64[seg[c + 1] - 1 for c in 1:(length(seg) - 1)], dims)
@@ -1700,6 +1743,60 @@ function _lane_reachable(defs, stack::Vector{String})
     return reached
 end
 
+# Inspect the original definition before letting a time fill evaluate it over
+# every cell. An indexed FAQ binds its outputs to the caller's subscripts.
+function _lane_check_time_fill(spec::_LaneSpec, R::OpExpr, outs, shape, rule)
+    seen = Dict{Tuple{Set{String}, Set{String}}, IdDict{OpExpr, Nothing}}()
+    visit(x, scope) = x isa OpExpr && walk(x, scope)
+    function walk(o::OpExpr, outer, selected = ())
+        bound = _bound_symbols(o)
+        active = isempty(bound) ? outer : union!(setdiff(outer, bound), selected)
+        isempty(active) && isempty(outer) && return nothing
+        visited = get!(IdDict{OpExpr, Nothing}, seen, (outer, active))
+        haskey(visited, o) && return nothing
+        visited[o] = nothing
+        if isempty(active)
+            foreach(x -> visit(x, outer), o.args)
+            return nothing
+        end
+        lane = in(active)
+        if o.join_gates !== nothing
+            for g in o.join_gates, s in (g.sym_l, g.sym_r)
+                lane(s) && _lane_refuse_terms(spec, rule, "a `join` matches on the lane index '$s'")
+            end
+        end
+        if o.ranges !== nothing
+            for (k, r) in o.ranges
+                dependent = r isa IndexSetRef ? any(lane, r.of) :
+                    r isa AbstractVector && any(b -> b isa ASTExpr && _anyof(lane, free_variables(b)), r)
+                dependent && _lane_refuse_terms(spec, rule, "the range of '$k' depends on the lane index")
+            end
+        end
+        if o.op == "index" && !isempty(o.args)
+            base = first(o.args)
+            if base isa OpExpr && _is_faq_op(base.op)
+                subs = o.args[2:end]
+                selected_outs = String[
+                    n for (n, s) in zip(_output_idx_strings(base), subs)
+                        if _anyof(lane, free_variables(s))
+                ]
+                walk(base, active, selected_outs)
+                foreach(s -> visit(s, active), subs)
+                return nothing
+            end
+        end
+        if active === outer || isempty(o.args)
+            foreach_child(x -> visit(x, active), o)
+        else
+            foreach(x -> visit(x, outer), o.args)
+            foreach_child(x -> visit(x, active), reconstruct(o; args = ASTExpr[]))
+        end
+        return nothing
+    end
+    walk(R, Set{String}(), String[n for (n, s) in zip(outs, shape) if s in spec.sets])
+    return nothing
+end
+
 # The array `faq` `R`, a rewritten equation's right-hand side, at the lanes: its
 # output indices `outs` over the narrowed ranges, its body (and filter) at each
 # lane's cell. When the cell chooses its terms, the fold becomes the body.
@@ -1863,14 +1960,20 @@ function _range_restrict_parts(
         end
         # With each, every observed it reads that a lane program computes per
         # lane: an array on a lane set, or one of `t`.
-        throw(
-            _LaneWholeFallback(
-                Set{String}(
-                    n for n in _lane_reachable(defs, collect(spec.needwhole))
-                        if n in spec.laned || (haskey(defs, n) && n in spec.tnames)
-                )
-            )
+        whole = Set{String}(
+            n for n in _lane_reachable(defs, collect(spec.needwhole))
+                if n in spec.laned || (haskey(defs, n) && n in spec.tnames)
         )
+        for n in intersect(whole, spec.tnames)
+            shape = get(spec.obs_shapes, n, nothing)
+            shape === nothing && continue
+            R = defs[n]
+            R isa OpExpr && _is_faq_op(R.op) || continue
+            outs = _output_idx_strings(R)
+            length(outs) == length(shape) || continue
+            _lane_check_time_fill(spec, R, outs, shape, n)
+        end
+        throw(_LaneWholeFallback(whole))
     end
     # The pre-gathered buffers join the live forcing buffers the build binds.
     for (k, v) in live

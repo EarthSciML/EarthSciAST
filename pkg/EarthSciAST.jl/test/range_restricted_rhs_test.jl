@@ -2294,7 +2294,7 @@ end
     # admits; `write` puts the sum in the equation of `u` (`:inline`), under an
     # operator beside a read (`:nested`, `:indexed`: a sum indexed at `j`), or
     # in an observed (`:observed`). `plus` is added to it.
-    function program(factor, terms; write = :observed, plus = 0, kwargs...)
+    function program(factor, terms; write = :observed, plus = 0, offcell = false, kwargs...)
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]), "S" => unk("x"),
             "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
@@ -2321,7 +2321,8 @@ end
         else
             vars["F"] = unk("x")
             push!(eqs, Dict("lhs" => "F", "rhs" => sum))
-            push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", ix("F", "j"), ix("u", "j")))))
+            read = offcell ? op("+", ix("F", "j"), ix("F", 1)) : ix("F", "j")
+            push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", read, ix("u", "j")))))
         end
         return _rrt_doc_of("lanesum", sets, vars, eqs; kwargs...)
     end
@@ -2357,6 +2358,11 @@ end
         lp = agrees(program("t", terms; write, plus = ix("S", 1)), 4; tsf = _ -> 0.75)
         @test lp.tshared == ["M.S"]
     end
+    # Moving F itself to the whole domain would refold every cell at each time.
+    joined = rhs_program(program("t", keyed; offcell = true))
+    @test_throws "a `join` matches on the lane index" lanes(joined, kind, ["x"]; chunk = 1)
+    indexed = rhs_program(program("t", window; write = :indexed, plus = ix("S", 1), offcell = true))
+    @test_throws "the range of 'i' depends on the lane index" lanes(indexed, kind, ["x"]; chunk = 1)
     # A reducer with no numeric fold and terms that are not known at build are
     # refused, never folded over the whole domain at a cell's time.
     prog = rhs_program(program("t", keyed))
@@ -2391,6 +2397,35 @@ end
     @test 0 < reads[1] && reads[2] <= 2reads[1] && reads[3] <= 4reads[1]
     reads = [chain(K; first = "k") for K in (1, 2, 4)]
     @test 0 < reads[1] && reads[2] <= 2reads[1] && reads[3] <= 4reads[1]
+end
+
+@testset "lanes preserve pointwise join admission and signed zero" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 2, "y" => 2)
+    ranges(a, b) = Dict(a => Dict("from" => "x"), b => Dict("from" => "y"))
+    par(v, sh) = Dict("type" => "parameter", "units" => "1", "default" => v, "shape" => [sh])
+    vars = Dict("u" => _rrt_st(["x", "y"]), "kx" => par([1, 2], "x"), "ky" => par([1, 2], "y"))
+    join = Dict("join" => Any[Dict("on" => Any[Any["kx", "ky"]])])
+    out = ranges("j", "k")
+    lhs = faq(["j", "k"], out, Dict("op" => "D", "args" => Any[ix("u", "j", "k")], "wrt" => "t"))
+    for indexed in (true, false)
+        rhs = if indexed
+            inner = merge(faq(["a", "b"], ranges("a", "b"), op("+", "t", 1)), join)
+            # The native whole-domain build needs concrete subscripts for an indexed join.
+            pick = op("ifelse", op("==", "j", 1), ix(inner, 1, 1), ix(inner, 2, 1))
+            faq(["j", "k"], out, pick)
+        else
+            merge(faq(["j", "k"], out, op("-", "t")), join)
+        end
+        prob = _rrt_doc_of("pointwise_join", sets, vars, [Dict("lhs" => lhs, "rhs" => rhs)])
+        lp = lanes(rhs_program(prob), :cells, ["x", "y"]; chunk = 2)
+        # The first cell misses and the second matches, in reversed global order.
+        cells = Int32[2 1; 1 1]
+        du = fill(NaN, 2)
+        rhs!(du, lp, rhs_workspace(lp), ones(2), Float64[], prob.p, 0.0, default_forcing_set(lp), cells, 2)
+        @test isequal(du, [0.0, indexed ? 1.0 : -0.0])
+        @test _rrt_lanes_vs_whole(prob, lp, ["x", "y"], Dict("M.u" => ["x", "y"]), sets; t = 0.0) == (4, 0)
+    end
 end
 
 # The same with several lane sets, a column, more than one contracted index, a
