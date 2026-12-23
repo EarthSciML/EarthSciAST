@@ -181,17 +181,27 @@ class _TypedTree(_Tree):
             return False
         return e.id is not None or any(recurse(c) for c in iter_children(e))
 
-    def equal(self, a, b):
+    def equal(self, a, b, matched: set[tuple[int, int]] | None = None):
         if a is b:
             return True
         if _is_literal(a) or _is_literal(b):
             return _literal_equal(a, b)
         if isinstance(a, ExprNode) and isinstance(b, ExprNode):
-            return all(self.equal(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+            # Power lowering can reuse a node at several positions. Compare
+            # each pair once while the two input trees keep the nodes alive.
+            if matched is None:
+                matched = set()
+            pair = (id(a), id(b))
+            if pair not in matched:
+                for f in fields(a):
+                    if not self.equal(getattr(a, f.name), getattr(b, f.name), matched):
+                        return False
+                matched.add(pair)
+            return True
         if isinstance(a, dict) and isinstance(b, dict):
-            return a.keys() == b.keys() and all(self.equal(a[k], b[k]) for k in a)
+            return a.keys() == b.keys() and all(self.equal(a[k], b[k], matched) for k in a)
         if isinstance(a, (tuple, list)) and type(a) is type(b):
-            return len(a) == len(b) and all(self.equal(x, y) for x, y in zip(a, b))
+            return len(a) == len(b) and all(self.equal(x, y, matched) for x, y in zip(a, b))
         return type(a) is type(b) and a == b
 
     def map_operands(self, e, fn):
