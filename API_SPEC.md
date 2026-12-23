@@ -708,8 +708,9 @@ declarations and equations. A consumer can use it to allocate a field that
 inherits its grid through coupling. Scalars, anonymous axes, and shapes that
 require runtime data are omitted.
 
-**Recorded lifts (Rust).** `LoadOptions::record_lifts` keeps a top-level model
-mounted with `lift_over` as authored and records its axes in
+**Recorded lifts (Rust).** `load_document_recording_lifts` and
+`load_string_recording_lifts` are Rust extensions that keep top-level models
+mounted with `lift_over` as authored and record their axes in
 `EsmFile::lifted_mounts` (esm-spec §4.7, "Evaluation per cell"). `flatten` then
 gives the host's system, and in `FlattenedSystem::lifted` one flattened cell
 (`LiftedCell`) for each ordered list of lift axes, with every reference still a

@@ -106,7 +106,7 @@ pub fn load_document_with_options(
     document: &Value,
     options: &LoadOptions,
 ) -> Result<EsmFile, EsmError> {
-    load_value(document.clone(), options)
+    load_value(document.clone(), options, false)
 }
 
 /// [`load_document_with_options`], consuming the document.
@@ -114,7 +114,7 @@ pub(crate) fn load_document_owned(
     document: Value,
     options: &LoadOptions,
 ) -> Result<EsmFile, EsmError> {
-    load_value(document, options)
+    load_value(document, options, false)
 }
 
 /// Options controlling how [`load_string_with_options`] /
@@ -133,18 +133,20 @@ pub struct LoadOptions {
     /// win; API bindings beat `default`s. Binding a name the document does
     /// not declare raises `operator_import_unknown_name`.
     pub metaparameters: std::collections::BTreeMap<String, i64>,
+}
 
-    /// Keep each top-level model mounted with `lift_over` as its author wrote
-    /// it, and record the lift ([`EsmFile::lifted_mounts`], esm-spec §4.7
-    /// "Evaluation per cell"), instead of writing the lift into the
-    /// component's equations. [`crate::flatten`] then gives one cell of the
-    /// component beside the host ([`crate::FlattenedSystem::lifted`]), and
-    /// nothing builds the whole system from such a document until
-    /// [`crate::write_lifts`] has written the lifts. A construct the lifted
-    /// equations cannot express is accepted. A lift at a `subsystems` or a
-    /// `reaction_systems` edge, or inside a mounted document, is still written
-    /// into the equations.
-    pub record_lifts: bool,
+/// Load a decoded ESM document and record its top-level model lifts in
+/// [`EsmFile::lifted_mounts`], keeping those models' authored equations
+/// (esm-spec §4.7, "Evaluation per cell"). [`crate::flatten`] then gives one
+/// cell of each component beside the host ([`crate::FlattenedSystem::lifted`]).
+/// To build the whole system, first write the lifts with [`crate::write_lifts`].
+/// Lifts on `subsystems` and `reaction_systems` edges, or inside a mounted
+/// document, are written into the equations during loading.
+pub fn load_document_recording_lifts(
+    document: &Value,
+    options: &LoadOptions,
+) -> Result<EsmFile, EsmError> {
+    load_value(document.clone(), options, true)
 }
 
 /// Load and parse an ESM file from a JSON string with explicit
@@ -155,13 +157,26 @@ pub fn load_string_with_options(
     options: &LoadOptions,
 ) -> Result<EsmFile, EsmError> {
     let json_value: Value = serde_json::from_str(json_str).map_err(EsmError::JsonParse)?;
-    load_value(json_value, options)
+    load_value(json_value, options, false)
+}
+
+/// Load ESM JSON text with the lift recording of [`load_document_recording_lifts`].
+pub fn load_string_recording_lifts(
+    json_str: &str,
+    options: &LoadOptions,
+) -> Result<EsmFile, EsmError> {
+    let json_value = serde_json::from_str(json_str).map_err(EsmError::JsonParse)?;
+    load_value(json_value, options, true)
 }
 
 /// The pipeline shared by every `load_*` entry point, over an
 /// already-decoded document: the passes of [`LOAD_PASSES`] a root document
 /// takes, then typing and the checks that read the typed document.
-fn load_value(json_value: Value, options: &LoadOptions) -> Result<EsmFile, EsmError> {
+fn load_value(
+    json_value: Value,
+    options: &LoadOptions,
+    record_lifts: bool,
+) -> Result<EsmFile, EsmError> {
     // Every document this load reaches by reference is read and parsed once
     // (`crate::ref_reader`): the mount-tree scan and the mount pipeline read
     // the same files.
@@ -169,6 +184,7 @@ fn load_value(json_value: Value, options: &LoadOptions) -> Result<EsmFile, EsmEr
 
     let extent_sized_index_sets = crate::template_imports::extent_sized_index_sets(&json_value);
     let mut doc = Doc::new(json_value, DocRole::Root, options);
+    doc.record_lifts = record_lifts;
     doc.run_passes()?;
     let Doc {
         value: mut json_value,
@@ -374,6 +390,7 @@ pub(crate) struct Doc<'o> {
     role: DocRole,
     base: std::path::PathBuf,
     options: &'o LoadOptions,
+    record_lifts: bool,
     facts: LoadFacts,
 }
 
@@ -389,7 +406,7 @@ struct LoadFacts {
     staged_index_sets: serde_json::Map<String, Value>,
     /// Whether mount resolution marked template expansions.
     mounts_marked: bool,
-    /// The lifts this load recorded ([`LoadOptions::record_lifts`]).
+    /// The lifts this load recorded ([`load_document_recording_lifts`]).
     lifted_mounts: Vec<crate::lift_record::LiftedMount>,
     /// The const equation payloads set aside until deserialization.
     parked: Vec<ParkedConst>,
@@ -445,6 +462,7 @@ impl<'o> Doc<'o> {
             role,
             base,
             options,
+            record_lifts: false,
             facts: LoadFacts::default(),
         }
     }
@@ -536,7 +554,7 @@ fn pass_data_source_extents(doc: &mut Doc<'_>) -> Result<(), PassError> {
 /// resolution consumes them in place.
 fn pass_resolve_mounts(doc: &mut Doc<'_>) -> Result<(), PassError> {
     let mount_edges = crate::ref_loading::mount_edge_skeleton(&doc.value);
-    if doc.options.record_lifts {
+    if doc.record_lifts {
         doc.facts.lifted_mounts =
             crate::lift_record::take_edges(&mut doc.value).map_err(PassError::Schema)?;
     }
@@ -841,9 +859,8 @@ pub fn load_path_with_options<P: AsRef<std::path::Path>>(
     let options = LoadOptions {
         base_path: Some(base),
         metaparameters: metaparameters.clone(),
-        ..Default::default()
     };
-    load_value(json_value, &options)
+    load_value(json_value, &options, false)
 }
 
 /// A document file's `text` as JSON text, read in the format its `location`

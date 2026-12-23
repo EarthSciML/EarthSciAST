@@ -184,7 +184,7 @@ pub struct EsmFile {
     pub extent_sized_index_sets: std::collections::BTreeMap<String, serde_json::Value>,
 
     /// The top-level models mounted with `lift_over` that a load kept as
-    /// authored ([`crate::LoadOptions::record_lifts`]); empty after any other
+    /// authored ([`crate::load_document_recording_lifts`]); empty after any other
     /// load, which writes the lift into the equations. [`crate::to_json`]
     /// writes the lifts before it emits; serializing the document directly is
     /// refused while any is recorded, since it would drop them.

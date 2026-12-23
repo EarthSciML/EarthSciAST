@@ -1175,7 +1175,6 @@ pub(crate) fn run_prepare(
         let options = LoadOptions {
             base_path: opts.problem.base_path.clone(),
             metaparameters: metaparameters.clone(),
-            ..Default::default()
         };
         desugar_pushdown_for_build(doc, opts.problem.model_name.as_deref(), &options)?
     } else {
@@ -1755,7 +1754,6 @@ impl<'o> BuildState<'o> {
         let load_opts = LoadOptions {
             base_path: opts.problem.base_path.clone(),
             metaparameters,
-            ..Default::default()
         };
         let mut file = crate::parse::load_string_with_options(&text, &load_opts)
             .map_err(|e| err(format!("load rewritten document: {e}")))?;

@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use earthsci_ast::{
     Compiler, EsmFile, Expr, FlattenedSystem, LiftedCell, LoadOptions, Model, ModelVariable,
-    ProblemOptions, Subsystem, esm_problem, flatten, load_document_with_options, load_path,
-    rhs_program, to_json, write_lifts,
+    ProblemOptions, Subsystem, esm_problem, flatten, load_document_recording_lifts,
+    load_document_with_options, load_path, load_string_recording_lifts, rhs_program, to_json,
+    write_lifts,
 };
 use ndarray::{ArrayD, Axis};
 use serde_json::{Value, json};
@@ -30,11 +31,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn recording(document: &Value) -> Result<EsmFile, earthsci_ast::EsmError> {
-    let options = LoadOptions {
-        record_lifts: true,
-        ..Default::default()
-    };
-    load_document_with_options(document, &options)
+    load_document_recording_lifts(document, &LoadOptions::default())
 }
 
 fn document(name: &str) -> Value {
@@ -729,13 +726,12 @@ fn a_subsystem_lift_refuses_a_read_of_a_lifted_top_level_component() {
     let path = fixture("siblings-subsystem-host.esm");
     let options = LoadOptions {
         base_path: path.parent().map(std::path::Path::to_path_buf),
-        record_lifts: true,
         ..Default::default()
     };
-    let doc = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
     for refusal in [
         load_path(&path).unwrap_err(),
-        load_document_with_options(&doc, &options).unwrap_err(),
+        load_string_recording_lifts(&text, &options).unwrap_err(),
     ] {
         let message = refusal.to_string();
         assert!(message.contains("lift_over_unsupported"), "{message}");

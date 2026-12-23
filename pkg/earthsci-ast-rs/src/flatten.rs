@@ -829,7 +829,7 @@ pub struct FlattenedSystem {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub lifted_shapes: IndexMap<String, Vec<i64>>,
     /// The components mounted with `lift_over` that the load kept as authored
-    /// (esm-spec §4.7, [`crate::LoadOptions::record_lifts`]): one entry per
+    /// (esm-spec §4.7, [`crate::load_document_recording_lifts`]): one entry per
     /// list of lift axes, holding ONE cell of the components lifted over it.
     /// The rest of this struct is then the host alone, and its expressions may
     /// read any of [`crate::LiftedCell::variables`]. Empty (and omitted when

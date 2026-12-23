@@ -2,7 +2,7 @@
 //! component over index sets", *Evaluation per cell*).
 //!
 //! The default load writes the lift into the mounted component's equations
-//! ([`crate::lift_over`]). [`crate::LoadOptions::record_lifts`] keeps a
+//! ([`crate::lift_over`]). [`crate::load_document_recording_lifts`] keeps a
 //! top-level model mounted with `lift_over` as its author wrote it instead,
 //! and records the axes it is lifted over
 //! ([`crate::EsmFile::lifted_mounts`]). Flattening such a document
@@ -130,8 +130,8 @@ pub(crate) fn refuse_sibling_reads(
                 format!(
                     "'{}', lifted over {:?}, reads a variable of '{}', lifted over {:?}, by name, \
                      which the lifted equations do not express; load with \
-                     `LoadOptions::record_lifts` to evaluate the components per cell, or map the \
-                     variable to a parameter with a `variable_map` (esm-spec §4.7)",
+                     `load_document_recording_lifts` to evaluate the components per cell, \
+                     or map the variable to a parameter with a `variable_map` (esm-spec §4.7)",
                     lift.component, lift.over, other.component, other.over
                 ),
             ));
