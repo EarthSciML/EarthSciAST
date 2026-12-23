@@ -27,7 +27,7 @@ from typing import Any, Callable
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
 from .json_walk import iter_child_values
 
-__all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk"]
+__all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk", "fresh_loops"]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
 # order — read from the SINGLE ExprNode field declaration (``EXPR_CHILD_SPEC`` in
@@ -125,3 +125,33 @@ def walk(expr: Any) -> Iterator[Any]:
     if isinstance(expr, ExprNode):
         for child in iter_children(expr):
             yield from walk(child)
+
+
+def fresh_loops(exprs: list[Expr], n: int) -> list[str]:
+    """``_p0 … _p{n-1}``, each with one more ``_`` prefixed until none is a name
+    ``exprs`` read or bind in any field (esm-spec §9.6.11): a variable, a loop
+    symbol, a ``ranges`` key, an ``of`` parent, an ``integral``'s ``var``, a
+    ``wrt`` or a ``dim``."""
+    used: set[str] = set()
+    seen: set[int] = set()
+    stack: list[Expr] = list(exprs)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            used.add(node)
+        if not isinstance(node, ExprNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        used.update(s for s in (node.output_idx or []) if isinstance(s, str))
+        for symbol, spec in (node.ranges or {}).items():
+            used.add(symbol)
+            if isinstance(spec, dict):
+                used.update(spec.get("of") or ())
+        used.update(name for name in (node.wrt, node.dim, node.var) if name)
+        stack.extend(iter_children(node))
+    prefix = "_p"
+    while True:
+        loops = [f"{prefix}{d}" for d in range(n)]
+        if used.isdisjoint(loops):
+            return loops
+        prefix = "_" + prefix

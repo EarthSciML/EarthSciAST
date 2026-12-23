@@ -9,6 +9,7 @@ import type { Expression, ExpressionNode, Model } from './types.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
 import { evaluateExpression } from './codegen.js'
 import { ieeePow } from './op-registry.js'
+import { carryTemplateOrigin } from './template-origin.js'
 
 /**
  * The in-memory expression types. Defined once in the type barrel (`types.ts`)
@@ -455,7 +456,7 @@ export function mapChildren(node: ExpressionNode, fn: ChildMapper): ExpressionNo
 
   if (node.bindings !== undefined) out.bindings = mapRecordChildren(node.bindings, fn)
 
-  return out as unknown as ExpressionNode
+  return carryTemplateOrigin(node, out) as unknown as ExpressionNode
 }
 
 /** Rebuild a string-keyed child map, visiting entries in sorted-key order. */

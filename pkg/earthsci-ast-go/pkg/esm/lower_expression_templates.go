@@ -1864,16 +1864,17 @@ func resolveAndLowerJSON(jsonStr, basePath string, metaparameters map[string]int
 // and the registry merge of a mounting component see declaration order.
 func resolveAndLowerJSONCapturing(jsonStr, basePath string, metaparameters map[string]int64,
 	authoredMountDeclared map[string]bool, authoredOrders map[string][]string) (string, map[string]*orderedMap, error) {
-	out, ct, _, err := resolveAndLowerJSONCapturingUnits(jsonStr, basePath, metaparameters, authoredMountDeclared, authoredOrders)
+	out, ct, _, err := resolveAndLowerJSONCapturingUnits(jsonStr, basePath, metaparameters, authoredMountDeclared, authoredOrders, false)
 	return out, ct, err
 }
 
 // resolveAndLowerJSONCapturingUnits is resolveAndLowerJSONCapturing that also
 // returns the reference-preserving form of the model equations whose
 // references reach a unit-bearing definition (captureLoweredUnitEquations),
-// taken before Expand-at-build.
+// taken before Expand-at-build. With mark, the root of each expansion carries
+// its templateOrigin (expandLoadedDocument).
 func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters map[string]int64,
-	authoredMountDeclared map[string]bool, authoredOrders map[string][]string) (string, map[string]*orderedMap, map[string]loweredUnitEquation, error) {
+	authoredMountDeclared map[string]bool, authoredOrders map[string][]string, mark bool) (string, map[string]*orderedMap, map[string]loweredUnitEquation, error) {
 	// Old spellings (esm-spec §9.6.12) when the caller skipped the wire
 	// boundary; text a load already prepared passes through unchanged.
 	jsonStr, err := readOldSpellings(jsonStr)
@@ -1924,7 +1925,11 @@ func resolveAndLowerJSONCapturingUnits(jsonStr, basePath string, metaparameters 
 	// Expand-at-build (§9.6.4 rule 2 / RFC §7.7): the raw §9.7 pipeline emits the
 	// Option-A image (references replaced by their expansion, registries
 	// stripped) so external conformance runners reproduce the expanded goldens.
-	expandDocument(view)
+	if mark {
+		expandLoadedDocument(view)
+	} else {
+		expandDocument(view)
+	}
 	out, err := json.Marshal(view)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("template resolution pass: re-marshal: %w", err)

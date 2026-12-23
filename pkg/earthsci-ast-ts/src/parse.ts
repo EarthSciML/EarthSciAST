@@ -21,7 +21,7 @@ import { rejectImpureCouplingLibrary } from './coupling-imports.js'
 import {
   atLeastEmitVersion,
   authoredTemplateNames,
-  expandDocument,
+  expandLoadedDocument,
   lowerExpressionTemplates,
   materializeComponentBlock,
   needsEmitVersionFloor,
@@ -728,7 +728,7 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
     const lt = loweredTemplates as Record<string, unknown>
     lt.esm = atLeastEmitVersion(lt.esm)
   }
-  const typedData = expandDocument(loweredTemplates) as EsmFile
+  const typedData = expandLoadedDocument(loweredTemplates) as EsmFile
 
   // Step 4: Lower `enum` ops to `const` integer nodes against the
   // file-local `enums` block (esm-spec §9.3). After this pass, the

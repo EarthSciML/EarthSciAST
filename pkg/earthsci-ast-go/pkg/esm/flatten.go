@@ -3460,6 +3460,7 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	if len(file.Models) == 0 && len(file.ReactionSystems) == 0 {
 		return nil, fmt.Errorf("flatten: cannot flatten an ESMFile with no models or reaction systems")
 	}
+	file = file.withTemplateOrigins()
 
 	// Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
 	// BEFORE any coupling processing.
@@ -3536,6 +3537,8 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	// Bring a scaled ANGLE argument of sin/cos/tan to radians (esm-spec §4.8.3,
 	// issue #409). See normalizeAngleArguments.
 	normalizeFlattenedAngleArguments(flat)
+	// Write the elementwise lift (esm-spec §9.6.11) into the equations.
+	liftElementwiseApplications(flat)
 	return flat, nil
 }
 

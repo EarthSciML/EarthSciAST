@@ -495,7 +495,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	authoredTemplateRHS := authoredTemplateApplications(view)
 
 	expanded, componentTemplates, loweredUnits, err := resolveAndLowerJSONCapturingUnits(jsonStr, o.basePath, o.metaparameters,
-		authoredMountDeclared, o.authoredKeyOrders)
+		authoredMountDeclared, o.authoredKeyOrders, true)
 	if err != nil {
 		return nil, err
 	}
@@ -591,6 +591,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	if err := LowerEnumsMut(&esmFile); err != nil {
 		return nil, err
 	}
+	esmFile.takeTemplateOrigins()
 	// Keyed by the live sites as loaded, after every load-time rewrite of them.
 	esmFile.loweredUnitEqs = indexLoweredUnitSites(&esmFile, loweredUnits)
 

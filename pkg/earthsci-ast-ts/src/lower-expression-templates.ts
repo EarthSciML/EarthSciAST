@@ -82,6 +82,10 @@ import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { lowerEnumOpsForFile } from './lower-enums.js'
 import { wireOldSpellings } from './old-spellings.js'
 import { isCoreOp } from './op-registry.js'
+import { shapedReads } from './elementwise-lift.js'
+import { carryTemplateOrigin, markTemplateOrigin, type TemplateOrigin } from './template-origin.js'
+import { unreadParams } from './validate/operator-param-checks.js'
+import type { Expression } from './types.js'
 import {
   type BodyView,
   deepEqual,
@@ -735,6 +739,22 @@ export function templateOpBearing(
   return tb
 }
 
+/** The origin the expansion of the reference `node` is marked with. */
+function originOf(
+  node: Record<string, unknown>,
+  templates: Templates,
+  shapeEnv: ShapeEnv,
+): TemplateOrigin {
+  const name = node.name as string
+  const bindings = node.bindings as Record<string, unknown>
+  const dead = unreadParams(templates[name]!).flatMap((param) =>
+    shapedReads(bindings[param] as Expression, (v) =>
+      Object.hasOwn(shapeEnv, v) ? shapeEnv[v] : undefined,
+    ),
+  )
+  return { dead }
+}
+
 /**
  * Fully expand EVERY `apply_operator` node in `node` by pure
  * substitution to a fixpoint (innermost-first: bindings are expanded before the
@@ -742,11 +762,15 @@ export function templateOpBearing(
  * per-registry kernel of the public {@link expandDocument} function (esm-spec
  * §9.6.4 rule 2). Deterministic and sharing-preserving. Mirrors the Julia
  * reference `_expand_all`.
+ *
+ * With `shapeEnv`, the declared shapes of the component being expanded, the root
+ * of each expansion is marked with its {@link TemplateOrigin}.
  */
 function expandAllNode(
   node: Json,
   templates: Templates,
   scope: string,
+  shapeEnv?: ShapeEnv,
   memo: Map<object, Json> = new Map(),
 ): Json {
   if (isObject(node)) {
@@ -760,7 +784,7 @@ function expandAllNode(
         const nb: Record<string, unknown> = {}
         let changed = false
         for (const k of Object.keys(b)) {
-          const rv = expandAllNode(b[k], templates, scope, memo)
+          const rv = expandAllNode(b[k], templates, scope, shapeEnv, memo)
           if (rv !== b[k]) changed = true
           nb[k] = rv
         }
@@ -770,16 +794,19 @@ function expandAllNode(
         }
       }
       const body = expandApply(newnode, templates, scope)
-      res = expandAllNode(body, templates, scope, memo)
+      res = expandAllNode(body, templates, scope, shapeEnv, memo)
+      if (shapeEnv !== undefined && isObject(res)) {
+        res = markTemplateOrigin(res, originOf(newnode, templates, shapeEnv))
+      }
     } else {
       let changed = false
       const out: Record<string, unknown> = {}
       for (const k of Object.keys(node)) {
-        const rv = expandAllNode(node[k], templates, scope, memo)
+        const rv = expandAllNode(node[k], templates, scope, shapeEnv, memo)
         if (rv !== node[k]) changed = true
         out[k] = rv
       }
-      res = changed ? out : node
+      res = changed ? carryTemplateOrigin(node, out) : node
     }
     memo.set(node, res)
     return res
@@ -789,7 +816,7 @@ function expandAllNode(
     if (hit !== undefined) return hit
     let changed = false
     const out = node.map((v) => {
-      const rv = expandAllNode(v, templates, scope, memo)
+      const rv = expandAllNode(v, templates, scope, shapeEnv, memo)
       if (rv !== v) changed = true
       return rv
     })
@@ -2271,6 +2298,20 @@ function namedRegistry(comp: Record<string, unknown>): Templates {
  * the Julia reference `expand_document` / `Expand`.
  */
 export function expandDocument<T extends object>(loaded: T): T {
+  return expandComponents(loaded, false)
+}
+
+/**
+ * {@link expandDocument} for the typed load, whose flatten needs to know what
+ * came from an application (esm-spec §9.6.11): the root of each expansion is
+ * marked with its {@link TemplateOrigin}. A coupling `transform` is not a
+ * component expression, and its expansions are not marked.
+ */
+export function expandLoadedDocument<T extends object>(loaded: T): T {
+  return expandComponents(loaded, true)
+}
+
+function expandComponents<T extends object>(loaded: T, mark: boolean): T {
   if (!isObject(loaded)) return loaded
   const root = deepClone(loaded) as Record<string, unknown>
 
@@ -2292,9 +2333,10 @@ export function expandDocument<T extends object>(loaded: T): T {
       if (!isObject(comp)) continue
       const named = compNamed.get(`${compKind}\u0000${cname}`)!
       const scope = `${compKind}.${cname}`
+      const shapeEnv = mark ? componentShapeEnv(comp) : undefined
       for (const k of Object.keys(comp)) {
         if (k === 'operators' || k === 'operator_imports') continue
-        comp[k] = expandAllNode(comp[k], named, `${scope}.${k}`)
+        comp[k] = expandAllNode(comp[k], named, `${scope}.${k}`, shapeEnv)
       }
       delete comp.operators
     }

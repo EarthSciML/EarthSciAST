@@ -24,7 +24,7 @@ import {
   EsmMachineryError,
   collectApplyNames,
   deepEqual,
-  expandDocument,
+  expandLoadedDocument,
   hoistMountedTemplates,
   indexSetDeclEqual,
   lowerExpressionTemplates,
@@ -1808,7 +1808,7 @@ function relowerThroughInlinedMounts(file: EsmFile, mountingComponents: Set<stri
         (isPlainObject(snapshot) ? Object.keys(snapshot).filter((n) => !(rn && n in rn)) : [])
       setComponentTemplates(file, key, registrySnapshot(lcomp, authored, roots))
     }
-    const expanded = expandDocument(lowered) as Record<string, unknown>
+    const expanded = expandLoadedDocument(lowered) as Record<string, unknown>
     const out = (expanded[section] as Record<string, unknown> | undefined)?.[name]
     if (isPlainObject(out)) {
       delete out.operators

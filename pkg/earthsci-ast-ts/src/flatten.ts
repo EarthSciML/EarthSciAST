@@ -83,6 +83,7 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
+import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
 import { lowerReactionsToEquations } from './reactions.js'
@@ -3736,40 +3737,6 @@ class LiftShapes {
 }
 
 /**
- * `_p0 … _p{n-1}`, with the prefix lengthened by `_` until no name in `exprs`
- * uses one of them.
- */
-function freshLiftLoops(exprs: Expression[], n: number): string[] {
-  const used = new Set<string>()
-  const visit = (e: Expression): void => {
-    if (typeof e === 'string') {
-      used.add(e)
-      return
-    }
-    if (!isNode(e)) return
-    const ranges = (e as { ranges?: unknown }).ranges
-    if (typeof ranges === 'object' && ranges !== null) {
-      for (const k of Object.keys(ranges)) used.add(k)
-    }
-    const outputIdx = (e as { output_idx?: unknown }).output_idx
-    if (Array.isArray(outputIdx)) {
-      for (const s of outputIdx) if (typeof s === 'string') used.add(s)
-    }
-    mapChildren(e, (child) => {
-      visit(child as Expression)
-      return child
-    })
-  }
-  exprs.forEach(visit)
-  let prefix = '_p'
-  for (;;) {
-    const loops = Array.from({ length: n }, (_, d) => `${prefix}${d}`)
-    if (!loops.some((l) => used.has(l))) return loops
-    prefix = `_${prefix}`
-  }
-}
-
-/**
  * How one lifted state's equation is rewritten: the index set of each grid
  * dimension, their sizes, and, for a state reached by an operator `makearray`,
  * the loop symbols read off it (`undefined`: fresh loops).
@@ -4043,7 +4010,7 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
     }
     const plan = plans.get(target)!
     const rank = plan.axes.length
-    const loops = plan.loops ?? freshLiftLoops([eq.lhs, eq.rhs], rank)
+    const loops = plan.loops ?? freshLoops([eq.lhs, eq.rhs], rank)
     const ranges: Record<string, { from: string }> = {}
     for (let d = 0; d < rank; d++) ranges[loops[d]] = { from: plan.axes[d] }
 
@@ -4216,6 +4183,9 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   // 8. Bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
   //    (esm-spec §4.8.3, issue #409). See `normalizeFlattenedAngleArguments`.
   normalizeFlattenedAngleArguments(flat)
+
+  // 9. Write the elementwise lift (esm-spec §9.6.11) into the equations.
+  liftElementwiseApplications(flat)
 
   return flat
 }

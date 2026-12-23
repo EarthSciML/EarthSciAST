@@ -22,8 +22,9 @@ is why #232 read Python as passing:
 3. A **bare whole-array** reader (``D(u) ~ w``) read that same zero slot, because
    the array build's algebraic elimination substitutes only INDEXED reads.
 
-One cause, one fix, in two halves: ``flatten._normalize_indexed_observed_lhs``
-rewrites the spelling to the bare one upstream of classification, and
+One cause, one fix, in two halves: ``flatten.normalize_indexed_definitions``
+rewrites the spelling to the bare one before the build reads it (the flattened
+system keeps the spelling the document wrote), and
 ``classification._base_name`` sees through the aggregate shell so §6.6.5's
 observed-assertion lookup credits the name at all.
 
@@ -42,9 +43,9 @@ import pytest
 from earthsci_ast.classification import is_observed_unknown, observed_unknowns
 from earthsci_ast.error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM
 from earthsci_ast.esm_types import ExprNode
-from earthsci_ast.flatten import _normalize_indexed_observed_lhs, flatten
-from earthsci_ast.parse import load_path
+from earthsci_ast.flatten import _flatten_composed, flatten, normalize_indexed_definitions
 from earthsci_ast.inline_tests import run_inline_tests
+from earthsci_ast.parse import load_path
 from earthsci_ast.problem import esm_problem
 
 E2 = math.exp(2.0)
@@ -251,9 +252,9 @@ def test_classification_credits_the_indexed_lhs_to_its_base_name(tmp_path):
 def test_the_normalizer_returns_its_input_by_identity_when_nothing_matches(tmp_path):
     """The bare spelling is already normal — no copy, no rewrite."""
     path = _write(tmp_path, _doc("c", [EQ_W_BARE, EQ_D_INDEXED], ASSERT_U), "c.esm.json")
-    model = load_path(path).models["Column"]
+    flat = flatten(load_path(path))
 
-    assert _normalize_indexed_observed_lhs(model) is model.equations
+    assert normalize_indexed_definitions(flat) is flat
 
 
 @pytest.mark.parametrize(
@@ -303,9 +304,10 @@ def test_the_normalizer_declines_outside_its_narrow_recognition(tmp_path, name, 
     gather on the frame, no gating shell, non-empty ``output_idx``. Anything else
     passes through untouched, so nothing else in the corpus can move."""
     path = _write(tmp_path, _doc(name, [equation, EQ_D_INDEXED], ASSERT_U), name + ".esm.json")
-    model = load_path(path).models["Column"]
+    # Without flatten's closing balance count, which refuses the offset gather.
+    flat = _flatten_composed(load_path(path), ".", None)
 
-    assert _normalize_indexed_observed_lhs(model) is model.equations
+    assert normalize_indexed_definitions(flat) is flat
 
 
 def _distinct_shell(value):
@@ -324,9 +326,9 @@ def test_a_false_distinct_spells_the_same_node_as_an_absent_one(tmp_path):
     ``_rewrite_indexed_observed_lhs`` tests ``distinct !== true``."""
     eq = _distinct_shell(False)
     path = _write(tmp_path, _doc("df", [eq, EQ_D_INDEXED], ASSERT_U), "df.esm.json")
-    model = load_path(path).models["Column"]
+    flat = flatten(load_path(path))
 
-    assert _normalize_indexed_observed_lhs(model) is not model.equations
+    assert normalize_indexed_definitions(flat) is not flat
 
     got = _actuals(tmp_path, "dfr", [eq, EQ_D_INDEXED], ASSERT_U_AND_W)
     assert got["w"] == pytest.approx(2 * E2, rel=1e-6)
@@ -339,9 +341,9 @@ def test_a_true_distinct_is_a_set_semantics_shell_and_is_declined(tmp_path):
     path = _write(
         tmp_path, _doc("dt", [_distinct_shell(True), EQ_D_INDEXED], ASSERT_U), "dt.esm.json"
     )
-    model = load_path(path).models["Column"]
+    flat = flatten(load_path(path))
 
-    assert _normalize_indexed_observed_lhs(model) is model.equations
+    assert normalize_indexed_definitions(flat) is flat
 
 
 def test_the_normalizer_declines_a_target_with_no_declared_shape(tmp_path):
@@ -351,9 +353,9 @@ def test_the_normalizer_declines_a_target_with_no_declared_shape(tmp_path):
     doc = _doc("noshape", [EQ_W_INDEXED, EQ_D_INDEXED], ASSERT_U)
     del doc["models"]["Column"]["variables"]["w"]["shape"]
     path = _write(tmp_path, doc, "noshape.esm.json")
-    model = load_path(path).models["Column"]
+    flat = flatten(load_path(path))
 
-    assert _normalize_indexed_observed_lhs(model) is model.equations
+    assert normalize_indexed_definitions(flat) is flat
 
 
 def test_the_indexed_spelling_still_builds_and_lays_out_as_an_array(tmp_path):
