@@ -409,12 +409,12 @@ func ValidateStructuralWithCodes(file *ESMFile) *StructuralValidationResult {
 	scoped := newScopedUnitIndex(file)
 	for _, modelName := range sortedKeys(file.Models) {
 		model := file.Models[modelName]
-		validateModelUnits(modelName, modelName, &model, fmt.Sprintf("/models/%s", modelName), scoped, result)
+		validateModelUnits(modelName, &model, fmt.Sprintf("/models/%s", escapeJSONPointerSegment(modelName)), scoped, result)
 	}
 	for _, systemName := range sortedKeys(file.ReactionSystems) {
 		system := file.ReactionSystems[systemName]
-		validateReactionSystemUnits(systemName, &system, fmt.Sprintf("/reaction_systems/%s", systemName), scoped, result)
-		validateReactionRateUnits(systemName, &system, fmt.Sprintf("/reaction_systems/%s", systemName), scoped, result)
+		validateReactionSystemUnits(&system, fmt.Sprintf("/reaction_systems/%s", escapeJSONPointerSegment(systemName)), scoped, result)
+		validateReactionRateUnits(&system, fmt.Sprintf("/reaction_systems/%s", escapeJSONPointerSegment(systemName)), scoped, result)
 	}
 	result.StructuralErrors = append(result.StructuralErrors, promoteUnitFindings(result.UnitWarnings)...)
 	// Bare numeric literals read as dimensionless (esm-spec §4.8.6): warnings

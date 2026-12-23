@@ -5328,6 +5328,55 @@
     "is_valid": false,
     "notes": "A bare name in a subsystem's equation names a variable of that subsystem only (esm-spec \u00a74.6); the parent's `vmax` is not in scope."
   },
+  "units_nested_subsystem.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/p_pa",
+        "code": "unit_inconsistency",
+        "message": "Unit conversion factor is incorrect for specified unit transformation"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/R",
+        "code": "unit_inconsistency",
+        "message": "Physical constant used with incorrect dimensional analysis"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/T0",
+        "code": "unit_inconsistency",
+        "message": "default_units 'degC' is not the declared unit 'K'"
+      },
+      {
+        "path": "/models/Outer/subsystems/Middle/subsystems/Inner/variables/mass",
+        "code": "unit_inconsistency",
+        "message": "Declared units of kg do not match the expression's units of m"
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/reactions/0",
+        "code": "unit_inconsistency",
+        "message": "Reaction rate expression has incompatible units for reaction stoichiometry"
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.8.4: an inline subsystem at any depth is checked as a component of its own, typed by its own declarations (the top-level model's `length` in kg does not answer for the nested one in m), and each finding is at the pointer of the node that carries the defect, through every enclosing component."
+  },
+  "unparseable_unit_reaction_system.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/Chem/species/A",
+        "code": "unit_parse_error",
+        "message": "Unit string 'blargh' is not a recognised unit"
+      },
+      {
+        "path": "/reaction_systems/Chem/subsystems/Slow/parameters/k",
+        "code": "unit_parse_error",
+        "message": "Unit string 'not_a_unit' is not a recognised unit"
+      }
+    ],
+    "is_valid": false,
+    "notes": "CONFORMANCE_SPEC \u00a77.1.2: the pointer names the declaration that carries the defect, `/species/<name>` or `/parameters/<name>`, in an inline subsystem as at the top level."
+  },
   "pointer_escaped_names.esm": {
     "schema_errors": [],
     "structural_errors": [

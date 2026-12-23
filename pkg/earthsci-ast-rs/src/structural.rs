@@ -45,14 +45,15 @@ pub(crate) fn validate_model(
     );
     // A subsystem's own expressions are read in its own scope (esm-spec §4.6,
     // the Q-150 ruling), so each inline subsystem's references are walked
-    // there; the whole-model checks below count and type the model as one.
+    // there, and typed by its own declarations (§4.8.6); the whole-model checks
+    // below count the model as one.
     let subsystems: Vec<_> = subsystem_tree(
         model,
         model_name,
         &format!("/models/{}", pointer_token(model_name)),
         TreeOrder::Declared,
     );
-    let subsystem_refs = |errors: &mut Vec<StructuralError>| {
+    let subsystem_checks = |errors: &mut Vec<StructuralError>, warnings: &mut Vec<UnitWarning>| {
         for node in &subsystems {
             let sub = ModelCtx::node(
                 esm_file,
@@ -70,11 +71,15 @@ pub(crate) fn validate_model(
             sub.check_update_expression_refs(errors);
             sub.check_discrete_events(errors);
             sub.check_continuous_events(errors);
+            if scope == crate::validate::ValidationScope::Full {
+                let unit_env = sub.check_unit_declarations(errors);
+                sub.check_units(&unit_env, errors, warnings);
+            }
         }
     };
     if scope == crate::validate::ValidationScope::References {
         validate_model_references(&ctx, errors);
-        subsystem_refs(errors);
+        subsystem_checks(errors, warnings);
         return;
     }
 
@@ -114,7 +119,7 @@ pub(crate) fn validate_model(
     ctx.check_initialization_equation_refs(errors);
     ctx.check_guess_refs(errors);
     ctx.check_test_reference_refs(errors);
-    ctx.check_equations(&unit_env, errors, warnings);
+    ctx.check_equation_refs(errors);
     ctx.check_aggregate_nodes(errors);
 
     // Bare array-level expressions align their operands by index-set NAME
@@ -137,13 +142,11 @@ pub(crate) fn validate_model(
         errors,
     );
 
-    ctx.check_default_units_identity(errors);
-    ctx.check_observed_definitions(&unit_env, errors, warnings);
+    ctx.check_units(&unit_env, errors, warnings);
     ctx.check_update_expression_refs(errors);
     ctx.check_discrete_events(errors);
-    check_physical_constant_units(model_name, model, errors);
     ctx.check_continuous_events(errors);
-    subsystem_refs(errors);
+    subsystem_checks(errors, warnings);
 }
 
 /// The per-model validation context the `check_*` passes below share: the
@@ -244,6 +247,9 @@ struct ModelCtx<'a> {
     /// The model's operator registry (esm-spec §9.6.4 rule 5): its references
     /// are read through it, never expanded.
     operators: crate::operator_refs::OperatorRegistry,
+    /// The key of the component that carries that registry, this model's
+    /// top-level model (`models.A`).
+    operator_component: String,
 }
 
 impl<'a> ModelCtx<'a> {
@@ -289,6 +295,7 @@ impl<'a> ModelCtx<'a> {
             shared: is_coupled.then_some(&names.shared),
         };
         let local_scoped = LocalScope::of(model_name, model);
+        let operator_component = format!("models.{top}");
 
         ModelCtx {
             esm_file,
@@ -302,7 +309,8 @@ impl<'a> ModelCtx<'a> {
             faq_equations: std::cell::RefCell::new(None),
             local_scoped,
             is_coupled,
-            operators: esm_file.component_operators(&format!("models.{top}")),
+            operators: esm_file.component_operators(&operator_component),
+            operator_component,
         }
     }
 
@@ -522,10 +530,7 @@ impl<'a> ModelCtx<'a> {
     fn check_unit_declarations(&self, errors: &mut Vec<StructuralError>) -> ComponentUnitEnv<'a> {
         let (own, unit_parse_failures) = build_unit_env(&self.model.variables);
         let unit_env = ComponentUnitEnv::new(own, self.model, self.document_units).with_operators(
-            crate::units::OperatorUnits::of_component(
-                self.esm_file,
-                &format!("models.{}", self.model_name),
-            ),
+            crate::units::OperatorUnits::of_component(self.esm_file, &self.operator_component),
         );
         for failure in unit_parse_failures {
             errors.push(StructuralError {
@@ -654,18 +659,30 @@ impl<'a> ModelCtx<'a> {
         }
     }
 
-    /// Check that all equation references are defined and validate dimensional
-    /// consistency.
-    fn check_equations(
+    /// The unit checks of this component (esm-spec §4.8.4) over the environment
+    /// [`Self::check_unit_declarations`] built: its equations, its default
+    /// units, its observed definitions and its physical constants.
+    fn check_units(
         &self,
         unit_env: &ComponentUnitEnv<'_>,
         errors: &mut Vec<StructuralError>,
         warnings: &mut Vec<UnitWarning>,
     ) {
-        let mut faq = Vec::with_capacity(self.model.equations.len());
+        self.check_equation_units(unit_env, errors, warnings);
+        self.check_default_units_identity(errors);
+        self.check_observed_definitions(unit_env, errors, warnings);
+        check_physical_constant_units(&self.model_path, self.model, errors);
+    }
+
+    /// Validate the dimensional consistency of every equation.
+    fn check_equation_units(
+        &self,
+        unit_env: &ComponentUnitEnv<'_>,
+        errors: &mut Vec<StructuralError>,
+        warnings: &mut Vec<UnitWarning>,
+    ) {
         for (eq_idx, equation) in self.model.equations.iter().enumerate() {
             let eq_path = format!("{}/equations/{eq_idx}", self.model_path);
-            faq.push(self.check_one_equation_refs(eq_idx, equation, &eq_path, errors));
             for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
                 // A declared `const` unit string that does not resolve is a
                 // defect at the containing expression field (esm-spec §4.8.5),
@@ -705,10 +722,9 @@ impl<'a> ModelCtx<'a> {
                 warnings,
             );
         }
-        *self.faq_equations.borrow_mut() = Some(faq);
     }
 
-    /// The reference-integrity part of [`Self::check_equations`].
+    /// Check that every reference of every equation is declared.
     fn check_equation_refs(&self, errors: &mut Vec<StructuralError>) {
         let mut faq = Vec::with_capacity(self.model.equations.len());
         for (eq_idx, equation) in self.model.equations.iter().enumerate() {
@@ -4969,7 +4985,7 @@ const PHYSICAL_CONSTANT_UNIT_MESSAGE: &str =
 /// same model; otherwise at the declaration. Mirrors Python's
 /// `units.UnitValidator._check_physical_constants` (gt-j91l / gt-3tgv).
 fn check_physical_constant_units(
-    model_name: &str,
+    model_path: &str,
     model: &crate::Model,
     errors: &mut Vec<StructuralError>,
 ) {
@@ -5141,14 +5157,44 @@ pub(crate) fn validate_reaction_system(
     document_units: &HashMap<String, Unit>,
     errors: &mut Vec<StructuralError>,
 ) {
-    let rs_path = format!("/reaction_systems/{rs_name}");
+    let root = format!("/reaction_systems/{}", pointer_token(rs_name));
+    let nodes = component_tree(rs, rs_name, &root, TreeOrder::Sorted);
+    for node in &nodes {
+        let scope = ReactionScope::new(
+            rs_name,
+            &node.path,
+            &node.pointer,
+            node.component,
+            system_refs,
+            names,
+        );
+        validate_reaction_component(esm_file, &node.path, node.component, &scope, errors);
+    }
+    // Stoichiometric rate-dimension check (spec §7.4).
+    let operator_component = format!("reaction_systems.{rs_name}");
+    for node in &nodes {
+        validate_reaction_rate_units(
+            esm_file,
+            &operator_component,
+            &node.pointer,
+            node.component,
+            document_units,
+            errors,
+        );
+    }
+}
+
+/// The checks of one reaction system, `rs_name` its scoped name, less those of
+/// its subsystems and its units.
+fn validate_reaction_component(
+    esm_file: &EsmFile,
+    rs_name: &str,
+    rs: &crate::ReactionSystem,
+    scope: &ReactionScope<'_>,
+    errors: &mut Vec<StructuralError>,
+) {
+    let rs_path = scope.pointer;
     let named = |name: &str| message_name(esm_file, rs_name, name);
-
-    // Create a map of defined species (species name is the HashMap key)
-    let defined_species: HashSet<String> = rs.species.keys().cloned().collect();
-
-    // Rate expressions can reference both parameters and species names.
-    let defined_parameters: HashSet<String> = rs.parameters.keys().cloned().collect();
 
     // esm-spec §4.9.1.1, the same rule as for a model's `variables`: a species
     // and a reaction parameter become symbols of the derived ODE system exactly
@@ -5389,19 +5435,6 @@ pub(crate) fn validate_reaction_system(
                 errors,
             );
         }
-    }
-
-    // Stoichiometric rate-dimension check (spec §7.4).
-    let operator_component = format!("reaction_systems.{rs_name}");
-    for node in component_tree(rs, rs_name, &rs_path, TreeOrder::Sorted) {
-        validate_reaction_rate_units(
-            esm_file,
-            &operator_component,
-            &node.pointer,
-            node.component,
-            document_units,
-            errors,
-        );
     }
 }
 
@@ -5859,20 +5892,12 @@ pub(crate) struct LocalScope {
 }
 
 impl LocalScope {
-    /// The local scope of model `owner`.
-    fn of(owner: &str, model: &crate::Model) -> Self {
+    /// The local scope of the component `owner`.
+    fn of<C: MemberUnits>(owner: &str, component: &C) -> Self {
         LocalScope {
             owner: owner.to_string(),
-            members: subsystem_tree(model, "", "", TreeOrder::Declared)
-                .iter()
-                .flat_map(|node| {
-                    node.component
-                        .variables
-                        .keys()
-                        .map(|var| format!("{}.{var}", node.path))
-                })
-                .collect(),
-            heads: subsystem_heads(model),
+            members: subsystem_reference_units(component).into_keys().collect(),
+            heads: subsystem_heads(component),
         }
     }
 
@@ -5961,14 +5986,15 @@ pub(crate) fn unresolved_local_reference(esm_file: &EsmFile) -> Option<Structura
     None
 }
 
-/// The first reference that resolves nowhere (`undefined_variable`, esm-spec
-/// §4.6, §6.3.2 rule 1) in a model's or an inline subsystem's equations, the
-/// expressions of its variables' `update` rules (`when`, `expression`,
-/// `unit_conversion`) or its variables' bounds, at any depth. Each is read as
-/// `validate` reads it, by the same walks: a bare name in the component that
-/// carries it, a dotted one by its first segment. Flattening would carry the
-/// name into the flat system as a dangling reference, so the flatten refuses
-/// it ([`crate::flatten::check_component_keys`]). A coupled model's names are
+/// The first reference that resolves nowhere (esm-spec §4.6, §4.9.5, §6.3.2
+/// rule 1) in a model's equations, the expressions of its variables' `update`
+/// rules (`when`, `expression`, `unit_conversion`) or its variables' bounds, or
+/// in a reaction system's rates or constraint equations, at any depth. Each is
+/// read as `validate` reads it, by the same walks and with the same code: a bare
+/// name in the component that carries it, a dotted one by its first segment.
+/// Flattening would carry the name into the flat system as a dangling
+/// reference, so the flatten refuses it
+/// ([`crate::flatten::check_component_keys`]). A coupled component's names are
 /// widened to the document's, as `validate` widens them.
 pub(crate) fn undefined_model_reference(esm_file: &EsmFile) -> Option<StructuralError> {
     let models = esm_file.models.as_ref()?;

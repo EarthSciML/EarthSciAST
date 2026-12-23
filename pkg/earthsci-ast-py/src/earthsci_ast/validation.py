@@ -1013,12 +1013,6 @@ def _validate_reaction_consistency(
 
     for rs_name, rs in esm_file.reaction_systems.items():
         qualify = partial(resolve_in_component, rs_name, rs)
-        # Name-keyed JSON pointer, matching the sibling reaction checks
-        # (_validate_reaction_system_ics, and the mass-action rate check in
-        # units.UnitValidator).
-        # reaction_systems is a name-keyed map, so a numeric enumerate() index
-        # here would be a meaningless pointer.
-        rs_path = f"/reaction_systems/{rs_name}"
 
         # Build set of declared species and parameters
         species_names = {species.name for species in rs.species}

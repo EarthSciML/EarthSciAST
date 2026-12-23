@@ -194,6 +194,39 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
   const coupledSystems = coupledTopLevelSystems(esmFile)
   const referenceScopes = referenceScopeIndex(esmFile)
 
+  // The per-component checks of an inline subsystem, at any depth. Balance is
+  // counted with the top-level model, and the reserved-name, array-default and
+  // left-hand-side checks walk subsystems themselves.
+  const validateModelSubsystems = (model: Model, modelPath: string, isCoupled: boolean): void => {
+    for (const [subsystemName, subsystem] of Object.entries(model.subsystems ?? {})) {
+      if (!isInlineModel(subsystem)) continue
+      const subsystemPath = `${modelPath}/subsystems/${pointerToken(subsystemName)}`
+      errors.push(...validateInitializationOverdetermination(subsystem, subsystemPath, esmFile))
+      errors.push(
+        ...validateReferenceIntegrity(subsystem, subsystemPath, esmFile, subsystemName, isCoupled, {
+          scopeIndex: referenceScopes,
+        }),
+      )
+      errors.push(...validateEventConsistency(subsystem, subsystemPath, isCoupled))
+      errors.push(...validatePhysicalConstantUnits(subsystem, subsystemPath))
+      errors.push(...validateConversionFactorConsistency(subsystem, subsystemPath))
+      errors.push(...validateDefaultUnits(subsystem, subsystemPath))
+      errors.push(...validateAggregateJoinKeys(subsystem, subsystemPath, esmFile))
+      errors.push(...validateAggregateJoinSides(subsystem, subsystemPath, esmFile))
+      errors.push(...validateAggregateIndexSets(subsystem, subsystemPath, esmFile))
+      errors.push(...validateRaggedValuesGathered(subsystem, subsystemPath, esmFile))
+      errors.push(...validateRelationalNodesInContinuous(subsystem, subsystemPath))
+      errors.push(...validateBroadcastFns(subsystem, subsystemPath))
+      errors.push(...validateArrayBroadcastShapes(subsystem, subsystemPath))
+      errors.push(
+        ...validateFaqBareArrayOperands(subsystem, subsystemPath, esmFile.authoredTemplateRhs),
+      )
+      errors.push(...validateRecurrenceEquations(subsystem, subsystemPath, esmFile))
+      errors.push(...validateObservedCycles(subsystem, subsystemPath, esmFile))
+      validateModelSubsystems(subsystem, subsystemPath, isCoupled)
+    }
+  }
+
   // Validate models. Unresolved SubsystemRef entries are reported by
   // validateSubsystemRefs below. (A data source is not a subsystem from 1.0.0,
   // so there is no longer a loader-shaped entry to skip here.)
@@ -294,39 +327,7 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // balance gets.
       errors.push(...validateObservedCycles(model, modelPath, esmFile))
 
-      // Recursively validate subsystems
-      if (model.subsystems) {
-        for (const [subsystemName, subsystem] of Object.entries(model.subsystems)) {
-          if (!isInlineModel(subsystem)) continue
-          const subsystemPath = `${modelPath}/subsystems/${pointerToken(subsystemName)}`
-          errors.push(...validateInitializationOverdetermination(subsystem, subsystemPath, esmFile))
-          errors.push(
-            ...validateReferenceIntegrity(
-              subsystem,
-              subsystemPath,
-              esmFile,
-              subsystemName,
-              isCoupled,
-              { scopeIndex: referenceScopes },
-            ),
-          )
-          errors.push(...validateEventConsistency(subsystem, subsystemPath, isCoupled))
-          errors.push(...validatePhysicalConstantUnits(subsystem, subsystemPath))
-          errors.push(...validateConversionFactorConsistency(subsystem, subsystemPath))
-          errors.push(...validateAggregateJoinKeys(subsystem, subsystemPath, esmFile))
-          errors.push(...validateAggregateJoinSides(subsystem, subsystemPath, esmFile))
-          errors.push(...validateAggregateIndexSets(subsystem, subsystemPath, esmFile))
-          errors.push(...validateRaggedValuesGathered(subsystem, subsystemPath, esmFile))
-          errors.push(...validateRelationalNodesInContinuous(subsystem, subsystemPath))
-          errors.push(...validateBroadcastFns(subsystem, subsystemPath))
-          errors.push(...validateArrayBroadcastShapes(subsystem, subsystemPath))
-          errors.push(
-            ...validateFaqBareArrayOperands(subsystem, subsystemPath, esmFile.authoredTemplateRhs),
-          )
-          errors.push(...validateRecurrenceEquations(subsystem, subsystemPath, esmFile))
-          errors.push(...validateObservedCycles(subsystem, subsystemPath, esmFile))
-        }
-      }
+      validateModelSubsystems(model, modelPath, isCoupled)
     }
   }
 
@@ -382,18 +383,14 @@ function performStructuralValidation(esmFile: EsmFile, authored: object): Struct
       // index-set alignment rule has nothing to bind to here.)
       errors.push(...validateBroadcastFns(reactionSystem, systemPath))
 
-      // Recursively validate subsystems (unresolved SubsystemRef
-      // entries carry no species/reactions — validating them is a
-      // no-op, so skip them; validateSubsystemRefs flags them below)
-      if (reactionSystem.subsystems) {
-        for (const [subsystemName, subsystem] of Object.entries(reactionSystem.subsystems)) {
-          if ('ref' in subsystem) continue
-          const subsystemPath = `${systemPath}/subsystems/${pointerToken(subsystemName)}`
-          errors.push(...validateReactionConsistency(subsystem, subsystemPath, esmFile))
-          errors.push(
-            ...validateReactionRateUnits(subsystem, subsystemPath, esmFile, scopedTopLevel),
-          )
-        }
+      for (const [key, subsystem] of Object.entries(reactionSystem.subsystems ?? {})) {
+        if ('ref' in subsystem) continue
+        validateReactionSystemTree(
+          `${systemName}.${key}`,
+          subsystem,
+          `${systemPath}/subsystems/${pointerToken(key)}`,
+          implicit,
+        )
       }
     }
   }

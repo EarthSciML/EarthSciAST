@@ -2456,8 +2456,8 @@ func derivativeTimeMismatch(state, rhs *Unit) error {
 // its equations, and its observed-variable expressions, appending every finding
 // to the result. Findings are CODED (see the UnitFinding* constants); the caller
 // promotes the promotable ones to structural errors. component is the model's
-// full path, for messages; modelName is its own key.
-func validateModelUnits(component, modelName string, model *Model, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
+// full path, for messages; basePath is its JSON pointer.
+func validateModelUnits(component string, model *Model, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
 	env, bad := buildModelUnitEnv(model)
 	// A scoped reference — into a subsystem or a top-level component, mounted
 	// by {ref} or written inline — has the units its target declares (esm-spec
@@ -2506,14 +2506,14 @@ func validateModelUnits(component, modelName string, model *Model, basePath stri
 		}
 	}
 	validateObservedVariableUnitsScoped(component, model, env, basePath, scoped, result)
-	checkConversionFactorConsistency(modelName, model, result)
-	checkPhysicalConstantUnits(modelName, model, result)
-	checkDefaultUnits(modelName, model, result)
+	checkConversionFactorConsistency(model, basePath, result)
+	checkPhysicalConstantUnits(model, basePath, result)
+	checkDefaultUnits(model, basePath, result)
 	// Inline subsystems at any depth are checked as components of their own
 	// (esm-spec §4.8.4), at their own pointers.
 	for _, k := range sortedKeys(model.Subsystems) {
 		if sub, ok := decodeSubsystemAs[Model](model.Subsystems[k]); ok {
-			validateModelUnits(scopedName(component, k), k, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
+			validateModelUnits(scopedName(component, k), &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
 		}
 	}
 }
@@ -2753,8 +2753,9 @@ var knownPhysicalConstants = map[string]knownPhysicalConstant{
 // site in the same model; otherwise at the declaration.
 //
 // Mirrors Python's units.UnitValidator._check_physical_constants (gt-3tgv).
-func checkPhysicalConstantUnits(modelName string, model *Model, result *StructuralValidationResult) {
-	for vname, vdef := range model.Variables {
+func checkPhysicalConstantUnits(model *Model, basePath string, result *StructuralValidationResult) {
+	for _, vname := range sortedKeys(model.Variables) {
+		vdef := model.Variables[vname]
 		if vdef.Type != VarTypeParameter {
 			continue
 		}
@@ -2841,7 +2842,7 @@ func exprReferencesName(e Expression, name string) bool {
 // Mirrors Python's units.UnitValidator._check_conversion_factor (gt-nvdv).
 // Affine conversions (e.g., degC→K) are skipped; compound expressions,
 // matching units, and unparseable units are silently ignored.
-func checkConversionFactorConsistency(modelName string, model *Model, result *StructuralValidationResult) {
+func checkConversionFactorConsistency(model *Model, basePath string, result *StructuralValidationResult) {
 	varUnits := make(map[string]string, len(model.Variables))
 	for name, v := range model.Variables {
 		if v.Units != nil {
@@ -2962,7 +2963,7 @@ func isAffineTempUnit(s string) bool {
 // cannot be applied to it, so the declaration is unsatisfiable and the value it
 // would produce is silently wrong. Mirrors TS validate/model-checks.ts
 // `validateDefaultUnits` (tests/invalid/units_parameter_default_mismatch.esm).
-func checkDefaultUnits(modelName string, model *Model, result *StructuralValidationResult) {
+func checkDefaultUnits(model *Model, basePath string, result *StructuralValidationResult) {
 	for _, vname := range sortedKeys(model.Variables) {
 		v := model.Variables[vname]
 		if v.DefaultUnits == nil || v.Units == nil {
@@ -2996,7 +2997,7 @@ func checkDefaultUnits(modelName string, model *Model, result *StructuralValidat
 // Matches the Julia/Python/TS/Rust checks. Skipped for dimensionless species
 // (mol/mol, ppm, …) because atmospheric-chemistry rate expressions commonly
 // bake a number-density factor into the rate constant.
-func validateReactionRateUnits(_ string, system *ReactionSystem, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
+func validateReactionRateUnits(system *ReactionSystem, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
 	env, _ := buildSystemUnitEnv(system)
 	scoped.extend(env, system.Subsystems)
 
@@ -3005,7 +3006,7 @@ func validateReactionRateUnits(_ string, system *ReactionSystem, basePath string
 	// Inline subsystems at any depth are checked at their own pointers.
 	for _, k := range sortedKeys(system.Subsystems) {
 		if sub, ok := decodeSubsystemAs[ReactionSystem](system.Subsystems[k]); ok {
-			validateReactionRateUnits(k, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
+			validateReactionRateUnits(&sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
 		}
 	}
 
@@ -3224,12 +3225,17 @@ func rateIsExplicitLaw(rx Reaction) bool {
 // validateReactionSystemUnits runs dimensional analysis over a reaction
 // system. Rate expressions whose dimensions cannot be determined are skipped;
 // rate expressions that surface a concrete inconsistency produce a warning.
-func validateReactionSystemUnits(_ string, system *ReactionSystem, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
+func validateReactionSystemUnits(system *ReactionSystem, basePath string, scoped *scopedUnitIndex, result *StructuralValidationResult) {
 	env, bad := buildSystemUnitEnv(system)
 	scoped.extend(env, system.Subsystems)
 	for _, name := range sortedKeys(bad) {
+		// The pointer names the declaration, as for a model's variable.
+		declaration := "parameters"
+		if _, isSpecies := system.Species[name]; isSpecies {
+			declaration = "species"
+		}
 		result.UnitWarnings = append(result.UnitWarnings, UnitWarning{
-			Path:    fmt.Sprintf("%s/%s/units", basePath, name),
+			Path:    fmt.Sprintf("%s/%s/%s", basePath, declaration, escapeJSONPointerSegment(name)),
 			Code:    UnitFindingUnparseable,
 			Message: fmt.Sprintf("could not parse unit: %v", bad[name]),
 		})
@@ -3263,7 +3269,7 @@ func validateReactionSystemUnits(_ string, system *ReactionSystem, basePath stri
 	}
 	for _, k := range sortedKeys(system.Subsystems) {
 		if sub, ok := decodeSubsystemAs[ReactionSystem](system.Subsystems[k]); ok {
-			validateReactionSystemUnits(k, &sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
+			validateReactionSystemUnits(&sub, basePath+"/subsystems/"+escapeJSONPointerSegment(k), scoped, result)
 		}
 	}
 }
