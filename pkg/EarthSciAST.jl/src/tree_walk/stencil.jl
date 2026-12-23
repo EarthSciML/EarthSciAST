@@ -1320,18 +1320,20 @@ function _ix_eval(n::_IdxNode, loop::Vector{Int})::Tuple{Int, Bool}
     # reports `ok = false`, and the caller's `_eval_const_int` raises it.
     ok = Ref(true)
     ev(x::_IdxNode) = (r = _ix_eval(x, loop); r[2] || (ok[] = false); r[1])
-    quot(x::_IdxNode) = (x.kind === _IX_OP && x.op === :/) ? x.args : nothing
+    op_args(x::_IdxNode, op, arity) =
+        (x.kind === _IX_OP && x.op === op && length(x.args) == arity) ? x.args : nothing
     op = n.op
-    if op === :/ || op === :mod || ((op === :floor || op === :ceil) && quot(a[1]) !== nothing)
-        q = op === :/ || op === :mod ? a : quot(a[1])
+    parts = op === :floor || op === :ceil ? _subscript_quotient_parts(a[1], op_args) : nothing
+    if op === :/ || op === :mod || parts !== nothing
+        q, negated = parts === nothing ? (a, false) : parts
         x = ev(q[1]); y = ev(q[2])
         (ok[] && y != 0) || return (0, false)
         (op === :/ && rem(x, y) != 0) && return (0, false)
         v = op === :/ ? div(x, y) : op === :mod ? mod(x, y) :
-            _subscript_rounded_quotient(op, x, y)
+            _subscript_rounded_quotient(op, x, y, negated)
         return (v, true)
     end
-    v = _subscript_eval_op(op, a, ev, quot)
+    v = _subscript_eval_op(op, a, ev, op_args)
     return ok[] ? (v::Int, true) : (0, false)
 end
 

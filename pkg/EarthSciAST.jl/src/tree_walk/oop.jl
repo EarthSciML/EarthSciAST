@@ -154,6 +154,15 @@ struct _OopScalarBatches
 end
 const _OOP_NO_BATCH = _OopScalarBatches(_OopScalarBatch[], Tuple{Int, _Node}[], 0)
 
+# The batched const-gather leaf resolves addresses on the host. Reads with
+# runtime subscripts, or reads that a lazy guard may skip, need the scalar walk.
+function _oop_host_subscript(n::_Node)::Bool
+    k = n.kind
+    return k === _NK_LITERAL || k === _NK_LOOPVAR ||
+        ((k === _NK_CONST_GATHER || (k === _NK_OP && n.op in _SHAPED_OP_SYMS)) &&
+            all(_oop_host_subscript, n.children))
+end
+
 # Canonical structural signature: two entries share one iff `_oop_batch_lower`
 # can lane-batch them together. Writes into `io`; returns `false` for a node
 # kind the batch walker does not model (the entry then stays single). What is
@@ -165,7 +174,7 @@ const _OOP_NO_BATCH = _OopScalarBatches(_OopScalarBatch[], Tuple{Int, _Node}[], 
 #              const/state-gather payloads AND their whole subscript subtrees
 #              (each lane resolves its own — congruence across lanes is not
 #              required there, only that the kind sits at the same position)
-function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
+function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool, guarded::Bool = false)::Bool
     k = n.kind
     if k === _NK_LITERAL
         fixed_lit ? print(io, "L", n.literal) : print(io, "l")
@@ -180,6 +189,7 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
     elseif k === _NK_PARAM_GATHER
         print(io, "pg", objectid(n.payload))
     elseif k === _NK_CONST_GATHER
+        (!guarded && all(_oop_host_subscript, n.children)) || return false
         print(io, "cg")
     elseif k === _NK_STATE_GATHER
         print(io, "sg")
@@ -191,12 +201,12 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
             io, "cl(", n.op, ",", n.literal, ",", spec.lo, ":", spec.step,
             ":", spec.hi, "){"
         )
-        _oop_batch_sig!(io, n.children[1], false) || return false
+        _oop_batch_sig!(io, n.children[1], false, guarded) || return false
         print(io, "}")
     elseif k === _NK_CONTRACTION
         print(io, "cn(", n.op, ",", n.literal, "){")
         for c in n.children
-            _oop_batch_sig!(io, c, false) || return false
+            _oop_batch_sig!(io, c, false, guarded) || return false
             print(io, ",")
         end
         print(io, "}")
@@ -205,16 +215,17 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
         if op === :^ || op === :pow
             length(n.children) == 2 || return false
             print(io, "pw{")
-            _oop_batch_sig!(io, n.children[1], false) || return false
+            _oop_batch_sig!(io, n.children[1], false, guarded) || return false
             print(io, ",")
             # The exponent's IMMEDIATE literal is pinned; a non-literal exponent
             # recurses normally (its own literals stay wildcards).
-            _oop_batch_sig!(io, n.children[2], true) || return false
+            _oop_batch_sig!(io, n.children[2], true, guarded) || return false
             print(io, "}")
         else
             print(io, "o(", op, "){")
-            for c in n.children
-                _oop_batch_sig!(io, c, false) || return false
+            for (i, c) in enumerate(n.children)
+                lazy = guarded || (i > 1 && op in (:ifelse, :and, :or))
+                _oop_batch_sig!(io, c, false, lazy) || return false
                 print(io, ",")
             end
             print(io, "}")
