@@ -7540,8 +7540,8 @@
       "lifted_shapes": {}
     },
     {
-      "id": "coupling",
-      "tier": "couple_replacement_array",
+      "id": "couple_replacement_array",
+      "tier": "coupled",
       "fixture": "conformance/flatten/fixtures/couple_replacement_array.esm",
       "system_kind": "ode",
       "independent_variables": [
@@ -11019,35 +11019,6 @@
         "t"
       ],
       "state_variables": [
-        {
-          "name": "Column.profile",
-          "role": "observed",
-          "units": "1",
-          "default": null,
-          "shape": [
-            "levels"
-          ],
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Column"
-        },
-        {
-          "name": "Column.field",
-          "role": "observed",
-          "units": "1",
-          "default": null,
-          "shape": [
-            "levels",
-            "columns"
-          ],
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Column"
-        },
         {
           "name": "Column.load",
           "role": "state",

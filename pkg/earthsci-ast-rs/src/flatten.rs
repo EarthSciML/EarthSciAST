@@ -6203,19 +6203,21 @@ fn inject_connector_term<'a>(
     };
 
     if transform == Some("replacement") {
-        if let Some((b, i)) = targets.definitions.get(target).copied() {
-            let definition = &mut per_system[b].equations[i];
-            definition.set_contributions(vec![authored]);
-            definition.eq.lhs = Expr::Variable(target.to_string());
-            return Ok(());
-        }
-        // The new definition has a bare LHS, so it is inlined even if shaped.
+        // The definition written has a bare LHS, so its target is inlined even
+        // if shaped.
         let b = owner.expect("checked above");
         let owner = &mut per_system[b];
         if let Some(var) = owner.state_vars.get(target).cloned() {
             owner.observed_vars.insert(target.to_string(), var);
             targets.promoted.entry(b).or_default().insert(target);
         }
+        if let Some((b, i)) = targets.definitions.get(target).copied() {
+            let definition = &mut per_system[b].equations[i];
+            definition.set_contributions(vec![authored]);
+            definition.eq.lhs = Expr::Variable(target.to_string());
+            return Ok(());
+        }
+        let owner = &mut per_system[b];
         targets
             .definitions
             .insert(target, (b, owner.equations.len()));

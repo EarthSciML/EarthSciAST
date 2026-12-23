@@ -2348,15 +2348,15 @@ function applyCouple(
             `from its syntax, so '${target}' could be defined twice (esm-spec §10.3).`,
         )
       }
+      // The definition the replacement writes has a bare left side, so its
+      // target is an observed alone, arrayed or not, as an authored one is.
+      if (Object.hasOwn(owner.stateVars, target)) {
+        owner.observed[target] = { ...owner.stateVars[target], type: 'observed' }
+        delete owner.stateVars[target]
+        promoted.add(owner)
+      }
       const definition = definitions.get(target)
       if (definition === undefined) {
-        // The unknown is now defined by an equation with a bare left side, so it
-        // is an observed alone, arrayed or not, as an authored one is.
-        if (Object.hasOwn(owner.stateVars, target)) {
-          owner.observed[target] = { ...owner.stateVars[target], type: 'observed' }
-          delete owner.stateVars[target]
-          promoted.add(owner)
-        }
         owner.equations.push({
           lhs: target,
           rhs: expression,

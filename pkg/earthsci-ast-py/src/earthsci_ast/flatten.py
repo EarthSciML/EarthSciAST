@@ -2924,12 +2924,13 @@ def _apply_couple(
                     f"determining it, so a replacement could define it twice "
                     f"(esm-spec §10.3)."
                 )
+            # The bare LHS the replacement writes is inlined even if the variable
+            # is shaped.
+            var = owner.state_vars.pop(target, None)
+            if var is not None:
+                owner.observed[target] = replace(var, type="observed")
+                promoted_components.add(owner.name)
             if target not in definitions:
-                # The emitted bare LHS is inlined even if the variable is shaped.
-                var = owner.state_vars.pop(target, None)
-                if var is not None:
-                    owner.observed[target] = replace(var, type="observed")
-                    promoted_components.add(owner.name)
                 owner.equations.append(
                     FlattenedEquation(
                         lhs=target,

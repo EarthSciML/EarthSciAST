@@ -2719,19 +2719,19 @@ func applyCouple(components map[string]*componentSystem, order []string, entry C
 							"(esm-spec §10.3).", ceq.To),
 				}
 			}
-			if def, ok := definitions[ceq.To]; ok {
-				comp := components[def.system]
-				existing := comp.equations[def.index]
-				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, ceq.To)
-				continue
-			}
-			// The unknown is now defined by an equation with a bare left side, so
-			// it is an observed alone, arrayed or not, as an authored one is.
+			// The definition the replacement writes has a bare left side, so its
+			// target is an observed alone, arrayed or not, as an authored one is.
 			if v, ok := owner.stateVars.m[ceq.To]; ok {
 				v.Role = "observed"
 				owner.observed.set(v)
 				owner.stateVars.remove(ceq.To)
 				promoted[owner] = true
+			}
+			if def, ok := definitions[ceq.To]; ok {
+				comp := components[def.system]
+				existing := comp.equations[def.index]
+				comp.equations[def.index] = equationFrom(existing, []Contribution{authored}, ceq.To)
+				continue
 			}
 			owner.equations = append(owner.equations, FlattenedEquation{
 				LHS:           ceq.To,
