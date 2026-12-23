@@ -1343,7 +1343,7 @@ fn resolve_for_compile(
     // loop symbols is the data-derived value-equality case and is lowered
     // into a member-equality `filter` over the contraction; a join over a
     // genuine (non-loop) data column is rejected rather than mis-combined.
-    refuse_stepped_frames(&model, flat_ics, &index_sets)?;
+    validate_stepped_frames(&mut model, flat_ics, &index_sets)?;
     crate::faq::refuse_stepped_symbols_in_bindings(&model, flat_ics, &operators)?;
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
@@ -1425,8 +1425,8 @@ fn resolve_for_compile(
 ///   value), or whose right-hand side does not range over the same axis;
 /// * a whole-array left-hand side that declares another extent than the axis
 ///   has values (`array_shape_mismatch`, esm-spec §6.3.1).
-fn refuse_stepped_frames(
-    model: &Model,
+fn validate_stepped_frames(
+    model: &mut Model,
     flat_ics: &[(String, Expr)],
     index_sets: &HashMap<String, IndexSet>,
 ) -> Result<(), CompileError> {
@@ -1446,6 +1446,19 @@ fn refuse_stepped_frames(
             .iter()
             .find_map(|sym| Some((sym.as_str(), ranges.get(sym)?.stepped()?)))
     }
+    fn sequence(range: &crate::types::RangeSpec) -> Option<(i64, i64, i64)> {
+        let count = range.count()?;
+        let (start, step) = if let Some(r) = range.stepped() {
+            (r.start(), r.step())
+        } else {
+            (range.bounds()?[0], 1)
+        };
+        Some((
+            count,
+            if count > 0 { start } else { 0 },
+            if count > 1 { step } else { 0 },
+        ))
+    }
     let refuse = |(sym, range): (&str, crate::types::SteppedRange), why: &str| {
         Err::<(), _>(crate::faq::stepped_range_refusal(sym, &range, why))
     };
@@ -1455,8 +1468,8 @@ fn refuse_stepped_frames(
     }
     let equations = model
         .equations
-        .iter()
-        .chain(model.initialization_equations.iter().flatten());
+        .iter_mut()
+        .chain(model.initialization_equations.iter_mut().flatten());
     for eq in equations {
         let (lhs, rhs) = (stepped_output(&eq.lhs), stepped_output(&eq.rhs));
         let Some(found) = lhs.or(rhs) else {
@@ -1529,14 +1542,23 @@ fn refuse_stepped_frames(
                  the others without a value",
             )?;
         }
+        let mut align = Vec::new();
         let same_axes = frame(&eq.rhs).is_some_and(|r| {
-            let range = |node: &ExpressionNode, sym: &String| {
-                node.ranges.as_ref().and_then(|m| m.get(sym)).cloned()
-            };
             outputs(l) == outputs(r)
                 && outputs(l).iter().all(|s| {
-                    let (a, b) = (range(l, s), range(r, s));
-                    a == b || ![a, b].iter().flatten().any(|r| r.stepped().is_some())
+                    let a = l.ranges.as_ref().and_then(|m| m.get(s));
+                    let b = r.ranges.as_ref().and_then(|m| m.get(s));
+                    if a == b || ![a, b].into_iter().flatten().any(|r| r.stepped().is_some()) {
+                        return true;
+                    }
+                    if let (Some(a), Some(b)) = (a, b)
+                        && let Some(seq) = sequence(a)
+                        && sequence(b) == Some(seq)
+                    {
+                        align.push((s.clone(), a.clone()));
+                        return true;
+                    }
+                    false
                 })
         });
         let free = crate::binders::free_names(&eq.rhs, Binders::SCOPE);
@@ -1550,6 +1572,12 @@ fn refuse_stepped_frames(
                 "the two sides of an equation with an indexed left-hand side must range over \
                  the same axis",
             )?;
+        }
+        // A singleton spelled as an interval binds its value, while the same
+        // stepped singleton binds its position. Lower both sides in the LHS frame.
+        if same_axes && !align.is_empty() {
+            let ranges = eq.rhs.node_mut().unwrap().ranges.as_mut().unwrap();
+            ranges.extend(align);
         }
     }
     Ok(())
@@ -4562,10 +4590,10 @@ fn lower_bare_derivative(
 /// Whole-array `D(var) = <rhs containing a lowered stencil>`
 /// (an array-PRODUCING `makearray`/`faq` in elementwise
 /// position, the form a §9.6.3 discretization rewrite emits):
-/// lift to the per-cell `faq` (ArrayLoop) form the
-/// derivative partition consumes — output loops over the full
-/// declared shape, each array leaf and array producer gathered
-/// per cell via `index(node, loops…)`. This is the loop-form
+/// lift to the per-cell `faq` (ArrayLoop) form the derivative partition
+/// consumes. An aligned top-level `faq` supplies the output loop. Other
+/// expressions loop over the declared shape and gather each array leaf and
+/// producer per cell via `index(node, loops…)`. This is the loop-form
 /// analog of the Julia `_lift_wholearray_deriv_equations`
 /// (shape_promotion.jl) and keeps the rule eligible for the
 /// vectorized whole-array fast path (ess-bdm).
@@ -4580,6 +4608,40 @@ fn lower_wholearray_producer_lift(
     rhs_rules: &mut Vec<RhsRule>,
     producers: &mut ArrayProducerRefs<'_>,
 ) -> Result<(), CompileError> {
+    // A top-level FAQ already supplies the derivative's output loop when its
+    // positional array matches the destination. Keep its contraction in that
+    // loop so each output cell is evaluated once.
+    if let Expr::Operator(node) = rhs
+        && is_faq_op(&node.op)
+        && let Some(spec) = super::eval::faq_spec(node)
+        && spec.ranges.len() == shape.shape.len()
+        && spec
+            .idx_names
+            .iter()
+            .enumerate()
+            .all(|(axis, name)| !spec.idx_names[..axis].contains(name))
+        && spec.ranges.iter().zip(&shape.origin).zip(&shape.shape).all(
+            |((&(lo, hi), &origin), &extent)| {
+                lo == 1 && origin == 1 && usize::try_from(hi) == Ok(extent)
+            },
+        )
+    {
+        let total = shape.shape.iter().copied().product::<usize>().max(1);
+        covered_slots.insert_range(shape.flat_offset, total);
+        rhs_rules.push(RhsRule::ArrayLoop {
+            var_name: var,
+            output_idx_names: spec.idx_names.to_vec(),
+            output_ranges: spec.ranges.into_vec(),
+            lhs_idx_exprs: spec.idx_names.iter().cloned().map(Expr::Variable).collect(),
+            body: Box::new(spec.body.clone()),
+            contract_names: spec.contract_names,
+            contract_dims: spec.contract_dims,
+            reduce: spec.reduce,
+            filter: spec.filter.cloned().map(Box::new),
+            overlap: spec.join.unwrap_or_default().to_vec(),
+        });
+        return Ok(());
+    }
     let ndim = shape.shape.len();
     let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
     let output_ranges: Vec<(i64, i64)> = shape
@@ -8480,6 +8542,34 @@ mod updated_array_default_tests {
 mod same_row_key_column_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wholearray_stepped_derivative_walks_each_output_cell_once() {
+        let file: EsmFile = serde_json::from_value(json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "stepped_derivative"},
+            "models": {"M": {
+                "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 0}},
+                "equations": [{
+                    "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": [1, 2, 7], "j": [1, 2]},
+                            "filter": {"op": ">", "args": ["i", "j"]},
+                            "reduce": "*",
+                            "expr": {"op": "+", "args": ["i", "j"]}}
+                }]
+            }}
+        }))
+        .unwrap();
+        let sets =
+            serde_json::from_value(json!({"cells": {"kind": "interval", "size": 4}})).unwrap();
+        let model = &file.models.as_ref().unwrap()["M"];
+        let compiled = ArrayCompiled::from_model_with_arrays(model, &sets, None).unwrap();
+        let before = super::super::per_cell_cells();
+        let (dy, _) = compiled.debug_eval_rhs(&[0.0; 4], 0.0, &HashMap::new());
+        assert_eq!(dy, [1.0, 20.0, 42.0, 72.0]);
+        assert_eq!(super::super::per_cell_cells() - before, 4);
+    }
 
     /// A derivative's same-row joins are validated at construction by column
     /// NAME, so the compiled model keeps each data key column's name once —

@@ -80,7 +80,7 @@ use serde_json::Value;
 use crate::compile_error::CompileError;
 use crate::dependency::Reads;
 use crate::faq::is_faq_op;
-use crate::types::{Expr, ExpressionNode, IndexSet, JoinClause, Model, RangeSpec, RegionBound};
+use crate::types::{Expr, ExpressionNode, IndexSet, JoinClause, Model, RangeSpec};
 
 /// The code an overlap join's envelope refusal carries (Julia's
 /// `E_TREEWALK_JOIN_OVERLAP`; CONFORMANCE_SPEC §5.5.6).
@@ -1269,8 +1269,7 @@ fn join_key_member(m: &Value, set_name: &str) -> Result<JoinKey, CompileError> {
 /// member-value equality. This is the dense-coding form of a bucket-and-probe
 /// equi-join and yields the same equality classes, independent of the
 /// declared member order (the permuted-fixture determinism property). Codes
-/// start at 1 so 0 stays free for the unused fill of a code table (see
-/// [`code_lookup`]).
+/// start at 1.
 fn encode_columns(vals_l: &[JoinKey], vals_r: &[JoinKey]) -> (Vec<i64>, Vec<i64>) {
     let mut union: BTreeSet<JoinKey> = BTreeSet::new();
     for v in vals_l.iter().chain(vals_r.iter()) {
@@ -1285,38 +1284,27 @@ fn encode_columns(vals_l: &[JoinKey], vals_r: &[JoinKey]) -> (Vec<i64>, Vec<i64>
     (map(vals_l), map(vals_r))
 }
 
-/// Build `index(makearray(<code table>), sym)` — a constant per-position code
-/// table indexed by the loop symbol. The table spans `[1, max position]` so the
-/// 1-based `index` lookup reads the code for the symbol's current value; the
-/// contraction visits only the column's own positions, so any lower fill (code
-/// 0, which no real value carries) is never read. A symbol that starts below 1
-/// is shifted up to 1, in the table and in the subscript alike.
+/// Build a gather from a constant table of per-position key codes. Every key
+/// column occupies a contiguous interval of positions after range lowering.
 fn code_lookup(positions: &[i64], codes: &[i64], sym: &str) -> Expr {
-    let shift = positions.iter().map(|p| 1 - p).max().unwrap_or(0).max(0);
-    let positions: Vec<i64> = positions.iter().map(|p| p + shift).collect();
-    let hi = positions.iter().copied().max().unwrap_or(0);
-    let code_at: HashMap<i64, i64> = positions
-        .iter()
-        .copied()
-        .zip(codes.iter().copied())
-        .collect();
-    let mut regions: Vec<Vec<[RegionBound; 2]>> = Vec::with_capacity(hi.max(0) as usize);
-    let mut values: Vec<Expr> = Vec::with_capacity(hi.max(0) as usize);
-    for p in 1..=hi {
-        regions.push(vec![[RegionBound::Int(p), RegionBound::Int(p)]]);
-        values.push(Expr::Integer(code_at.get(&p).copied().unwrap_or(0)));
-    }
+    let start = positions.first().copied().unwrap_or(1);
     let table = Expr::operator(ExpressionNode {
-        op: "makearray".into(),
-        regions: Some(regions),
-        values: Some(values),
+        op: "const".into(),
+        value: Some(crate::ConstValue::from_json(serde_json::json!(codes))),
         ..Default::default()
     });
     let mut subscript = Expr::Variable(sym.to_string());
-    if shift > 0 {
+    if start != 1 {
         subscript = Expr::operator(ExpressionNode {
             op: "+".into(),
-            args: vec![subscript, Expr::Integer(shift)],
+            args: vec![
+                Expr::operator(ExpressionNode {
+                    op: "-".into(),
+                    args: vec![subscript, Expr::Integer(start)],
+                    ..Default::default()
+                }),
+                Expr::Integer(1),
+            ],
             ..Default::default()
         });
     }
@@ -1763,6 +1751,29 @@ mod tests {
             gate.cols_l[0],
             KeyColumn::Const { .. } | KeyColumn::Column(_)
         ));
+    }
+
+    #[test]
+    fn stepped_join_predicates_gather_from_constant_tables() {
+        let mut expr: Expr = serde_json::from_value(serde_json::json!({
+            "op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2, 7], "j": [7, -2, 1]},
+            "join": [{"on": [["i", "j"]]}], "expr": 1
+        }))
+        .unwrap();
+        lower_expr_joins(&mut expr, &HashMap::new(), &no_shapes()).unwrap();
+        let filter = expr.node_mut().unwrap().filter.as_deref_mut().unwrap();
+        let marker = filter.node_mut().unwrap();
+        let predicate = marker.args[0].node_mut().unwrap();
+        for (gather, codes) in predicate.args.iter_mut().zip([[1, 2, 3, 4], [4, 3, 2, 1]]) {
+            let gather = gather.node_mut().unwrap();
+            assert_eq!(gather.op, "index");
+            let table = gather.args[0].node_mut().unwrap();
+            assert_eq!(table.op, "const");
+            assert_eq!(
+                *table.value.as_ref().unwrap().to_json(),
+                serde_json::json!(codes)
+            );
+        }
     }
 
     #[test]

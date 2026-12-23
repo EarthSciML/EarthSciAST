@@ -32,11 +32,11 @@
 //!   `"aggregate"` (the pre-1.1.0 spelling, removed at 2.0.0) and `"arrayop"`
 //!   (removed at v0.8.0) are refused by name at load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::binders::Binders;
+use crate::binders::{Binders, free_names};
 use crate::compile_error::CompileError;
 use crate::types::{Expr, ExpressionNode, IndexSet, Model, RangeSpec, SteppedRange};
 
@@ -609,7 +609,7 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
     flat_ics: &[(String, Expr)],
     operators: &crate::operator_refs::OperatorRegistry,
 ) -> Result<(), CompileError> {
-    use crate::binders::{for_each_distinct_expr, free_names};
+    use crate::binders::for_each_distinct_expr;
     if operators.is_empty() {
         return Ok(());
     }
@@ -627,37 +627,112 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
             var.for_each_expression(&mut |e| f(e));
         }
     };
-    let mut stepped = operators.stepped_symbols();
-    each_root(&mut |root| {
-        for_each_distinct_expr(root, &mut |e| {
-            let Expr::Operator(node) = e else { return };
-            for (sym, range) in node.ranges.iter().flatten() {
-                if range.stepped().is_some() {
-                    stepped.insert(sym.clone());
-                }
+    let definition_steps = operators.stepped_symbols();
+    if definition_steps.is_empty() {
+        let mut has_steps = false;
+        each_root(&mut |root| {
+            if !has_steps {
+                for_each_distinct_expr(root, &mut |e| {
+                    if let Expr::Operator(node) = e {
+                        has_steps |= node
+                            .ranges
+                            .iter()
+                            .flatten()
+                            .any(|(_, r)| r.stepped().is_some());
+                    }
+                });
             }
         });
-    });
-    if stepped.is_empty() {
-        return Ok(());
+        if !has_steps {
+            return Ok(());
+        }
     }
-    let mut refusals: std::collections::BTreeSet<String> = Default::default();
-    let mut check = |root: &Expr| {
-        for_each_distinct_expr(root, &mut |e| {
-            let Expr::Operator(node) = e else { return };
-            let Some(r) = crate::operator_refs::reference_node(node) else {
-                return;
-            };
-            let captured = operators.captured_symbols(r.name);
+    // Inspect specialized but still unlowered bodies, so a range whose
+    // step is a literal parameter has the step supplied by this call.
+    let instances = crate::operator_refs::Instances::new(operators.clone());
+
+    fn is_stepped(node: &ExpressionNode, sym: &str) -> bool {
+        node.ranges
+            .as_ref()
+            .and_then(|ranges| ranges.get(sym))
+            .is_some_and(|range| range.stepped().is_some())
+    }
+
+    // Follow a parameter to its reads, carrying the nearest binder of the
+    // name its argument would read after substitution. When a parameter is
+    // forwarded, the nested callee's scope applies to the binding expression.
+    fn any_read(
+        expr: &Expr,
+        param: &str,
+        sym: &str,
+        capture: Option<bool>,
+        ops: &crate::operator_refs::Instances,
+        test: &mut dyn FnMut(Option<bool>) -> bool,
+    ) -> bool {
+        let node = match expr {
+            Expr::Variable(name) => return name == param && test(capture),
+            Expr::Operator(node) => node,
+            _ => return false,
+        };
+        let bound = node.binders(Binders::SCOPE);
+        if bound.contains(&param) {
+            return false;
+        }
+        let capture = if bound.contains(&sym) {
+            Some(is_stepped(node, sym))
+        } else {
+            capture
+        };
+        if let Some(r) = crate::operator_refs::reference_node(node)
+            && let Ok(callee) = ops.instance_of_node(node)
+        {
+            return r.bindings.iter().any(|(p, binding)| {
+                free_names(binding, Binders::SCOPE).contains(param)
+                    && any_read(&callee.body, p, sym, capture, ops, &mut |capture| {
+                        any_read(binding, param, sym, capture, ops, test)
+                    })
+            });
+        }
+        node.any_child(&mut |child| any_read(child, param, sym, capture, ops, test))
+    }
+
+    fn check<'a>(
+        expr: &'a Expr,
+        scope: &mut Vec<(&'a str, bool)>,
+        definition_steps: &HashSet<String>,
+        ops: &crate::operator_refs::Instances,
+        refusals: &mut std::collections::BTreeSet<String>,
+    ) {
+        let Expr::Operator(node) = expr else { return };
+        let depth = scope.len();
+        node.for_each_binder(Binders::SCOPE, |name| {
+            scope.push((name, is_stepped(node, name)));
+        });
+        if let Some(r) = crate::operator_refs::reference_node(node) {
             for (param, binding) in r.bindings {
-                let literal = operators.instance_params(r.name).contains(param);
+                let literal = ops.registry().instance_params(r.name).contains(param);
                 for sym in free_names(binding, Binders::SCOPE) {
-                    if stepped.contains(&sym) && (literal || captured.contains(&sym)) {
+                    let caller_steps = scope
+                        .iter()
+                        .rev()
+                        .find(|(name, _)| *name == sym)
+                        .is_some_and(|(_, stepped)| *stepped);
+                    if !caller_steps && !definition_steps.contains(&sym) {
+                        continue;
+                    }
+                    let literal_step = literal && caller_steps;
+                    if literal_step
+                        || ops.instance_of_node(node).is_ok_and(|callee| {
+                            any_read(&callee.body, param, &sym, None, ops, &mut |capture| {
+                                capture.is_some_and(|stepped| stepped || caller_steps)
+                            })
+                        })
+                    {
                         refusals.insert(format!(
                             "'{sym}' (the binding of '{param}' of the operator '{}' reads it, \
                              where the operator's body {})",
                             r.name,
-                            if literal {
+                            if literal_step {
                                 "spells a name"
                             } else {
                                 "binds it again"
@@ -666,11 +741,24 @@ pub(crate) fn refuse_stepped_symbols_in_bindings(
                     }
                 }
             }
-        });
+        }
+        node.for_each_child(&mut |child| check(child, scope, definition_steps, ops, refusals));
+        scope.truncate(depth);
+    }
+
+    let mut refusals = std::collections::BTreeSet::new();
+    let mut check_root = |root: &Expr| {
+        check(
+            root,
+            &mut Vec::new(),
+            &definition_steps,
+            &instances,
+            &mut refusals,
+        );
     };
-    each_root(&mut check);
+    each_root(&mut check_root);
     for (_, definition) in operators.iter() {
-        definition.body.iter().for_each(&mut check);
+        definition.body.iter().for_each(&mut check_root);
     }
     match refusals.pop_first() {
         Some(detail) => Err(stepped_refusal(detail)),

@@ -178,6 +178,32 @@ fn a_derivative_over_mismatched_stepped_axes_is_refused() {
     }
 }
 
+#[test]
+fn a_derivative_accepts_equivalent_stepped_axes() {
+    let d = |range: Value| {
+        over(
+            range,
+            json!({"op": "D", "args": [w(json!("k"))], "wrt": "t"}),
+        )
+    };
+    let mut model = doc(
+        state("n5"),
+        json!([
+            {"lhs": d(json!([1, 2, 5])), "rhs": over(json!([1, 2, 6]), json!("k"))},
+            {"lhs": d(json!([2, 2, 4])), "rhs": 0}
+        ]),
+        &[("w", json!({"n5": 1}), 1.0), ("w", json!({"n5": 5}), 5.0)],
+    );
+    model["models"]["M"]["tests"][0]["time_span"]["end"] = json!(1);
+    for assertion in model["models"]["M"]["tests"][0]["assertions"]
+        .as_array_mut()
+        .unwrap()
+    {
+        assertion["time"] = json!(1);
+    }
+    check(&model, None);
+}
+
 /// A whole-array left-hand side takes one value per element: three stepped
 /// values do not define five.
 #[test]
@@ -291,9 +317,15 @@ fn a_stepped_symbol_captured_by_a_definition_body_is_refused() {
         (json!([1, 2]), json!([1, 1, 2]), None),
     ] {
         let base = doc(
-            json!({"s": {"type": "unknown", "units": "1"}}),
-            json!([{"lhs": "s", "rhs": sum(outer, call.clone())}]),
-            &[("s", Value::Null, 12.0)],
+            json!({
+                "s": {"type": "unknown", "units": "1"},
+                "other": {"type": "unknown", "units": "1"}
+            }),
+            json!([
+                {"lhs": "s", "rhs": sum(outer, call.clone())},
+                {"lhs": "other", "rhs": total(json!([1, 2, 5]), "+")}
+            ]),
+            &[("s", Value::Null, 12.0), ("other", Value::Null, 9.0)],
         );
         check(
             &with_operator(base, json!(["x"]), sum(inner, plus.clone())),
