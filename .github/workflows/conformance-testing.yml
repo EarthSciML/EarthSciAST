@@ -656,7 +656,8 @@ jobs:
       - name: Run WASM test suite
         if: matrix.rust == 'stable'
         env:
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+          # Built as scripts/build-docs-wasm.sh builds the browser module.
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C target-feature=+simd128
         run: |
           # The binding and integrator suites run against one build of the
           # binding with its default solver and WASM features.
