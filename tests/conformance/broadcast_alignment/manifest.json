@@ -527,6 +527,128 @@
         ]
       },
       "named_exclusions": []
+    },
+    {
+      "id": "definition_short_array",
+      "path": "fixtures/definition_short_array.esm",
+      "model": "DefinitionShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array definition whose right-hand side is a faq over [3, 5], for a variable of five cells. Three elements do not align with five cells by position (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "derivative_short_array",
+      "path": "fixtures/derivative_short_array.esm",
+      "model": "DerivativeShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array derivative whose right-hand side is a faq over [3, 5], for a state of five cells (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4",
+        "derivative"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "operand_short_array",
+      "path": "fixtures/operand_short_array.esm",
+      "model": "OperandShortArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An anonymous operand of three elements under an elementwise operator, in a result of five cells (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_empty_array",
+      "path": "fixtures/definition_empty_array.esm",
+      "model": "DefinitionEmptyArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A whole-array definition by a faq over the empty range [5, 1], for a variable of five cells (esm-spec \u00a74.3.1, \u00a74.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4",
+        "empty"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }

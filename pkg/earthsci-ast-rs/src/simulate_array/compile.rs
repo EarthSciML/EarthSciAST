@@ -1343,7 +1343,8 @@ fn resolve_for_compile(
     // loop symbols is the data-derived value-equality case and is lowered
     // into a member-equality `filter` over the contraction; a join over a
     // genuine (non-loop) data column is rejected rather than mis-combined.
-    validate_stepped_frames(&mut model, flat_ics, &index_sets)?;
+    validate_stepped_frames(&mut model, flat_ics)?;
+    refuse_whole_array_mismatches(&model, &index_sets)?;
     crate::faq::refuse_stepped_symbols_in_bindings(&model, flat_ics, &operators)?;
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
@@ -1422,27 +1423,15 @@ fn resolve_for_compile(
 /// * an initial condition, whose `faq` assigns the cells its ranges name;
 /// * an indexed left-hand side that defines an unknown outright (one that
 ///   writes `D(index(u, k))` is supported: its subscript carries the stepped
-///   value), or whose right-hand side does not range over the same axis;
-/// * a whole-array left-hand side that declares another extent than the axis
-///   has values (`array_shape_mismatch`, esm-spec §6.3.1).
+///   value), or whose right-hand side does not range over the same axis.
 fn validate_stepped_frames(
     model: &mut Model,
     flat_ics: &[(String, Expr)],
-    index_sets: &HashMap<String, IndexSet>,
 ) -> Result<(), CompileError> {
-    fn frame(e: &Expr) -> Option<&ExpressionNode> {
-        match e {
-            Expr::Operator(node) if is_faq_op(&node.op) => Some(node),
-            _ => None,
-        }
-    }
-    fn outputs(node: &ExpressionNode) -> &[String] {
-        node.output_idx.as_deref().unwrap_or_default()
-    }
     fn stepped_output(e: &Expr) -> Option<(&str, crate::types::SteppedRange)> {
-        let node = frame(e)?;
+        let node = faq_node(e)?;
         let ranges = node.ranges.as_ref()?;
-        outputs(node)
+        output_symbols(node)
             .iter()
             .find_map(|sym| Some((sym.as_str(), ranges.get(sym)?.stepped()?)))
     }
@@ -1480,7 +1469,7 @@ fn validate_stepped_frames(
         }
         let target = match &eq.lhs {
             Expr::Variable(v) => Some(v.as_str()),
-            lhs => frame(lhs).and_then(|l| match l.expr.as_deref()? {
+            lhs => faq_node(lhs).and_then(|l| match l.expr.as_deref()? {
                 Expr::Operator(ix) if ix.op == "index" => match ix.args.first()? {
                     Expr::Variable(v) => Some(v.as_str()),
                     _ => None,
@@ -1503,36 +1492,7 @@ fn validate_stepped_frames(
                 ));
             }
         }
-        let Some(l) = frame(&eq.lhs) else {
-            let name = match &eq.lhs {
-                Expr::Variable(v) => Some(v),
-                Expr::Operator(d) if d.op == "D" => match d.args.first() {
-                    Some(Expr::Variable(v)) => Some(v),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let declared = name
-                .and_then(|n| model.variables.get(n)?.shape.as_deref())
-                .and_then(|shape| resolve_declared_shape(shape, index_sets));
-            let (Some(name), Some(declared), Some(r)) = (name, declared, frame(&eq.rhs)) else {
-                continue;
-            };
-            let produced = outputs(r)
-                .iter()
-                .map(|s| r.ranges.as_ref()?.get(s)?.count());
-            for ((sym, extent), n) in outputs(r).iter().zip(&declared).zip(produced) {
-                if n.is_some_and(|n| usize::try_from(n) != Ok(*extent)) {
-                    return Err(CompileError::coded_build_err(
-                        crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
-                        format!(
-                            "array_shape_mismatch: '{name}' declares extents {declared:?}, but \
-                             the axis '{sym}' of its defining faq has {} values (esm-spec §6.3.1)",
-                            n.unwrap_or(0)
-                        ),
-                    ));
-                }
-            }
+        let Some(l) = faq_node(&eq.lhs) else {
             continue;
         };
         if target.is_some() && lhs.is_some() {
@@ -1543,9 +1503,9 @@ fn validate_stepped_frames(
             )?;
         }
         let mut align = Vec::new();
-        let same_axes = frame(&eq.rhs).is_some_and(|r| {
-            outputs(l) == outputs(r)
-                && outputs(l).iter().all(|s| {
+        let same_axes = faq_node(&eq.rhs).is_some_and(|r| {
+            output_symbols(l) == output_symbols(r)
+                && output_symbols(l).iter().all(|s| {
                     let a = l.ranges.as_ref().and_then(|m| m.get(s));
                     let b = r.ranges.as_ref().and_then(|m| m.get(s));
                     if a == b || ![a, b].into_iter().flatten().any(|r| r.stepped().is_some()) {
@@ -1564,8 +1524,8 @@ fn validate_stepped_frames(
         let free = crate::binders::free_names(&eq.rhs, Binders::SCOPE);
         // A right-hand side with no output axis of its own is one value
         // written to every cell of the left-hand side's.
-        let one_value = frame(&eq.rhs).is_none_or(|r| outputs(r).is_empty())
-            && !outputs(l).iter().any(|s| free.contains(s));
+        let one_value = faq_node(&eq.rhs).is_none_or(|r| output_symbols(r).is_empty())
+            && !output_symbols(l).iter().any(|s| free.contains(s));
         if !same_axes && !one_value {
             refuse(
                 found,
@@ -1581,6 +1541,122 @@ fn validate_stepped_frames(
         }
     }
     Ok(())
+}
+
+/// `e` as a `faq` node.
+fn faq_node(e: &Expr) -> Option<&ExpressionNode> {
+    match e {
+        Expr::Operator(node) if is_faq_op(&node.op) => Some(node),
+        _ => None,
+    }
+}
+
+/// The output symbols of a `faq`, none for a scalar reduction.
+fn output_symbols(node: &ExpressionNode) -> &[String] {
+    node.output_idx.as_deref().unwrap_or_default()
+}
+
+/// `array_shape_mismatch` for an array of `produced` extents that defines
+/// `name`, of `declared` ones.
+fn extent_mismatch(
+    name: &str,
+    declared: &[usize],
+    produced: &impl std::fmt::Debug,
+) -> CompileError {
+    CompileError::coded_build_err(
+        crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
+        format!(
+            "array_shape_mismatch: '{name}' declares extents {declared:?}, but the array that \
+             defines it has extents {produced:?} (esm-spec §6.3.1)"
+        ),
+    )
+}
+
+/// Refuse a whole-array equation (`w ~ …`, `D(w) ~ …`) that reads, on its value
+/// path, a `faq` over inline ranges or a `const` array with more axes than `w`
+/// declares, or with an extent that is neither `w`'s nor 1. Such an array has no
+/// index sets, so it aligns with `w` by position (esm-spec §4.3.4 rule 2), and
+/// there is no element for some cell of `w`, or no cell for some element.
+///
+/// An array of fewer axes, or of one element along an axis, is not decided
+/// here. A stepped axis (esm-spec §4.3.1) must have exactly `w`'s extent.
+fn refuse_whole_array_mismatches(
+    model: &Model,
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<(), CompileError> {
+    for eq in &model.equations {
+        let name = match &eq.lhs {
+            Expr::Variable(v) => v,
+            Expr::Operator(d) if d.op == "D" => match d.args.first() {
+                Some(Expr::Variable(v)) => v,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let declared = model
+            .variables
+            .get(name)
+            .and_then(|v| v.shape.as_deref())
+            .filter(|shape| !shape.is_empty())
+            .and_then(|shape| resolve_declared_shape(shape, index_sets));
+        if let Some(declared) = declared {
+            refuse_unalignable_arrays(&eq.rhs, name, &declared, index_sets)?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_unalignable_arrays(
+    expr: &Expr,
+    name: &str,
+    declared: &[usize],
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<(), CompileError> {
+    let Expr::Operator(node) = expr else {
+        return Ok(());
+    };
+    let axis = |sym: &String| {
+        let range = node.ranges.as_ref()?.get(sym)?;
+        let extent = match range {
+            crate::types::RangeSpec::IndexSetRef { from, of: None } => {
+                resolve_declared_shape(std::slice::from_ref(from), index_sets)?[0] as i64
+            }
+            range => range.count()?,
+        };
+        Some((extent, range.stepped().is_some()))
+    };
+    let produced: Option<Vec<(i64, bool)>> = if is_faq_op(&node.op) {
+        // Index sets align by name, not by position.
+        if crate::structural::producer_index_sets(node).is_some() {
+            return Ok(());
+        }
+        output_symbols(node).iter().map(axis).collect()
+    } else if node.op == "const" {
+        node.value.as_ref().and_then(|v| v.as_dense()).map(|a| {
+            let extent = |&n: &usize| (n as i64, false);
+            a.shape().iter().map(extent).collect()
+        })
+    } else {
+        if crate::op_registry::is_elementwise_node(node) {
+            for arg in &node.args {
+                refuse_unalignable_arrays(arg, name, declared, index_sets)?;
+            }
+        }
+        return Ok(());
+    };
+    let Some(produced) = produced else {
+        return Ok(());
+    };
+    let aligns = produced.len() <= declared.len()
+        && produced
+            .iter()
+            .zip(declared)
+            .all(|(&(n, stepped), &want)| n == want as i64 || (n == 1 && !stepped));
+    if aligns {
+        return Ok(());
+    }
+    let produced: Vec<i64> = produced.into_iter().map(|(n, _)| n).collect();
+    Err(extent_mismatch(name, declared, &produced))
 }
 
 /// Resolve the join clauses and ranges in each operator instance by the
@@ -4008,12 +4084,7 @@ fn check_observed_frame_extent(
     if let Some(produced) = produced
         && produced != declared
     {
-        return Err(CompileError::coded_build_err(
-            crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
-            format!(
-                "array_shape_mismatch: '{name}' declares extents {declared:?}, but its defining faq ranges over extents {produced:?} (esm-spec §6.3.1)"
-            ),
-        ));
+        return Err(extent_mismatch(name, &declared, &produced));
     }
     Ok(())
 }
