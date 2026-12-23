@@ -1113,4 +1113,23 @@ with a pending question among its own clauses.
 - Problem: "Conflict detection" refuses any document in which a species is both the left-hand side of an explicit `D(X, t)` in a model and a participant of a reaction. `tests/valid/advection_reaction_loaded_ic_bc.esm` writes `D(Chemistry.O3) ~ …` in `Advection` and composes `Chemistry` with `Advection` by `operator_compose`, and the flatten corpus pins it as flattening to the sum. `tests/conformance/scaling/fixtures/chemistry_grid/` does the same.
 - Readings: (a) literal: such documents are refused, and the fixtures are wrong; (b) an equation whose component an `operator_compose` composes with the species' reaction system is exempt, because the composition sums the two and nothing is shadowed.
 - Recommendation: (b), with a sentence in §4.7.5. The Lean adapter takes (b) because the fixtures support it (`checkReactionConflicts`); without the entry the refusal stands.
-- Ruling: Editorial (2026-12-22): reading (b), settled from the fixtures. DONE: §4.7.5 exempts a species when one `operator_compose` entry names both the component of the explicit equation and the species' reaction system, the condition under which all five bindings and Lean flatten the document. Julia's own check exempts more, any species whose reaction system some `operator_compose` names; when that entry does not name the equation's component, Julia's flatten still refuses the document, but as `equation_count_mismatch`.
+- Ruling: Editorial (2026-12-22): reading (b), settled from the fixtures. DONE: §4.7.5 exempts a species when one `operator_compose` entry names both the component of the explicit equation and the species' reaction system, the condition under which all five bindings and Lean flatten the document. Julia's check, which exempted any species whose reaction system some `operator_compose` named, now applies the same condition, and `validate` reports the conflict in every binding (`tests/invalid/conflicting_derivative*.esm`).
+
+## Q-164 esm-spec.md §4.3, §6.3.1: does a left-hand frame's loop symbol shadow a declared variable on the right-hand side?
+- Clauses: `spec.4.3.loop-symbol-shadows-declaration`
+- Phase: 5
+- Found by: fixing the flattening of definitions written per cell (issue #573)
+- Problem: In `faq{k}(index(w, k)) ~ 2 * index(u, k)` the left-hand side's `k` is in scope on the right-hand side: §6.3.1 defines `y[i] ~ f(…)` "with `i` bound by a `faq`". The text does not say what a right-hand `k` is when the component also declares a variable `k`. §4.3 "Shadowing" gives the loop's meaning inside the node's children and says that "outside the binding node the name keeps its ordinary meaning", and the right-hand side is outside the left-hand `faq`.
+- What the bindings do: Rust and Python read the loop, so the flattened equation keeps `k`. Julia, TypeScript, Go and Lean read the variable, and write `M.k`. When no variable `k` is declared, all of them keep `k` (the shared case `indexed_definition_loop_symbols`). No shared case declares one.
+- Readings: (a) the left-hand frame binds its symbols over the whole equation and shadows a declaration there too; (b) it binds only names the component does not declare.
+- Recommendation: (a), so that declaring an unrelated variable never changes what an equation means, and `faq{k}(index(w, k))` means the same `k` on both sides. It needs a sentence in §4.3.
+- Ruling:
+
+## Q-165 esm-spec.md §9.6.11: is an elementwise application in a differential equation's right-hand side lifted?
+- Phase: 5
+- Found by: comparing the flattened equations of the bindings and Lean over every document under `tests/` (issue #573)
+- Problem: The section defines the lift for "the equation `x = rhs`" and a field initial condition, and says a binding "MAY require" that an application sits in "the right-hand side of an equation that defines a variable". It then says "Every binding's flatten MUST therefore write the lift above into the flattened equations themselves", so that the bytes are "the same in every binding". It does not say whether `D(u) ~ half(u)`, with `u` over `[x]`, is lifted.
+- What the bindings do: all five leave the equation as written; an application whose body is array arithmetic then still runs, and `D(u) ~ linear(table, axis, u, n)` is refused at build as `faq_bare_array_operand` (checked in Python). Lean lifts it. `tests/conformance/expression_templates/old_names/` shows the difference.
+- Readings: (a) the lift covers defining equations and initial conditions only, and an application in a differential equation is written through a variable; (b) the lift covers it too, over the index sets `u` declares.
+- Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
+- Ruling:

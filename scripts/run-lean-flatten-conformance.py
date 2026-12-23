@@ -891,7 +891,8 @@ def check_shared_case(adapter, expected):
     for key in ("algebraic_variables", "brownian_parameters", "discrete_parameters"):
         assert list(flat[key]) == expected[key], f"{key}: {expected[key]}, got {list(flat[key])}"
     for key in ("state_variables", "parameters", "observed_variables"):
-        got = [(name, item.get("shape")) for name, item in flat[key].items()]
+        # The corpus writes `shape: []`, a scalar, as no shape.
+        got = [(name, item.get("shape") or None) for name, item in flat[key].items()]
         want = [(item["name"], item["shape"]) for item in expected[key]]
         assert got == want, f"{key}: expected {want}, got {got}"
     assert len(flat["equations"]) == expected["equation_count"], "equation_count"

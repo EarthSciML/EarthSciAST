@@ -397,7 +397,7 @@ private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) (bound : 
     let some (operand :: subscripts) := arguments expr | throw (invalid "index requires an operand")
     let operand ← mapExpr f .target operand
     return set expr "args" (.arr (operand :: (← subscripts.mapM (mapExpr f .value · bound))))
-  mapExpr f (if isLhs then .target else .equation) expr
+  mapExpr f (if isLhs then .target else .equation) expr (if isLhs then [] else bound)
 
 /-- One summand of a right-hand side and its authors (esm-libraries-spec
 §4.7.5, "Per-term provenance"). -/
@@ -467,7 +467,16 @@ private def documentCoordinates (document : Json) (time : String) : List String 
 private def Equation.mentionsIc (equation : Equation) : Bool :=
   mentionsOp "ic" equation.lhs || mentionsOp "ic" equation.rhs
 
-private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failure Equation := do
+/-- §6.3.1, the definition written per cell, `faq{k}(index(V, k)) ~ …`: the output
+symbols of the left-hand side, which the right-hand side reads. -/
+private def frameSymbols (lhs : Json) : List String :=
+  if opName lhs == some "faq" then ((get lhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
+  else []
+
+/-- Map every name of an equation. `frame` holds the left-hand side's loop symbols
+in scope over the right-hand side. -/
+private def Equation.mapNames (f : NameMap) (equation : Equation) (frame : List String := []) :
+    Except Failure Equation := do
   if equation.mentionsIc then
     let side (isLhs : Bool) (expr : Json) : Except Failure Json :=
       if opName expr == some "ic" then mapEquationSide f isLhs expr
@@ -479,7 +488,7 @@ private def Equation.mapNames (f : NameMap) (equation : Equation) : Except Failu
     else []
   let lhs ← mapEquationSide f true equation.lhs bound
   let terms ← equation.contributions.mapM fun (expr, origins) =>
-    return (← mapEquationSide f false expr, origins)
+    return (← mapEquationSide f false expr frame, origins)
   return ({ equation with lhs }).withTerms terms
 
 /-- §6.3.1: a string subscript on a left-hand side that names no declared variable
@@ -702,7 +711,9 @@ private def readEquations (names : Esm.Flatten.Registry) (component : Component)
           ((get rhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
         else []
       checkSubscripts (fun name => name.contains '.' || locals.contains name) owner outputs lhs
-    Equation.mapNames (qualify (if equation.mentionsIc then initial else names) component.path) equation
+    -- A name the component declares stays its variable here (Q-164).
+    let frame := (frameSymbols lhs).filter (!locals.contains ·)
+    Equation.mapNames (qualify (if equation.mentionsIc then initial else names) component.path) equation frame
 
 private def replaceNames (replacements : Entries) : NameMap := .replacing fun name => replacements.lookup name
 
