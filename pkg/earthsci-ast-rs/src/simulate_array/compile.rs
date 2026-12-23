@@ -1080,7 +1080,7 @@ impl ArrayCompiled {
 
         // (6)+(6b) Build the dependency-ordered observed algebraic rules,
         // MOVING each declared observed's body expression out of the model.
-        let observed_rules = build_observed_rules(
+        let mut observed_rules = build_observed_rules(
             &mut model_owned,
             &observed_names,
             &eliminated,
@@ -1125,8 +1125,14 @@ impl ArrayCompiled {
 
         // (7)+(7b)+(8) Build the RHS rules, cover held-at-ic slots, and
         // validate that every state slot has a defining equation.
-        let (rhs_rules, rhs_same_row_key_columns) =
-            build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
+        let (rhs_rules, rhs_same_row_key_columns) = build_rhs_rules(
+            model,
+            &slots,
+            &held_at_ic,
+            &ops,
+            &array_axes,
+            &mut observed_rules,
+        )?;
         let held_at_ic_names = held_at_ic.clone();
 
         let SlotTables {
@@ -4392,6 +4398,7 @@ fn build_rhs_rules(
     held_at_ic: &HashSet<String>,
     ops: &Instances,
     array_axes: &HashMap<String, Vec<String>>,
+    observed: &mut Vec<AlgebraicRule>,
 ) -> Result<(Vec<RhsRule>, Vec<String>), CompileError> {
     let var_shapes = &slots.var_shapes;
     let mut rhs_rules: Vec<RhsRule> = Vec::new();
@@ -4428,6 +4435,7 @@ fn build_rhs_rules(
                     &mut covered_slots,
                     &mut rhs_rules,
                     ops,
+                    observed,
                 )?,
             }
             continue;
@@ -4534,6 +4542,7 @@ fn lower_bare_derivative(
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
     ops: &Instances,
+    observed: &mut Vec<AlgebraicRule>,
 ) -> Result<(), CompileError> {
     let shape = var_shapes
         .get(&var)
@@ -4567,7 +4576,12 @@ fn lower_bare_derivative(
         lower_wholearray_producer_lift(
             var,
             rhs,
-            &shape,
+            DerivativeLift {
+                shape: &shape,
+                model,
+                observed,
+                lazy: false,
+            },
             target_axes,
             array_axes,
             covered_slots,
@@ -4608,6 +4622,13 @@ fn aligned_faq<'a>(
     .then_some(spec)
 }
 
+struct DerivativeLift<'a> {
+    shape: &'a VarShape,
+    model: &'a Model,
+    observed: &'a mut Vec<AlgebraicRule>,
+    lazy: bool,
+}
+
 /// Whole-array `D(var) = <rhs containing a lowered stencil>`
 /// (an array-PRODUCING `makearray`/`faq` in elementwise
 /// position, the form a §9.6.3 discretization rewrite emits):
@@ -4622,13 +4643,14 @@ fn aligned_faq<'a>(
 fn lower_wholearray_producer_lift(
     var: String,
     rhs: &Expr,
-    shape: &VarShape,
+    mut lift: DerivativeLift<'_>,
     target_axes: Option<&[String]>,
     array_axes: &HashMap<String, Vec<String>>,
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
     producers: &mut ArrayProducerRefs<'_>,
 ) -> Result<(), CompileError> {
+    let shape = lift.shape;
     // A top-level FAQ already supplies the derivative's output loop when its
     // positional array matches the destination. Keep its contraction in that
     // loop so each output cell is evaluated once.
@@ -4674,8 +4696,14 @@ fn lower_wholearray_producer_lift(
         .collect();
     let lhs_idx_exprs: Vec<Expr> = loops.iter().map(|l| Expr::Variable(l.clone())).collect();
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, false)?;
-    let body =
-        index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, Some(shape), producers);
+    let body = index_array_leaves_by_loops(
+        rhs,
+        array_axes,
+        Some(&plan),
+        &loops,
+        Some(&mut lift),
+        producers,
+    );
     let total = shape.shape.iter().copied().product::<usize>().max(1);
     covered_slots.insert_range(shape.flat_offset, total);
     rhs_rules.push(RhsRule::ArrayLoop {
@@ -6537,7 +6565,7 @@ fn index_array_leaves_by_loops(
     array_axes: &HashMap<String, Vec<String>>,
     plan: Option<&GatherPlan>,
     loops: &[String],
-    derivative: Option<&VarShape>,
+    mut derivative: Option<&mut DerivativeLift<'_>>,
     producers: &mut ArrayProducerRefs<'_>,
 ) -> Expr {
     let wrap = |target: Expr, ix: Vec<&String>| {
@@ -6571,15 +6599,36 @@ fn index_array_leaves_by_loops(
                 return wrap(expr.clone(), loops.iter().collect());
             }
             if is_array_producer(node) {
-                // Under elementwise operations only this output cell is read.
-                // Keep reductions local to the operand so scaling, etc. apply
-                // after the fold. Join gates still require their output axes.
                 if is_faq_op(&node.op)
-                    && let Some(shape) = derivative
-                    && let Some(spec) = aligned_faq(node, shape)
-                    && spec.join.is_none_or(|j| j.is_empty())
-                    && node.args.iter().all(|a| matches!(a, Expr::Variable(_)))
+                    && let Some(lift) = derivative
+                    && let Some(spec) = aligned_faq(node, lift.shape)
                 {
+                    // Gates and scan windows need their output axes, including
+                    // for the fold direction of a non-sweepable reverse window.
+                    let window = matches!((&spec.contract_names[..], spec.filter),
+                        ([j], Some(f)) if super::eval::scan_window(spec.idx_names, j, f).is_some());
+                    if window || spec.join.is_some_and(|j| !j.is_empty()) {
+                        // A conditional arm must not run before its guard.
+                        if lift.lazy {
+                            return wrap(expr.clone(), loops.iter().collect());
+                        }
+                        let mut name = format!("_rhs_faq_{}", lift.observed.len());
+                        while lift.model.variables.contains_key(&name)
+                            || lift.observed.iter().any(|r| observed_rule_var(r) == &name)
+                        {
+                            name.insert(0, '_');
+                        }
+                        lift.observed.push(AlgebraicRule::Scalar {
+                            var: name.clone(),
+                            body: Arc::new(expr.clone()),
+                            declared_shape: None,
+                            data_shaped: None,
+                        });
+                        return wrap(Expr::Variable(name), loops.iter().collect());
+                    }
+                    if !node.args.iter().all(|a| matches!(a, Expr::Variable(_))) {
+                        return wrap(expr.clone(), loops.iter().collect());
+                    }
                     let rename = |name: &str| {
                         spec.idx_names
                             .iter()
@@ -6628,13 +6677,23 @@ fn index_array_leaves_by_loops(
             out.args = node
                 .args
                 .iter()
-                .map(|a| {
+                .enumerate()
+                .map(|(i, a)| {
+                    let mut child = derivative
+                        .as_deref_mut()
+                        .filter(|_| child_plan.is_some())
+                        .map(|lift| DerivativeLift {
+                            shape: lift.shape,
+                            model: lift.model,
+                            observed: lift.observed,
+                            lazy: lift.lazy || (i > 0 && node.op == "ifelse"),
+                        });
                     index_array_leaves_by_loops(
                         a,
                         array_axes,
                         child_plan,
                         loops,
-                        derivative.filter(|_| child_plan.is_some()),
+                        child.as_mut(),
                         producers,
                     )
                 })
@@ -8614,6 +8673,50 @@ mod updated_array_default_tests {
 mod same_row_key_column_tests {
     use super::*;
     use serde_json::json;
+
+    fn scaled_derivative(faq: serde_json::Value, state: &[f64]) -> (Vec<f64>, u64) {
+        let model: Model = serde_json::from_value(json!({
+            "variables": {"u": {"type": "unknown", "shape": ["cells"], "default": 0}},
+            "equations": [{
+                "lhs": {"op": "D", "wrt": "t", "args": ["u"]},
+                "rhs": {"op": "*", "args": [2, faq]}
+            }]
+        }))
+        .unwrap();
+        let sets =
+            serde_json::from_value(json!({"cells": {"kind": "interval", "size": state.len()}}))
+                .unwrap();
+        let compiled = ArrayCompiled::from_model_with_arrays(&model, &sets, None).unwrap();
+        let before = super::super::per_cell_cells();
+        let (dy, _) = compiled.debug_eval_rhs(state, 0.0, &HashMap::new());
+        (dy, super::super::per_cell_cells() - before)
+    }
+
+    #[test]
+    fn scaled_join_walks_each_output_once() {
+        let faq = json!({"op":"faq", "args":[], "output_idx":["i"],
+            "ranges":{"i":[1,2,7], "j":[1,2,7]}, "join":[{"on":[["i","j"]]}], "expr":"j"});
+        assert_eq!(
+            scaled_derivative(faq, &[0.0; 4]),
+            (vec![2., 6., 10., 14.], 8)
+        );
+    }
+
+    #[test]
+    fn scaled_suffix_scan_folds_from_the_top_once() {
+        for n in [3, 32] {
+            let mut state = vec![0.; n];
+            state[..3].copy_from_slice(&[1e16, -1e16, 1.]);
+            // A singleton scalar fold makes each summand visible to the cell counter.
+            let faq = json!({"op":"faq", "args":[], "output_idx":["i"],
+                "ranges":{"i":[1,n], "j":[1,n]}, "filter":{"op":">=", "args":["j","i"]},
+                "expr":{"op":"faq","args":[],"output_idx":[],"ranges":{"k":[1,1]},
+                    "expr":{"op":"index","args":["u","j"]}}});
+            let (dy, visits) = scaled_derivative(faq, &state);
+            assert_eq!(&dy[..3], &[0., -2e16, 2.]);
+            assert_eq!(visits, 3 * n as u64);
+        }
+    }
 
     #[test]
     fn wholearray_stepped_derivative_walks_each_output_cell_once() {
