@@ -1806,7 +1806,7 @@ cell.
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | raises `compiler_unavailable` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | raises `compiler_unavailable` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>` | raises `compiler_unavailable` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them | raises `compiler_unavailable` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
@@ -2001,6 +2001,9 @@ keep their global 1-based values.
   is the whole model, every 0-d state and every 0-d observed of a state is
   one value per lane, and `du_L[v, l] == G_k(…)[v]` for lane `l`'s inputs.
   A 0-d state fits these lanes, and a `cells` with any rows is refused.
+  In Rust, `columns` lanes over no index set are the same with every axis
+  whole: each lane is the whole model, its arrays and its 0-d states (one
+  column of a domain of columns).
 - **Carried states.** A state of the program that does not fit the lanes (it
   lacks a lane set, is 0-d beside lane sets, or, for `cells`, is also over another index set)
   is left out of the lane layout — no `LaneBlock`, no per-lane storage — when
@@ -2075,6 +2078,26 @@ keep their global 1-based values.
   to the caller's); a body that reads none keeps its instance. A read of the
   parameter at another cell, or whole, is refused with
   `compiler_refused_rule` saying "lane".
+- **Array definitions (Rust).** An array variable defined whole by a reference
+  whose definition is an array (a `faq`, a `makearray`, or a reference to one)
+  has a lane form: each element is a call of a lane instance of the definition
+  that takes the element's subscripts as parameters, so the definition is
+  neither expanded nor built whole per element. The same holds for a
+  `makearray` region value that is such a reference, and for an array operand
+  written in place of an elementwise operation that defines a variable whole
+  (`x = -f(q)`, `x = ifelse(c, faq{…}, y)`), aligned as esm-spec §4.3.4 says:
+  by index-set name when it names its axes, through references, and by position
+  otherwise. A literal output index of a
+  region value (`output_idx: [1, "s"]`) is its region's one cell on that axis.
+- **Run-time arrays per lane (Rust).** `lanes` shares every forcing slot among
+  the lanes. `lanes_with_arrays(kind, capacity, arrays)` holds the slots named
+  in `arrays` once per lane: in the lane program's own `forcing_slots` each has
+  the lane axis of extent `capacity` first, and `LaneProgram::forcing_set`
+  makes a set of buffers for those slots, which the calls take. What depends on
+  such an array is computed per lane, and what depends on forcing alone once
+  per forcing set, as in the whole-domain program. A name that is no forcing
+  slot of the program is a build error, and an array over a lane set is
+  refused: a lane already reads its own cell of it.
 - **Pre-gathered inputs.** `lane_inputs` returns per-lane buffers for every
   non-state input, `gather_lane_inputs!` fills them for a `cells` list, and the
   pre-gathered evaluation reads them in place of the gathers. Its results are

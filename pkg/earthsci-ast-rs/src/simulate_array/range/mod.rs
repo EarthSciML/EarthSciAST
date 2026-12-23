@@ -1509,7 +1509,23 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false)
+        lanes::build(self, &kind, capacity, false, &[])
+    }
+
+    /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
+    /// shared by all of them: run-time arrays that differ between the columns
+    /// of a domain. Each has the lane axis first in the lane program's own
+    /// [`LaneProgram::forcing_slots`], which [`LaneProgram::forcing_set`] fills.
+    pub fn lanes_with_arrays(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        arrays: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, arrays)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).

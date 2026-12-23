@@ -285,6 +285,14 @@ impl LaneProgram {
         self.inner.default_set.slots()
     }
 
+    /// A forcing set for this program: `bufs[k]` is the buffer of
+    /// [`Self::forcing_slots`]'s slot `k`. A program without arrays held per
+    /// lane ([`RhsProgram::lanes_with_arrays`]) also takes the sets of the
+    /// program it was made from.
+    pub fn forcing_set(&self, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
+        self.inner.default_set.with_buffers(bufs)
+    }
+
     /// The tape census of one call of [`Self::eval_into`] (see
     /// `RhsProgram::tape_census`): the lane program and, when it hoists
     /// reads, the gather a plain call runs first. It counts the program as
@@ -846,9 +854,28 @@ enum LBound {
     Cell(String),
 }
 
-/// The instance (by address, retained by `Instances`) and its lane bindings
-/// in declaration order. Ordinary scalar bindings only affect the call site.
-type LaneReferenceKey = (usize, Vec<Option<LBound>>);
+/// The instance (by address, retained by `Instances`), its lane bindings in
+/// declaration order, and what one element of an array-valued instance is read
+/// at. Ordinary scalar bindings only affect the call site.
+type LaneReferenceKey = (usize, Vec<Option<LBound>>, Option<ElementRead>);
+
+/// Which element of an array-valued reference a lane definition computes: how
+/// each subscript runs, and the region of a `makearray` the value fills, if it
+/// is a region value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ElementRead {
+    subs: Vec<ElementSub>,
+    region: Option<Vec<[i64; 2]>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ElementSub {
+    /// The lane's own cell along this lane set.
+    Lane(String),
+    Literal(i64),
+    /// A parameter of the definition, over this range where it is known.
+    At(Option<(i64, i64)>),
+}
 
 #[derive(Clone)]
 struct LaneReference {
@@ -1031,6 +1058,17 @@ impl Rewriter<'_> {
     /// each lane name it reads (the lane index, a lane's cell), bound to the
     /// caller's.
     fn reference(&mut self, node: &Arc<ExpressionNode>, sc: &LScope) -> RResult<Expr> {
+        self.reference_at(node, None, sc)
+    }
+
+    /// [`Self::reference`], or the element of an array-valued one at `at`: its
+    /// subscripts in the caller's scope and the region it fills.
+    fn reference_at(
+        &mut self,
+        node: &Arc<ExpressionNode>,
+        at: Option<(&[Expr], Option<&[[i64; 2]]>)>,
+        sc: &LScope,
+    ) -> RResult<Expr> {
         let name = node.name.clone().unwrap_or_default();
         if self.depth >= MAX_LANE_REFERENCE_DEPTH {
             return self.refuse(format_args!(
@@ -1073,7 +1111,26 @@ impl Rewriter<'_> {
             };
             lane_bindings.push(bound);
         }
-        let key = (Arc::as_ptr(&inst) as usize, lane_bindings);
+        let element = at.map(|(subs, region)| ElementRead {
+            subs: subs
+                .iter()
+                .map(|s| match (self.own_set(s, sc), sc.literal_index(s), s) {
+                    (Some(set), _, _) => ElementSub::Lane(set),
+                    (_, Some(c), _) => ElementSub::Literal(c),
+                    (_, _, Expr::Variable(x)) => ElementSub::At(sc.inner_extent(x).map(|e| e.1)),
+                    _ => ElementSub::At(None),
+                })
+                .collect(),
+            region: region.map(<[_]>::to_vec),
+        });
+        let positions = element_params(&inst);
+        for (d, s) in at.iter().flat_map(|(subs, _)| subs.iter().enumerate()) {
+            if let Some(ElementSub::At(_)) = element.as_ref().map(|e| &e.subs[d]) {
+                bindings.insert(positions(d), self.expr(s, sc)?);
+                params.push(positions(d));
+            }
+        }
+        let key = (Arc::as_ptr(&inst) as usize, lane_bindings, element);
         let variant = if let Some(cached) = self.references.get(&key) {
             cached.clone()
         } else {
@@ -1082,7 +1139,7 @@ impl Rewriter<'_> {
                 .zip(&key.1)
                 .filter_map(|(p, b)| b.as_ref().map(|b| (p.clone(), b.clone())))
                 .collect();
-            let variant = self.rewrite_reference_body(&inst, params, frame)?;
+            let variant = self.rewrite_reference_body(&inst, params, frame, key.2.as_ref())?;
             self.references.insert(key, variant.clone());
             variant
         };
@@ -1109,10 +1166,14 @@ impl Rewriter<'_> {
         inst: &CallInstance,
         mut params: Vec<String>,
         frame: HashMap<String, LBound>,
+        element: Option<&ElementRead>,
     ) -> RResult<Option<LaneReference>> {
         let saved = self.frame.replace(frame);
         self.depth += 1;
-        let walked = self.expr(&inst.body, &LScope::default());
+        let walked = match element {
+            None => self.expr(&inst.body, &LScope::default()),
+            Some(at) => self.element_body(inst, at),
+        };
         self.depth -= 1;
         self.frame = saved;
         let body = walked?;
@@ -1143,6 +1204,132 @@ impl Rewriter<'_> {
             self.defs.push((name.clone(), params, body));
         }
         Ok(Some(LaneReference { name, extra }))
+    }
+
+    /// The element `at` of the array the body of `inst` is, read in a scope
+    /// that holds only the element's subscripts.
+    fn element_body(&mut self, inst: &CallInstance, at: &ElementRead) -> RResult<Expr> {
+        let positions = element_params(inst);
+        let mut sc = LScope::default();
+        let mut subs = Vec::with_capacity(at.subs.len());
+        for (d, s) in at.subs.iter().enumerate() {
+            let p = positions(d);
+            match s {
+                ElementSub::Lane(set) => sc.lane_syms.push((p.clone(), set.clone())),
+                ElementSub::Literal(c) => sc.alias.push((p.clone(), Expr::Integer(*c))),
+                ElementSub::At(range) => sc.bind_inner(&p, *range),
+            }
+            subs.push(Expr::Variable(p));
+        }
+        match &at.region {
+            None => {
+                let args = std::iter::once(inst.body.clone()).chain(subs).collect();
+                self.expr(&op_node("index", args), &sc)
+            }
+            Some(region) => self.region_value(&inst.body, region, &subs, &sc),
+        }
+    }
+
+    /// The element at `subs` of a `makearray` region's value.
+    fn region_value(
+        &mut self,
+        value: &Expr,
+        region: &[[i64; 2]],
+        subs: &[Expr],
+        sc: &LScope,
+    ) -> RResult<Expr> {
+        match value {
+            Expr::Operator(f) if is_array_faq(f) => {
+                let bounds: Vec<[RegionBound; 2]> =
+                    region.iter().map(|b| b.map(RegionBound::Int)).collect();
+                let lane_axes: Vec<_> = subs.iter().map(|s| self.own_set(s, sc)).collect();
+                self.region_faq(f, &bounds, &lane_axes, subs, sc)
+            }
+            Expr::Operator(r) if r.op == APPLY_OP && self.is_array(value) => {
+                self.reference_at(r, Some((subs, Some(region))), sc)
+            }
+            _ => self.expr(value, sc),
+        }
+    }
+
+    /// Whether `e` is an array written in place: an array `faq`, a
+    /// `makearray`, a reference to a definition that is one, or an elementwise
+    /// operation on one.
+    fn is_array(&self, e: &Expr) -> bool {
+        array_in_place(e, self.ops)
+    }
+
+    /// `index(makearray(…), subs…)` in the body of a definition: the value of
+    /// the last region that holds the element (esm-spec §4.3.2), 0 where none
+    /// does. One call computes one element, so no array is built for it.
+    fn makearray_element(
+        &mut self,
+        m: &ExpressionNode,
+        subs: &[Expr],
+        sc: &LScope,
+    ) -> RResult<Expr> {
+        let mut out = Expr::Number(0.0);
+        for (region, value) in m.regions.iter().flatten().zip(m.values.iter().flatten()) {
+            if region.len() != subs.len() {
+                return self.refuse("reads a makearray at the wrong rank");
+            }
+            let Some(bounds) = region
+                .iter()
+                .map(crate::types::region_bounds)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return self.refuse("holds a makearray with a symbolic region bound");
+            };
+            if crate::types::region_is_empty(bounds.iter().copied()) {
+                continue;
+            }
+            // The scope of the value: each subscript inside the region.
+            let mut inside = sc.clone();
+            let mut conds = Vec::new();
+            let mut holds = true;
+            for (s, &[lo, hi]) in subs.iter().zip(&bounds) {
+                if let Some(c) = sc.literal_index(s) {
+                    holds &= (lo..=hi).contains(&c);
+                    continue;
+                }
+                let set = self.own_set(s, sc);
+                let range = match (&set, s) {
+                    (Some(set), _) => self.sizes.get(set).map(|&n| (1, n)),
+                    (None, Expr::Variable(x)) => sc.inner_extent(x).map(|(_, e)| e),
+                    _ => None,
+                };
+                let at = self.expr(s, sc)?;
+                match range {
+                    Some((start, stop)) if start >= lo && stop <= hi => {}
+                    Some((start, stop)) if stop < lo || start > hi => holds = false,
+                    _ if lo == hi => conds.push(op_node("==", vec![at, Expr::Integer(lo)])),
+                    _ => {
+                        if range.is_none_or(|(start, _)| start < lo) {
+                            conds.push(op_node(">=", vec![at.clone(), Expr::Integer(lo)]));
+                        }
+                        if range.is_none_or(|(_, stop)| stop > hi) {
+                            conds.push(op_node("<=", vec![at, Expr::Integer(hi)]));
+                        }
+                    }
+                }
+                if let (None, Expr::Variable(x)) = (&set, s) {
+                    let x = sc.inner_extent(x).map_or_else(|| x.clone(), |(y, _)| y);
+                    let (start, stop) = range.unwrap_or((lo, hi));
+                    inside.extents.retain(|(y, _)| *y != x);
+                    inside.extents.push((x, (start.max(lo), stop.min(hi))));
+                }
+            }
+            if !holds {
+                continue;
+            }
+            let value = self.region_value(value, &bounds, subs, &inside)?;
+            out = match conds.len() {
+                0 => value,
+                1 => op_node("ifelse", vec![conds.remove(0), value, out]),
+                _ => op_node("ifelse", vec![op_node("and", conds), value, out]),
+            };
+        }
+        Ok(out)
     }
 
     fn expr(&mut self, e: &Expr, sc: &LScope) -> RResult<Expr> {
@@ -1307,6 +1494,9 @@ impl Rewriter<'_> {
                 };
                 Ok(lane_index(&input_var(k), self.lane))
             }
+            Expr::Operator(m) if m.op == "makearray" && self.frame.is_some() => {
+                self.makearray_element(m, subs, sc)
+            }
             Expr::Operator(m) if m.op == "makearray" => self.makearray_read(node, m, sc),
             Expr::Operator(m)
                 if m.op == "faq" && m.output_idx.as_ref().is_some_and(|o| !o.is_empty()) =>
@@ -1327,6 +1517,21 @@ impl Rewriter<'_> {
                 n.args = new_args;
                 Ok(Expr::operator(n))
             }
+            // An array-valued reference read at an element: the lane
+            // definition that computes that element, called with the
+            // subscripts.
+            Expr::Operator(m) if m.op == APPLY_OP => self.reference_at(m, Some((subs, None)), sc),
+            // An elementwise operation on arrays written in place, all of the
+            // read's rank: the operation of their elements.
+            Expr::Operator(m)
+                if crate::op_registry::is_elementwise_node(m)
+                    && m.args.iter().any(|a| self.is_array(a)) =>
+            {
+                let Some(read) = self.element_of(base, subs, sc) else {
+                    return self.refuse("subscripts an array expression a lane cannot restrict");
+                };
+                self.expr(&read, sc)
+            }
             // An elementwise operation over arrays read at an element
             // (`index(a * a + 1, k, s)`): the operation of its operands each
             // read there, every array operand at the subscripts and every
@@ -1339,6 +1544,43 @@ impl Rewriter<'_> {
                 self.expr(&read, sc)
             }
             _ => self.refuse("subscripts an array expression a lane cannot restrict"),
+        }
+    }
+
+    /// `index(e, subs…)` with the read moved to the operands of elementwise
+    /// operators, every array operand of the read's rank.
+    fn element_of(&self, e: &Expr, subs: &[Expr], sc: &LScope) -> Option<Expr> {
+        let read = || {
+            let args = std::iter::once(e.clone()).chain(subs.iter().cloned());
+            op_node("index", args.collect())
+        };
+        match e {
+            Expr::Operator(n)
+                if n.op != "broadcast"
+                    && self.is_array(e)
+                    && crate::op_registry::is_elementwise_node(n) =>
+            {
+                let mut ok = true;
+                let out = n.map_children(&mut |c| {
+                    self.element_of(c, subs, sc).unwrap_or_else(|| {
+                        ok = false;
+                        c.clone()
+                    })
+                });
+                ok.then(|| Expr::operator(out))
+            }
+            Expr::Operator(n) if is_array_faq(n) => {
+                (n.output_idx.as_ref()?.len() == subs.len()).then(read)
+            }
+            _ if self.is_array(e) => Some(read()),
+            Expr::Variable(v) => match self.operand_axes(v, sc)?.len() {
+                0 => Some(e.clone()),
+                n => (n == subs.len()).then(read),
+            },
+            _ => {
+                let (shape, read) = self.project_operand(e, subs, sc)?;
+                (shape.is_empty() || shape.len() == subs.len()).then_some(read)
+            }
         }
     }
 
@@ -1608,6 +1850,13 @@ impl Rewriter<'_> {
                 {
                     self.region_faq(v, region, &lane_axes, subs, &inner_sc)?
                 }
+                Expr::Operator(v) if v.op == APPLY_OP && self.is_array(value) => {
+                    let bounds: Vec<[i64; 2]> = region
+                        .iter()
+                        .filter_map(crate::types::region_bounds)
+                        .collect();
+                    self.reference_at(v, Some((subs, Some(&bounds))), &inner_sc)?
+                }
                 _ => self.expr(value, &inner_sc)?,
             };
             new_values.push(v);
@@ -1633,10 +1882,10 @@ impl Rewriter<'_> {
     /// cell of its region. The value must fit the region exactly — each
     /// output axis over the region's own bounds, along a lane set the whole
     /// set (`from` it or `[1, n]`), the region's singleton axes either
-    /// carried or left out (§4.3.2); then, positions being absolute, the
-    /// region's element at the read is the value's element at the same
-    /// coordinate, so an output index along a lane set is bound to the
-    /// lane's cell and one along another axis to that axis's subscript, and
+    /// carried or left out (§4.3.2). A value fills its region in order, so an
+    /// output index along a lane set is bound to the lane's cell and one along
+    /// another axis to that axis's subscript, less the offset of the region
+    /// from the value's own range, and
     /// a left-out axis is read only at its one cell. Anything else is
     /// refused (the Julia binding refuses the same documents).
     fn region_faq(
@@ -1659,10 +1908,25 @@ impl Rewriter<'_> {
         // region's singleton axes left out (§4.3.2): a value over a region
         // one cell wide along an axis need not carry that axis.
         let singleton: Vec<_> = bounds.iter().map(|[lo, hi]| lo == hi).collect();
-        let Ok(cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
+        let Ok(mut cover) = crate::types::region_value_cover(outs.len(), &singleton) else {
             return self.refuse("holds a faq region value that does not fit its region");
         };
         let ranges = f.ranges.clone().unwrap_or_default();
+        // A literal output index is one cell of the region too, and binds no
+        // name.
+        let covered: Vec<usize> = (0..region.len()).filter(|&d| cover[d]).collect();
+        for (o, d) in outs.iter().zip(covered) {
+            if is_literal_output(o, &ranges) {
+                if !singleton[d] {
+                    return self.refuse("holds a faq region value that does not fit its region");
+                }
+                cover[d] = false;
+            }
+        }
+        let outs: Vec<&String> = outs
+            .iter()
+            .filter(|o| !is_literal_output(o, &ranges))
+            .collect();
         let mut binds = Vec::with_capacity(outs.len());
         let mut guards = Vec::new();
         // A left-out axis is one cell of the region. Along a lane set the
@@ -1682,7 +1946,10 @@ impl Rewriter<'_> {
                 _ => guards.push(op_node("==", vec![sub, Expr::Integer(lo)])),
             }
         }
-        for (o, d) in outs.iter().zip((0..region.len()).filter(|&d| cover[d])) {
+        for (o, d) in outs
+            .into_iter()
+            .zip((0..region.len()).filter(|&d| cover[d]))
+        {
             let [lo, hi] = bounds[d];
             let range = ranges.get(o);
             let b = match &lane_axes[d] {
@@ -1696,12 +1963,15 @@ impl Rewriter<'_> {
                     OutBind::Lane(set.clone())
                 }
                 None => {
-                    if range.and_then(|r| self.range_bounds(r)) != Some((lo, hi)) {
-                        return self.refuse(format_args!(
-                            "holds a faq region value whose axis `{o}` does not run over its \
-                             region {lo}..{hi}"
-                        ));
-                    }
+                    let shift = match range.and_then(|r| self.range_bounds(r)) {
+                        Some((start, stop)) if stop - start == hi - lo => start - lo,
+                        _ => {
+                            return self.refuse(format_args!(
+                                "holds a faq region value whose axis `{o}` does not run over its \
+                                 region {lo}..{hi}"
+                            ));
+                        }
+                    };
                     let Expr::Variable(x) = &subs[d] else {
                         return self.refuse("subscripts a makearray at a computed position");
                     };
@@ -1713,7 +1983,10 @@ impl Rewriter<'_> {
                     if extent.is_none_or(|(_, stop)| stop > hi) {
                         guards.push(op_node("<=", vec![sub.clone(), Expr::Integer(hi)]));
                     }
-                    OutBind::At(sub)
+                    OutBind::At(match shift {
+                        0 => sub,
+                        _ => op_node("+", vec![sub, Expr::Integer(shift)]),
+                    })
                 }
             };
             binds.push((o.clone(), b));
@@ -1850,7 +2123,10 @@ impl Rewriter<'_> {
         region: &[[RegionBound; 2]],
     ) -> RResult<Arc<ExpressionNode>> {
         let outs = f.output_idx.as_deref().unwrap_or_default();
-        if outs.is_empty() || outs.len() == region.len() {
+        let no_ranges = HashMap::new();
+        let authored = f.ranges.as_ref().unwrap_or(&no_ranges);
+        let literal = |o: &String| is_literal_output(o, authored);
+        if outs.is_empty() || outs.len() == region.len() && !outs.iter().any(literal) {
             return Ok(Arc::clone(f));
         }
         let bounds: Vec<_> = region
@@ -1863,6 +2139,14 @@ impl Rewriter<'_> {
         };
         let mut n = ExpressionNode::clone(f);
         let ranges = n.ranges.get_or_insert_with(HashMap::new);
+        if outs.iter().any(|o| literal(o))
+            && outs
+                .iter()
+                .zip(cover.iter().zip(&bounds).filter(|(c, _)| **c))
+                .any(|(o, (_, [lo, hi]))| literal(o) && lo != hi)
+        {
+            return self.refuse("holds a faq region value that does not fit its region");
+        }
         let expr = Expr::Operator(Arc::clone(f));
         let mut names = free_names(&expr, Binders::SCOPE);
         collect_binders(&expr, Binders::SCOPE, &mut names);
@@ -1875,7 +2159,10 @@ impl Rewriter<'_> {
                 .zip(bounds)
                 .map(|(&covered, bound)| {
                     if covered {
-                        return outs.next().expect("region output").clone();
+                        let o = outs.next().expect("region output");
+                        if !literal(o) {
+                            return o.clone();
+                        }
                     }
                     loop {
                         dummy.push('_');
@@ -2396,7 +2683,7 @@ fn lane_forms(
         .map(|rule| match rule {
             AlgebraicRule::Scalar { var, body, .. } if dependent.contains(var) => {
                 wholesale_loop(var, body, axes, sizes)
-                    .or_else(|| elementwise_loop(var, body, axes, sizes))
+                    .or_else(|| elementwise_loop(var, body, axes, sizes, &compiled.operators))
                     .unwrap_or_else(|| rule.clone())
             }
             _ => rule.clone(),
@@ -2407,14 +2694,29 @@ fn lane_forms(
 /// `var = e`, `e` elementwise over arrays aligned by index-set name (esm-spec
 /// §4.3.4: `x = 5e-7 * n`), as the loop `var[o…] = e[o…]`: each bare array
 /// operand read at the loop symbols of its own sets. `None` when `e` holds
-/// anything but elementwise operators, scalars and arrays whose sets are
-/// each one of `var`'s, or `var`'s sets do not all span their index sets.
+/// anything but elementwise operators, scalars, arrays whose sets are each one
+/// of `var`'s and arrays written in place, or `var`'s sets do not all span
+/// their index sets. An array written in place (a `faq`, a `makearray`, a
+/// reference to an operator that is one) of `var`'s rank is read in `var`'s
+/// axis order; a `faq` that names its sets, by those.
 fn elementwise_loop(
     var: &str,
     body: &Expr,
     axes: &HashMap<String, Vec<Option<String>>>,
     sizes: &HashMap<String, i64>,
+    ops: &Instances,
 ) -> Option<AlgebraicRule> {
+    // A `faq` or a `makearray` keeps its array form ([`wholesale_loop`],
+    // [`Rewriter::lane_makearray`]), unless a region is a reference.
+    if let Expr::Operator(n) = body
+        && (is_array_faq(n)
+            || n.op == "makearray"
+                && !n.values.iter().flatten().any(
+                    |v| matches!(v, Expr::Operator(r) if r.op == APPLY_OP && array_in_place(v, ops)),
+                ))
+    {
+        return None;
+    }
     let var_axes = axes.get(var).filter(|a| !a.is_empty())?;
     let sets: Vec<&str> = var_axes
         .iter()
@@ -2430,7 +2732,11 @@ fn elementwise_loop(
         sets: &[&str],
         loops: &[String],
         axes: &HashMap<String, Vec<Option<String>>>,
+        sizes: &HashMap<String, i64>,
+        ops: &Instances,
     ) -> Option<Expr> {
+        let elementwise =
+            |n: &ExpressionNode| n.op != "broadcast" && crate::op_registry::is_elementwise_node(n);
         match e {
             Expr::Number(_) | Expr::Integer(_) => Some(e.clone()),
             Expr::Variable(v) => match axes.get(v).filter(|a| !a.is_empty()) {
@@ -2452,12 +2758,31 @@ fn elementwise_loop(
             {
                 Some(e.clone())
             }
-            Expr::Operator(n)
-                if n.op != "broadcast" && crate::op_registry::is_elementwise_node(n) =>
-            {
+            Expr::Operator(n) if !elementwise(n) && array_in_place(e, ops) => {
+                // §4.3.4: an operand that names its axes aligns by name, any
+                // other by position from the left.
+                let own = array_axes(e, e, sizes, ops)?;
+                let at: Vec<usize> = if own.iter().all(|(set, _)| set.is_some()) {
+                    own.iter()
+                        .map(|(set, _)| sets.iter().position(|s| Some(*s) == set.as_deref()))
+                        .collect::<Option<_>>()?
+                } else {
+                    let fits = own.len() <= sets.len()
+                        && own.iter().zip(sets).all(|((set, n), s)| {
+                            sizes.get(*s) == Some(n) && set.as_deref().is_none_or(|set| set == *s)
+                        });
+                    fits.then(|| (0..own.len()).collect())?
+                };
+                let at = at.into_iter().map(|d| Expr::Variable(loops[d].clone()));
+                Some(op_node(
+                    "index",
+                    std::iter::once(e.clone()).chain(at).collect(),
+                ))
+            }
+            Expr::Operator(n) if elementwise(n) => {
                 let mut ok = true;
                 let out = n.map_children(&mut |c| {
-                    at(c, sets, loops, axes).unwrap_or_else(|| {
+                    at(c, sets, loops, axes, sizes, ops).unwrap_or_else(|| {
                         ok = false;
                         c.clone()
                     })
@@ -2467,13 +2792,142 @@ fn elementwise_loop(
             _ => None,
         }
     }
-    let body = at(body, &sets, &loops, axes)?;
+    let body = at(body, &sets, &loops, axes, sizes, ops)?;
     Some(AlgebraicRule::ArrayLoop {
         var: var.to_string(),
         output_idx_names: loops,
         output_ranges,
         body: std::sync::Arc::new(body),
     })
+}
+
+fn is_array_faq(n: &ExpressionNode) -> bool {
+    n.op == "faq" && n.output_idx.as_ref().is_some_and(|o| !o.is_empty())
+}
+
+/// Whether an output index of a `faq` is a literal: it names no range (the
+/// wire's integer `1`).
+fn is_literal_output(o: &str, ranges: &HashMap<String, crate::types::RangeSpec>) -> bool {
+    !ranges.contains_key(o) && o.parse::<i64>().is_ok()
+}
+
+/// The rank of an array written in place, `None` for any other expression: an
+/// array `faq`, a `makearray`, a reference to a definition whose body is one,
+/// or an elementwise operation on one. A definition whose body is an operation
+/// on its parameters alone is not known to be an array here.
+fn array_rank(e: &Expr, ops: &Instances) -> Option<usize> {
+    fn rank(e: &Expr, ops: &Instances, depth: usize) -> Option<usize> {
+        let Expr::Operator(n) = e else {
+            return None;
+        };
+        if is_array_faq(n) {
+            return n.output_idx.as_ref().map(Vec::len);
+        }
+        match n.op.as_str() {
+            "makearray" => n.regions.as_ref()?.first().map(Vec::len),
+            APPLY_OP if depth < MAX_LANE_REFERENCE_DEPTH => {
+                rank(&ops.instance_of_node(n).ok()?.body, ops, depth + 1)
+            }
+            _ if crate::op_registry::is_elementwise_node(n) => {
+                n.args.iter().find_map(|a| rank(a, ops, depth))
+            }
+            _ => None,
+        }
+    }
+    rank(e, ops, 0)
+}
+
+/// The axes of an array written in place ([`array_in_place`]) as an operand of
+/// an elementwise operator: the index set each names (§4.3.4: a `faq` output
+/// over `{"from": set}`, through references) and its extent. `None` when the
+/// array does not start at 1 on each axis, or its own operands differ.
+/// `authored` is `e` before the build passes, which give a definition's body
+/// extents in place of names.
+fn array_axes(
+    e: &Expr,
+    authored: &Expr,
+    sizes: &HashMap<String, i64>,
+    ops: &Instances,
+) -> Option<Vec<(Option<String>, i64)>> {
+    use crate::types::RangeSpec;
+    let (Expr::Operator(n), Expr::Operator(a)) = (e, authored) else {
+        return None;
+    };
+    if n.op != a.op {
+        return None;
+    }
+    if is_array_faq(n) {
+        let (ranges, named) = (n.ranges.as_ref()?, a.ranges.as_ref()?);
+        return n
+            .output_idx
+            .iter()
+            .flatten()
+            .map(|o| {
+                let extent = match ranges.get(o)? {
+                    RangeSpec::IndexSetRef { from, of: None } => *sizes.get(from)?,
+                    RangeSpec::Interval([1, n]) => *n,
+                    _ => return None,
+                };
+                let set = match named.get(o)? {
+                    RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
+                    _ => None,
+                };
+                Some((set, extent))
+            })
+            .collect();
+    }
+    match n.op.as_str() {
+        "makearray" => {
+            let regions = n.regions.as_ref()?;
+            (0..regions.first()?.len())
+                .map(|d| {
+                    let hi = regions.iter().map(|r| r.get(d)?[1].as_i64());
+                    Some((None, hi.collect::<Option<Vec<_>>>()?.into_iter().max()?))
+                })
+                .collect()
+        }
+        // The depth is bounded by `array_rank`, asked first.
+        APPLY_OP => {
+            let instance = ops.instance_of_node(n).ok()?;
+            let definition = &instance.definition;
+            let mut own = array_axes(&instance.body, definition.body.as_ref()?, sizes, ops)?;
+            // A set the caller names through a parameter.
+            for (set, _) in &mut own {
+                if let Some(param) = set.as_ref().filter(|s| definition.params.contains(s)) {
+                    let Some(Expr::Variable(given)) = a.bindings.as_ref()?.get(param) else {
+                        return None;
+                    };
+                    *set = Some(given.clone());
+                }
+            }
+            Some(own)
+        }
+        _ => {
+            let arrays = n.args.iter().zip(&a.args);
+            let arrays = arrays.filter(|(e, _)| array_in_place(e, ops));
+            let mut each = arrays.map(|(e, a)| array_axes(e, a, sizes, ops));
+            let first = each.next()??;
+            each.all(|a| a.as_ref() == Some(&first)).then_some(first)
+        }
+    }
+}
+
+fn array_in_place(e: &Expr, ops: &Instances) -> bool {
+    array_rank(e, ops).is_some()
+}
+
+/// The names the subscripts of an element of `inst` take as parameters of its
+/// lane definition, by position: none that the body or its parameters use.
+fn element_params(inst: &CallInstance) -> impl Fn(usize) -> String + use<> {
+    let mut stem = "__at".to_string();
+    let used = |stem: &str| {
+        let hit = |n: &String| n.starts_with(stem);
+        inst.definition.params.iter().any(hit) || inst.binders().iter().any(hit)
+    };
+    while used(&stem) {
+        stem.push('_');
+    }
+    move |d| format!("{stem}{d}")
 }
 
 /// The index set each output axis of the array `faq` `body` runs over: the
@@ -3091,6 +3545,7 @@ pub(super) fn build(
     kind: &LaneKind,
     capacity: usize,
     automatic: bool,
+    arrays: &[String],
 ) -> Result<LaneProgram, SimulateError> {
     let compiled = &*prog.inner.model;
     let precision = plain_precision(compiled, "lane")?;
@@ -3111,9 +3566,10 @@ pub(super) fn build(
         }
     }
     let cells_mode = matches!(kind, LaneKind::Cells { .. });
-    // `cells` lanes over no index set: every written state is 0-d, and a
-    // lane is the whole model (its `cells` has no rows).
-    let scalar_lanes = cells_mode && sets.is_empty();
+    // Lanes over no index set: a lane is the whole model (its `cells` has no
+    // rows), so a 0-d state is one value per lane. For `cells` every written
+    // state is 0-d.
+    let scalar_lanes = sets.is_empty();
     // Every axis's index-set name (the decomposition is empty: lanes cut
     // nothing, they only name sets).
     let infos = var_infos(prog, &Decomposition::default());
@@ -3161,6 +3617,40 @@ pub(super) fn build(
             axes.insert(name.clone(), table.iter().cloned().map(Some).collect());
         }
     }
+    // The run-time arrays held per lane are states from here on.
+    let mut per_lane = Vec::with_capacity(arrays.len());
+    for name in arrays {
+        let Some(slot) = prog.inner.slots.iter().find(|s| s.name == *name) else {
+            return Err(build_error(format!(
+                "`lanes`: `{name}` is not a forcing slot of this program"
+            )));
+        };
+        let array_axes = axes.entry(name.clone()).or_default();
+        if array_axes.len() != slot.shape.len() {
+            return Err(refused(format!(
+                "lane: the axes of the run-time array `{name}` are not index sets"
+            )));
+        }
+        if let Some(s) = sets
+            .iter()
+            .find(|s| array_axes.contains(&Some((*s).clone())))
+        {
+            return Err(refused(format!(
+                "lane: the run-time array `{name}` runs over the lane set `{s}`, so a lane \
+                 already reads its own cell of the shared array"
+            )));
+        }
+        if !per_lane.iter().any(|s: &&ForcingSlot| s.name == *name) {
+            per_lane.push(slot);
+        }
+    }
+    let held_per_lane;
+    let compiled: &ProgramModel = if per_lane.is_empty() {
+        compiled
+    } else {
+        held_per_lane = compiled.with_slots_as_states(&per_lane);
+        &held_per_lane
+    };
     for rule in &compiled.observed_rules {
         let var = observed_var(rule);
         if !axes.get(var).is_none_or(Vec::is_empty) {
@@ -3191,11 +3681,13 @@ pub(super) fn build(
     // are zero is carried: left out of the lane layout, with its rules.
     // In automatic tiling, a 0-d state whose own rows are zero is the same
     // in every lane: each lane holds its one value.
-    let broadcast = if automatic {
+    let mut broadcast = if automatic {
         broadcast_scalars(prog, compiled, &sets)
     } else {
         HashSet::new()
     };
+    let scalars = per_lane.iter().filter(|s| s.shape.is_empty());
+    broadcast.extend(scalars.map(|s| s.name.clone()));
     let carried = carried_states(
         prog, compiled, &axes, &sets, cells_mode, &broadcast, automatic,
     )?;
@@ -3478,6 +3970,19 @@ pub(super) fn build(
         }
     }
     let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
+    // An array held per lane stays a forcing slot of the lane program, with the
+    // lane axis first: what depends on it alone runs once per forcing set.
+    let default_set = if per_lane.is_empty() {
+        prog.default_forcing()
+    } else {
+        prog.default_forcing().with_lane_slots(arrays, capacity)?
+    };
+    for slot in default_set.slots() {
+        if arrays.contains(&slot.name) {
+            let shape = Some(slot.shape.clone());
+            lane_shell.forcing_decls.insert(slot.name.clone(), shape);
+        }
+    }
     if !rw.defs.is_empty() {
         lane_shell.operators = Arc::new(
             compiled
@@ -3506,8 +4011,8 @@ pub(super) fn build(
         }
     }
     let slot_of = [
-        slot_map(&lane_tape, &prog.inner.slots)?,
-        slot_map(&gather_tape, &prog.inner.slots)?,
+        slot_map(&lane_tape, default_set.slots())?,
+        slot_map(&gather_tape, default_set.slots())?,
     ];
     // The lane program runs both tapes, so a pass ran for it when it ran for
     // either, and fired as often as it did in both.
@@ -3525,7 +4030,7 @@ pub(super) fn build(
             timing,
             layout: layout.lane_public(&sets, capacity),
             blocks: layout,
-            default_set: prog.default_forcing(),
+            default_set,
             capacity,
             extents: sets.iter().map(|s| sizes[s]).collect(),
             sets,

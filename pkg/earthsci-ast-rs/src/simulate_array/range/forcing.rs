@@ -4,6 +4,7 @@
 use super::RhsProgram;
 use crate::precision::Precision;
 use crate::provider::{ProviderError, check_provider_shape};
+use crate::simulate::SimulateError;
 use ndarray::ArrayD;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -195,8 +196,32 @@ pub struct ForcingSet {
 impl ForcingSet {
     /// A set for `prog`'s slots: `bufs[k]` is slot `k`'s buffer.
     pub fn new(prog: &RhsProgram, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
-        let defaults = &prog.inner.default_set;
-        ForcingSet::for_slots(defaults.slots_arc(), Arc::clone(&defaults.precisions), bufs)
+        prog.inner.default_set.with_buffers(bufs)
+    }
+
+    /// A new set of the same slots with these buffers.
+    pub(super) fn with_buffers(&self, bufs: Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError> {
+        ForcingSet::for_slots(self.slots_arc(), Arc::clone(&self.precisions), bufs)
+    }
+
+    /// This set with a lane axis of extent `capacity` first on the slots named
+    /// in `arrays`, every lane holding the slot's present values.
+    pub(super) fn with_lane_slots(
+        &self,
+        arrays: &[String],
+        capacity: usize,
+    ) -> Result<ForcingSet, SimulateError> {
+        let mut slots = self.slots.to_vec();
+        let mut bufs = self.bufs.to_vec();
+        for (slot, buf) in slots.iter_mut().zip(&mut bufs) {
+            if arrays.contains(&slot.name) {
+                slot.shape.insert(0, capacity);
+                let lanes = buf.iter().flat_map(|&v| std::iter::repeat_n(v, capacity));
+                *buf = lanes.collect();
+            }
+        }
+        ForcingSet::for_slots(slots.into(), Arc::clone(&self.precisions), bufs)
+            .map_err(|e| super::build_error(format!("`lanes`: {e}")))
     }
 
     /// A set over `slots`, its buffers checked against them.

@@ -1,0 +1,220 @@
+//! A whole column as a lane: the forms an array variable of a column takes,
+//! each lane with its own states and run-time arrays, against the column
+//! evaluated alone, bit for bit.
+
+use earthsci_ast::{
+    Compiler, ForcingSet, LaneKind, LaneProgram, ProblemOptions, RhsProgram, esm_problem,
+    rhs_program,
+};
+use serde_json::{Value, json};
+
+const LEV: usize = 5;
+const SP: usize = 2;
+
+fn ix(v: Value, subs: &[Value]) -> Value {
+    let args: Vec<Value> = std::iter::once(v).chain(subs.iter().cloned()).collect();
+    json!({"op": "index", "args": args})
+}
+
+fn op(op: &str, args: Value) -> Value {
+    json!({"op": op, "args": args})
+}
+
+fn call(name: &str, bindings: Value) -> Value {
+    json!({"op": "apply_operator", "name": name, "args": [], "bindings": bindings})
+}
+
+fn faq(out: Value, ranges: Value, expr: Value) -> Value {
+    json!({"op": "faq", "args": [], "output_idx": out, "ranges": ranges, "expr": expr})
+}
+
+/// A column that mixes a tracer `q` over `lev` and `sp` with the interface
+/// coefficient `kz`, a run-time array, and exchanges with a slab `s`, a state
+/// without an axis. `div` is defined whole by a reference to a definition that
+/// calls another, whose regions are an interior definition and two boundary
+/// rows with a literal output index; `lim` and `net` are elementwise
+/// operations on arrays written in place; `by_place` has operands that name no
+/// axes, `by_name` one that names them in another order (esm-spec §4.3.4), and
+/// `twice` a region value whose own range starts elsewhere than the region.
+fn column() -> Value {
+    let all = json!({"k": {"from": "lev"}, "s": {"from": "sp"}});
+    let flux = |k: Value| call("flux", json!({"c": "c", "w": "w", "k": k, "s": "s"}));
+    let up = |k: i64| json!({"op": "+", "args": ["k", k]});
+    let d = |v: Value| json!({"op": "D", "args": [v], "wrt": "t"});
+    let n = LEV as i64;
+    json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "column_lanes", "authors": ["test"]},
+        "index_sets": {"lev": {"kind": "interval", "size": LEV},
+                       "sp": {"kind": "interval", "size": SP},
+                       "other": {"kind": "interval", "size": SP},
+                       "pair": {"kind": "interval", "size": 2 * SP}},
+        "models": {"M": {
+            "operators": {
+                "flux": {"params": ["c", "w", "k", "s"], "body": op("*", json!([
+                    ix(json!("w"), &[json!("k")]),
+                    op("-", json!([ix(json!("c"), &[json!("k"), json!("s")]),
+                                   ix(json!("c"), &[op("-", json!(["k", 1])), json!("s")])]))]))},
+                "interior": {"params": ["c", "w"], "body": faq(json!(["k", "s"]),
+                    json!({"k": [2, n - 1], "s": {"from": "sp"}}),
+                    op("-", json!([flux(up(1)), flux(json!("k"))])))},
+                "closed": {"params": ["c", "w"], "body": {"op": "makearray", "args": [],
+                    "regions": [[[2, n - 1], [1, SP]], [[1, 1], [1, SP]], [[n, n], [1, SP]]],
+                    "values": [
+                        call("interior", json!({"c": "c", "w": "w"})),
+                        faq(json!([1, "s"]), json!({"s": {"from": "sp"}}), flux(json!(2))),
+                        faq(json!([1, "s"]), json!({"s": {"from": "sp"}}),
+                            op("-", json!([flux(json!(n))])))]}},
+                "divergence": {"params": ["c", "w"],
+                               "body": call("closed", json!({"c": "c", "w": "w"}))}
+            },
+            "variables": {
+                "q": {"type": "unknown", "shape": ["lev", "sp"], "default": 1.0},
+                "s": {"type": "unknown", "default": 2.0},
+                "kz": {"type": "parameter", "shape": ["lev"], "default": [0.0, 0.7, 1.3, 0.4, 0.9]},
+                "b": {"type": "parameter", "default": 0.3},
+                "o": {"type": "unknown", "shape": ["lev", "other"]},
+                "by_place": {"type": "unknown", "shape": ["lev", "sp"]},
+                "by_name": {"type": "unknown", "shape": ["lev", "sp"]},
+                "twice": {"type": "unknown", "shape": ["lev", "pair"]},
+                "div": {"type": "unknown", "shape": ["lev", "sp"]},
+                "lim": {"type": "unknown", "shape": ["lev", "sp"]},
+                "net": {"type": "unknown", "shape": ["lev", "sp"]}
+            },
+            "equations": [
+                {"lhs": "div", "rhs": call("divergence", json!({"c": "q", "w": "kz"}))},
+                {"lhs": "lim", "rhs": op("-", json!([call("divergence", json!({"c": "div", "w": "kz"}))]))},
+                {"lhs": "net", "rhs": op("ifelse", json!([op(">", json!(["s", "b"])),
+                    faq(json!(["k", "s"]), all.clone(),
+                        op("*", json!(["b", ix(json!("lim"), &[json!("k"), json!("s")])]))),
+                    "div"]))},
+                {"lhs": "o", "rhs": faq(json!(["k", "g"]), json!({"k": {"from": "lev"}, "g": {"from": "other"}}),
+                    op("*", json!(["s", ix(json!("q"), &[json!("k"), json!("g")])])))},
+                {"lhs": "by_place", "rhs": op("ifelse", json!([op(">", json!(["s", "b"])),
+                    faq(json!(["k", "g"]), json!({"k": [1, LEV], "g": [1, SP]}),
+                        ix(json!("o"), &[json!("k"), json!("g")])),
+                    faq(json!(["k", "g"]), json!({"k": [1, LEV], "g": [1, SP]}), json!(0))]))},
+                {"lhs": "by_name", "rhs": op("-", json!([
+                    faq(json!(["s", "k"]), all.clone(),
+                        op("*", json!(["k", ix(json!("q"), &[json!("k"), json!("s")])])))]))},
+                {"lhs": "twice", "rhs": {"op": "makearray", "args": [],
+                    "regions": [[[1, LEV], [1, SP]], [[1, LEV], [SP + 1, 2 * SP]]],
+                    "values": [
+                        faq(json!(["k", "s"]), all.clone(), ix(json!("q"), &[json!("k"), json!("s")])),
+                        faq(json!(["k", "s"]), all.clone(),
+                            op("*", json!(["b", ix(json!("q"), &[json!("k"), json!("s")])])))]}},
+                {"lhs": d(json!("q")), "rhs": op("+", json!(["div", "net", "by_place", "by_name",
+                    faq(json!(["k", "s"]), all.clone(),
+                        op("-", json!([ix(json!("twice"), &[json!("k"), json!("s")]),
+                            ix(json!("twice"), &[json!("k"), op("+", json!(["s", SP]))])])))]))},
+                {"lhs": d(json!("s")), "rhs": op("-", json!([
+                    ix(json!("net"), &[json!(1), json!(2)]), op("*", json!(["b", "s"]))]))}
+            ]
+        }}
+    })
+}
+
+fn program() -> RhsProgram {
+    let options = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(vec![
+            "M.kz".to_string(),
+        ]),
+        ..Default::default()
+    };
+    rhs_program(&esm_problem(&column(), (0.0, 1.0), options).expect("builds")).expect("program")
+}
+
+/// `n` numbers that no other lane has.
+fn values(n: usize, lane: usize) -> Vec<f64> {
+    (0..n)
+        .map(|e| 0.1 + ((e * 7919 + lane * 6131) % 101) as f64 / 37.0)
+        .collect()
+}
+
+/// Evaluate `lanes` with other states (and, with `arrays`, other run-time
+/// arrays) in every lane, and each lane's column alone.
+fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
+    let whole = prog.layout().clone();
+    let lay = lanes.layout().clone();
+    let cap = lay.capacity;
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let shared = prog.default_forcing();
+    let (mut u, mut held) = (vec![0.0; lay.u_len], vec![0.0; LEV * cap]);
+    let mut alone = Vec::new();
+    for l in 0..cap {
+        let state = values(whole.u_len, l);
+        let kz = values(LEV, l + 50);
+        for b in &lay.u {
+            let at = whole.block(&b.name).expect("a state of the column").base;
+            for e in 0..b.extents.iter().product::<usize>() {
+                u[(b.offset + e) * cap + l] = state[at + e];
+            }
+        }
+        for e in 0..LEV {
+            held[e * cap + l] = kz[e];
+        }
+        let own = ForcingSet::new(prog, vec![kz.into()]).expect("the column's own array");
+        let set = if arrays { &own } else { &shared };
+        let mut du = vec![f64::NAN; whole.u_len];
+        prog.eval_into(
+            &state,
+            &[],
+            &p,
+            0.5,
+            set,
+            &mut du,
+            &mut prog.new_workspace(),
+        )
+        .expect("the column alone");
+        assert!(du.iter().all(|v| v.is_finite() && *v != 0.0), "{du:?}");
+        alone.push(du);
+    }
+    let set = if arrays {
+        assert_eq!(lanes.forcing_slots()[0].shape, [cap, LEV]);
+        lanes
+            .forcing_set(vec![held.into()])
+            .expect("an array per lane")
+    } else {
+        shared.clone()
+    };
+    let mut du = vec![f64::NAN; lay.u_len];
+    let mut ws = lanes.new_workspace();
+    lanes
+        .eval_into(&u, &[], &p, 0.5, &set, &[], cap, &mut du, &mut ws)
+        .expect("the lanes");
+    for b in &lay.u {
+        let at = whole.block(&b.name).expect("a state of the column").base;
+        for e in 0..b.extents.iter().product::<usize>() {
+            for (l, alone) in alone.iter().enumerate() {
+                let (got, want) = (du[(b.offset + e) * cap + l], alone[at + e]);
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{}[{e}] of lane {l} of {cap}: {got:e}, alone {want:e}",
+                    b.name
+                );
+            }
+        }
+    }
+}
+
+/// Every array form of [`column`] at 1, 3 and 8 lanes, `kz` shared by the
+/// lanes and held per lane.
+pub fn check_whole_columns() {
+    let prog = program();
+    let columns = || LaneKind::Columns { sets: vec![] };
+    for cap in [1, 3, 8] {
+        check(&prog, &prog.lanes(columns(), cap).expect("lanes"), false);
+        let arrays = ["M.kz".to_string()];
+        let own = prog
+            .lanes_with_arrays(columns(), cap, &arrays)
+            .expect("lanes with their own arrays");
+        check(&prog, &own, true);
+    }
+    let unknown = prog.lanes_with_arrays(columns(), 2, &["M.b".to_string()]);
+    let error = unknown.expect_err("not a slot").to_string();
+    assert!(error.contains("`M.b` is not a forcing slot"), "{error}");
+}
