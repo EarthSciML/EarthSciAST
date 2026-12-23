@@ -1,6 +1,7 @@
 package esm
 
 import (
+	"container/heap"
 	"fmt"
 	"maps"
 	"slices"
@@ -297,7 +298,28 @@ func siblingShapes(component map[string]any) mountLiftVariables {
 // shapes it takes, and the index sets its `faq`s range over. An empty axis
 // leaves the shape unknown.
 type spanReads struct {
-	names, axes []string
+	names, axes spanReadSet
+}
+
+// A free read from a nested definition is outside the caller's bindings.
+type spanRead struct {
+	name string
+	free bool
+}
+
+type spanReadSet struct {
+	ordered []spanRead
+	seen    map[spanRead]bool
+}
+
+func (s *spanReadSet) add(read spanRead) {
+	if s.seen == nil {
+		s.seen = map[spanRead]bool{}
+	}
+	if !s.seen[read] {
+		s.seen[read] = true
+		s.ordered = append(s.ordered, read)
+	}
 }
 
 func addName(names *[]string, name string) {
@@ -309,12 +331,16 @@ func addName(names *[]string, name string) {
 // expression is an expression with the same span, without references.
 func (r spanReads) expression() map[string]any {
 	ranges := map[string]any{}
-	loops := make([]any, len(r.axes))
-	for i, axis := range r.axes {
+	loops := make([]any, len(r.axes.ordered))
+	for i, axis := range r.axes.ordered {
 		loop := strconv.Itoa(i)
-		loops[i], ranges[loop] = loop, map[string]any{"from": axis}
+		loops[i], ranges[loop] = loop, map[string]any{"from": axis.name}
 	}
-	args := append(liftJSONStrings(r.names), map[string]any{"op": "faq", "output_idx": loops, "ranges": ranges})
+	args := make([]any, 0, len(r.names.ordered)+1)
+	for _, read := range r.names.ordered {
+		args = append(args, read.name)
+	}
+	args = append(args, map[string]any{"op": "faq", "output_idx": loops, "ranges": ranges})
 	return map[string]any{"op": "+", "args": args}
 }
 
@@ -330,7 +356,8 @@ func (d spanDefinitions) of(name string) *spanReads {
 		return reads
 	}
 	// A definition that reaches itself has no known shape.
-	d.reads[name] = &spanReads{axes: []string{""}}
+	d.reads[name] = &spanReads{}
+	d.reads[name].axes.add(spanRead{free: true})
 	decl, _ := d.operators[name].(map[string]any)
 	reads := &spanReads{}
 	d.collect(decl["body"], reads)
@@ -341,7 +368,7 @@ func (d spanDefinitions) of(name string) *spanReads {
 // collect adds what the span of raw depends on. It follows mountLift.span.
 func (d spanDefinitions) collect(raw any, out *spanReads) {
 	if name, ok := raw.(string); ok {
-		addName(&out.names, name)
+		out.names.add(spanRead{name: name})
 		return
 	}
 	node, _ := raw.(map[string]any)
@@ -351,23 +378,25 @@ func (d spanDefinitions) collect(raw any, out *spanReads) {
 		name, _ := node["name"].(string)
 		bindings, _ := node["bindings"].(map[string]any)
 		callee := d.of(name)
-		for _, read := range callee.names {
-			if argument, bound := bindings[read]; bound {
+		for _, read := range callee.names.ordered {
+			if argument, bound := bindings[read.name]; bound && !read.free {
 				d.collect(argument, out)
 			} else {
-				addName(&out.names, read)
+				out.names.add(spanRead{name: read.name, free: true})
 			}
 		}
-		for _, axis := range callee.axes {
-			if argument, bound := bindings[axis]; bound {
+		for _, axis := range callee.axes.ordered {
+			if argument, bound := bindings[axis.name]; bound && !axis.free {
 				// Only a bare name can stand for an index set.
-				axis, _ = argument.(string)
+				axis.name, _ = argument.(string)
+			} else {
+				axis.free = true
 			}
-			addName(&out.axes, axis)
+			out.axes.add(axis)
 		}
 	case op == "faq":
 		for _, output := range liftStrings(node["output_idx"]) {
-			addName(&out.axes, liftRangeAxis(node, output))
+			out.axes.add(spanRead{name: liftRangeAxis(node, output)})
 		}
 	case isScalarOperator(op):
 		args, _ := node["args"].([]any)
@@ -377,13 +406,13 @@ func (d spanDefinitions) collect(raw any, out *spanReads) {
 	}
 }
 
-func (l mountLift) span(raw any, scope string, axes *[]string) bool {
+func (l mountLift) span(raw any, scope string, axes, missing *[]string) bool {
 	switch node := raw.(type) {
 	case string:
 		if key, ok := l.shapes.resolve(scope, node); ok {
 			shape := l.shapes[key]
 			if shape == nil {
-				return false
+				*missing = append(*missing, key)
 			}
 			for _, axis := range shape {
 				addName(axes, axis)
@@ -403,7 +432,7 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 		if isScalarOperator(op) {
 			args, _ := node["args"].([]any)
 			for _, arg := range args {
-				if !l.span(arg, scope, axes) {
+				if !l.span(arg, scope, axes, missing) {
 					return false
 				}
 			}
@@ -412,7 +441,28 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 	return true
 }
 
-func (l mountLift) inferShapes(equations []mountLiftEquation) {
+// Retry in scan order so competing definitions keep their original precedence.
+type shapeRetry struct{ pass, index int }
+type shapeRetries []shapeRetry
+
+func (q shapeRetries) Len() int { return len(q) }
+func (q shapeRetries) Less(i, j int) bool {
+	if q[i].pass != q[j].pass {
+		return q[i].pass < q[j].pass
+	}
+	return q[i].index < q[j].index
+}
+func (q shapeRetries) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
+func (q *shapeRetries) Push(x any)   { *q = append(*q, x.(shapeRetry)) }
+func (q *shapeRetries) Pop() any {
+	last := len(*q) - 1
+	x := (*q)[last]
+	*q = (*q)[:last]
+	return x
+}
+
+// inferShapes returns the number of equation visits.
+func (l mountLift) inferShapes(equations []mountLiftEquation) int {
 	defines := map[string]bool{}
 	for _, eq := range equations {
 		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
@@ -425,21 +475,51 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) {
 			l.shapes[key] = []string{}
 		}
 	}
-	for changed := true; changed; {
-		changed = false
-		for _, eq := range equations {
-			name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
-			key, ok := l.shapes.resolve(eq.scope, name)
-			if !ok || l.shapes[key] != nil {
-				continue
+	// Visit each equation once, then retry only when its last input becomes
+	// known. Cycles remain pending unless another equation supplies a shape.
+	waiting := map[string][]int{}
+	pending := make([]int, len(equations))
+	var retries shapeRetries
+	var missing []string
+	visits := 0
+	for visits < len(equations) || len(retries) > 0 {
+		pass, i := 0, visits
+		if i >= len(equations) {
+			retry := heap.Pop(&retries).(shapeRetry)
+			pass, i = retry.pass, retry.index
+		}
+		visits++
+		eq := equations[i]
+		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
+		key, ok := l.shapes.resolve(eq.scope, name)
+		if !ok || l.shapes[key] != nil {
+			continue
+		}
+		axes := []string{}
+		missing = missing[:0]
+		if !l.span(eq.raw["rhs"], eq.scope, &axes, &missing) {
+			continue
+		}
+		if len(missing) > 0 {
+			pending[i] = len(missing)
+			for _, input := range missing {
+				waiting[input] = append(waiting[input], i)
 			}
-			axes := []string{}
-			if l.span(eq.raw["rhs"], eq.scope, &axes) {
-				l.shapes[key] = axes
-				changed = true
+			continue
+		}
+		l.shapes[key] = axes
+		for _, dependent := range waiting[key] {
+			pending[dependent]--
+			if pending[dependent] == 0 {
+				next := pass
+				if dependent <= i {
+					next++
+				}
+				heap.Push(&retries, shapeRetry{next, dependent})
 			}
 		}
 	}
+	return visits
 }
 
 func (l mountLift) system(system map[string]any, scope string) error {

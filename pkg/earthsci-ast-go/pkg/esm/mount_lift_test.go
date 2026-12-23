@@ -418,17 +418,22 @@ func TestSiblingShapesThroughReferences(t *testing.T) {
 	lev := map[string]any{"shape": []any{"lev"}}
 	table := map[string]any{"op": "faq", "output_idx": []any{"k"}, "ranges": map[string]any{"k": map[string]any{"from": "set"}}, "expr": 1}
 	operators := map[string]any{
-		"add":   map[string]any{"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}}},
-		"first": map[string]any{"params": []any{"a", "b"}, "body": "a"},
-		"table": map[string]any{"params": []any{"set"}, "body": table},
-		"outer": map[string]any{"params": []any{"s"}, "body": spanCall("table", map[string]any{"set": "s"})},
-		"free":  map[string]any{"params": []any{}, "body": "q"},
-		"loop":  map[string]any{"params": []any{}, "body": spanCall("loop", nil)},
+		"add":       map[string]any{"params": []any{"a", "b"}, "body": map[string]any{"op": "+", "args": []any{"a", "b"}}},
+		"first":     map[string]any{"params": []any{"a", "b"}, "body": "a"},
+		"table":     map[string]any{"params": []any{"set"}, "body": table},
+		"outer":     map[string]any{"params": []any{"s"}, "body": spanCall("table", map[string]any{"set": "s"})},
+		"free":      map[string]any{"params": []any{}, "body": "q"},
+		"shadow":    map[string]any{"params": []any{"q"}, "body": map[string]any{"op": "+", "args": []any{"q", spanCall("free", nil)}}},
+		"freeTable": map[string]any{"params": []any{}, "body": table},
+		"shadowSet": map[string]any{"params": []any{"set"}, "body": spanCall("freeTable", nil)},
+		"loop":      map[string]any{"params": []any{}, "body": spanCall("loop", nil)},
 	}
 	for name, test := range map[string]struct {
 		rhs  any
 		want []string
 	}{
+		"a shadowed free variable":               {spanCall("shadow", map[string]any{"q": "c"}), []string{"lev"}},
+		"a shadowed free range":                  {spanCall("shadowSet", map[string]any{"set": "lev"}), []string{"set"}},
 		"an array argument":                      {spanCall("add", map[string]any{"a": "q", "b": "c"}), []string{"lev"}},
 		"a nested reference":                     {spanCall("add", map[string]any{"a": "c", "b": spanCall("free", nil)}), []string{"lev"}},
 		"an argument that is not read":           {spanCall("first", map[string]any{"a": "c", "b": "x"}), []string{}},
@@ -452,4 +457,48 @@ func TestSiblingShapesThroughReferences(t *testing.T) {
 			require.Equal(t, test.want, shapes["out"])
 		})
 	}
+}
+
+func TestSiblingReverseChainWork(t *testing.T) {
+	const n = 100
+	lift := mountLift{shapes: mountLiftVariables{"y0": {"lev"}}}
+	var equations []mountLiftEquation
+	for i := n; i > 0; i-- {
+		name := fmt.Sprint("y", i)
+		lift.shapes[name] = nil
+		equations = append(equations, mountLiftEquation{map[string]any{"lhs": name, "rhs": fmt.Sprint("y", i-1)}, ""})
+	}
+	visits := lift.inferShapes(equations)
+	require.Equal(t, []string{"lev"}, lift.shapes["y100"])
+	require.LessOrEqual(t, visits, 2*n)
+}
+
+func TestSiblingDistinctReads(t *testing.T) {
+	var args []any
+	for i := 0; i < 1024; i++ {
+		args = append(args, fmt.Sprint("x", i))
+	}
+	var reads spanReads
+	spanDefinitions{}.collect(map[string]any{"op": "+", "args": append(args, args...)}, &reads)
+	require.Len(t, reads.names.seen, len(args))
+	require.Len(t, reads.names.ordered, len(args))
+	for i, read := range reads.names.ordered {
+		require.Equal(t, args[i], read.name)
+	}
+}
+
+func TestSiblingShapeRetryOrder(t *testing.T) {
+	shapes := siblingShapes(map[string]any{
+		"variables": map[string]any{
+			"out": map[string]any{}, "a": map[string]any{}, "b": map[string]any{},
+			"q": map[string]any{"shape": []any{"lev"}},
+		},
+		"equations": []any{
+			map[string]any{"lhs": "out", "rhs": "a"},
+			map[string]any{"lhs": "out", "rhs": "b"},
+			map[string]any{"lhs": "b", "rhs": 1},
+			map[string]any{"lhs": "a", "rhs": "q"},
+		},
+	})
+	require.Equal(t, []string{"lev"}, shapes["out"])
 }
