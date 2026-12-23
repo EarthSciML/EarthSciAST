@@ -1166,6 +1166,20 @@ end
         args = (ConcreteRArray(u), ConcreteRArray(Float64[]), p, t, (), ConcreteRArray(inside))
         @test Array(run(args...)) ≈ native_lanes(prog, inside, u)
 
+        # At i = 3 the floor and ceil of -(i / 2) select distinct entries.
+        # Check the traced gather against literal values, independently of
+        # the native evaluator's quotient-rounding helper.
+        for (rounding, expected) in (("floor", 10.0), ("ceil", 20.0))
+            sub = _op("+", 3, _op(rounding, _op("-", _op("/", "i", 2))))
+            prob = cell_problem(["u" => _ix("data", sub)]; arrays = Dict("data" => (data, "cell")))
+            prog = rhs_program(prob)
+            fl = emit_fragment(operator_ir(prog; target = Lanes(:cells, ["cell"], 3)))
+            p = ConcreteRArray(parameter_vector(prog))
+            args = (ConcreteRArray(u), ConcreteRArray(Float64[]), p, t, (), ConcreteRArray(Int32[3 3 3]))
+            run = Reactant.@compile fl(args...)
+            @test Array(run(args...)) == fill(expected, 3)
+        end
+
         # A bare quotient must be exact on the host, which raises on any
         # other; a traced fragment cannot raise, so it refuses the quotient.
         half = _ix("data", _op("/", _op("*", 2, "i"), 2))

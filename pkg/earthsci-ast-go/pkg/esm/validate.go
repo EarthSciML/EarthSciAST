@@ -409,7 +409,7 @@ func ValidateStructuralWithCodes(file *ESMFile) *StructuralValidationResult {
 	scoped := newScopedUnitIndex(file)
 	for _, modelName := range sortedKeys(file.Models) {
 		model := file.Models[modelName]
-		validateModelUnits(modelName, &model, fmt.Sprintf("/models/%s", modelName), scoped, result)
+		validateModelUnits(modelName, modelName, &model, fmt.Sprintf("/models/%s", modelName), scoped, result)
 	}
 	for _, systemName := range sortedKeys(file.ReactionSystems) {
 		system := file.ReactionSystems[systemName]
@@ -738,7 +738,7 @@ func (s *structuralScan) validateGuesses(guesses map[string]any, allVars referen
 			s.addErr(StructuralError{
 				Path:    guessPath,
 				Code:    s.undefinedNameCode(),
-				Message: fmt.Sprintf("Guess for undefined variable '%s'", varName),
+				Message: fmt.Sprintf("Guess for undefined variable '%s'", s.qualifiedName(modelName, varName)),
 				Details: map[string]any{
 					"variable":       varName,
 					"current_system": modelName,
@@ -1044,7 +1044,7 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	s.validateTestRefs(model.Tests, allVars, basePath, modelName)
 
 	// esm-spec §6.3.1: what an equation's left-hand side may name.
-	s.validateLHSRules(modelName, lhsScopeOfModel(model), basePath)
+	s.validateLHSRules(modelName, modelName, lhsScopeOfModel(model), basePath)
 
 	// Equation-unknown balance (esm-spec §4.9.4), over the model and its inline
 	// subsystems. Skipped for a model a coupling entry names: its unknowns may
@@ -1080,7 +1080,7 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// esm-spec §6.3: inline array data is a shaped variable's value, so on a
 	// variable with no `shape` it has nothing to fill, and on one with a shape
 	// it must match it.
-	validateArrayDefaults(s, model, basePath, fmt.Sprintf("Model '%s'", modelName))
+	validateArrayDefaults(s, model, basePath, modelName)
 
 	for i, event := range model.DiscreteEvents {
 		event := event
@@ -1104,7 +1104,7 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// array-level expression align by index-set NAME, and one carrying a set the
 	// result does not have is `array_shape_mismatch`. Both shapes are declared,
 	// so the finding is static. See validate_array_shapes.go.
-	s.validateArrayBroadcastShapes(model, basePath)
+	s.validateArrayBroadcastShapes(modelName, model, basePath)
 
 	// esm-spec §4.3.1.1 "Causal self-reference (recurrence) along one axis": an
 	// equation defining an array-shaped unknown may read that same array at a
@@ -1113,7 +1113,7 @@ func (s *structuralScan) validateModel(modelName string, model *Model) {
 	// CONFORMANCE_SPEC §5.19.5 gives the two non-executing bindings the same
 	// rejection duty as the three executing ones, so this static check is the
 	// whole of the construct in Go. See validate_recurrence.go.
-	s.validateRecurrences(model, basePath)
+	s.validateRecurrences(modelName, model, basePath)
 
 	// esm-spec §4.9.6 "An observed dependency cycle": the model's observed
 	// definitions induce a dependency graph over the observed names, and a cycle
@@ -1235,7 +1235,7 @@ func (s *structuralScan) validateExpressionVariables(expr Expression, allVars re
 		s.addErr(StructuralError{
 			Path:    path,
 			Code:    s.undefinedNameCode(),
-			Message: fmt.Sprintf("Undefined variable '%s'", e),
+			Message: fmt.Sprintf("Undefined variable '%s'", s.qualifiedName(currentSystem, e)),
 			Details: map[string]any{
 				"variable":       e,
 				"current_system": currentSystem,
@@ -1660,7 +1660,7 @@ func (s *structuralScan) validateAffectTarget(lhs string, allVars referenceScope
 	s.addErr(StructuralError{
 		Path:    lhsPath,
 		Code:    ErrorEventVarUndeclared,
-		Message: fmt.Sprintf("Undefined variable '%s' %s", lhs, suffix),
+		Message: fmt.Sprintf("Undefined variable '%s' %s", s.qualifiedName(currentSystem, lhs), suffix),
 		Details: map[string]any{
 			"variable":       lhs,
 			"current_system": currentSystem,
@@ -1684,7 +1684,7 @@ func (s *structuralScan) validateAffectTarget(lhs string, allVars referenceScope
 // `remedy` names the `update.kind` that expresses the same intent legally, which
 // is why the trigger IS consulted — not to decide whether to report, but to say
 // what to write instead.
-func (s *structuralScan) validateEventAffectsUnknown(lhs string, model *Model, path, eventName, eventType, triggerType, remedy string) {
+func (s *structuralScan) validateEventAffectsUnknown(lhs string, model *Model, path, currentSystem, eventName, eventType, triggerType, remedy string) {
 	if model == nil {
 		return
 	}
@@ -1714,7 +1714,7 @@ func (s *structuralScan) validateEventAffectsUnknown(lhs string, model *Model, p
 		Code: ErrorEventAffectsParameter,
 		Message: fmt.Sprintf(
 			"Event '%s' affects '%s', which is a parameter; an event may affect unknowns only",
-			name, lhs),
+			name, s.qualifiedName(currentSystem, lhs)),
 		Details: details,
 	})
 }
@@ -1749,7 +1749,7 @@ func (s *structuralScan) validateDiscreteEvent(event *DiscreteEvent, allVars ref
 		// The finding is carried by the AFFECT ENTRY, not by its `lhs` scalar:
 		// tests/invalid/expected_errors.json pins
 		// `/models/M/discrete_events/0/affects/0`.
-		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, event.Name, "discrete",
+		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, currentSystem, event.Name, "discrete",
 			event.Trigger.Type, discreteTriggerRemedy(event.Trigger, affect.LHS))
 		s.validateExpressionVariables(affect.RHS, allVars, fmt.Sprintf("%s/rhs", affectPath), currentSystem)
 	}
@@ -1770,13 +1770,13 @@ func (s *structuralScan) validateContinuousEvent(event *ContinuousEvent, allVars
 	for i, affect := range event.Affects {
 		affectPath := fmt.Sprintf("%s/affects/%d", path, i)
 		s.validateAffectTarget(affect.LHS, allVars, currentSystem, fmt.Sprintf("%s/lhs", affectPath), "affect", "continuous")
-		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, name, "continuous", "", crossingRemedy(affect.LHS))
+		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, currentSystem, name, "continuous", "", crossingRemedy(affect.LHS))
 		s.validateExpressionVariables(affect.RHS, allVars, fmt.Sprintf("%s/rhs", affectPath), currentSystem)
 	}
 	for i, affect := range event.AffectNeg {
 		affectPath := fmt.Sprintf("%s/affect_neg/%d", path, i)
 		s.validateAffectTarget(affect.LHS, allVars, currentSystem, fmt.Sprintf("%s/lhs", affectPath), "affect_neg", "continuous")
-		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, name, "continuous", "", crossingRemedy(affect.LHS))
+		s.validateEventAffectsUnknown(affect.LHS, model, affectPath, currentSystem, name, "continuous", "", crossingRemedy(affect.LHS))
 		s.validateExpressionVariables(affect.RHS, allVars, fmt.Sprintf("%s/rhs", affectPath), currentSystem)
 	}
 }
@@ -2532,7 +2532,7 @@ func (p *recordPass) recordShapeFindings(site recordsPerSampleSite, source *Data
 					code: ErrorRecordAxisMisplaced,
 					message: fmt.Sprintf(
 						"Data-fed parameter '%s' names record axis '%s' at position %d of %s; a record axis may only be the first entry of a record shape",
-						site.varName, dim, i+1, describeRecordShape(sh)),
+						site.scoped, dim, i+1, describeRecordShape(sh)),
 					details: details,
 				}}, 0
 			}
@@ -2565,7 +2565,7 @@ func (p *recordPass) recordShapeFindings(site recordsPerSampleSite, source *Data
 			code: ErrorRecordAxisMisplaced,
 			message: fmt.Sprintf(
 				"Data-fed parameter '%s' has several record shapes that disagree about beginning with a record axis: param_to_var targets %v begin with one, %v do not",
-				site.varName, withAxis, without),
+				site.scoped, withAxis, without),
 			details: map[string]any{"variable": site.varName, "targets_with_record_axis": withAxis, "targets_without_record_axis": without},
 		}}, 0
 	}
@@ -2579,7 +2579,7 @@ func (p *recordPass) recordShapeFindings(site recordsPerSampleSite, source *Data
 			code: ErrorRecordAxisTimeInvariantSource,
 			message: fmt.Sprintf(
 				"Data-fed parameter '%s' receives two records (%s begins with a record axis) from data source '%s', which is time-invariant (it declares no temporal start) and so has no successor record",
-				site.varName, describeRecordShape(*first), site.rule.Source),
+				site.scoped, describeRecordShape(*first), site.rule.Source),
 			details: map[string]any{"variable": site.varName, "source": site.rule.Source},
 		})
 	}
@@ -2588,7 +2588,7 @@ func (p *recordPass) recordShapeFindings(site recordsPerSampleSite, source *Data
 			code: ErrorRecordsPerSampleInvalid,
 			message: fmt.Sprintf(
 				"Data-fed parameter '%s' is written with records_per_sample %d, but %s gives it %d record(s): two exactly when the first entry is a record axis (an interval index set with \"records\": true)",
-				site.varName, *written, describeRecordShape(*first), count),
+				site.scoped, *written, describeRecordShape(*first), count),
 			details: map[string]any{"variable": site.varName, "written": *written, "records": count},
 		})
 	}
@@ -2614,7 +2614,7 @@ func (s *structuralScan) validateRecordsPerSample() {
 					Code: ErrorRecordsPerSampleInvalid,
 					Message: fmt.Sprintf(
 						"Parameter '%s' sets from.records_per_sample on a '%s' rule; only a 'data' rule names a source to read records from",
-						site.varName, rule.Kind),
+						site.scoped, rule.Kind),
 					Details: map[string]any{"variable": site.varName, "kind": rule.Kind},
 				})
 			}
@@ -3097,18 +3097,18 @@ func firstDuplicateComponentKeyError(errs []StructuralError) error {
 // the declared shape, so with no shape (omitted, null or empty) there is nothing
 // for the array to fill and no scalar reading of it. decode.go keeps any array
 // `default` as nested []any, which is what this looks for.
-func validateArrayDefaults(s *structuralScan, model *Model, basePath, owner string) {
+func validateArrayDefaults(s *structuralScan, model *Model, basePath, component string) {
 	for _, name := range sortedKeys(model.Variables) {
 		v := model.Variables[name]
-		s.checkArrayDefault(v.Default, v.Dims(), basePath, owner, name, fmt.Sprint(v.Type))
+		s.checkArrayDefault(v.Default, v.Dims(), basePath, component, name, fmt.Sprint(v.Type))
 	}
-	validateArrayDefaultSubsystems(s, model.Subsystems, basePath+"/subsystems")
+	validateArrayDefaultSubsystems(s, model.Subsystems, basePath+"/subsystems", component)
 }
 
 // validateArrayDefaultSubsystems applies validateArrayDefaults to every INLINE
 // subsystem, recursively. Subsystems are held as raw decoded JSON (an entry may
 // be an unresolved `{"ref": …}`, which has no `variables`).
-func validateArrayDefaultSubsystems(s *structuralScan, subsystems map[string]any, basePath string) {
+func validateArrayDefaultSubsystems(s *structuralScan, subsystems map[string]any, basePath, parent string) {
 	for _, name := range sortedKeys(subsystems) {
 		sub, ok := subsystems[name].(map[string]any)
 		if !ok {
@@ -3130,36 +3130,36 @@ func validateArrayDefaultSubsystems(s *structuralScan, subsystems map[string]any
 					}
 				}
 				varType, _ := v["type"].(string)
-				s.checkArrayDefault(v["default"], shape, subPath, fmt.Sprintf("Model '%s'", name), vname, varType)
+				s.checkArrayDefault(v["default"], shape, subPath, scopedName(parent, name), vname, varType)
 			}
 		}
 		if nested, ok := sub["subsystems"].(map[string]any); ok {
-			validateArrayDefaultSubsystems(s, nested, subPath+"/subsystems")
+			validateArrayDefaultSubsystems(s, nested, subPath+"/subsystems", scopedName(parent, name))
 		}
 	}
 }
 
 // checkArrayDefault checks one variable's `default` when it is inline array data.
-func (s *structuralScan) checkArrayDefault(value any, shape []string, modelPath, owner, name, varType string) {
+func (s *structuralScan) checkArrayDefault(value any, shape []string, modelPath, component, name, varType string) {
 	data, isArray := value.([]any)
 	switch {
 	case !isArray:
 	case len(shape) == 0:
-		s.addArrayDefaultWithoutShape(modelPath, owner, name, varType)
+		s.addArrayDefaultWithoutShape(modelPath, component, name, varType)
 	default:
-		s.checkInlineArrayShape(data, shape, name, fmt.Sprintf("Variable '%s'", name),
+		s.checkInlineArrayShape(data, shape, name, fmt.Sprintf("Variable '%s'", scopedName(component, name)),
 			fmt.Sprintf("%s/variables/%s/default", modelPath, jsonPointerToken(name)), "§6.3")
 	}
 }
 
 // addArrayDefaultWithoutShape records one `array_default_without_shape` finding,
 // pointing at the offending `default` field.
-func (s *structuralScan) addArrayDefaultWithoutShape(modelPath, owner, name, varType string) {
+func (s *structuralScan) addArrayDefaultWithoutShape(modelPath, component, name, varType string) {
 	s.addErr(StructuralError{
 		Path: fmt.Sprintf("%s/variables/%s/default", modelPath, name),
 		Code: ErrorArrayDefaultWithoutShape,
-		Message: fmt.Sprintf("%s variable '%s' has inline array data as its default but declares "+
-			"no shape; inline array data is a shaped variable's value (esm-spec §6.3)", owner, name),
+		Message: fmt.Sprintf("Variable '%s' has inline array data as its default but declares "+
+			"no shape; inline array data is a shaped variable's value (esm-spec §6.3)", scopedName(component, name)),
 		Details: map[string]any{
 			"variable":      name,
 			"variable_type": varType,
@@ -3254,15 +3254,15 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 		// Legacy-only warnings: duplicate substrate/product species. These have
 		// no code-bearing representation and are surfaced only on the legacy
 		// (message-oriented) validation surface.
-		s.reportDuplicateSpecies(reaction.Substrates, "substrates", reactionPath)
-		s.reportDuplicateSpecies(reaction.Products, "products", reactionPath)
+		s.reportDuplicateSpecies(reaction.Substrates, "substrates", reactionPath, systemName)
+		s.reportDuplicateSpecies(reaction.Products, "products", reactionPath, systemName)
 
 		for j, substrate := range reaction.Substrates {
 			if !allSpecies[substrate.Species] {
 				s.addErr(StructuralError{
 					Path:    fmt.Sprintf("%s/substrates/%d/species", reactionPath, j),
 					Code:    ErrorUndefinedSpecies,
-					Message: fmt.Sprintf("Undefined species '%s' in reaction substrate", substrate.Species),
+					Message: fmt.Sprintf("Undefined species '%s' in reaction substrate", s.qualifiedName(systemName, substrate.Species)),
 					Details: map[string]any{
 						"species":         substrate.Species,
 						"system":          systemName,
@@ -3277,7 +3277,7 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 				s.addErr(StructuralError{
 					Path:    fmt.Sprintf("%s/products/%d/species", reactionPath, j),
 					Code:    ErrorUndefinedSpecies,
-					Message: fmt.Sprintf("Undefined species '%s' in reaction product", product.Species),
+					Message: fmt.Sprintf("Undefined species '%s' in reaction product", s.qualifiedName(systemName, product.Species)),
 					Details: map[string]any{
 						"species":        product.Species,
 						"system":         systemName,
@@ -3362,14 +3362,14 @@ func (s *structuralScan) validateReactionSystem(systemName string, system *React
 // species that appears more than once in a substrate/product list. side is
 // "substrates" or "products". The finding is advisory — it does not invalidate
 // the document — and is surfaced on both validation surfaces.
-func (s *structuralScan) reportDuplicateSpecies(entries []SubstrateProduct, side, reactionPath string) {
+func (s *structuralScan) reportDuplicateSpecies(entries []SubstrateProduct, side, reactionPath, systemName string) {
 	seen := make(map[string]int)
 	for i, entry := range entries {
 		if first, exists := seen[entry.Species]; exists {
 			s.addWarning(
 				CodeDuplicateReactionSpecies,
 				fmt.Sprintf("%s/%s", reactionPath, side),
-				fmt.Sprintf("Species '%s' appears multiple times in %s (positions %d and %d)", entry.Species, side, first, i),
+				fmt.Sprintf("Species '%s' appears multiple times in %s (positions %d and %d)", s.qualifiedName(systemName, entry.Species), side, first, i),
 				map[string]any{"species": entry.Species, "side": side, "positions": []int{first, i}},
 			)
 		}

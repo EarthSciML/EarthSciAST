@@ -1295,8 +1295,6 @@ function _ix_compile(e::ASTExpr, idx_names::Vector{String}, const_arrays::Abstra
     return nothing
 end
 
-_subscript_op_args(n::_IdxNode) = n.kind === _IX_OP ? (n.op, n.args) : (nothing, ())
-
 # `(value, ok)`: `_eval_const_int` of the compiled expression at loop values
 # `loop`, or `ok = false` where that call would throw or apply a boundary policy.
 function _ix_eval(n::_IdxNode, loop::Vector{Int})::Tuple{Int, Bool}
@@ -1322,18 +1320,23 @@ function _ix_eval(n::_IdxNode, loop::Vector{Int})::Tuple{Int, Bool}
     # reports `ok = false`, and the caller's `_eval_const_int` raises it.
     ok = Ref(true)
     ev(x::_IdxNode) = (r = _ix_eval(x, loop); r[2] || (ok[] = false); r[1])
+    operator(x::_IdxNode) = x.kind === _IX_OP ? (x.op, x.args) : nothing
     op = n.op
-    rounding = op === :floor || op === :ceil ? _subscript_rounding(op, a[1]) : nothing
-    if op === :/ || op === :mod || rounding !== nothing
-        round_op, q, negated = rounding === nothing ? (op, a, false) : rounding
+    parts = if op === :/ || op === :mod
+        (a, false)
+    elseif op === :floor || op === :ceil
+        _subscript_quotient_parts(a[1], operator)
+    end
+    if parts !== nothing
+        q, negated = parts
         x = ev(q[1]); y = ev(q[2])
         (ok[] && y != 0) || return (0, false)
         (op === :/ && rem(x, y) != 0) && return (0, false)
         v = op === :/ ? div(x, y) : op === :mod ? mod(x, y) :
-            _subscript_rounded_quotient(round_op, x, y)
-        return (negated ? -v : v, true)
+            _subscript_rounded_quotient(op, x, y, negated)
+        return (v, true)
     end
-    v = _subscript_eval_op(op, a, ev)
+    v = _subscript_eval_op(op, a, ev, operator)
     return ok[] ? (v::Int, true) : (0, false)
 end
 

@@ -18,7 +18,7 @@
 
 import { forEachChild, isExprNode } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
-import { pointerToken } from '../json-pointer.js'
+import { pointerToken, qualifiedName } from '../json-pointer.js'
 import { numericValue } from '../numeric-literal.js'
 import type { EsmFile } from '../types.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
@@ -299,7 +299,7 @@ export function validateInlineTests(
                     errors.push({
                       path,
                       code: ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
-                      message: `${FIELD_LABEL[field]} '${key}': ${fault} (esm-spec §6.6.2)`,
+                      message: `${FIELD_LABEL[field]} '${key}' for variable '${target}': ${fault} (esm-spec §6.6.2)`,
                       details: { variable: key, shape, extents: known },
                     })
                   }
@@ -328,12 +328,13 @@ export function validateInlineTests(
             })
           }
           if (bare.includes('.')) return
+          const shown = qualifiedName(pointer, bare)
           const shape = declared.get(bare)
           if (shape === undefined) {
             errors.push({
               path: `${pointer}/variable`,
               code: ERROR_CODES.UNDEFINED_VARIABLE,
-              message: `Variable "${bare}" referenced in assertion variable but not declared`,
+              message: `Variable "${shown}" referenced in assertion variable but not declared`,
               details: { variable: bare },
             })
             return
@@ -346,14 +347,14 @@ export function validateInlineTests(
             errors.push({
               path: pointer,
               code: ERROR_CODES.ASSERTION_RANK_MISMATCH,
-              message: `Assertion on shaped variable "${bare}" selects no scalar (give coords, reduce, or an element name)`,
+              message: `Assertion on shaped variable "${shown}" selects no scalar (give coords, reduce, or an element name)`,
               details: { variable: bare, shape },
             })
           } else if (shape.length === 0 && selects) {
             errors.push({
               path: pointer,
               code: ERROR_CODES.ASSERTION_RANK_MISMATCH,
-              message: `Assertion on scalar variable "${bare}" carries coords or reduce`,
+              message: `Assertion on scalar variable "${shown}" carries coords or reduce`,
               details: { variable: bare, shape: [] },
             })
           } else if (shape.length > 0 && isObject(assertion.coords)) {
@@ -362,7 +363,7 @@ export function validateInlineTests(
               errors.push({
                 path: pointer,
                 code: ERROR_CODES.ASSERTION_COORDS_INVALID,
-                message: `Assertion on "${bare}": ${fault.reason} (esm-spec §6.6.5)`,
+                message: `Assertion on "${shown}": ${fault.reason} (esm-spec §6.6.5)`,
                 details: { variable: bare, shape, axis: fault.axis },
               })
             }

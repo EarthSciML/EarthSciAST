@@ -593,9 +593,9 @@ function _exact_int_value(e::ASTExpr, names)::Bool
         return _exact_int_value(o.args[2], names) && _exact_int_value(o.args[3], names)
     if o.op in ("floor", "ceil") && length(o.args) == 1
         operand = only(o.args)
-        rounding = _subscript_rounding(Symbol(o.op), operand)
-        if rounding !== nothing
-            _, args, _ = rounding
+        parts = _subscript_quotient_parts(operand, _subscript_operator)
+        if parts !== nothing
+            args, _ = parts
             numerator, divisor = args
             return divisor isa IntExpr && !iszero(divisor.value) && _exact_int_value(numerator, names)
         end

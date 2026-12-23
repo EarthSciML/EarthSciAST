@@ -293,16 +293,18 @@ function _fragment_index_node(nd::_E._Node, inputs, L, valid::Ref)
         return ifelse.(c, a, b)
     elseif op === :floor || op === :ceil
         a = only(args)
-        rounding = _E._subscript_rounding(op, a)
-        rounding === nothing && return ev(a)
-        round_op, operands, negated = rounding
-        x, y = ev(operands[1]), ev(operands[2])
-        q, r = div.(x, y), rem.(x, y)
-        same_sign = (r .< Int32(0)) .== (y .< Int32(0))
-        round_up = round_op === :ceil
-        needs_adjustment = (r .!= Int32(0)) .& (same_sign .== round_up)
-        v = q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
-        return negated ? .-v : v
+        parts = _E._subscript_quotient_parts(a, _E._subscript_operator)
+        if parts !== nothing
+            operands, negated = parts
+            x, y = ev(operands[1]), ev(operands[2])
+            q, r = div.(x, y), rem.(x, y)
+            same_sign = (r .< Int32(0)) .== (y .< Int32(0))
+            round_up = (op === :ceil) != negated
+            needs_adjustment = (r .!= Int32(0)) .& (same_sign .== round_up)
+            rounded = q .+ ifelse.(needs_adjustment, round_up ? Int32(1) : Int32(-1), Int32(0))
+            return negated ? .-rounded : rounded
+        end
+        return ev(a)
     elseif op === :neg || (op === :- && length(args) == 1)
         return .-ev(only(args))
     elseif op === :/

@@ -154,13 +154,6 @@ struct _OopScalarBatches
 end
 const _OOP_NO_BATCH = _OopScalarBatches(_OopScalarBatch[], Tuple{Int, _Node}[], 0)
 
-function _oop_batch_host_subscript(n::_Node)::Bool
-    k = n.kind
-    (k === _NK_LITERAL || k === _NK_LOOPVAR) && return true
-    (k === _NK_CONST_GATHER || (k === _NK_OP && n.op !== Symbol(""))) || return false
-    return all(_oop_batch_host_subscript, n.children)
-end
-
 # Canonical structural signature: two entries share one iff `_oop_batch_lower`
 # can lane-batch them together. Writes into `io`; returns `false` for a node
 # kind the batch walker does not model (the entry then stays single). What is
@@ -187,9 +180,6 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
     elseif k === _NK_PARAM_GATHER
         print(io, "pg", objectid(n.payload))
     elseif k === _NK_CONST_GATHER
-        # The batch walk resolves frozen gathers on the host. A computed
-        # subscript that needs runtime inputs uses the existing scalar walk.
-        all(_oop_batch_host_subscript, n.children) || return false
         print(io, "cg")
     elseif k === _NK_STATE_GATHER
         print(io, "sg")

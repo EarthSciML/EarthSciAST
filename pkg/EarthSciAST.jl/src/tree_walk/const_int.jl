@@ -38,7 +38,10 @@ function _eval_const_int(
     # computed cell subscript into the source-grid bounds) and comparison
     # operators: the integer meaning every subscript evaluator shares
     # (`_subscript_eval_op`, scalar_ops.jl).
-    v = _subscript_eval_op(Symbol(op), c, a -> _eval_const_int(a, idx_env, const_arrays))
+    v = _subscript_eval_op(
+        Symbol(op), c, a -> _eval_const_int(a, idx_env, const_arrays),
+        _subscript_operator
+    )
     v === nothing || return v
     if op == "const"
         # A scalar `const` literal — what a lowered `enum` op becomes

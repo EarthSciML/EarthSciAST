@@ -109,45 +109,54 @@ end
 @inline _subscript_rounded_quotient(op::Symbol, a::Int, b::Int) =
     op === :floor ? fld(a, b) : cld(a, b)
 
-const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, v) in _SUBSCRIPT_OPS)
-
-_subscript_op_args(x::ASTExpr) = (nothing, ())
-_subscript_op_args(x::OpExpr) = (Symbol(x.op), x.args)
-_subscript_op_args(x::_Node) = x.kind === _NK_OP ? (x.op, x.children) : (nothing, ())
-
-# Simplification can move a negation from either operand outside the quotient.
-# Round that form using floor(-q) = -ceil(q) and ceil(-q) = -floor(q).
-function _subscript_rounding(op::Symbol, operand)
-    inner_op, args = _subscript_op_args(operand)
-    negated = inner_op === :neg || (inner_op === :- && length(args) == 1)
-    if negated
-        inner_op, args = _subscript_op_args(only(args))
-        op = op === :floor ? :ceil : :floor
+# Simplification can move a minus sign outside a quotient. Preserve the
+# enclosing rounding rather than evaluating the unsigned quotient as exact.
+function _subscript_quotient_parts(x, operator)
+    negated = false
+    while true
+        form = operator(x)
+        form === nothing && return nothing
+        op, args = form
+        op === :/ && length(args) == 2 && return (args, negated)
+        (op in (:-, :neg) && length(args) == 1) || return nothing
+        negated = !negated
+        x = only(args)
     end
-    return inner_op === :/ && length(args) == 2 ? (op, args, negated) : nothing
+    return
 end
 
+@inline function _subscript_rounded_quotient(op::Symbol, a::Int, b::Int, negated::Bool)
+    negated || return _subscript_rounded_quotient(op, a, b)
+    return -_subscript_rounded_quotient(op === :floor ? :ceil : :floor, a, b)
+end
+
+const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, v) in _SUBSCRIPT_OPS)
+
+_subscript_operator(::ASTExpr) = nothing
+_subscript_operator(x::OpExpr) = (Symbol(x.op), x.args)
+_subscript_operator(x::_Node) = x.kind === _NK_OP ? (x.op, x.children) : nothing
+
 """
-    _subscript_eval_op(op::Symbol, c, ev) -> Union{Int,Nothing}
+    _subscript_eval_op(op::Symbol, c, ev, operator) -> Union{Int,Nothing}
 
 Evaluate the subscript operator `op` over the operand list `c`, the one
-definition the integer evaluators share. `ev(x)::Int` evaluates an operand.
-`ifelse` evaluates only the taken branch,
+definition the integer evaluators share: `ev(x)::Int` evaluates an operand, and
+`operator(x)` returns the operator and operands of `x`, or `nothing` for a
+leaf. `ifelse` evaluates only the taken branch,
 and `and`/`or` stop at the first operand that decides them.
 `nothing` when `op` is not a subscript operator.
 """
-function _subscript_eval_op(op::Symbol, c, ev::E) where {E}
+function _subscript_eval_op(op::Symbol, c, ev::E, operator::F) where {E, F}
     ar = get(_SUBSCRIPT_OP_ARITY, op, nothing)
     ar === nothing && return nothing
     length(c) in ar || _throw_op_arity(op, length(c))
     if op === :ifelse
         return ev(c[1]) != 0 ? ev(c[2]) : ev(c[3])
     elseif op === :floor || op === :ceil
-        rounding = _subscript_rounding(op, c[1])
-        rounding === nothing && return ev(c[1])
-        round_op, q, negated = rounding
-        v = _subscript_rounded_quotient(round_op, ev(q[1]), ev(q[2]))
-        return negated ? -v : v
+        parts = _subscript_quotient_parts(c[1], operator)
+        parts === nothing && return ev(c[1])
+        q, negated = parts
+        return _subscript_rounded_quotient(op, ev(q[1]), ev(q[2]), negated)
     elseif op === :neg || (op === :- && length(c) == 1)
         return -ev(c[1])
     elseif op === :not
@@ -191,7 +200,9 @@ function _index_int(n::_Node, counter = getindex)::Int
         end
         return _runtime_sub(@inbounds cg.flat[off])
     elseif k === _NK_OP
-        v = _subscript_eval_op(n.op, n.children, x -> _index_int(x, counter))
+        v = _subscript_eval_op(
+            n.op, n.children, x -> _index_int(x, counter), _subscript_operator
+        )
         v === nothing || return v
     end
     throw(
