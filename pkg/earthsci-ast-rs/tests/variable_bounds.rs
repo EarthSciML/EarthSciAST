@@ -376,6 +376,10 @@ fn dotted_references_resolve_by_their_first_segment() {
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].code.to_string(), "undefined_variable");
     assert_eq!(errs[0].path, "/models/M/variables/x/ub");
+    assert_eq!(
+        errs[0].message,
+        "Variable \"M.Sub.missing\" referenced as the ub of 'M.x' but not declared"
+    );
 }
 
 #[test]
@@ -624,4 +628,43 @@ fn a_bound_headed_by_a_local_subsystem_never_falls_back_to_the_top_level() {
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].code.to_string(), "undefined_variable");
     assert_eq!(errs[0].path, "/models/M/variables/x/ub");
+}
+
+/// A bound's message names both variables by their qualified names
+/// (CONFORMANCE_SPEC §7.2): a reference that starts at one of the component's
+/// own subsystems is prefixed, and any other dotted one is quoted as written,
+/// whether or not it resolves.
+#[test]
+fn a_bound_message_names_each_variable_once_by_its_full_path() {
+    let shaped = json!({"type": "parameter", "shape": ["salt"]});
+    let message = |ub: &str| {
+        let text = json!({
+            "esm": "2.1.0",
+            "metadata": {"name": "B"},
+            "index_sets": {"salt": {"kind": "categorical", "members": ["a", "b"]}},
+            "models": {
+                "A": {
+                    "variables": {"x": {"type": "unknown", "ub": ub}, "k": shaped.clone()},
+                    "equations": [{"lhs": "x", "rhs": 1}],
+                    "subsystems": {"B": {"variables": {"k": shaped.clone()}, "equations": []}}
+                },
+                "C": {"variables": {"k": shaped.clone()}, "equations": []}
+            }
+        })
+        .to_string();
+        let errs = errors_of(&load_string(&text).unwrap());
+        assert_eq!(errs.len(), 1, "{ub}: {errs:?}");
+        errs[0].message.clone()
+    };
+    for (ub, named) in [
+        ("k", "'A.k'"),
+        ("B.k", "'A.B.k'"),
+        ("A.k", "'A.k'"),
+        ("C.k", "'C.k'"),
+        ("C.nope", "\"C.nope\""),
+        ("Nowhere.k", "\"Nowhere.k\""),
+    ] {
+        let got = message(ub);
+        assert!(got.contains(named) && got.contains("'A.x'"), "{ub}: {got}");
+    }
 }

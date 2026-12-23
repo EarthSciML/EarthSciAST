@@ -221,7 +221,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             errors = EarthSciAST.validate_structural(esm_file)
             @test length(errors) == 1
             @test errors[1].path == "/reaction_systems/test_reactions/reactions/0/products/0/species"
-            @test occursin("Species 'C' not declared", errors[1].message)
+            @test occursin("Species 'test_reactions.C' not declared", errors[1].message)
             @test errors[1].error_type == "undefined_species"
         end
 
@@ -270,7 +270,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             errors = EarthSciAST.validate_structural(esm_file)
             @test length(errors) == 1
             @test errors[1].path == "/models/test_model/continuous_events/0/affects/0/lhs"
-            @test occursin("Variable 'undefined_var' in event affects is not declared", errors[1].message)
+            @test occursin("Variable 'test_model.undefined_var' in event affects is not declared", errors[1].message)
             @test errors[1].error_type == "event_var_undeclared"
         end
 
@@ -1176,6 +1176,58 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 ("/models/Decay/subsystems/Inner/variables/x/default", "unknown"),
                 ("/models/Decay/variables/k/default", "parameter"),
             ]
+        end
+    end
+
+    # CONFORMANCE_SPEC §7.2: a message names a component's variable by its
+    # qualified name.
+    @testset "qualified names in messages (§7.2)" begin
+        q = EarthSciAST._qualified_name
+        @test q("/models/M/equations/0/rhs", "x") == "M.x"
+        @test q("/models/A/subsystems/B/subsystems/C/variables/x", "x") == "A.B.C.x"
+        @test q("/reaction_systems/R/reactions/0/rate", "k") == "R.k"
+        # A key is unescaped; a variable called `subsystems` is not a component.
+        @test q("/models/a~1b/variables/subsystems/default", "subsystems") == "a/b.subsystems"
+        # A dotted name is below the component only through a local subsystem.
+        @test q("/models/A/equations/0/lhs", "B.x", ("B",)) == "A.B.x"
+        @test q("/models/A/equations/0/lhs", "A.B.x", ("B",)) == "A.B.x"
+        @test q("/models/A/variables/v/ub", "Other.x", ("B",)) == "Other.x"
+        # Outside every component a name stays as written.
+        @test q("/coupling/0/transform", "x") == "x"
+
+        # A finding in a subsystem names the subsystem, and flatten refuses with
+        # the same name, not a doubly prefixed one.
+        x = ModelVariable(UnknownVariable, default = 1.0)
+        lhs = OpExpr("D", ASTExpr[VarExpr("x")]; wrt = "t")
+        inner = Model(Dict("x" => x), [Equation(lhs, VarExpr("missing"))])
+        root = Model(Dict{String, ModelVariable}(), Equation[]; subsystems = Dict("Inner" => inner))
+        file = EsmFile("2.6.0", EarthSciAST.Metadata("qualified"); models = Dict("Top" => root))
+        found = only(e for e in EarthSciAST.validate_structural(file) if e.error_type == "undefined_variable")
+        @test occursin("'Top.Inner.missing'", found.message)
+        @test found.details["variable"] == "missing"
+        err = try
+            flatten(file)
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.FlattenRefusal && occursin("'Top.Inner.missing'", err.message)
+
+        # A dotted name is read by its first segment: below the component when
+        # that is a local subsystem, else as written, whether or not it resolves.
+        for (written, shown) in ("Inner.missing" => "M.Inner.missing", "Other.missing" => "Other.missing")
+            bounded = ModelVariable(UnknownVariable; default = 1.0, ub = written)
+            event = EarthSciAST.ContinuousEvent(
+                ASTExpr[VarExpr("x")], [EarthSciAST.AffectEquation(written, NumExpr(0.0))]
+            )
+            m = Model(
+                Dict("x" => bounded), [Equation(lhs, NumExpr(0.0))];
+                continuous_events = [event],
+                subsystems = Dict("Inner" => Model(Dict{String, ModelVariable}(), Equation[]))
+            )
+            file = EsmFile("2.6.0", EarthSciAST.Metadata("dotted"); models = Dict("M" => m))
+            messages = Dict(e.error_type => e.message for e in EarthSciAST.validate_structural(file))
+            @test occursin("\"$shown\" referenced as the ub of 'M.x'", messages["undefined_variable"])
+            @test occursin("'$shown' in event affects", messages["event_var_undeclared"])
         end
     end
 

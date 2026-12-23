@@ -26,12 +26,13 @@ import {
   lhsAssignmentTarget,
   countDerivatives,
   writesArrayPart,
+  qualifiedReference,
   resolveScopedReference,
   expressionReferencesName,
   isInlineModel,
 } from './expr-utils.js'
 import { isAffineTempUnit } from './unit-format.js'
-import { pointerToken } from '../json-pointer.js'
+import { componentOf, pointerToken, qualifiedName } from '../json-pointer.js'
 import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { forEachExpressionScope, type ExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
@@ -312,7 +313,7 @@ export function validateReservedModelNames(
     errors.push(
       ...validateReservedModelNames(
         subsystem,
-        `${modelPath}/subsystems/${name}`,
+        `${modelPath}/subsystems/${pointerToken(name)}`,
         `Model '${name}'`,
         esmFile,
       ),
@@ -501,7 +502,6 @@ export function diagnosticFor(finding: StructuralError): EsmDiagnosticError {
 export function validateArrayDefaults(
   model: Model,
   modelPath: string,
-  owner: string,
   extents: ReadonlyMap<string, number>,
 ): StructuralError[] {
   const errors: StructuralError[] = []
@@ -518,7 +518,7 @@ export function validateArrayDefaults(
         errors.push({
           path,
           code: ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
-          message: `Variable '${name}': ${fault} (esm-spec §6.3)`,
+          message: `Variable '${qualifiedName(path, name)}': ${fault} (esm-spec §6.3)`,
           details: { variable: name, shape, extents: known },
         })
       }
@@ -528,7 +528,7 @@ export function validateArrayDefaults(
       path,
       code: ERROR_CODES.ARRAY_DEFAULT_WITHOUT_SHAPE,
       message:
-        `${owner} variable '${name}' has inline array data as its default but declares ` +
+        `Variable '${qualifiedName(path, name)}' has inline array data as its default but declares ` +
         "no shape; inline array data is a shaped variable's value (esm-spec §6.3)",
       details: { variable: name, variable_type: String(variable.type) },
     })
@@ -538,12 +538,7 @@ export function validateArrayDefaults(
     const subsystem = subsystems[name]
     if (!subsystem || !isInlineModel(subsystem)) continue
     errors.push(
-      ...validateArrayDefaults(
-        subsystem,
-        `${modelPath}/subsystems/${name}`,
-        `Model '${name}'`,
-        extents,
-      ),
+      ...validateArrayDefaults(subsystem, `${modelPath}/subsystems/${pointerToken(name)}`, extents),
     )
   }
   return errors
@@ -747,7 +742,7 @@ export function validateReferenceIntegrity(
         errors.push({
           path: sitePath,
           code: ERROR_CODES.UNDEFINED_VARIABLE,
-          message: `Variable "${varRef}" referenced in equation is not declared`,
+          message: `Variable "${qualifiedName(sitePath, varRef)}" referenced in equation is not declared`,
           details: { variable: varRef, ...at },
         })
       }
@@ -830,6 +825,7 @@ export function validateReferenceIntegrity(
 function checkAffectTargets(
   affects: AffectEquation[] | null | undefined,
   declaredVariables: Set<string>,
+  shown: (name: string) => string,
   basePath: string,
   phrase: string,
 ): StructuralError[] {
@@ -841,7 +837,7 @@ function checkAffectTargets(
       errors.push({
         path: `${basePath}/${j}/lhs`,
         code: ERROR_CODES.EVENT_VAR_UNDECLARED,
-        message: `Variable "${affect.lhs}" in ${phrase} is not declared`,
+        message: `Variable "${shown(affect.lhs)}" in ${phrase} is not declared`,
         details: { variable: affect.lhs },
       })
     }
@@ -867,6 +863,7 @@ function checkAffectTargets(
 function checkAffectsNoParameter(
   affects: AffectEquation[] | null | undefined,
   declaredParameters: Set<string>,
+  shown: (name: string) => string,
   basePath: string,
   subject: string,
   baseDetails: Record<string, unknown>,
@@ -894,7 +891,7 @@ function checkAffectsNoParameter(
     errors.push({
       path: `${basePath}/${j}`,
       code: ERROR_CODES.EVENT_AFFECTS_PARAMETER,
-      message: `${subject} affects '${affect.lhs}', which is a parameter; an event may affect unknowns only`,
+      message: `${subject} affects '${shown(affect.lhs)}', which is a parameter; an event may affect unknowns only`,
       details: {
         variable: affect.lhs,
         variable_type: 'parameter',
@@ -940,6 +937,7 @@ export function validateEventConsistency(
   isCoupled = false,
 ): StructuralError[] {
   const errors: StructuralError[] = []
+  const shown = (name: string): string => qualifiedReference(name, componentOf(modelPath), model)
   const declaredVariables = new Set(Object.keys(model.variables || {}))
   const declaredParameters = new Set(
     Object.entries(model.variables || {})
@@ -960,6 +958,7 @@ export function validateEventConsistency(
       ...checkAffectTargets(
         event.affects,
         declaredVariables,
+        shown,
         `${eventPath}/affects`,
         'event affects',
       ),
@@ -970,6 +969,7 @@ export function validateEventConsistency(
       ...checkAffectsNoParameter(
         event.affects,
         declaredParameters,
+        shown,
         `${eventPath}/affects`,
         `Event '${event.name}'`,
         { event_name: event.name, event_type: 'discrete' },
@@ -988,6 +988,7 @@ export function validateEventConsistency(
       ...checkAffectTargets(
         event.affects,
         declaredVariables,
+        shown,
         `${eventPath}/affects`,
         'continuous event affects',
       ),
@@ -998,6 +999,7 @@ export function validateEventConsistency(
       ...checkAffectTargets(
         event.affect_neg,
         declaredVariables,
+        shown,
         `${eventPath}/affect_neg`,
         'continuous event affect_neg',
       ),
@@ -1426,7 +1428,7 @@ export function validateAggregateJoinSides(
                 path: site.path,
                 code: ERROR_CODES.JOIN_SIDE_AMBIGUOUS,
                 message: viaColumn
-                  ? `aggregate join key column "${key}" lives on index set "${setName}", which ${cands.length} range symbols of this aggregate draw, so the document does not determine which one the key is read at; name the clause's two sides with \`syms\``
+                  ? `aggregate join key column "${qualifiedName(site.path, key)}" lives on index set "${setName}", which ${cands.length} range symbols of this aggregate draw, so the document does not determine which one the key is read at; name the clause's two sides with \`syms\``
                   : `aggregate join key "${key}" names an index set that ${cands.length} range symbols of this aggregate draw; reference the range symbol directly, or name the clause's two sides with \`syms\``,
                 details: {
                   join_key: key,
@@ -1578,10 +1580,7 @@ export function validateRaggedValuesGathered(
     { kind?: string; offsets?: string; values?: string }
   >
   if (!Object.values(registry).some((entry) => entry.kind === 'ragged')) return errors
-  const owner = modelPath
-    .split('/')
-    .filter((_, i) => i >= 2 && i % 2 === 0)
-    .join('.')
+  const owner = componentOf(modelPath)
   const variables = model.variables ?? {}
   const localName = (name: string) => {
     const local = name.startsWith(`${owner}.`) ? name.slice(owner.length + 1) : name
@@ -1720,7 +1719,7 @@ export function validateRelationalNodesInContinuous(
           errors.push({
             path: site.path,
             code: ERROR_CODES.RELATIONAL_NODE_IN_CONTINUOUS,
-            message: `relational aggregate (distinct under ${semiring}) reads state variable "${stateRead}", classing the value-invention node CONTINUOUS; relational work may not run on the per-step hot path`,
+            message: `relational aggregate (distinct under ${semiring}) reads state variable "${qualifiedName(site.path, stateRead)}", classing the value-invention node CONTINUOUS; relational work may not run on the per-step hot path`,
             details: { semiring, state_variable: stateRead },
           })
         }
@@ -1856,6 +1855,7 @@ export function validateLhsRules(
   const vars = model.variables ?? {}
   const declared = (name: string): boolean =>
     name === indep || name === 't' || meta.has(name) || name in vars
+  const shown = (name: string): string => qualifiedReference(name, componentOf(modelPath), model)
   const equations = model.equations ?? []
   for (let i = 0; i < equations.length; i++) {
     const eq = equations[i] as { lhs: unknown; rhs: unknown }
@@ -1865,7 +1865,7 @@ export function validateLhsRules(
       errors.push({
         path,
         code: ERROR_CODES.EQUATION_DEFINES_PARAMETER,
-        message: `Equation ${i} defines '${base}', which is a parameter; an equation defines unknowns only`,
+        message: `Equation ${i} defines '${shown(base)}', which is a parameter; an equation defines unknowns only`,
         details: { variable: base },
       })
     }
@@ -1876,7 +1876,7 @@ export function validateLhsRules(
       errors.push({
         path,
         code: ERROR_CODES.UNBOUND_INDEX_SYMBOL,
-        message: `Equation ${i} (defining '${defined}') subscripts its left-hand side with '${sym}', which no faq binds`,
+        message: `Equation ${i} (defining '${shown(defined)}') subscripts its left-hand side with '${sym}', which no faq binds`,
         details: { symbol: sym, variable: defined },
       })
     }
@@ -1885,7 +1885,14 @@ export function validateLhsRules(
   for (const name of Object.keys(subsystems).sort()) {
     const sub = subsystems[name]
     if (!sub || !isInlineModel(sub)) continue
-    errors.push(...validateLhsRules(sub as Model, `${modelPath}/subsystems/${name}`, name, esmFile))
+    errors.push(
+      ...validateLhsRules(
+        sub as Model,
+        `${modelPath}/subsystems/${pointerToken(name)}`,
+        name,
+        esmFile,
+      ),
+    )
   }
   return errors
 }

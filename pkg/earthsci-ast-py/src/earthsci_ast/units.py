@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from functools import partial
 from typing import Any, NamedTuple
 
 from . import op_registry
@@ -1780,6 +1781,9 @@ class UnitValidator:
         # Targets of the current component's scoped references (`Leaf.p`,
         # `sub.v`), consulted after `known_units` (see ScopedUnits).
         self.scoped_units: Mapping[str, ScopedUnit] = {}
+        # The qualified name of a variable the current component names, for a
+        # message (CONFORMANCE_SPEC §7.2).
+        self._qualify: Callable[[str], str] = str
         # The current component's declared unit strings, as written.
         self._declared_spelling: dict[str, str] = {}
         # esm-spec §9.6.12 "Units": `definition_unit_mismatch` findings the
@@ -1886,7 +1890,7 @@ class UnitValidator:
         for var_name, spelled, e in unparseable:
             result.add_error(
                 UNIT_FINDING_UNPARSEABLE,
-                f"Invalid unit '{spelled}' for variable '{var_name}': {e}",
+                f"Invalid unit '{spelled}' for variable '{self._qualify(var_name)}': {e}",
                 path=variable_path(var_name),
                 details={"variable": var_name, "units": spelled},
             )
@@ -2002,7 +2006,7 @@ class UnitValidator:
             # kilograms, a transcendental with a dimensional argument).
             result.add_error(
                 UNIT_FINDING_DIMENSIONAL_MISMATCH,
-                f"Observed variable '{name}' has a dimensionally inconsistent expression: {exc}",
+                f"Observed variable '{self._qualify(name)}' has a dimensionally inconsistent expression: {exc}",
                 path=path,
                 details={"variable": name, "declared_units": var.units},
             )
@@ -2035,7 +2039,7 @@ class UnitValidator:
             # expression produces is not in the unit the variable declares.
             result.add_error(
                 UNIT_FINDING_DIMENSIONAL_MISMATCH,
-                f"Observed variable '{name}' is declared as '{var.units}' "
+                f"Observed variable '{self._qualify(name)}' is declared as '{var.units}' "
                 f"({declared.dim} at scale {declared.scale}) but its expression "
                 f"has {self._describe_side(definition, typed)}",
                 lhs_units=var.units,
@@ -2052,7 +2056,7 @@ class UnitValidator:
             return
         result.add_error(
             UNIT_FINDING_DIMENSIONAL_MISMATCH,
-            f"Observed variable '{name}' is declared as '{var.units}' "
+            f"Observed variable '{self._qualify(name)}' is declared as '{var.units}' "
             f"({declared.dim}) but its expression has dimension {typed.dim}",
             lhs_units=var.units,
             rhs_units=str(typed.dim),
@@ -2148,7 +2152,7 @@ class UnitValidator:
             result.add_error(
                 UNIT_FINDING_DIMENSIONAL_MISMATCH,
                 "Physical constant used with incorrect dimensional analysis "
-                f"(constant '{name}' ({description}) declared with units '{var.units}', "
+                f"(constant '{self._qualify(name)}' ({description}) declared with units '{var.units}', "
                 f"expected dimensions compatible with '{canonical}')",
                 lhs_units=var.units,
                 rhs_units=canonical,
@@ -2203,7 +2207,7 @@ class UnitValidator:
             kind = "species" if name in species_names else "parameter"
             result.add_error(
                 UNIT_FINDING_UNPARSEABLE,
-                f"Invalid unit '{spelled}' for {kind} '{name}': {e}",
+                f"Invalid unit '{spelled}' for {kind} '{self._qualify(name)}': {e}",
                 path=member_path(name),
                 details={"variable": name, "units": spelled},
             )
@@ -2305,7 +2309,10 @@ class UnitValidator:
         another component cannot collide. Returns the declarations whose unit
         string does not parse, as ``(name, units, error)``; those names stay
         undeterminable."""
+        from .structural_checks import resolve_in_component
+
         self.known_units = {}
+        self._qualify = partial(resolve_in_component, str(component.name), component)
         self._definition_findings.clear()
         self.scoped_units = (scoped or ScopedUnits(None)).for_component(component)
         self._declared_spelling = _declared_units(component)
@@ -2330,7 +2337,7 @@ class UnitValidator:
         declared unit when ``expr`` is a bare name that has one."""
         text = f"dimension {typed.dim} at scale {typed.scale}"
         unit = self._unit_of(expr) if isinstance(expr, str) else None
-        return f"'{expr}' [{unit}], {text}" if unit is not None else text
+        return f"'{self._qualify(expr)}' [{unit}], {text}" if unit is not None else text
 
     def validate_equation(self, equation, equation_id: str) -> UnitValidationResult:
         """

@@ -96,7 +96,7 @@ func TestUndeclaredOpNamedVariableIsUndefined(t *testing.T) {
 	}
 	found := false
 	for _, e := range result.StructuralErrors {
-		if e.Code == "undefined_variable" && strings.Contains(e.Message, "'gamma'") {
+		if e.Code == "undefined_variable" && strings.Contains(e.Message, "'TestModel.gamma'") {
 			found = true
 		}
 	}

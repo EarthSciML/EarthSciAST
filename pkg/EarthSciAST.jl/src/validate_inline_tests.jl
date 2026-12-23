@@ -114,7 +114,7 @@ function _check_inline_tests!(
                             )
                         elseif key == bare_key
                             _report_inline_shape_mismatch!(
-                                errors, file, path, "$subject '$key'", key, shape,
+                                errors, file, path, "$subject '$key' for variable '$target'", key, shape,
                                 overrides[key], "§6.6.2"
                             )
                         end
@@ -138,11 +138,12 @@ function _check_inline_tests!(
                 end
             end
             occursin('.', bare) && continue
+            qualified = _qualified_name(component_path, bare)
             if !haskey(shapes, bare)
                 _report!(
                     errors, ERROR_CODES.UNDEFINED_VARIABLE,
                     "$pointer/variable",
-                    "Variable \"$bare\" referenced in assertion variable but not declared",
+                    "Variable \"$qualified\" referenced in assertion variable but not declared",
                     Dict{String, Any}("variable" => bare)
                 )
                 continue
@@ -154,21 +155,21 @@ function _check_inline_tests!(
                 _report!(
                     errors, ERROR_CODES.ASSERTION_RANK_MISMATCH,
                     pointer,
-                    "Assertion on shaped variable \"$bare\" selects no scalar (give coords, reduce, or an element name)",
+                    "Assertion on shaped variable \"$qualified\" selects no scalar (give coords, reduce, or an element name)",
                     Dict{String, Any}("variable" => bare, "shape" => shape)
                 )
             elseif isempty(shape) && selects
                 _report!(
                     errors, ERROR_CODES.ASSERTION_RANK_MISMATCH,
                     pointer,
-                    "Assertion on scalar variable \"$bare\" carries coords or reduce",
+                    "Assertion on scalar variable \"$qualified\" carries coords or reduce",
                     Dict{String, Any}("variable" => bare, "shape" => String[])
                 )
             elseif !isempty(shape) && assertion.coords !== nothing
                 fault = _coords_fault(assertion.coords, shape, s -> _load_time_extent(file, s))
                 fault === nothing || _report!(
                     errors, ERROR_CODES.ASSERTION_COORDS_INVALID, pointer,
-                    "Assertion on \"$bare\": $(fault.message) (esm-spec §6.6.5)",
+                    "Assertion on \"$qualified\": $(fault.message) (esm-spec §6.6.5)",
                     Dict{String, Any}("variable" => bare, "shape" => shape, "axis" => fault.axis)
                 )
             end

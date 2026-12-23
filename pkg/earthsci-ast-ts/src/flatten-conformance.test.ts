@@ -587,8 +587,14 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
           equation_index: 0,
           path: '/models/A/subsystems/S/equations/0/rhs',
         },
+        message: expect.stringContaining("'A.S.zzz'"),
       }),
     )
+  })
+
+  it('names an undeclared species by its qualified name (CONFORMANCE_SPEC §7.2)', () => {
+    const doc = load('invalid/undefined_species.esm')
+    expect(() => flatten(doc)).toThrow(/'TestReactions\.NO2'/)
   })
 
   it('refuses a local-head reference one level down (esm-spec §4.6, Q-132)', () => {

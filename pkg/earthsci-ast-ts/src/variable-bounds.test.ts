@@ -29,6 +29,7 @@ interface PinnedError {
   code: string
   details: Record<string, unknown>
   message: string
+  names?: string[]
 }
 const expectedErrors = JSON.parse(readFixture('invalid', 'expected_errors.json')) as Record<
   string,
@@ -142,25 +143,20 @@ describe('the shared invalid fixtures', () => {
   ])('%s reports exactly the pinned finding', (file) => {
     const result = validateText(readFixture('invalid', file))
     expect(result.schema_errors).toEqual([])
-    const got = result.structural_errors.map(({ path, code, details, message }) => ({
-      path,
-      code,
-      details,
-      message,
-    }))
-    expect(got).toEqual(
-      expectedErrors[file].structural_errors.map(({ path, code, details, message }) => ({
-        path,
-        code,
-        details,
-        message,
-      })),
-    )
+    // The pinned `message` is prose; only its qualified `names` are a contract
+    // (CONFORMANCE_SPEC §7.1.2).
+    const pins = expectedErrors[file].structural_errors
+    expect(
+      result.structural_errors.map(({ path, code, details }) => ({ path, code, details })),
+    ).toEqual(pins.map(({ path, code, details }) => ({ path, code, details })))
+    pins.forEach(({ names = [] }, i) => {
+      for (const name of names) expect(result.structural_errors[i].message).toContain(name)
+    })
   })
 
   it('variable_bound_circular_observed.esm names the chain', () => {
     const result = validateText(readFixture('invalid', 'variable_bound_circular_observed.esm'))
-    expect(result.structural_errors[0].message).toContain('(a -> b -> x)')
+    expect(result.structural_errors[0].message).toContain('(M.a -> M.b -> M.x)')
   })
 })
 
