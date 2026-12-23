@@ -44,6 +44,7 @@
 //! can demand one with [`reject_unlowered_operators`].
 
 use crate::binders::Binders;
+use crate::flatten_refs::for_each_symbol_position;
 use crate::operator_refs::InstanceLiterals;
 use crate::types::HasSubsystems;
 use crate::types::{
@@ -4005,7 +4006,7 @@ fn build_model_block(
         .map(|eq| {
             FlatEq::authored(
                 Equation {
-                    lhs: ns.expr(&eq.lhs),
+                    lhs: ns.lhs(&eq.lhs, &eq.rhs),
                     rhs: ns.rhs(&eq.lhs, &eq.rhs),
                     comment: eq.comment.clone(),
                 },
@@ -4169,7 +4170,7 @@ fn build_reaction_block(
         .iter()
         .chain(rs.constraint_equations.iter().flatten())
         .map(|eq| Equation {
-            lhs: ns.expr(&eq.lhs),
+            lhs: ns.lhs(&eq.lhs, &eq.rhs),
             rhs: ns.rhs(&eq.lhs, &eq.rhs),
             comment: eq.comment.clone(),
         })
@@ -4345,6 +4346,45 @@ impl<'a> Namespacer<'a> {
         self.scoped(expr, 0)
     }
 
+    /// An equation's left-hand side `lhs`. In a bare-index definition
+    /// `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds
+    /// the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
+    /// written; `V` is a variable whatever its name. A right-hand side that
+    /// is a reference binds what its definition's body binds, and a subscript
+    /// name the component does not declare can only be a loop symbol.
+    fn lhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
+        let Expr::Operator(node) = lhs else {
+            return self.expr(lhs);
+        };
+        if node.op != "index" || node.args.is_empty() {
+            return self.expr(lhs);
+        }
+        let mut symbols: Vec<String> = Vec::new();
+        if let Expr::Operator(body) = rhs {
+            if crate::faq::is_faq_op(&body.op) {
+                body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
+            } else if let Some(bound) = self
+                .refs
+                .zip(body.name.as_ref())
+                .and_then(|(r, n)| r.captures.get(n))
+                && body.op == crate::operator_refs::APPLY_OP
+            {
+                symbols.extend(bound.iter().cloned());
+            }
+        }
+        for_each_symbol_position(node, &HashMap::new(), &mut |n| {
+            if !self.locals.contains(n) {
+                symbols.push(n.to_string());
+            }
+        });
+        let scope = self.extend_scope(0, symbols);
+        let mut out = (**node).clone();
+        out.args = std::iter::once(self.lhs(&node.args[0], rhs))
+            .chain(node.args[1..].iter().map(|s| self.scoped(s, scope)))
+            .collect();
+        Expr::operator(out)
+    }
+
     /// An equation's right-hand side `rhs`. A `faq` left-hand side (the
     /// indexed form, `faq{expr: D(index(u, i))} ~ rhs`) binds its loop
     /// symbols over the right-hand side too, so they stay unqualified there.
@@ -4361,6 +4401,35 @@ impl<'a> Namespacer<'a> {
         let mut names: Vec<String> = Vec::new();
         node.for_each_binder(Binders::SCOPE, |n| names.push(n.to_string()));
         self.extend_scope(parent, names)
+    }
+
+    /// The names `node` reads as index sets or loop symbols without binding
+    /// them in a field of its own (esm-libraries-spec §4.7.5 step 2): the
+    /// index sets a `faq` lists in `args`, the loops of an operator
+    /// `makearray` with no `output_idx`, which the pointwise lift binds
+    /// later, and either one passed to a reference. A name the component
+    /// declares is a variable, so it is never one of these.
+    fn implicit_symbols(&self, node: &ExpressionNode) -> Vec<String> {
+        let none = HashMap::new();
+        let symbols = self.refs.map_or(&none, |r| &r.symbols);
+        let mut names: HashSet<&str> = HashSet::new();
+        if node.op == "makearray" {
+            if node.output_idx.as_ref().is_none_or(|idx| idx.is_empty()) {
+                let mut seen = HashSet::new();
+                for value in node.values.iter().flatten() {
+                    makearray_loops(value, symbols, &mut seen, &mut names);
+                }
+            }
+        } else if node.op != "index" {
+            for_each_symbol_position(node, symbols, &mut |n| {
+                names.insert(n);
+            });
+        }
+        names
+            .into_iter()
+            .filter(|n| !self.locals.contains(*n))
+            .map(String::from)
+            .collect()
     }
 
     /// The scope `parent` extended by `names`.
@@ -4418,6 +4487,7 @@ impl<'a> Namespacer<'a> {
         // and contracted indices of an `faq`, and an `integral` binds its
         // `int_var`.
         let mut child = self.child_scope(scope, node);
+        child = self.extend_scope(child, self.implicit_symbols(node));
         // A name a reference binds that its body binds as a loop symbol is
         // that loop symbol where the body reads it, not a variable here.
         if node.op == crate::operator_refs::APPLY_OP
@@ -4493,6 +4563,26 @@ impl<'a> Namespacer<'a> {
         }
         Expr::operator(out)
     }
+}
+
+/// Collect into `names` every bare name a gather inside a `makearray`'s value
+/// `e` reads in a subscript, visiting each shared subtree once.
+fn makearray_loops<'a>(
+    e: &'a Expr,
+    symbols: &HashMap<String, HashSet<String>>,
+    seen: &mut HashSet<*const ExpressionNode>,
+    names: &mut HashSet<&'a str>,
+) {
+    let Expr::Operator(node) = e else { return };
+    if !seen.insert(std::sync::Arc::as_ptr(node)) {
+        return;
+    }
+    if !crate::faq::is_faq_op(&node.op) {
+        for_each_symbol_position(node, symbols, &mut |n| {
+            names.insert(n);
+        });
+    }
+    node.for_each_child(&mut |c| makearray_loops(c, symbols, seen, names));
 }
 
 /// A leaf's namespaced form: the §6.4 `_var` placeholder is global, a name
@@ -8666,7 +8756,8 @@ mod tests {
             reduce: Some("+".to_string()),
             ..Default::default()
         });
-        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &HashSet::new());
+        let locals = HashSet::from(["w".to_string(), "region".to_string()]);
+        let out = namespace_expr(&aggregate, "sys", &HashSet::new(), &locals);
         match out {
             Expr::Operator(node) => {
                 assert_eq!(node.args[0], Expr::Variable("sys.w".to_string()));

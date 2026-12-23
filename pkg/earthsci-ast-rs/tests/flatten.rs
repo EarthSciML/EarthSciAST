@@ -2340,3 +2340,33 @@ fn couple_replacement_refuses_a_target_read_only_by_an_implicit_join() {
         );
     }
 }
+
+/// An index set that a `join` key names inside an operator body stays as
+/// written, in the key and in the `ranges` that draw it, as it does in an
+/// inline `faq` (CONFORMANCE_SPEC §5.5.6). A body that references that
+/// operator keeps it too.
+#[test]
+fn an_index_set_named_by_a_join_key_in_an_operator_body_stays_bare() {
+    let flat = flatten_doc(
+        r#"{"esm": "2.4.0", "metadata": {"name": "j", "authors": ["a"]},
+            "index_sets": {"rows": {"kind": "interval", "size": 2},
+                           "cols": {"kind": "interval", "size": 2}},
+            "models": {"M": {
+              "variables": {"count": {"type": "unknown"}, "again": {"type": "unknown"}},
+              "operators": {"matches": {"params": [], "body": {
+                "op": "faq", "args": [], "output_idx": [], "semiring": "sum_product",
+                "ranges": {"i": {"from": "rows"}, "j": {"from": "cols"}},
+                "join": [{"on": [["rows", "cols"]]}], "expr": 1}},
+                "nested": {"params": [], "body": {
+                "op": "apply_operator", "args": [], "name": "matches", "bindings": {}}}},
+              "equations": [
+                {"lhs": "count", "rhs": {
+                  "op": "apply_operator", "args": [], "name": "matches", "bindings": {}}},
+                {"lhs": "again", "rhs": {
+                  "op": "apply_operator", "args": [], "name": "nested", "bindings": {}}}]}}}"#,
+    )
+    .expect("flattens");
+    let written = serde_json::to_string(&flat.equations).unwrap();
+    assert!(!written.contains("M.rows"), "{written}");
+    assert!(!written.contains("M.cols"), "{written}");
+}

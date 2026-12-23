@@ -34,7 +34,7 @@ document-scoped registry with plain names shared by every component. (A former
 prefixing was dead — every caller passed it empty — and has been removed.)
 """
 namespace_expr(
-    expr::Union{NumExpr, IntExpr}, ::String, ::Set{String};
+    expr::Union{NumExpr, IntExpr}, ::String, ::Set{String}, ::Set{String} = _NO_SHADOW;
     subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
 ) = expr
 
@@ -180,15 +180,45 @@ function _namespace_join(
     return Any[nsclause(clause) for clause in join]
 end
 
+"""
+    _namespace_lhs(ns, lhs, rhs, captures) -> ASTExpr
+
+Namespace an equation's left-hand side with `ns(expr, bound)`, `bound` being
+loop symbols that stay as written. In a bare-index definition
+`index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds the
+subscripts (esm-spec §6.3.1), so they are loop symbols even when a declaration
+has the same name; `V` is a variable whatever its name. A right-hand side that
+is a template reference binds what its body binds (`template_captures`).
+"""
+function _namespace_lhs(ns, lhs::ASTExpr, rhs::ASTExpr, captures::_TplCaptures)::ASTExpr
+    lhs isa OpExpr && lhs.op == "index" && !isempty(lhs.args) || return ns(lhs, _NO_SHADOW)
+    bound = Set{String}()
+    if rhs isa OpExpr && rhs.op == "faq" && rhs.output_idx !== nothing
+        union!(bound, (String(s) for s in rhs.output_idx if s isa AbstractString))
+    elseif rhs isa OpExpr && rhs.op == "apply_operator" && rhs.name !== nothing
+        union!(bound, get(captures, rhs.name, _NO_SHADOW))
+    end
+    args = ASTExpr[_namespace_lhs(ns, lhs.args[1], rhs, captures)]
+    append!(args, (ns(s, bound) for s in lhs.args[2:end]))
+    return reconstruct(lhs; args)
+end
+
 function namespace_expr(
         expr::OpExpr, prefix::String,
         local_names::Set{String};
         subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
     )::ASTExpr
+    return namespace_expr(expr, prefix, local_names, _NO_SHADOW; subsystem_names, captures)
+end
+function namespace_expr(
+        expr::OpExpr, prefix::String,
+        local_names::Set{String}, shadowed::Set{String};
+        subsystem_names::Set{String} = _NO_SHADOW, captures::_TplCaptures = _NO_CAPTURES
+    )::ASTExpr
     memo = _NsMemo()
     return _namespace_expr(
-        expr, prefix, local_names, subsystem_names, _NO_SHADOW, memo,
-        _NsMemos(_NO_SHADOW => memo), captures
+        expr, prefix, local_names, subsystem_names, shadowed, memo,
+        _NsMemos(shadowed => memo), captures
     )
 end
 function _namespace_expr(
@@ -339,8 +369,8 @@ function _collect_model!(
     # follow the registry rename (identity when there is none).
     added = tpl_added === nothing ? Dict{String, Vector{String}}() : tpl_added
     memo = IdDict{OpExpr, ASTExpr}()
-    function _ns(e)
-        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names; subsystem_names, captures = tpl_captures)
+    function _ns(e, bound = _NO_SHADOW)
+        r = namespace_expr(_tpl_bind_explicit(e, added, memo), prefix, local_names, bound; subsystem_names, captures = tpl_captures)
         return tpl_rename === nothing ? r : _rename_expr_apply_refs(r, tpl_rename)
     end
 
@@ -387,7 +417,7 @@ function _collect_model!(
     # equation, authored by this component's full dotted path — a subsystem's
     # equation names the subsystem, not its parent.
     for eq in model.equations
-        lhs = _ns(eq.lhs)
+        lhs = _namespace_lhs(_ns, eq.lhs, eq.rhs, tpl_captures)
         rhs = _ns(eq.rhs)
         push!(
             st.equations, _FlatEq(

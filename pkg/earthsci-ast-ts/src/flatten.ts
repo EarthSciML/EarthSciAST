@@ -705,6 +705,37 @@ function namespaceJoin(
 const NO_BOUND: ReadonlySet<string> = new Set()
 
 /**
+ * The names `node` reads as index sets or loop symbols without binding them in
+ * a field of its own (esm-libraries-spec §4.7.5 step 2): the index sets a `faq`
+ * lists in `args`, and the loops of an operator `makearray` with no
+ * `output_idx`, which the pointwise lift binds later. A name in `locals` is a
+ * variable, so it is never one of these.
+ */
+function implicitSymbols(node: ExpressionNode, locals: ReadonlySet<string>): string[] {
+  const names: string[] = []
+  const add = (e: unknown): void => {
+    if (typeof e === 'string' && !e.includes('.') && !locals.has(e)) names.push(e)
+  }
+  if (node.op === 'faq') {
+    node.args?.forEach(add)
+  } else if (node.op === 'makearray' && !(node as { output_idx?: unknown[] }).output_idx?.length) {
+    walkNodes(node, (gather) => {
+      if (gather.op !== 'index') return
+      for (const subscript of gather.args?.slice(1) ?? []) {
+        add(subscript)
+        walkNodes(subscript, (n) => {
+          mapChildren(n, (child) => {
+            add(child)
+            return child
+          })
+        })
+      }
+    })
+  }
+  return names
+}
+
+/**
  * Recursively prefix every variable reference in `expr` with `prefix.`.
  *
  * A bare reference (no dot) is prefixed. A dotted reference is normally left
@@ -717,7 +748,8 @@ const NO_BOUND: ReadonlySet<string> = new Set()
  * `bound` holds the loop symbols the enclosing nodes bind (esm-spec §4.3,
  * "Shadowing"). A bare bound name is the loop index and is left alone; a dotted
  * name is never a loop index, so its head is still checked against
- * `subsystemKeys`.
+ * `subsystemKeys`. Index-set names and loop symbols a node reads without
+ * binding them stay as written too ({@link implicitSymbols}).
  */
 function namespaceExpr(
   expr: Expression,
@@ -749,6 +781,7 @@ function namespaceExpr(
     const syms = binderSymbols(expr)
     const intVar = (expr as { var?: unknown }).var
     if (typeof intVar === 'string') syms.push(intVar)
+    if (locals !== undefined) syms.push(...implicitSymbols(expr, locals))
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
       namespaceExpr(
@@ -1192,6 +1225,31 @@ const PLACEHOLDER_VAR = '_var'
 /** `_var` is a placeholder expanded by `operator_compose`; never namespace it. */
 const LEAVE_ALONE: ReadonlySet<string> = new Set(['t', PLACEHOLDER_VAR])
 
+/**
+ * Namespace an equation's left-hand side. In a bare-index definition
+ * `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds the
+ * subscripts (esm-spec §6.3.1), so they are loop symbols and stay as written;
+ * `V` is a variable whatever its name.
+ */
+function namespaceLhs(
+  lhs: Expression,
+  rhs: Expression,
+  namespace: (expr: Expression, bound?: ReadonlySet<string>) => Expression,
+): Expression {
+  if (!isNode(lhs) || lhs.op !== 'index' || !lhs.args?.length) return namespace(lhs)
+  const outputIdx =
+    isNode(rhs) && rhs.op === 'faq' ? (rhs as { output_idx?: unknown[] }).output_idx : undefined
+  const bound = new Set(outputIdx?.filter((s): s is string => typeof s === 'string'))
+  const [operand, ...subscripts] = lhs.args as Expression[]
+  return {
+    ...lhs,
+    args: [
+      namespaceLhs(operand!, rhs, namespace),
+      ...subscripts.map((subscript) => namespace(subscript, bound)),
+    ],
+  } as ExpressionNode
+}
+
 function namespaceEquations(
   equations: Equation[],
   component: ComponentSystem,
@@ -1199,10 +1257,12 @@ function namespaceEquations(
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
 ): void {
+  const namespace = (expr: Expression, bound?: ReadonlySet<string>): Expression =>
+    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
   for (const eq of equations) {
-    const rhs = namespaceExpr(eq.rhs, prefix, LEAVE_ALONE, subsystemKeys, locals)
+    const rhs = namespace(eq.rhs)
     component.equations.push({
-      lhs: namespaceExpr(eq.lhs, prefix, LEAVE_ALONE, subsystemKeys, locals),
+      lhs: namespaceLhs(eq.lhs, eq.rhs, namespace),
       rhs,
       sourceSystem: prefix,
       // §4.7.5 steps 1-2: one contribution, authored by this component (a

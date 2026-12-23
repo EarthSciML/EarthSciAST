@@ -892,7 +892,7 @@ func exprHasVarPlaceholder(expr Expression) bool {
 //
 // `locals` is the component's own declared names, and gates ONLY the plain-string
 // references a `join` clause carries (CONFORMANCE_SPEC §5.5.6) — see
-// namespaceJoinNames.
+// namespaceJoinNames — and the names implicitSymbols leaves as written.
 func namespaceExprTree(expr Expression, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) Expression {
 	return namespaceExprBound(expr, prefix, leaveAlone, subsystemKeys, locals, nil)
 }
@@ -920,6 +920,9 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 	}
 
 	childBound := expressionBoundNames(node, bound)
+	if locals != nil {
+		childBound = withNames(childBound, implicitSymbols(node, locals))
+	}
 
 	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
 		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
@@ -946,6 +949,81 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		out.Join = namespaceJoinNames(out.Join, binders, rangeSets, prefix, subsystemKeys, locals)
 	}
 	return out
+}
+
+// implicitSymbols returns the names node reads as index sets or loop symbols
+// without binding them in a field of its own (esm-libraries-spec §4.7.5 step 2):
+// the index sets a `faq` lists in `args`, and the loops of an operator
+// `makearray` with no `output_idx`, which the pointwise lift binds later. A name
+// in locals is a variable, so it is never one of these.
+func implicitSymbols(node ExprNode, locals map[string]bool) []string {
+	var names []string
+	add := func(e Expression) {
+		if s, ok := e.(string); ok && !locals[s] && !strings.Contains(s, ".") {
+			names = append(names, s)
+		}
+	}
+	switch {
+	case node.Op == "faq":
+		for _, arg := range node.Args {
+			add(arg)
+		}
+	case node.Op == "makearray" && len(node.OutputIdx) == 0:
+		walkExprNodes(node, func(gather ExprNode) {
+			if gather.Op != "index" || len(gather.Args) == 0 {
+				return
+			}
+			for _, subscript := range gather.Args[1:] {
+				add(subscript)
+				walkExprNodes(subscript, func(n ExprNode) {
+					for _, child := range exprRefChildren(n) {
+						add(child.Child)
+					}
+				})
+			}
+		})
+	}
+	return names
+}
+
+// withNames returns set extended by names, leaving set itself unchanged.
+func withNames(set map[string]bool, names []string) map[string]bool {
+	if len(names) == 0 {
+		return set
+	}
+	out := make(map[string]bool, len(set)+len(names))
+	maps.Copy(out, set)
+	for _, name := range names {
+		out[name] = true
+	}
+	return out
+}
+
+// namespaceLHS namespaces an equation's left-hand side. In a bare-index
+// definition `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx`
+// binds the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
+// written; `V` is a variable whatever its name.
+func namespaceLHS(lhs, rhs Expression, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) Expression {
+	node, ok := asExprNode(lhs)
+	if !ok || node.Op != "index" || len(node.Args) == 0 {
+		return namespaceExprTree(lhs, prefix, leaveAlone, subsystemKeys, locals)
+	}
+	var symbols []string
+	if body, ok := asExprNode(rhs); ok && body.Op == "faq" {
+		for _, s := range body.OutputIdx {
+			if name, ok := s.(string); ok {
+				symbols = append(symbols, name)
+			}
+		}
+	}
+	bound := withNames(nil, symbols)
+	args := make([]any, len(node.Args))
+	args[0] = namespaceLHS(node.Args[0], rhs, prefix, leaveAlone, subsystemKeys, locals)
+	for i, subscript := range node.Args[1:] {
+		args[i+1] = namespaceExprBound(subscript, prefix, leaveAlone, subsystemKeys, locals, bound)
+	}
+	node.Args = args
+	return node
 }
 
 func expressionBoundNames(node ExprNode, bound map[string]bool) map[string]bool {
@@ -1304,7 +1382,7 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 	for _, eq := range equations {
 		rhs := namespaceExprTree(eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
 		c.equations = append(c.equations, FlattenedEquation{
-			LHS:          namespaceExprTree(eq.LHS, prefix, leaveAlone, subsystemKeys, locals),
+			LHS:          namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals),
 			RHS:          rhs,
 			SourceSystem: prefix,
 			// §4.7.5 steps 1-2: one contribution, authored by this component (a
