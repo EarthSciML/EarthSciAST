@@ -3357,9 +3357,10 @@ impl ObservedRows {
         ObservedRows { name, shape }
     }
 
-    /// How many trajectory rows this observed contributes (1 for a scalar).
+    /// How many trajectory rows this observed contributes (1 for a scalar, 0
+    /// for an array with an empty axis).
     fn n_rows(&self) -> usize {
-        self.shape.iter().product::<usize>().max(1)
+        self.shape.iter().product()
     }
 
     /// The row names, in the order [`ObservedRows::n_rows`] counts them.

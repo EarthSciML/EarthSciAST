@@ -5347,11 +5347,7 @@ pub(super) fn eval_faq(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     } = spec;
 
     // Stack-inlined (rank ≤ 4): rebuilt for every aggregate of every RHS call.
-    let shape: DimU = ranges
-        .iter()
-        .map(|(lo, hi)| (hi - lo + 1) as usize)
-        .collect();
-    let origin: DimI = ranges.iter().map(|(lo, _)| *lo).collect();
+    let (shape, origin) = super::rhs::recur_frame(&ranges);
     let total = shape.iter().copied().product::<usize>().max(1);
 
     // ---- Forward prefix scan (O(N) instead of the O(N²) triangle) -----------

@@ -750,6 +750,33 @@
    "golden": "golden/ragged_column_join_key.json"
   },
   {
+   "id": "static_empty_output_axis",
+   "path": "fixtures/static_empty_output_axis.esm",
+   "model": "StaticEmptyOutputAxis",
+   "golden": "golden/static_empty_output_axis.json",
+   "tags": [
+    "static",
+    "faq",
+    "empty-range"
+   ],
+   "note": "An output axis over an empty inline range [5, 1] is an array of no elements (esm-spec §4.3.1), and reducing it gives the identity.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "captured_argument",
    "path": "fixtures/captured_argument.esm",
    "model": "CapturedArgument",
