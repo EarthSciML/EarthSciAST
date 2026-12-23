@@ -396,24 +396,37 @@ end
 
 # ---- the count over lanes ----------------------------------------------------
 #
-# Identify a lane's key expression modulo the counted variable. Compare
-# enclosing counters by value because each lane owns a separate reference.
-# Gather subscripts are scalar trees, so include their structure and table identity.
-function _de_axis_key(ctx::_DECtx, nd::_E._Node, ref)
-    if nd.kind === _E._NK_LOOPVAR
-        return nd.payload === ref ? :counter : _de_counter(ctx, nd.payload)
+# One lane's key expression up to the names of its counters, so lanes that count
+# over one axis compare equal. Each lane holds its own counter objects. A counter
+# bound at or inside the counted loop (`bound`, outermost first) is named by its
+# depth, since its current value is left over from an earlier evaluation. One
+# that an enclosing loop has set is named by its `value`. Gather subscripts are
+# scalar trees, keyed with the table's identity.
+function _de_axis_key(value::F, nd::_E._Node, bound::Tuple) where {F}
+    nd.kind === _E._NK_LOOPVAR && return _de_counter_key(value, nd.payload, bound)
+    payload = nd.payload
+    if nd.kind === _E._NK_CONTRACTION_LOOP
+        spec = payload::_E._ContractLoop
+        payload = (spec.lo, spec.step, spec.hi)
+        bound = (bound..., spec.ref)
     end
-    return (nd.kind, nd.op, nd.sym, nd.literal, nd.payload,
-        Tuple(_de_axis_key(ctx, ch, ref) for ch in nd.children))
+    return (
+        nd.kind, nd.op, nd.sym, nd.literal, payload,
+        Tuple(_de_axis_key(value, ch, bound) for ch in nd.children),
+    )
 end
 
-function _de_axis_key(ctx::_DECtx, b::_E._OopBatchNode, l, ref)
-    isempty(b.nodes) || return _de_axis_key(ctx, b.nodes[l], ref)
+function _de_axis_key(value::F, b::_E._OopBatchNode, l::Int, bound::Tuple) where {F}
+    isempty(b.nodes) || return _de_axis_key(value, b.nodes[l], bound)
     isempty(b.lanes_f) || return b.lanes_f[l]
-    if b.kind === _E._NK_LOOPVAR
-        return b.refs[l] === ref ? :counter : _de_counter(ctx, b.refs[l])
-    end
-    return Tuple(_de_axis_key(ctx, ch, l, ref) for ch in b.children)
+    b.kind === _E._NK_LOOPVAR && return _de_counter_key(value, b.refs[l], bound)
+    b.kind === _E._NK_CONTRACTION_LOOP && (bound = (bound..., b.refs[l]))
+    return Tuple(_de_axis_key(value, ch, l, bound) for ch in b.children)
+end
+
+function _de_counter_key(value::F, ref, bound::Tuple) where {F}
+    depth = findlast(r -> r === ref, bound)
+    return depth === nothing ? (:value, value(ref)) : (:bound, depth)
 end
 
 function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache)
@@ -424,7 +437,7 @@ function _de_batch_count(ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache)
         term === nothing && return nothing
         key, rel, neg, query = term
         _de_bstatic(ctx, key) || return nothing
-        axes = (_de_axis_key(ctx, key, l, b.refs[l]) for l in 1:L)
+        axes = (_de_axis_key(r -> _de_counter(ctx, r), key, l, (b.refs[l],)) for l in 1:L)
     else
         c = _de_count_unrolled(b, x -> _de_bstatic(ctx, x) ? x : nothing, _de_same_node)
         c === nothing && return nothing

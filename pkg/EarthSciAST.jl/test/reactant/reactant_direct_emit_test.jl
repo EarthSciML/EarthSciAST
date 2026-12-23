@@ -511,11 +511,9 @@ end
 # take it first. The loop's floor is lowered to 8 terms here, and the loop
 # preempts the affine tier only when the output has fewer cells than the
 # contraction has terms, which `_de_halo`'s default `M` is sized for.
-_de_halo_build(
-    doc, ics; form = :oop, batch = true, compiler = batch ? :native : :interpreter, loop_min = 8
-) =
+_de_halo_build(doc, ics; form = :oop, batch = true, compiler = batch ? :native : :interpreter) =
     withenv(
-    "ESS_CONTRACTION_LOOP_MIN" => string(loop_min),
+    "ESS_CONTRACTION_LOOP_MIN" => "8",
     "ESS_ARRAY_CONTRACTION_MIN" => "1024"
 ) do
     EarthSciAST.Internal.build(
@@ -1428,69 +1426,91 @@ end
         end
     end
 
-    @testset "batched table selectors share one knot lookup" begin
-        # A counted loop, then the same count unrolled at build.
-        for loop_min in (8, 1024), naxes in (1, 2)
+    @testset "batched counts share one knot lookup per axis" begin
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        # The equation `D(x) = rhs(i, x)` in each of `queries` cells. As scalar
+        # equations their counts stay counted loops, one per lane; in one arrayed
+        # equation the build unrolls them.
+        function build_counts(rhs, queries, n, looped)
+            # Padded, so the states lie in lane order.
+            names = ["x$(lpad(i, 2, '0'))" for i in 1:queries]
+            vars = looped ? Dict{String, Any}(name => _de_state() for name in names) :
+                Dict{String, Any}("x" => _de_state(shape = ["n"]))
+            eqs = looped ? [Dict("lhs" => _de_Dt(name), "rhs" => rhs(i, name)) for (i, name) in enumerate(names)] :
+                [Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(rhs("i", _de_ix("x", "i"))))]
+            doc = _de_doc("BatchedCounts", vars, eqs; index_sets = _de_nset(queries))
+            ics = Dict((looped ? "M.$(names[i])" : "M.x[$i]") => (n / 2 + i - 4.5) for i in 1:queries)
             compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test fo.rhs.rhs_batches.n_batched == queries
+            has_loop(b) = b.kind === ESM_DE._NK_CONTRACTION_LOOP || any(has_loop, b.children) ||
+                any(nd -> any(ch -> occursin("cl(", ESM_DE._oop_batch_sig(ch)), nd.children), b.nodes)
+            @test has_loop(only(fo.rhs.rhs_batches.groups).root) == looped
+            return fo, u0, p, fi!
+        end
+        count_below(knot, x, ranges) = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => ranges,
+            "semiring" => "sum_product", "expr" => _de_o("ifelse", _de_o("<", knot, x), 1, 0)
+        )
+
+        @testset "selectors, looped = $looped, axes = $naxes" for looped in (true, false), naxes in (1, 2)
             ops = Dict{String, Int}[]
             for (n, queries) in ((64, 8), (128, 8), (128, 16))
-                # Alternate between two shifted uniform axes of the same table.
-                sub = naxes == 1 ? "k" : _de_o("+", "k", _de_o("mod", "i", 2))
-                knots = Dict("op" => "const", "args" => Any[], "value" => collect(1.0:(n + 1)))
-                table = Dict("op" => "const", "args" => Any[], "value" => collect(0.0:n))
-                rank = Dict(
-                    "op" => "faq", "args" => Any[], "output_idx" => Any[],
-                    "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
-                    "expr" => _de_o("ifelse", _de_o("<", _de_ix(knots, sub), _de_ix("x", "i")), 1, 0)
-                )
-                eq = Dict(
-                    "lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))),
-                    "rhs" => _de_ao(_de_ix(table, _de_o("+", 1, rank)))
-                )
-                doc = _de_doc(
-                    "BatchedCountSelectors", Dict("x" => _de_state(shape = ["n"])), [eq];
-                    index_sets = _de_nset(queries)
-                )
-                ics = Dict("M.x[$i]" => (n / 2 + i - 4.5) for i in 1:queries)
-                fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler, loop_min)
-                fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false, loop_min)
-                @test fo.rhs.rhs_batches.n_batched == queries
+                # Lanes alternate between `naxes` shifted uniform axes of one table.
+                shift = cst([i % naxes for i in 1:queries])
+                knots, table = cst(collect(1.0:(n + 1))), cst(collect(0.0:n))
+                fo, u0, p, fi! = build_counts(queries, n, looped) do i, x
+                    knot = _de_ix(knots, _de_o("+", "k", _de_ix(shift, i)))
+                    _de_ix(table, _de_o("+", 1, count_below(knot, x, Dict("k" => [1, n]))))
+                end
                 d, counts, _ = _de_compare(
-                    "batched knot count, axes = $naxes, n = $n, queries = $queries, loop_min = $loop_min",
+                    "batched knot count, looped = $looped, axes = $naxes, n = $n, queries = $queries",
                     fo, fi!, p, [(u0, 0.0)]; census = true
                 )
                 @test get(d.stats, :count_fold, 0) == naxes
-                if loop_min == 8
-                    @test d.stats[:count_plan_steps] == queries + naxes * n
-                end
+                looped && @test get(d.stats, :count_plan_steps, 0) == queries + naxes * n
                 push!(ops, counts)
             end
             # The affine lookup: the same operations however many knots or lanes.
             @test get(ops[1], "compare", 0) > 0
             @test ops[1] == ops[2] == ops[3]
         end
+
+        # Each lane owns its counter of the loop around the count too.
+        @testset "an enclosing loop picks the axis" begin
+            n, queries = 64, 16
+            knots = cst(collect(1.0:(n + 1)))
+            fo, u0, p, fi! = build_counts(queries, n, true) do _, x
+                count_below(_de_ix(knots, _de_o("+", "k", "m")), x, Dict("k" => [1, n], "m" => [0, 1]))
+            end
+            d, _ = _de_compare("nested count", fo, fi!, p, [(u0, 0.0)]; census = false)
+            @test get(d.stats, :count_fold, 0) == 2
+            @test get(d.stats, :count_plan_steps, 0) == 2 * (queries + n)
+        end
     end
 
-    @testset "nested counts share each enclosing iteration's knot axis" begin
-        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); stencil = false)
-        n, queries = 64, 16
-        knots = _de_cst(collect(1.0:(n + 1)))
-        key = _de_ix(knots, _de_o("+", "k", "m"))
-        rank = Dict(
-            "op" => "faq", "args" => Any[], "output_idx" => Any[],
-            "ranges" => Dict("k" => [1, n], "m" => [0, 1]), "semiring" => "sum_product",
-            "expr" => _de_o("ifelse", _de_o("<", key, _de_ix("x", "i")), 1, 0)
-        )
-        eq = Dict("lhs" => _de_ao(_de_Dt(_de_ix("x", "i"))), "rhs" => _de_ao(rank))
-        doc = _de_doc(
-            "NestedCount", Dict("x" => _de_state(shape = ["n"])), [eq];
-            index_sets = _de_nset(queries)
-        )
-        ics = Dict("M.x[$i]" => i + 0.5 for i in 1:queries)
-        fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler, loop_min = 8)
-        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false, loop_min = 8)
-        d, _, _ = _de_compare("nested count", fo, fi!, p, [(u0, 0.0)]; census = true)
-        @test d.stats[:count_plan_steps] == 2 * (queries + n)
+    @testset "an axis key names inner counters by depth, enclosing ones by value" begin
+        node = ESM_DE._mknode
+        # A key counted over `k`: the sum over `j` of `j * k`, or of `m * k` with
+        # `m` an enclosing loop's counter.
+        value(r) = r[]
+        function key(pick; enclosing = 3)
+            k, j, m = Ref(1), Ref(3), Ref(enclosing)
+            read(r) = node(kind = ESM_DE._NK_LOOPVAR, payload = r)
+            body = node(kind = ESM_DE._NK_OP, op = :*, children = [read(pick == :inner ? j : m), read(k)])
+            loop = node(
+                kind = ESM_DE._NK_CONTRACTION_LOOP, op = :+, payload = ESM_DE._ContractLoop(j, 1, 4, 1),
+                children = [body]
+            )
+            batch = ESM_DE._oop_batch_lower([loop])
+            return EXT_DE._de_axis_key(value, loop, (k,)), EXT_DE._de_axis_key(value, batch, 1, (k,))
+        end
+        # Each call makes its own counters, as each lane does.
+        @test key(:inner) == key(:inner) && key(:enclosing) == key(:enclosing)
+        @test all(key(:enclosing) .!= key(:enclosing; enclosing = 4))
+        # The inner counter's leftover value equals the enclosing one's here.
+        @test all(key(:inner) .!= key(:enclosing))
     end
 
     @testset "small observed-fill batches do not plan the whole map" begin
