@@ -836,6 +836,7 @@ pub(super) fn build(
         faq_subscripts_are_global: true,
         makearray_regions_are_clipped: true,
         names: Vec::new(),
+        lane: None,
     };
     let held: HashSet<String> = prog.inner.aux.iter().cloned().collect();
     let mut shell = shell(compiled, var_shapes, clipped.rhs, clipped.observed, held);

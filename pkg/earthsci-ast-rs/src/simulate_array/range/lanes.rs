@@ -4085,6 +4085,7 @@ pub(super) fn build(
         faq_subscripts_are_global: false,
         makearray_regions_are_clipped: false,
         names: Vec::new(),
+        lane: Some(rw.lane.clone()),
     };
     let build_tape = |c: &ArrayCompiled| -> Result<TapeProgram, SimulateError> {
         let _env = compiled.precision.enter();
@@ -5115,6 +5116,88 @@ mod tests {
         };
         for referenced in [false, true] {
             assert!(measure(64, referenced) <= 4 * measure(16, referenced));
+        }
+    }
+
+    /// Whether a contraction is listed depends on the box of one lane, not on
+    /// how many lanes run together: a box near the analysis limit is listed at
+    /// one lane and at eight, and its values keep their bits.
+    #[test]
+    fn a_sparse_contraction_is_listed_at_any_number_of_lanes() {
+        const N: usize = 1000;
+        let band = |v: serde_json::Value| {
+            json!({
+                "op": "faq", "args": [], "output_idx": ["k"],
+                "ranges": {"j": {"from": "z"}, "k": {"from": "z"}},
+                "expr": {"op": "*", "args": [
+                    {"op": "ifelse", "args": [
+                        {"op": "<=", "args": [
+                            {"op": "abs", "args": [{"op": "-", "args": ["j", "k"]}]}, 1]},
+                        0.3, 0]},
+                    {"op": "index", "args": [v, "j"]}
+                ]}
+            })
+        };
+        for referenced in [false, true] {
+            let rhs = if referenced {
+                json!({"op": "apply_operator", "args": [], "name": "band", "bindings": {"q": "u"}})
+            } else {
+                band(json!("u"))
+            };
+            let doc = json!({
+                "esm": "2.6.0", "metadata": {"name": "lane_band"},
+                "index_sets": {"z": {"kind": "interval", "size": N}},
+                "models": {"M": {
+                    "variables": {
+                        "u": {"type": "unknown", "shape": ["z"], "default": 1.0},
+                        "sum": {"type": "unknown", "shape": ["z"]}
+                    },
+                    "operators": {"band": {"params": ["q"], "body": band(json!("q"))}},
+                    "equations": [
+                        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "sum"},
+                        {"lhs": "sum", "rhs": rhs}
+                    ]
+                }}
+            });
+            let options = crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            };
+            let prob = crate::esm_problem(&doc, (0.0, 1.0), options).expect("whole program");
+            let prog = crate::rhs_program(&prob).unwrap();
+            let measure = |n: usize| {
+                let lanes = prog
+                    .lanes(LaneKind::Columns { sets: vec![] }, n)
+                    .expect("column lanes");
+                let u: Vec<f64> = (0..N)
+                    .flat_map(|k| (0..n).map(move |l| 1.0 / (1 + k + 7 * l) as f64))
+                    .collect();
+                let mut du = vec![0.0; n * N];
+                let mut ws = lanes.new_workspace();
+                let forcing = prog.default_forcing();
+                lanes
+                    .eval_into(&u, &[], &[], 0.0, &forcing, &[], n, &mut du, &mut ws)
+                    .unwrap();
+                let at = |k: usize, l: usize| 0.3 * (1.0 / (1 + k + 7 * l) as f64);
+                for l in 0..n {
+                    for k in 0..N {
+                        let want =
+                            (k.saturating_sub(1)..(k + 2).min(N)).fold(0.0, |s, j| s + at(j, l));
+                        assert_eq!(
+                            du[k * n + l].to_bits(),
+                            want.to_bits(),
+                            "lane {l}, cell {k}"
+                        );
+                    }
+                }
+                let mut passes = lanes.passes().iter();
+                passes
+                    .find(|p| p.name == "sparse_contraction")
+                    .expect("the pass's record")
+                    .fired
+            };
+            assert_eq!(measure(1), 1, "referenced: {referenced}");
+            assert_eq!(measure(8), 1, "referenced: {referenced}");
         }
     }
 

@@ -35,7 +35,8 @@
 //! NaN it is (its sign and payload) is not promised.
 //!
 //! A minimum or maximum is not listed (a NaN term decides it), nor a fold
-//! from the top of its window, nor a box larger than the analysis evaluates.
+//! from the top of its window, nor a box larger than the analysis evaluates
+//! (the box of one lane in a lane program).
 
 use super::known::{KNOWN_MAX_ELEMS, KnownBox};
 use super::tuples::{TupleList, TupleSpec};
@@ -226,7 +227,13 @@ impl TapeBuilder<'_> {
             .collect();
         let n_out: usize = shape.iter().product();
         let n_win: usize = win.iter().product();
-        if n_win == 0 || n_out.checked_mul(n_win)? > KNOWN_MAX_ELEMS {
+        // The limit is on the box of one lane: the lanes repeat it, and
+        // whether it is listed must not depend on how many run together.
+        let lanes = out_names
+            .iter()
+            .position(|s| self.lane.as_ref() == Some(s))
+            .map_or(1, |d| shape[d].max(1));
+        if n_win == 0 || n_out.checked_mul(n_win)? / lanes > KNOWN_MAX_ELEMS {
             return None;
         }
         let mut syms: Vec<String> = out_names.to_vec();
