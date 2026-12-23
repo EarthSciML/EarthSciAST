@@ -2067,10 +2067,12 @@ keep their global 1-based values.
   cell has no lane form: a `join` that matches on an output index along a lane
   set, or a range whose bounds depend on one. An observed defined by such a
   contraction that reads no state is computed over the whole domain and
-  gathered at each lane's cell (once per call, at one time, when it depends on
-  `t`). One that reads a state, and one in a state's own equation, is refused
-  with `compiler_refused_rule` saying "lane". No binding evaluates it at the
-  lane's position.
+  gathered at each lane's cell. Julia refuses this fallback for an observed
+  that depends on `t`, since stepping cells at different times would require a
+  whole-domain fill at each cell's time. An observed that reads a state, and a
+  contraction in a state's own equation, is refused with
+  `compiler_refused_rule` saying "lane". No binding evaluates it at the lane's
+  position.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per

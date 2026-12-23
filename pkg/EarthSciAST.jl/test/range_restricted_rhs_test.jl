@@ -2242,12 +2242,19 @@ end
     @test _rrt_lane_refusal(() -> lanes(rhs_program(sprob), :cells, ["x"]; chunk = 4)) === :refused
 end
 
+struct _RRTCountedKeys <: AbstractVector{Int}
+    values::Vector{Int}
+    reads::Ref{Int}
+end
+Base.size(keys::_RRTCountedKeys) = size(keys.values)
+function Base.getindex(keys::_RRTCountedKeys, i::Int)
+    keys.reads[] += 1
+    return keys.values[i]
+end
+
 # A sum whose terms the cell chooses when the program is built (a `join` that
-# matches on the cell's index, or a range the cell bounds) has no lane form: a
-# lane's loop index is its position in the batch, so its gates and its range
-# would be another cell's. Such an observed that reads no state is computed over
-# the whole domain and read at each lane's cell; one that reads a state, or the
-# sum in a state's own equation, is refused, as the Rust binding does.
+# matches on the cell's index, or a range the cell bounds) has no lane form.
+# A state- and time-independent observed is gathered from the whole domain.
 @testset "lanes give a sum the terms of their own cells ($kind)" for kind in (:cells, :columns)
     ix, op = _rrt_ix, _rrt_op
     sets = Dict("x" => 5, "src" => 7)
@@ -2282,7 +2289,7 @@ end
     )
     # `D(u) = F - u`, `F[j] = Σ_i factor · q[i]` over the terms `terms` admits;
     # `inline` writes the sum in the equation of `u` itself.
-    function program(factor, terms; inline = false)
+    function program(factor, terms; inline = false, diagnostic_only = false, second_keys = nothing, kwargs...)
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]),
             "q" => par([1.5, 2.25, 3.125, 4.0, 5.5, 6.25, 7.75], "src"),
@@ -2298,11 +2305,19 @@ end
         else
             vars["F"] = unk("x")
             push!(eqs, Dict("lhs" => "F", "rhs" => sum))
-            push!(eqs, dudt(_rrt_faq(["j"], jr, op("-", ix("F", "j"), ix("u", "j")))))
+            body = diagnostic_only ? op("-", ix("u", "j")) : op("-", ix("F", "j"), ix("u", "j"))
+            if second_keys !== nothing
+                vars["G"] = unk("x")
+                vars["ks2"] = par(second_keys, "src")
+                other_join = Dict("join" => Any[Dict("on" => Any[Any["ks2", "kt"]])])
+                push!(eqs, Dict("lhs" => "G", "rhs" => merge(sum, other_join)))
+                body = op("+", body, ix("G", "j"))
+            end
+            push!(eqs, dudt(_rrt_faq(["j"], jr, body)))
         end
-        return _rrt_doc_of("lanesum", sets, vars, eqs)
+        return _rrt_doc_of("lanesum", sets, vars, eqs; kwargs...)
     end
-    for terms in (keyed, overlap, bounded), factor in (2, "k", "t"), chunk in (1, 4)
+    for terms in (keyed, overlap, bounded), factor in (2, "k"), chunk in (1, 4)
         prob = program(factor, terms)
         lp = lanes(rhs_program(prob), kind, ["x"]; chunk)
         for gathered in (false, true)
@@ -2323,7 +2338,23 @@ end
         for prob in (program(ix("u", "j"), terms), program("k", terms; inline = true))
             @test _rrt_lane_refusal(() -> lanes(rhs_program(prob), kind, ["x"]; chunk = 4)) === :refused
         end
+        prog = rhs_program(program("t", terms))
+        @test _rrt_lane_refusal(() -> lanes(prog, kind, ["x"]; chunk = 4)) === :refused
+        @test _rrt_lane_refusal(() -> cell_program(prog, ["x"]; chunk = 4)) === :refused
     end
+    prob = program(ix("u", "j"), bounded; diagnostic_only = true)
+    lp = lanes(rhs_program(prob), kind, ["x"]; chunk = 4)
+    @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets) == (5, 0)
+
+    keys = _RRTCountedKeys([5, 1, 3, 3, 2, 4, 1], Ref(0))
+    reads = map((nothing, [1, 2, 3, 4, 5, 5, 4])) do second_keys
+        prob = program("k", keyed; second_keys, const_arrays = Dict("M.ks" => keys))
+        keys.reads[] = 0
+        lp = lanes(rhs_program(prob), kind, ["x"]; chunk = 4)
+        @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets) == (5, 0)
+        keys.reads[]
+    end
+    @test 0 < reads[1] == reads[2]
 end
 
 # A 0-d observed of `t` is one value per lane, held in an array, but it is a

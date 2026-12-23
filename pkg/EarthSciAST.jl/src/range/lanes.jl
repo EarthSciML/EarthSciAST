@@ -237,15 +237,11 @@ _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch()
 )
 
-# Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
-# form: `names` is it and every observed of `t` it reads, which the build
-# retries computing over the whole domain. Not an `EarthSciASTError`, so no
-# recovery from a document error inside the build can swallow it before
-# `_lane_instance` catches it.
+# The lane build retries with these observeds computed over the whole domain.
+# A separate exception lets it reach `_lane_instance` through document-error
+# recovery inside the build.
 struct _LaneWholeFallback <: Exception
-    name::String
-    names::Vector{String}
-    why::String
+    names::Set{String}
 end
 
 _lane_refuse(rule, why) = _refuse_rule(_rule_display(rule), "lane: $why")
@@ -1447,6 +1443,7 @@ end
 # `spec.whole` (`_lane_instance`). An out-of-place fragment (no time buffer)
 # has no whole-domain evaluation and refuses it.
 function _lane_check_whole_reads(spec::_LaneSpec, defs)
+    whole = Set{String}()
     for n in sort!(collect(keys(defs)))
         n in spec.laned && continue
         reached = String[]
@@ -1468,9 +1465,20 @@ function _lane_check_whole_reads(spec::_LaneSpec, defs)
         why = "the observed '$n' is computed over the whole domain but reads " *
             "'$(reached[k])', which is computed per lane"
         spec.tbuf === nothing && _lane_refuse(n, why)
-        throw(_LaneWholeFallback(reached[k], reached, why))
+        union!(whole, reached)
     end
-    return nothing
+    return whole
+end
+
+function _lane_reachable(defs, stack::Vector{String})
+    reached = Set{String}()
+    while !isempty(stack)
+        n = pop!(stack)
+        n in reached && continue
+        push!(reached, n)
+        haskey(defs, n) && append!(stack, _referenced_var_names(defs[n]))
+    end
+    return reached
 end
 
 function _range_restrict_parts(
@@ -1494,24 +1502,23 @@ function _range_restrict_parts(
         eq.lhs isa VarExpr || continue
         defs[(eq.lhs::VarExpr).name] = eq.rhs
     end
-    # The state-dependent observeds.
-    dep = Dict{String, Bool}()
-    function statedep(n, seen = Set{String}())
-        haskey(dep, n) && return dep[n]
-        n in seen && return false
-        push!(seen, n)
-        r = _anyof(
-            x -> x in states || (haskey(defs, x) && statedep(x, seen)),
-            _referenced_var_names(defs[n])
-        )
-        dep[n] = r
-        return r
+    # The lane caller supplies the state. Only RHS readers and the compiler's
+    # own fills (including discrete-cadence fills) can execute a definition.
+    roots = collect(cls.mat_array_vars)
+    for eq in _array_obs_root_equations(model, parts.equations, false)
+        append!(roots, _referenced_var_names(eq.lhs))
+        append!(roots, _referenced_var_names(eq.rhs))
     end
+    for rhs in values(parts.discrete_defs)
+        append!(roots, _referenced_var_names(rhs))
+    end
+    reachable = _lane_reachable(defs, roots)
+    filter!(kv -> first(kv) in reachable, defs)
     # Every array observed on a lane set is evaluated per lane, a state-free one
     # included: its lane value is its value at the lane's cell, the same
     # expression of the same global indices. A state-free one with no lane form
-    # (it reads another cell of a lane set) is computed over the whole domain
-    # instead and read at each lane's cell (`spec.whole`, below).
+    # (it reads another cell of a lane set) can be computed over the whole
+    # domain and read at each lane's cell (`spec.whole`, below).
     for (n, _) in defs
         v = get(model.variables, n, nothing)
         (v !== nothing && _is_array_shape(v.shape) && !(n in spec.whole)) || continue
@@ -1523,7 +1530,7 @@ function _range_restrict_parts(
     for n in keys(spec.shapes)
         push!(spec.laned, n)
     end
-    _lane_check_whole_reads(spec, defs)
+    fallback = _lane_check_whole_reads(spec, defs)
     live = Dict{String, Any}()
     needctx = _NeedCtx(
         :lane, _AxisModel(
@@ -1542,6 +1549,7 @@ function _range_restrict_parts(
     for eq in parts.equations
         tgt = _d_target(eq.lhs)
         if tgt !== nothing
+            isempty(fallback) || continue  # Rewritten against the new layout on retry.
             haskey(spec.shapes, tgt) || _lane_refuse(
                 tgt,
                 "the operator writes the 0-d state '$tgt', which no lane owns"
@@ -1574,9 +1582,11 @@ function _range_restrict_parts(
                 _lane_check_positions(spec, sc, rhs, tgt)
             end
             push!(eqs, Equation(reconstruct(L; ranges = newr), rhs; _comment = eq._comment))
-        elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in spec.laned
+        elseif eq.lhs isa VarExpr && haskey(spec.obs_shapes, (eq.lhs::VarExpr).name)
             n = (eq.lhs::VarExpr).name
+            n in fallback && continue
             R = eq.rhs
+            checking_positions = false
             newrhs = try
                 (
                     R isa OpExpr && _is_faq_op((R::OpExpr).op) &&
@@ -1592,34 +1602,32 @@ function _range_restrict_parts(
                     R; ranges = rr, expr_body = _lane_rewrite(spec, ctx, R.expr_body, sc, n),
                     filter = R.filter === nothing ? nothing : _lane_rewrite(spec, ctx, R.filter, sc, n)
                 )
+                checking_positions = true
                 _lane_check_positions(spec, sc, lane_def, n)
                 lane_def
             catch err
-                # An observed of `t` (not of a state) with no lane form is
-                # computed over the whole domain instead, with every observed
-                # of `t` it reads, as Rust does.
-                # A state-free observed (of neither a state nor `t`) is the
-                # same: its whole-domain value is read at each lane's cell, as
-                # Rust gathers it.
-                (
-                    err isa TreeWalkError && err.code == ERROR_CODES.COMPILER_REFUSED_RULE &&
-                        spec.tbuf !== nothing && !statedep(n)
-                ) || rethrow()
-                names = String[]
-                stack = String[n]
-                while !isempty(stack)
-                    x = pop!(stack)
-                    (x in names || !haskey(defs, x)) && continue
-                    push!(names, x)
-                    append!(stack, r for r in _referenced_var_names(defs[x]) if r in spec.tnames)
+                (err isa TreeWalkError && err.code == ERROR_CODES.COMPILER_REFUSED_RULE) || rethrow()
+                reached = _lane_reachable(defs, String[n])
+                # A time-dependent positional contraction would refill the
+                # whole domain at each cell's time during independent steps.
+                checking_positions && any(in(spec.tnames), reached) && rethrow()
+                # A reader of a pending fallback may have a valid lane form
+                # once that producer is available over the whole domain.
+                any(in(fallback), reached) && continue
+                if spec.tbuf === nothing || any(in(states), reached)
+                    isempty(fallback) && rethrow()
+                    continue
                 end
-                throw(_LaneWholeFallback(n, names, err.detail))
+                push!(fallback, n)
+                union!(fallback, x for x in reached if haskey(defs, x) && x in spec.tnames)
+                continue
             end
             push!(eqs, Equation(eq.lhs, newrhs; _comment = eq._comment))
         else
             push!(eqs, eq)
         end
     end
+    isempty(fallback) || throw(_LaneWholeFallback(fallback))
     # The pre-gathered buffers join the live forcing buffers the build binds.
     for (k, v) in live
         param_arrays[k] = v
@@ -1978,11 +1986,8 @@ end
 # One compiled lane program: its right-hand side, the live lane buffers it
 # reads, its gathers and its build's forcing epoch.
 #
-# An observed of `t` on a lane set with no lane form (it reads another cell)
-# is computed over the whole domain, with every observed of `t` it reads, as
-# an observed of `t` with no lane set is: the build is retried with it in
-# `spec.whole` until no observed falls back. The one-time call is then the
-# whole-domain program's, and a call at mixed times refuses those observeds.
+# Retry with the combined fallback set. A dependent observed can require a
+# further retry after the layout of its inputs changes.
 function _lane_instance(
         op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
         dropped = Set{String}()
@@ -1993,7 +1998,7 @@ function _lane_instance(
     while true
         r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form)
         r isa _LaneWholeFallback || return r
-        r.name in whole && error("internal error: lanes: '$(r.name)' fell back twice")
+        issubset(r.names, whole) && error("internal error: lanes: retry found no new whole-domain observeds")
         union!(whole, r.names)
     end
     return
