@@ -662,6 +662,18 @@ end
     v = rhs("bound").expr_body.bindings["v"]
     @test v.op == "index" && over(v.args[1]) == ["lev", "sp"]
     @test refs(v.args[1].expr_body) == 1
+    @testset "shared definitions cache each axis order once" begin
+        registry = Dict{String, Any}("f0" => defs(table("k", "s")))
+        for i in 1:8
+            prev = call("f$(i - 1)")
+            registry["f$i"] = defs(_bc_op("+", prev, prev))
+        end
+        ctx = E._ElementwiseContext(registry)
+        memo = Dict{String, Vector{Vector{String}}}()
+        expr = E.expression_from_json(call("f8"))
+        @test E._computed_axes!(Vector{String}[], expr, ctx, memo) == [["lev", "sp"]]
+        @test all(length(v) == 1 for v in values(memo))
+    end
     # An array argument in another order, beside an array the definition computes.
     vars = Dict{String, Any}(
         "w" => _bc_obs(("sp", "lev"), table("s", "k")),

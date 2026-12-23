@@ -105,7 +105,7 @@ type CellwiseMap = Rc<CellMap>;
 
 /// The index sets of each array an expression computes, in the order the
 /// array has them.
-type Spans = Vec<Vec<String>>;
+type Spans = indexmap::IndexSet<Vec<String>>;
 
 /// A definition's parameters and typed body.
 type ParamsBody = Rc<(Vec<String>, Expr)>;
@@ -119,7 +119,7 @@ pub(crate) struct EwContext<'r> {
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
     cellwise: HashMap<(String, Vec<String>, bool), (String, CellwiseMap)>,
-    body_axes: HashMap<String, Rc<Spans>>,
+    body_axes: HashMap<(String, bool), Rc<Spans>>,
     /// Whether a lift also reads the arrays a definition's body computes at
     /// the cell ([`place_misaligned_references`]). The elementwise lift, whose
     /// equations a flattened system carries, leaves them to that step.
@@ -205,13 +205,14 @@ impl<'r> EwContext<'r> {
     /// as the body names it: a parameter that names an index set stays a
     /// parameter. Empty when one names an index set twice, which has no axis
     /// to align by (memoized per definition).
-    fn body_axes(&mut self, name: &str) -> Rc<Spans> {
-        if let Some(hit) = self.body_axes.get(name) {
+    fn body_axes(&mut self, name: &str, include_unread: bool) -> Rc<Spans> {
+        let key = (name.to_string(), include_unread);
+        if let Some(hit) = self.body_axes.get(&key) {
             return Rc::clone(hit);
         }
         let mut out = Spans::new();
         if let Some(t) = self.template(name) {
-            self.computed_axes(&t.1, &mut out);
+            self.computed_axes(&t.1, &mut out, include_unread);
         }
         if out
             .iter()
@@ -220,16 +221,16 @@ impl<'r> EwContext<'r> {
             out.clear();
         }
         let out = Rc::new(out);
-        self.body_axes.insert(name.to_string(), Rc::clone(&out));
+        self.body_axes.insert(key, Rc::clone(&out));
         out
     }
 
     /// The index sets of every `faq` over named index sets that `e` computes
     /// in elementwise position, through references and their bindings.
-    fn computed_axes(&mut self, e: &Expr, out: &mut Spans) {
+    fn computed_axes(&mut self, e: &Expr, out: &mut Spans, include_unread: bool) {
         let Expr::Operator(node) = e else { return };
         if let Some(axes) = self.faq_axes(node) {
-            out.push(axes);
+            out.insert(axes);
         } else if node.op == APPLY_OP {
             let Some(name) = node.name.as_deref() else {
                 return;
@@ -237,25 +238,35 @@ impl<'r> EwContext<'r> {
             let Some(roles) = self.roles(Some(name)) else {
                 return;
             };
-            for axes in self.body_axes(name).iter() {
-                out.push(axes.iter().map(|a| axis_at_call(node, a)).collect());
+            for axes in self.body_axes(name, include_unread).iter() {
+                out.insert(axes.iter().map(|a| axis_at_call(node, a)).collect());
             }
-            self.bound_axes(node, &roles, out);
+            self.bound_axes(node, &roles, out, include_unread);
         } else if crate::op_registry::is_elementwise_node(node) {
             for a in &node.args {
-                self.computed_axes(a, out);
+                self.computed_axes(a, out, include_unread);
             }
         }
     }
 
     /// [`Self::computed_axes`] of each binding of the reference `node` whose
     /// parameter the definition, of roles `roles`, reads per element.
-    fn bound_axes(&mut self, node: &ExpressionNode, roles: &EwRoles, out: &mut Spans) {
+    fn bound_axes(
+        &mut self,
+        node: &ExpressionNode,
+        roles: &EwRoles,
+        out: &mut Spans,
+        include_unread: bool,
+    ) {
         let mut bindings: Vec<_> = node.bindings.iter().flatten().collect();
         bindings.sort_by_key(|(k, _)| *k);
         for (k, v) in bindings {
-            if matches!(roles.of(k), Role::Value | Role::Mixed) {
-                self.computed_axes(v, out);
+            // Unread bindings cannot trigger a lift, but cell_subst gathers
+            // them once a variant is needed.
+            let role = roles.of(k);
+            if matches!(role, Role::Value | Role::Mixed) || (include_unread && role == Role::Unread)
+            {
+                self.computed_axes(v, out, include_unread);
             }
         }
     }
@@ -546,7 +557,7 @@ impl<'r> EwContext<'r> {
             m.names.insert(x.clone(), fresh(x, "_cell"));
         }
         if at_axes {
-            for a in self.body_axes(name).iter().flatten() {
+            for a in self.body_axes(name, true).iter().flatten() {
                 if !m.axes.contains_key(a) {
                     m.axes.insert(a.clone(), fresh(a, "_at"));
                 }
@@ -652,7 +663,7 @@ impl<'r> EwContext<'r> {
                 cellb.insert(n.clone(), Expr::Variable(c.clone()));
             }
             let name = node.name.clone().unwrap_or_default();
-            let at_axes = !m.axes.is_empty() && !self.body_axes(&name).is_empty();
+            let at_axes = !m.axes.is_empty() && !self.body_axes(&name, false).is_empty();
             if split.is_empty() && !at_axes {
                 if nb == *b {
                     return e.clone();
@@ -1278,7 +1289,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
     fn computes(&mut self, v: &Expr) -> bool {
         let mut spans = Spans::new();
         if self.ctx.reads_computed {
-            self.ctx.computed_axes(v, &mut spans);
+            self.ctx.computed_axes(v, &mut spans, false);
         }
         !spans.is_empty()
     }
@@ -1334,7 +1345,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         }
         let mut out = ExpressionNode::clone(node);
         let name = node.name.clone().unwrap_or_default();
-        let at_axes = self.ctx.reads_computed && !self.ctx.body_axes(&name).is_empty();
+        let at_axes = self.ctx.reads_computed && !self.ctx.body_axes(&name, false).is_empty();
         if !split.is_empty() || at_axes {
             split.sort();
             let (vn, m) = self.ctx.cellwise(&name, &split, at_axes);
@@ -1623,7 +1634,7 @@ impl Place<'_, '_, '_> {
     /// target's in order or one it computes and binds.
     fn misaligned(&mut self, e: &Expr) -> bool {
         let mut spans = Spans::new();
-        self.ctx.computed_axes(e, &mut spans);
+        self.ctx.computed_axes(e, &mut spans, false);
         if self.loops.is_some() {
             return !spans.is_empty() && spans.iter().all(|s| self.named(s));
         }
@@ -1642,7 +1653,7 @@ impl Place<'_, '_, '_> {
         if let Expr::Operator(node) = e
             && let Some(roles) = self.ctx.roles(node.name.as_deref())
         {
-            self.ctx.bound_axes(node, &roles, &mut spans);
+            self.ctx.bound_axes(node, &roles, &mut spans, false);
         }
         !spans.is_empty()
     }
@@ -2037,6 +2048,38 @@ mod tests {
             assert_eq!(got.unwrap(), parse(&rhs.to_string()));
             assert_eq!(json!(reg), ops);
         }
+    }
+
+    #[test]
+    fn an_unread_nested_array_gets_its_own_cell_axis() {
+        let pick = call("pick", json!({"a": 1, "b": faq_of(&["k"], &["lev"])}));
+        let ops = json!({
+            "pick": {"params": ["a", "b"], "body": "a"},
+            "outer": {"params": [], "body": {"op": "+", "args": [
+                faq_of(&["s"], &["sp"]), pick]}}
+        });
+        let (unchanged, _) = placed_in_x(&pick, ops.clone());
+        assert_eq!(unchanged.unwrap(), parse(&pick.to_string()));
+
+        let (rhs, reg) = placed_in_x(&call("outer", json!({})), ops);
+        let at = &json!(rhs.unwrap())["expr"];
+        assert_eq!(at["bindings"], json!({"sp_at": "_p1", "lev_at": "_p0"}));
+        let pick = &reg[at["name"].as_str().unwrap()]["body"]["args"][1];
+        assert_eq!(pick["bindings"]["b"]["args"][1], "lev_at");
+    }
+
+    #[test]
+    fn shared_definitions_cache_each_axis_order_once() {
+        let mut reg = registry(json!({"f0": {"params": [], "body": faq_of(&["s"], &["sp"])}}));
+        for i in 1..=8 {
+            let prev = call(&format!("f{}", i - 1), json!({}));
+            reg.insert(
+                format!("f{i}"),
+                json!({"params": [], "body": {"op": "+", "args": [prev, prev]}}),
+            );
+        }
+        let mut ctx = EwContext::new(&mut reg);
+        assert_eq!(ctx.body_axes("f8", false).len(), 1);
     }
 
     #[test]

@@ -541,7 +541,7 @@ function _computed_axes!(
     e isa OpExpr || return out
     sets = _producer_index_sets(e)
     if sets !== nothing
-        push!(out, sets)
+        sets in out || push!(out, sets)
     elseif e.op == "apply_operator"
         r = _ew_roles(ctx, e.name)
         r === nothing && return out
@@ -554,7 +554,10 @@ function _computed_axes!(
             memo[String(e.name)] = inner
         end
         bound(a) = (b = get(bindings, a, nothing); b isa VarExpr ? b.name : a)
-        append!(out, (String[bound(a) for a in s] for s in inner))
+        for s in inner
+            axes = String[bound(a) for a in s]
+            axes in out || push!(out, axes)
+        end
         for k in sort!(collect(keys(bindings)))
             get(r.role, k, :none) in (:value, :mixed) &&
                 _computed_axes!(out, bindings[k], ctx, memo)
