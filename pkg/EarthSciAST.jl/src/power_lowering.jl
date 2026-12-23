@@ -156,37 +156,8 @@ end
 function _lower_powers_flattened(flat::FlattenedSystem)
     memo = IdDict{Any, ASTExpr}()
     fired = Ref(0)
-    f = e -> _lower_powers_expr(e, memo, fired)
-    equations, contributions = _rewrite_flat_equations(f, flat)
-    registry = OrderedDict{String, Any}()
-    for (name, body) in flat.template_registry
-        registry[name] = _lower_powers_json(body, fired)
-    end
-    guesses = OrderedDict{String, Any}(
-        k => (g isa ASTExpr ? f(g) : g) for (k, g) in flat.guesses
-    )
-    lowered = FlattenedSystem(
-        flat;
-        equations = equations,
-        equation_contributions = contributions,
-        initialization_equations = _map_equation_sides(f, flat.initialization_equations),
-        field_ics = Pair{String, ASTExpr}[name => f(rhs) for (name, rhs) in flat.field_ics],
-        guesses = guesses,
-        continuous_events = _map_event_exprs(f, flat.continuous_events),
-        discrete_events = _map_event_exprs(f, flat.discrete_events),
-        state_variables = _map_variable_sites(f, flat.state_variables),
-        parameters = _map_variable_sites(f, flat.parameters),
-        observed_variables = _map_variable_sites(f, flat.observed_variables),
-        template_registry = registry,
+    lowered = _map_flattened_expressions(
+        e -> _lower_powers_expr(e, memo, fired), body -> _lower_powers_json(body, fired), flat
     )
     return lowered, fired[]
-end
-
-# `prep` with the pass applied when the open build runs it and it has not run
-# on `prep` already (a prepared run handed back to `_prepare_run`).
-function _lower_powers_prepared(prep::PreparedRun)
-    prep.lowered_powers === nothing || return prep
-    _pass_on(_pass_switches_now(), "power_lowering") || return prep
-    flat, fired = _lower_powers_flattened(prep.flat)
-    return PreparedRun(flat, prep.coordinates, prep.solver, prep.coupling_reads, prep.file, fired)
 end

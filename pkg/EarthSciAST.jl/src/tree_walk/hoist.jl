@@ -49,8 +49,8 @@
 # which no document name can, it is added only to the build's own copy of the
 # model (observed listings, outputs and sinks read the document), and the
 # compiler report files its rule under the equation it was lifted from. Under
-# `compiler = :interpreter`, which inlines every array observed, nothing is
-# lifted, so the oracle is the authored body.
+# `compiler = :interpreter`, nothing is lifted, so the per-cell walker
+# evaluates reductions in their authored bodies.
 # ========================================================================
 
 const _HOIST_PREFIX = "\0hoist\0"

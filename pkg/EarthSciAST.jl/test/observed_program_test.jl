@@ -4,9 +4,9 @@
 # `observed_field(prob, name; u, t)`, an inline-test assertion, a field an
 # output sink names — runs a program compiled once per problem and name through
 # the right-hand side's array cascade, reading the state through the build's
-# layout. `compiler = :interpreter` answers from the build-time cellwise
-# evaluator, the oracle: every value read through the program must equal it bit
-# for bit. The build of a program is independent of N.
+# layout. Under `compiler = :interpreter` a program with array producers
+# walks their fills per cell. Independent fields can use the cellwise evaluator.
+# Both routes agree bit for bit. The native program builds independently of N.
 using Test
 using EarthSciAST
 using OrdinaryDiffEqTsit5
@@ -198,7 +198,7 @@ _OP.sink_observed_names(s::_OPSink) = s.names
         for n in ("w", "tot", "q")
             @test _op_rows(pn, n) == [:output_compiled]
         end
-        @test _op_rows(pi_, "w") == [:output_compiled_once]
+        @test _op_rows(pi_, "w") == [:output_percell]
         # A wrong-length state is refused rather than read past.
         @test_throws _OP.SimulateError observed_field(pn, "w"; u = u[1:2])
     end

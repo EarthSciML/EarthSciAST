@@ -778,6 +778,7 @@ passes ran. `docs/content/rfcs/optimization-passes.md` is the design note.
 |---|---|---|---|
 | `projection_pushdown` | off | nothing | the projection-pushdown desugar of a binning `faq` over loaded records (`CONFORMANCE_SPEC.md` §5.5.7); `pushdown_rewrite` is the same switch |
 | `power_lowering` | on | last bits | a power whose exponent is a literal multiple of one half between −4 and 4 becomes multiplications, a division and a square root ("Power lowering", below) |
+| `simplification` | on | NaN sign and payload | exact algebraic rewrites: double negation, signs, identities with one and zero, exact literal folds, and an `ifelse` whose condition is known or repeated ("Simplification", below) |
 
 **Power lowering (normative).** The pass rewrites every `^` node whose exponent
 (`args[1]`) is a numeric literal `c` (a JSON number, integer or not) with `2c`
@@ -874,6 +875,116 @@ two units in the last place.
 
 Fixtures: `tests/conformance/power_lowering/` (the rewrite as a document to
 document function, `lower_powers`, and its count).
+
+**Simplification (normative).** The pass rewrites expression trees by the
+rules below. Every rule is **exact**: at every input, including signed zeros,
+infinities, NaN and subnormal values, the rewritten expression evaluates to the
+bits the expression as written evaluates to, except that a NaN result may have
+another sign or payload (it stays NaN). So the pass changes no finite or
+infinite result of any build, and a build with the pass on and a build with it
+off agree bit for bit wherever a result is not NaN. Rewrites that would change
+a value at some input are not part of the pass, whatever they would save:
+`x * 0 → 0` (NaN at an infinite or NaN `x`, `-0` at a negative one),
+`x + 0 → x` (`-0 + 0` is `+0`), `x - x → 0`, `x / x → 1`, a common factor
+`a·b + a·c → a·(b + c)`, `(x^a)^b → x^(a·b)`, regrouping or reordering an n-ary
+`+` or `*` beyond the commutation in rule 2, folding an elementary function of a
+literal (the bindings' libraries are not correctly rounded), and moving a
+negation out of a sum (`(-a) - b` is `+0` where `-(a + b)` is `-0`, at `a = -b`).
+
+Terms. A *literal* is a JSON number, integer or not (not a boolean, and not a
+`const` node). A *plain* node has no field but `op` and `args`; the rules
+rewrite only plain nodes, and look inside an operand only when it is a plain
+node, so a node carrying an `id`, an `expect_cadence`, or any other field is
+neither rewritten nor taken apart. A *negation* is a plain `-` node with one
+operand. Structural equality distinguishes `+0` and `-0`, including in
+nested operands. A *scalar FAQ position* is a `faq`'s per-cell `expr` or
+`filter`, or an operand reached from it through elementwise `args`. The
+elementwise operators are `broadcast`'s scalar operators (esm-spec §4.3.4) and
+`ifelse`. Rules 9–11 require a scalar FAQ position. Other positions can
+observe the shape contributed by a discarded operand, including inside a
+shape operator. A *fault-free* expression is built from
+names, literals and elementwise operators alone (no `index`, `faq`,
+`apply_operator` or other node that can raise an error). The *exact fold* of two
+literals `a` and `b` under `+`, `-`, `*` or `/` exists when both are finite and
+representable in binary32 and the binary64 result is exact (no rounding),
+finite and not `-0`, and for `/` when `b ≠ 0`; it is that result, an integer
+literal when `a` and `b` are integers and the operation is not `/`. Because
+nothing is rounded, a fold is the value a binary64 or a binary32 evaluation
+computes.
+
+The pass rewrites bottom up: every operand of a node (its `args`, and its other
+expression fields: a `faq` body and filter, `makearray` values, bounds) is
+simplified first, then the rules are tried at the node in the order of the table
+and the first that applies is applied. Its result is simplified in turn: a node
+a rule builds is simplified before the rule uses it, and the rules are tried
+again at the result's root, until none applies. Each rule shrinks the tree or
+removes a negation, so this ends. An `index` base keeps its computed-array
+category when a rewrite would otherwise expose a bare name or inline constant.
+That distinction controls out-of-extent reads. The pass applies the same
+restriction at operator binding roots, which can be substituted as gather bases.
+
+| # | Node | Rewrite |
+|---|---|---|
+| 1 | `-(x)` | `x` when `x` is a negation `-(y)`: `y`. A nonzero literal `c`: the literal `-c`. |
+| 2 | `+` or `-` with two or more operands | The node is a list of signed terms: the first operand, then each other operand with the node's sign. A term that is a negation `-(y)` becomes `y` with the opposite sign, except the first term (rule 1 has already removed a double negation). A term after the first that is a literal `+0` with sign `-`, or a literal `-0` with sign `+`, is dropped. While the first two terms are literals with the first's sign `+` and their exact fold exists, they become that fold. When the first term is a negation and the second term's sign is `+`, the two change places, the first now a term `y` with sign `-`. The terms are written back as a chain: the first term, then each maximal run of terms with the same sign as one node `+(acc, run…)` or `-(acc, run…)` over the chain so far. A single term left is the result (with its negation, when its sign is `-`). The rewrite applies when it changes the node and the chain holds no more operator nodes than the node and the negation nodes the rewrite removed (the absorbed terms, and the first term when it changed places); otherwise the rule applies with no negation absorbed and no change of places, when that changes the node. |
+| 3 | `+` or `*` with one operand | the operand |
+| 4 | `*` with two or more operands | Each operand that is a negation is replaced by its operand, and each literal `1` and `-1` is dropped; the negations and the `-1`s are counted. While the first two operands are literals with an exact fold, they become that fold. No operand left: `1`; one: it; more: their `*`. An odd count wraps the result in a negation. Applies when it changes the node. |
+| 5 | `/(a, b)` | A negation `a` or `b` is replaced by its operand, counted as in rule 4. A literal `1` divisor: the result is the dividend. Two literals with an exact fold: the fold. An odd count wraps the result in a negation. Applies when it changes the node. |
+| 6 | `==`, `!=`, `<`, `<=`, `>`, `>=` with two operands | Both operands negations: the mirrored comparison of their operands. One a negation `-(y)` and the other a literal `c`: the mirrored comparison of `y` and `-c` (a zero literal is kept as written), in the same operand order. The mirror of `<` is `>`, of `<=` is `>=` and back; `==` and `!=` are their own. |
+| 7 | `abs(-(x))` | `abs(x)` |
+| 8 | `ifelse(not(d), a, b)` (a plain `not` with one operand) | `ifelse(d, b, a)` |
+| 9 | `ifelse(c, a, b)` in a scalar FAQ position, `c` a literal, a `true` or `false` node, or a comparison of two literals. Numeric predicates are folded only when their literals are exactly representable in binary32 | the branch `c` selects (a literal selects `a` when it is nonzero), unless the other branch holds a node with an `id` |
+| 10 | `ifelse(c, a, b)` in a scalar FAQ position, `a` (or `b`) a plain `ifelse` whose condition equals `c` | that inner `ifelse` replaced by its first (for `b`: its second) branch, unless what is dropped holds a node with an `id` |
+| 11 | `ifelse(c, a, b)` in a scalar FAQ position, `a` equal to `b`, `c` fault-free and holding no node with an `id` | `a` |
+| 12 | `ifelse(c, -(a), -(b))` | `-(ifelse(c, a, b))` |
+
+Why each rule is exact. Negation flips the sign bit, and IEEE 754 rounds to
+nearest symmetrically, so `(-x)·y`, `x·(-y)`, `(-x)/y` and `x/(-y)` are
+`-(x·y)` and `-(x/y)` bit for bit, signed zeros and infinities included
+(rules 1, 4, 5, 12); multiplying or dividing by one returns the operand
+(rules 4, 5). In a sum, `a + (-b)` and `a - b` are one operation, and so are
+`a - (-b)` and `a + b`, IEEE addition is commutative (`(-a) + b` is `b - a`),
+and `x - (+0)` and `x + (-0)` are `x`, `-0` included (rule 2); an n-ary node is
+the left fold of its operands (esm-spec §4.2), and the chain keeps the fold's
+order. The rule never moves a negation out of a sum. Comparisons treat `-0` and
+`+0` alike and are false at a NaN on either side (rule 6), and `abs` clears the
+sign (rule 7). An `ifelse` evaluates the condition and only the branch it
+takes (esm-spec §4.3.3, "Only a read that happens can fault"), so dropping a
+branch it can never take (rules 9 and 10) drops nothing that runs; rule 11
+drops the condition, so it asks the condition to be fault-free. A NaN operand
+may reach the result through another operand order or with its sign flipped:
+that is the only difference, and the sign and payload of a NaN are not part of
+a value (`may_change` is `nan_payload`).
+
+- **Where it applies.** Like power lowering, the pass rewrites the flattened
+  system a build compiles, and the body of every operator definition in its
+  template registry once per definition (an operator reference stays a
+  reference), at the same sites; it runs after `power_lowering`, so it also
+  sees the products and reciprocals that pass writes (`*(-(x), -(x))` from
+  `(-x)^2` becomes `*(x, x)`), and it does not change which powers that pass
+  lowers. An equation with a contribution list (§4.7.5) is rewritten
+  per contribution, and its right-hand side is the left fold of the rewritten
+  contributions, so no rule combines terms across a contribution boundary. A
+  derived document (a Jacobian, a vector-Jacobian product) is simplified when a
+  Problem is built from it, with no switch of its own.
+- **Results.** The pass changes no result that is not NaN, so it is on by
+  default and a golden computed without it still holds. It may change which
+  sub-trees are equal, and so what a backend's sharing of equal sub-trees
+  finds; that changes how fast a program runs, not what it computes.
+- **Fired** counts the rule applications in the system the right-hand side
+  compiles.
+- **`simplify`.** The binding functions named `simplify` (constant folding and
+  algebraic identities for symbolic work, which do include `x * 0 → 0`) are not
+  this pass and are unchanged by it.
+
+Each binding exposes `simplify_expressions(doc) -> (rewritten, fired)` for
+resolved document JSON, including the bodies of retained operator definitions.
+A document with an unresolved component mount, a match rule, a nonempty
+operator import, or a pending call by name to a declared operator is returned
+unchanged with a count of zero. Resolve mounts, rules, and calls first to
+preserve which definition matches and the syntactic form of its arguments at
+substitution. Fixtures:
+`tests/conformance/simplification/`.
 
 **No pass introduces data-dependent control flow or data-dependent array
 shapes** into a program a backend runs on an accelerator. A backend pass that

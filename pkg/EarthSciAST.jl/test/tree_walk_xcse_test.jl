@@ -76,8 +76,10 @@ _xc_q() = _op("cos", _op("*", _n(0.1), _v("t")))
 # One band's rate, `exp(c · q)`: an expensive op over the shared query.
 _xc_J(c) = _op("exp", _op("*", _xc_q(), _n(c)))
 
-# Band k's rate coefficient, distinct across bands.
-_xc_c(k) = 0.25 + 0.125k
+# Band k's rate coefficient, distinct across bands. It is never 1, so the
+# `simplification` document pass (which drops a factor of 1) leaves every
+# band's rate the same shape and the class merge sees K like kernels.
+_xc_c(k) = 0.3 + 0.125k
 
 # Photolysis-like: K bands, band k an array equation D(c_k[i]) = J_k · c_k[i]
 # with its OWN coefficient (a distinct rate per band) — but ONE shared query

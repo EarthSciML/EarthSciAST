@@ -88,7 +88,8 @@ const _NK_ARG_GATHER = UInt8(18)  # read an ARRAY argument of the running call a
 #     an `_ArgGatherRef` (call.jl).
 #   * `_NK_OP` — `nothing`, except the setup-time geometry operators
 #     (`:geo_gather`, `:geo_agg`, `:geo_count`, `:geomemo`, `:cellmemo`), which exist
-#     only in build-time geometry bodies and carry their source or spec.
+#     only in build-time geometry bodies and carry their source or spec, and
+#     `:cell_at`, one cell of an interpreter fill compiled once (`_CellAt`).
 #   * every other kind — `nothing`.
 #
 # A pass that branches on `kind` ends in `_unknown_kind`, never in a catch-all
@@ -186,6 +187,14 @@ struct _ContractLoop
     lo::Int
     hi::Int
     step::Int
+end
+
+# Payload shared by the `:cell_at` nodes of an interpreter fill
+# (`_compile_fill_once!`). Each node's `idx` is its one-based position in
+# the product of the output ranges. The nodes also share the compiled body.
+struct _CellAt
+    refs::Vector{Base.RefValue{Int}}
+    ranges::Union{Vector{UnitRange{Int}}, Vector{Vector{Int}}}
 end
 
 # A reduction over ONE contracted index whose bounds are themselves nodes,
