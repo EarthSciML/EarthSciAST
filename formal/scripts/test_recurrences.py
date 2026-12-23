@@ -112,6 +112,15 @@ class Recurrences(unittest.TestCase):
                     result,
                 )
 
+    def test_accepted_neighbours(self):
+        cases = json.loads((TIER / "rejections.json").read_text())["accepted"]
+        self.assertTrue(cases)
+        results = analyse([case["document"] for case in cases])
+        for case, result in zip(cases, results, strict=True):
+            with self.subTest(case=case["id"]):
+                self.assertNotIn("code", result, result)
+                self.assertTrue(result.get("recurrences"), result)
+
     def test_inspection(self):
         pinned = [f for f in self.fixtures if "inspection" in f]
         self.assertTrue(pinned)
@@ -245,9 +254,6 @@ class Recurrences(unittest.TestCase):
                 ill,
             ),
             "omitted off-axis range": ({**plane(back_k), "ranges": {"k": [1, 4]}}, two, ill),
-            "strided axis": (ranged([1, 2, 4]), one, ill),
-            "descending axis": (ranged([4, -1, 1]), one, ill),
-            "derived axis": (ranged({"from": "derived"}), one, ill),
             "unresolved range": (ranged([1, "p"]), one, form),
             "reads disagree on the axis": (plane(back_k, back_j), two, ill),
             "shifted off the axis": (
@@ -263,8 +269,6 @@ class Recurrences(unittest.TestCase):
             document([("s", rhs)], {"s": shape}, parameters={"p": 4})
             for rhs, shape, _ in rows.values()
         ]
-        for doc in documents:
-            doc["index_sets"]["derived"] = {"kind": "derived", "from_faq": "nowhere"}
         for (name, (_, _, code)), result in zip(rows.items(), analyse(documents), strict=True):
             with self.subTest(row=name):
                 self.assertEqual(

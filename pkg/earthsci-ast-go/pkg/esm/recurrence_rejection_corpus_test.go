@@ -36,6 +36,9 @@ type recurrenceRejectionCorpus struct {
 		Note    string `json:"note"`
 	} `json:"pinned"`
 	Cases []recurrenceRejectionCase `json:"cases"`
+	// Accepted lists valid neighbours of the rejected cases. They carry no
+	// expected code or path.
+	Accepted []recurrenceRejectionCase `json:"accepted"`
 }
 
 type recurrenceRejectionCase struct {
@@ -53,7 +56,7 @@ type recurrenceRejectionCase struct {
 // recurrenceRejectionCaseCount pins the corpus SIZE. Without it a case dropped
 // upstream is a silent reduction in coverage: the sweep would still pass, over
 // fewer documents. Raise it when the corpus grows.
-const recurrenceRejectionCaseCount = 24
+const recurrenceRejectionCaseCount = 29
 
 // recurrencePreemptingCodes are the diagnoses that must NOT come back for any
 // corpus case. Each would mean the recurrence check never got to own the
@@ -118,6 +121,26 @@ func TestRecurrenceRejectionCorpusPinsCodeAndPathOnly(t *testing.T) {
 	if len(corpus.Cases) != recurrenceRejectionCaseCount {
 		t.Errorf("corpus holds %d cases, want %d: a case was added or dropped upstream",
 			len(corpus.Cases), recurrenceRejectionCaseCount)
+	}
+}
+
+// TestRecurrenceRejectionCorpusAcceptedNeighbours asserts that the corpus's
+// accepted documents are valid: nothing is reported.
+func TestRecurrenceRejectionCorpusAcceptedNeighbours(t *testing.T) {
+	corpus := loadRecurrenceRejectionCorpus(t)
+	if len(corpus.Accepted) == 0 {
+		t.Fatal("the corpus lists no accepted documents")
+	}
+	for _, tc := range corpus.Accepted {
+		t.Run(tc.ID, func(t *testing.T) {
+			res := ValidateText(string(tc.Document))
+			for _, e := range res.SchemaErrors {
+				t.Errorf("schema error: %+v", e)
+			}
+			for _, e := range res.StructuralErrors {
+				t.Errorf("rejected: [%s] %s at %s (%s)", e.Code, e.Message, e.Path, tc.Why)
+			}
+		})
 	}
 }
 

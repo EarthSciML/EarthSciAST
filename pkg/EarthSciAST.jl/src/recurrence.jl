@@ -582,7 +582,9 @@ end
 #                          on frame axis `axis`;
 #   `:axes_disagree`     — two reads fold along the frame axes `axis` and `axis2`;
 #   `:no_range`          — frame axis `axis` has no declared range;
-#   `:axis_start`        — the recurrence axis `axis` does not start at 1.
+#   `:axis_start`, `:axis_step`, `:axis_ragged`, `:axis_derived`
+#                        — the range of the recurrence axis `axis` is not a
+#                          unit-step interval that starts at 1.
 # `target` is the variable the offending read names, `idx_names` the frame.
 struct _RecurrenceProblem
     kind::Symbol
@@ -671,8 +673,9 @@ end
 
 # What is wrong with the declared `ranges` of a definition that folds along frame
 # axis `axis` (`nothing` or 0 when it folds along none), or `nothing`: every
-# output index declares a range, and the recurrence axis starts at 1. A start
-# that is not a known integer is not judged here.
+# output index declares a range, and the recurrence axis is a unit-step
+# ascending interval that starts at 1. What is not known here — a name no index
+# set declares, a bound or step that is not an integer yet — is not judged.
 function _recurrence_range_problem(
         idx_names::Vector{String}, ranges, axis::Union{Nothing, Int}, index_sets::AbstractDict
     )::Union{Nothing, _RecurrenceProblem}
@@ -681,9 +684,22 @@ function _recurrence_range_problem(
     missing_range === nothing ||
         return _RecurrenceProblem(:no_range; axis = missing_range, idx_names = idx_names)
     (axis === nothing || axis == 0) && return nothing
-    b = _recurrence_symbol_bounds(spec(axis), index_sets)
-    (b === nothing || b[1] == 1) && return nothing
-    return _RecurrenceProblem(:axis_start; axis = axis, idx_names = idx_names)
+    defect = _recurrence_axis_defect(spec(axis), index_sets)
+    defect === nothing && return nothing
+    return _RecurrenceProblem(defect; axis = axis, idx_names = idx_names)
+end
+
+function _recurrence_axis_defect(spec, index_sets::AbstractDict)::Union{Nothing, Symbol}
+    if spec isa IndexSetRef
+        iset = get(index_sets, spec.from, nothing)
+        iset === nothing && return nothing
+        (iset.kind == "ragged" || !isempty(spec.of)) && return :axis_ragged
+        iset.kind == "derived" && return :axis_derived
+    elseif spec isa AbstractVector && length(spec) == 3 && spec[2] isa Integer && spec[2] != 1
+        return :axis_step
+    end
+    b = _recurrence_symbol_bounds(spec, index_sets)
+    return (b === nothing || b[1] == 1) ? nothing : :axis_start
 end
 
 # ── A group member's frame, shared by the validator and the build ───────────
@@ -827,6 +843,13 @@ function _recurrence_equation_frame(
     )
 end
 
+const _RECURRENCE_AXIS_DEFECTS = Dict(
+    :axis_start => "does not start at 1",
+    :axis_step => "has a step other than 1",
+    :axis_ragged => "has a ragged range, whose length depends on another index",
+    :axis_derived => "has a derived range, whose members come from data",
+)
+
 # The validator's message for problem `p` in the definition of `var`, and the
 # `recurrence_axis` detail it reports. `named` spells a variable in the prose; a
 # code snippet keeps the name the author writes.
@@ -878,12 +901,12 @@ function _recurrence_problem_message(
         return "axis '$ax' of the recurrence definition of '$var' has no declared range. The " *
             "sweep's order is read off the frame's ranges, so a recurrence declares one " *
             "for every output index (esm-spec §4.3.1.1).", ax
-    elseif k === :axis_start
+    elseif haskey(_RECURRENCE_AXIS_DEFECTS, k)
         ax = idx_names[p.axis]
-        return "the recurrence axis '$ax' of the definition of '$var' does not start at 1. A " *
-            "self-read `index($written, …)` names a position of the array, counted from 1, " *
-            "so '$ax' is the position being written only when its range starts at 1 " *
-            "(esm-spec §4.3.1.1).", ax
+        return "the recurrence axis '$ax' of the definition of '$var' " *
+            "$(_RECURRENCE_AXIS_DEFECTS[k]). A self-read `index($written, …)` names a " *
+            "position of the array, counted from 1, so a recurrence folds along a range " *
+            "that takes 1, 2, 3, … in order (esm-spec §4.3.1.1).", ax
     end
     return "the causal self-reads of '$var' disagree on the recurrence axis: one " *
         "folds along '$(idx_names[p.axis])' and another along '$(idx_names[p.axis2])'. " *

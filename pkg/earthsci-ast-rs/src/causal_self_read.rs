@@ -18,7 +18,7 @@
 //! rather than declared: `docs/content/rfcs/causal-self-reference-recurrence.md`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::operator_refs::{Instances, reference};
 use crate::types::{Expr, RangeSpec};
@@ -382,13 +382,30 @@ pub(crate) struct Fold {
     pub(crate) same_cell: Vec<String>,
 }
 
-/// Why a recurrence axis whose range starts at `lo`, not 1, is refused.
-pub(crate) fn axis_start_message(var: &str, axis: &str, lo: i64) -> String {
-    format!(
-        "the recurrence axis '{axis}' of the definition of '{var}' starts at {lo}, not 1. A \
-         self-read names a position of the array, counted from 1, so '{axis}' is the position \
-         being written only when its range starts at 1 (esm-spec §4.3.1.1)."
-    )
+/// What keeps a range from being a recurrence axis: a unit-step ascending
+/// interval that starts at 1 (esm-spec §4.3.1.1).
+pub(crate) enum AxisDefect {
+    Start(i64),
+    Step(i64),
+    Ragged,
+    Derived,
+}
+
+impl AxisDefect {
+    /// The refusal of recurrence axis `axis` in the definition of `var`.
+    pub(crate) fn message(&self, var: &str, axis: &str) -> String {
+        let what = match self {
+            Self::Start(lo) => format!("starts at {lo}, not 1"),
+            Self::Step(step) => format!("has step {step}, not 1"),
+            Self::Ragged => "has a ragged range, whose length depends on another index".into(),
+            Self::Derived => "has a derived range, whose members come from data".into(),
+        };
+        format!(
+            "the recurrence axis '{axis}' of the definition of '{var}' {what}. A self-read names \
+             a position of the array, counted from 1, so a recurrence folds along a range that \
+             takes 1, 2, 3, … in order (esm-spec §4.3.1.1)."
+        )
+    }
 }
 
 /// How one index argument of a causal read relates to its frame symbol,
@@ -534,6 +551,37 @@ pub(crate) fn classify_self_reads(
         fold.max_lag = fold.max_lag.max(hi);
     }
     Ok(fold)
+}
+
+/// The names of `vars` that `rhs` reads at the cell being written: every index
+/// of the read has lag zero on its axis, as [`classify_self_reads`] judges it.
+/// `ranges` are the ranges of the cell frame `idx_names`.
+pub(crate) fn peers_read_at_cell<'a>(
+    rhs: &'a Expr,
+    vars: &[&str],
+    idx_names: &[String],
+    ranges: &HashMap<String, RangeSpec>,
+    bounds: &dyn Fn(&RangeSpec) -> Option<(i64, i64)>,
+) -> BTreeSet<&'a str> {
+    let frame_env: SymbolBounds = idx_names
+        .iter()
+        .filter_map(|n| Some((n.clone(), bounds(ranges.get(n)?)?)))
+        .collect();
+    collect_self_reads(rhs, vars, bounds)
+        .reads
+        .iter()
+        .filter(|read| {
+            let mut env = frame_env.clone();
+            env.extend(read.env.iter().map(|(k, v)| (k.clone(), *v)));
+            read.args.len() == idx_names.len()
+                && read
+                    .args
+                    .iter()
+                    .zip(idx_names)
+                    .all(|(arg, sym)| matches!(classify_index(arg, sym, &env), SelfIdx::Identity))
+        })
+        .map(|read| read.target)
+        .collect()
 }
 
 /// Guidance appended to the not-affine refusal of a causal self-read. The case

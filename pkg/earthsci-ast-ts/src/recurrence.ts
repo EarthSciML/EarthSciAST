@@ -123,6 +123,29 @@ function symbolBounds(range: unknown, esmFile: EsmFile | undefined): Bounds | un
   return undefined
 }
 
+/**
+ * Why `range` cannot be the range of a recurrence axis (a unit-step ascending
+ * interval that starts at 1, esm-spec §4.3.1.1), or `undefined`. What the
+ * document leaves open is not judged: a name no index set declares, or a bound
+ * or step that is not an integer yet.
+ */
+function axisRangeDefect(range: unknown, esmFile: EsmFile | undefined): string | undefined {
+  if (Array.isArray(range)) {
+    const step = range.length === 3 ? numericValue(range[1]) : undefined
+    if (step !== undefined && step !== 1) return `has step ${step}, not 1`
+  } else if (range && typeof range === 'object' && 'from' in range) {
+    const ref = range as { from?: unknown; of?: unknown }
+    const set = typeof ref.from === 'string' ? esmFile?.index_sets?.[ref.from] : undefined
+    if (set === undefined) return undefined
+    if (set.kind === 'ragged' || (Array.isArray(ref.of) && ref.of.length > 0)) {
+      return 'has a ragged range, whose length depends on another index'
+    }
+    if (set.kind === 'derived') return 'has a derived range, whose members come from data'
+  }
+  const start = symbolBounds(range, esmFile)?.[0]
+  return start !== undefined && start !== 1 ? `starts at ${start}, not 1` : undefined
+}
+
 /** Every statically resolvable symbol bound a `faq`'s `ranges` declares. */
 function rangeBounds(node: ExpressionNode, esmFile: EsmFile | undefined): Array<[string, Bounds]> {
   const out: Array<[string, Bounds]> = []
@@ -1016,8 +1039,8 @@ function checkRecurrenceEquation(
     : isExprNode(rhs) && rhs.op === 'faq'
       ? rhs.ranges
       : undefined) ?? {}) as Record<string, unknown>
-  // Every output index declares a range, and the recurrence axis starts at 1. A
-  // start this pass cannot resolve to an integer is not judged.
+  // Every output index declares a range, and the recurrence axis is a unit-step
+  // interval that starts at 1.
   const undeclared = frameNames.find((n) => ranges[n] === undefined || ranges[n] === null)
   if (undeclared !== undefined) {
     return finding(
@@ -1030,13 +1053,13 @@ function checkRecurrenceEquation(
   }
   if (axis !== undefined) {
     const sym = frameNames[axis]
-    const start = symbolBounds(ranges[sym], esmFile)?.[0]
-    if (start !== undefined && start !== 1) {
+    const defect = axisRangeDefect(ranges[sym], esmFile)
+    if (defect !== undefined) {
       return finding(
         ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `the recurrence axis '${sym}' of the definition of '${shown}' starts at ${start}, not 1. ` +
+        `the recurrence axis '${sym}' of the definition of '${shown}' ${defect}. ` +
           `A self-read \`index(${varName}, …)\` names a position of the array, counted from 1, ` +
-          `so '${sym}' is the position being written only when its range starts at 1 ` +
+          'so a recurrence folds along a range that takes 1, 2, 3, … in order ' +
           '(esm-spec §4.3.1.1).',
         sym,
       )

@@ -344,7 +344,7 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
             @test manifest.pinned.code === true
             @test manifest.pinned.path === true
             @test manifest.pinned.message === false
-            @test length(manifest.cases) == 24
+            @test length(manifest.cases) == 29
             for case in manifest.cases
                 @testset "$(case.id)" begin
                     res = validate_text(JSON3.write(case.document))
@@ -380,6 +380,15 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
                     ]
                     @test length(hits) >= 1
                     @test any(e -> e.path == String(case.expected_path), hits)
+                end
+            end
+            # The accepted neighbours are valid documents: nothing is reported.
+            @test !isempty(manifest.accepted)
+            for case in manifest.accepted
+                @testset "accepted: $(case.id)" begin
+                    res = validate_text(JSON3.write(case.document))
+                    @test isempty(res.schema_errors)
+                    @test isempty(res.structural_errors)
                 end
             end
         end

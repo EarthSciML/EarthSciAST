@@ -40,6 +40,7 @@ covers a shape a cheaper implementation cannot express at all.
 | `15_recurrence_group_same_cell_order` | a same-cell read between members (§4.3.1.2 rule 1), declared in the opposite order | a member order taken from equation order rather than the same-cell reads |
 | `16_recurrence_group_contracting_member` | a member whose own `faq` contracts over `j ∈ 1..3` | a binding that carries the contracted range onto the stacked recurrence or the slices, summing every member three more times |
 | `17_recurrence_group_frame_spellings` | one frame spelled `{from: lev}` and `[1, 4]`, the second member in the indexed-`faq` LHS form | a build that compares authored range specs instead of resolved bounds, or accepts only bare-LHS members |
+| `18_recurrence_group_same_cell_spellings` | same-cell reads between members spelled `k + 0` and `k + 1 − 1`, every reader declared before what it reads | a member order that recognizes a same-cell read by its spelling instead of its lag (§4.3.1.1's coefficient walk) |
 
 `11` and `12` carry `expected_fault` instead of a golden: their conforming outcome is the fault, so the runner passes a compiler their `required` map names only when it declines with that code, and an answer to their assertions — even the authored one — is red. A compiler the map leaves out is not held to the fault: what it did is reported, and gates nothing. The authored `expected` values are the laundered answer, so a binding that produced it would otherwise vouch for itself.
 
@@ -71,8 +72,8 @@ or exclude the interpreter too, as `06`'s does. Python is exempt, and its
 | Binding | `interpreter` | `native` |
 |---|---|---|
 | Julia | all but `06` | all but `06` — an emitted ordered sweep, bit for bit with the interpreter's walk |
-| Python | all thirteen | all but `04`, `07` and the `tests/valid` document, whose cell body is a reduction. each a named exclusion (Python is exempt from the native rule) |
-| Rust | all thirteen | all thirteen — an ordered `Sweep` on the tape whose cell body runs one cell at a time, bit for bit with the interpreter's walk (`06` included, rounded to binary32 at every cell) |
+| Python | all | all but `04`, `07` and the `tests/valid` document, whose cell body is a reduction. each a named exclusion (Python is exempt from the native rule) |
+| Rust | all | all — an ordered `Sweep` on the tape whose cell body runs one cell at a time, bit for bit with the interpreter's walk (`06` included, rounded to binary32 at every cell) |
 
 "Runs" `11` and `12` means declining them with `E_TREEWALK_RECUR_UNAVAILABLE`, in
 every binding and under both compilers.
@@ -93,6 +94,8 @@ illegal one.
 `rejections.json` beside this file is the negative half: malformed
 self-references, each pinned on its `(code, path)` pair and driven by **all
 five** bindings. It pins no message prose, deliberately — see its `pinned` block.
+Its `accepted` list holds valid neighbours of the rejected cases, for which
+validation reports nothing.
 
 ```bash
 EARTHSCI_INLINE_TESTS_ADAPTER_JULIA="julia pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl" \

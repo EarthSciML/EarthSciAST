@@ -482,8 +482,7 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 
 // recurrenceRangeFinding checks the declared ranges of a definition that folds
 // along frame axis axis (-1 for none): every output index declares a range, and
-// the recurrence axis starts at 1. A start this package cannot resolve to an
-// integer is not judged.
+// the recurrence axis is a unit-step ascending interval that starts at 1.
 func recurrenceRangeFinding(varName, shown string, frameSyms []string, axis int, ranges map[string]any, file *ESMFile) *recurrenceFinding {
 	for _, sym := range frameSyms {
 		if ranges[sym] == nil {
@@ -500,18 +499,52 @@ func recurrenceRangeFinding(varName, shown string, frameSyms []string, axis int,
 		return nil
 	}
 	sym := frameSyms[axis]
-	bounds, resolved := validatorSymbolBounds(ranges[sym], file)
-	if !resolved || bounds.lo == 1 {
+	defect := recurrenceAxisDefect(ranges[sym], file)
+	if defect == "" {
 		return nil
 	}
 	return &recurrenceFinding{
 		code: codeRecurrenceNotWellfounded,
 		axis: sym,
-		message: fmt.Sprintf("the recurrence axis '%s' of the definition of '%s' starts at %d, not 1. "+
-			"A self-read `index(%s, …)` names a position of the array, counted from 1, so '%s' is "+
-			"the position being written only when its range starts at 1 (esm-spec §4.3.1.1).",
-			sym, shown, bounds.lo, varName, sym),
+		message: fmt.Sprintf("the recurrence axis '%s' of the definition of '%s' %s. A self-read "+
+			"`index(%s, …)` names a position of the array, counted from 1, so a recurrence folds "+
+			"along a range that takes 1, 2, 3, … in order (esm-spec §4.3.1.1).",
+			sym, shown, defect, varName),
 	}
+}
+
+// recurrenceAxisDefect says why spec cannot be the range of a recurrence axis,
+// or "". What the document leaves open is not judged: a name no index set
+// declares, or a bound or step that is not an integer yet.
+func recurrenceAxisDefect(spec any, file *ESMFile) string {
+	switch s := spec.(type) {
+	case []any:
+		if len(s) == 3 {
+			if step, ok := asExactInt64(s[1]); ok && step != 1 {
+				return fmt.Sprintf("has step %d, not 1", step)
+			}
+		}
+	case map[string]any:
+		name, _ := s["from"].(string)
+		if file == nil {
+			return ""
+		}
+		set, declared := file.IndexSets[name]
+		if !declared {
+			return ""
+		}
+		of, _ := s["of"].([]any)
+		if set.Kind == "ragged" || len(of) > 0 {
+			return "has a ragged range, whose length depends on another index"
+		}
+		if set.Kind == "derived" {
+			return "has a derived range, whose members come from data"
+		}
+	}
+	if bounds, resolved := validatorSymbolBounds(spec, file); resolved && bounds.lo != 1 {
+		return fmt.Sprintf("starts at %d, not 1", bounds.lo)
+	}
+	return ""
 }
 
 // checkRecurrenceReadsGroup is the lag analysis: every causal read must be

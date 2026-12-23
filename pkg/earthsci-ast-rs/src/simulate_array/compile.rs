@@ -3588,7 +3588,7 @@ pub(super) fn lower_recurrence(
     if ranges[axis].0 != 1 {
         return Err(recur_err(
             "recurrence_not_wellfounded",
-            causal_self_read::axis_start_message(var, &idx_names[axis], ranges[axis].0),
+            causal_self_read::AxisDefect::Start(ranges[axis].0).message(var, &idx_names[axis]),
         ));
     }
 

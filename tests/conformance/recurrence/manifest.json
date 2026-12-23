@@ -637,6 +637,33 @@
       }
     },
     {
+      "id": "18_recurrence_group_same_cell_spellings",
+      "path": "fixtures/recurrence/18_recurrence_group_same_cell_spellings.esm",
+      "model": "RecurrenceGroupSameCellSpellings",
+      "golden": "golden/18_recurrence_group_same_cell_spellings.json",
+      "tags": [
+        "recurrence",
+        "recurrence-group",
+        "same-cell",
+        "order"
+      ],
+      "note": "Same-cell reads between members spelled k + 0 and k + 1 - 1 (esm-spec 4.3.1.2 rule 1, 4.3.1.1 coefficient walk), every reader declared before what it reads. A build that recognizes only the bare frame symbol orders the members by equation and faults on an unpublished cell.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "valid_recurrence_causal_self_reference",
       "path": "valid/recurrence_causal_self_reference.esm",
       "model": "RecurrenceCausalSelfReference",

@@ -34,9 +34,10 @@ from earthsci_ast.error_handling import (
     RECURRENCE_UNSUPPORTED_FORM,
 )
 from earthsci_ast.esm_types import ExprNode
+from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.numpy_interpreter import EvalContext, NumpyInterpreterError, sweep_recurrence
 from earthsci_ast.parse import SchemaValidationError, load_path, load_string
-from earthsci_ast.inline_tests import run_inline_tests
+from earthsci_ast.validation import validate_text
 
 _RECURRENCE_DIR = FIXTURES_ROOT / "fixtures" / "recurrence"
 
@@ -117,6 +118,7 @@ _INLINE_ONLY_FIXTURES = (
     "15_recurrence_group_same_cell_order",
     "16_recurrence_group_contracting_member",
     "17_recurrence_group_frame_spellings",
+    "18_recurrence_group_same_cell_spellings",
 )
 
 
@@ -770,6 +772,7 @@ def _schema_errors(document: dict) -> list[str]:
     named here rather than being rejected by ``load`` for a shape error and
     silently satisfying the rejection assertion below."""
     import jsonschema
+
     from earthsci_ast.parse import _get_schema
 
     validator = jsonschema.Draft202012Validator(_get_schema())
@@ -826,6 +829,16 @@ def test_shared_rejection_corpus_pins_the_code_and_the_path(case: dict) -> None:
     assert (case["expected_code"], case["expected_path"]) in pairs, (
         f"{case.get('id')}: {case.get('why', '')}\n  got {pairs}"
     )
+
+
+def test_shared_corpus_accepted_neighbours_validate() -> None:
+    """The corpus's ``accepted`` documents are valid: nothing is reported."""
+    accepted = json.loads(_REJECTION_CORPUS.read_text())["accepted"]
+    assert accepted
+    for case in accepted:
+        assert not _schema_errors(case["document"]), case["id"]
+        report = validate_text(json.dumps(case["document"]))
+        assert not report.structural_errors, (case["id"], case["why"], report.structural_errors)
 
 
 def test_the_rejection_corpus_is_actually_present() -> None:

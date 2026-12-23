@@ -573,6 +573,34 @@ def _frame_node(var: str, lhs: Any, rhs: Any) -> Any:
     return None
 
 
+def _axis_range_defect(
+    spec: Any,
+    symbol_bounds: Callable[[Any], tuple[int, int] | None],
+    index_sets: dict[str, Any],
+) -> str | None:
+    """Why ``spec`` cannot be the range of a recurrence axis, or ``None``.
+
+    The axis is a unit-step ascending interval that starts at 1 (esm-spec
+    §4.3.1.1). What the document leaves open — a name no index set declares, a
+    bound or step that is not an integer yet — is not judged.
+    """
+    if isinstance(spec, (list, tuple)):
+        step = _int_literal(spec[1]) if len(spec) == 3 else None
+        if step is not None and step != 1:
+            return f"has step {step}, not 1"
+    elif isinstance(spec, dict):
+        entry = index_sets.get(str(spec.get("from")))
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if kind == "ragged" or (kind is not None and spec.get("of")):
+            return "has a ragged range, whose length depends on another index"
+        if kind == "derived":
+            return "has a derived range, whose members come from data"
+    bounds = symbol_bounds(spec)
+    if bounds is not None and bounds[0] != 1:
+        return f"starts at {bounds[0]}, not 1"
+    return None
+
+
 def analyze_recurrence(
     var: str,
     lhs: Any,
@@ -580,6 +608,7 @@ def analyze_recurrence(
     *,
     symbol_bounds: Callable[[Any], tuple[int, int] | None],
     require_static_axis: bool = False,
+    index_sets: dict[str, Any] | None = None,
     peers: Iterable[str] = (),
     qualify: Callable[[str], str] = str,
 ) -> Recurrence | None:
@@ -594,7 +623,9 @@ def analyze_recurrence(
     ``symbol_bounds`` resolves one ``ranges`` spec to ``(lo, hi)`` or ``None``.
     ``require_static_axis`` additionally demands that every frame axis be a
     static unit-step ascending interval — what an executor needs to sweep, and
-    what a ragged / derived / strided axis cannot supply.
+    what a ragged / derived / strided axis cannot supply. Without it only the
+    recurrence axis is judged, by :func:`_axis_range_defect`, whose ``index_sets``
+    is the document's registry.
 
     ``peers`` names the other members of ``var``'s recurrence group (esm-spec
     §4.3.1.2): their ``index`` reads count as causal reads too, under one extra
@@ -770,13 +801,15 @@ def analyze_recurrence(
                 f"declares one for every output index (esm-spec §4.3.1.1)."
             )
     if axis is not None:
-        bounds = symbol_bounds(frame_ranges.get(idx_names[axis]))
-        if bounds is not None and bounds[0] != 1:
+        defect = _axis_range_defect(
+            frame_ranges.get(idx_names[axis]), symbol_bounds, index_sets or {}
+        )
+        if defect is not None:
             raise _not_wellfounded(
-                f"the recurrence axis '{idx_names[axis]}' of the definition of '{named}' starts "
-                f"at {bounds[0]}, not 1. A self-read `index({named}, …)` names a position of "
-                f"the array, counted from 1, so the axis's symbol is the position being "
-                f"written only when its range starts at 1 (esm-spec §4.3.1.1)."
+                f"the recurrence axis '{idx_names[axis]}' of the definition of '{named}' "
+                f"{defect}. A self-read `index({named}, …)` names a position of the array, "
+                f"counted from 1, so a recurrence folds along a range that takes 1, 2, 3, … "
+                f"in order (esm-spec §4.3.1.1)."
             )
     return Recurrence(
         var=var,

@@ -45,6 +45,8 @@ interface RejectionCorpus {
   version: string
   pinned: { code: boolean; path: boolean; message: boolean; note?: string }
   cases: RejectionCase[]
+  /** Valid neighbours of the rejected cases. */
+  accepted: { id: string; why: string; document: unknown }[]
 }
 
 const corpus: RejectionCorpus = JSON.parse(
@@ -61,11 +63,11 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
     expect(corpus.pinned.message).toBe(false)
   })
 
-  it('carries all 24 rejection cases', () => {
+  it('carries all 29 rejection cases', () => {
     // A dropped case would otherwise be silent coverage loss: `it.each` over a
     // shortened list still reports all green.
-    expect(corpus.cases).toHaveLength(24)
-    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(24)
+    expect(corpus.cases).toHaveLength(29)
+    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(29)
   })
 
   it.each(corpus.cases.map((c) => [c.id, c] as const))(
@@ -93,6 +95,15 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
         pairs,
         `${testCase.id} — ${testCase.why}\nreported: ${pairs.join(', ') || '(none)'}`,
       ).toContain(expected)
+    },
+  )
+
+  it.each(corpus.accepted.map((c) => [c.id, c] as const))(
+    'reports nothing for the accepted neighbour %s',
+    (_id, accepted) => {
+      const result = validate(accepted.document as EsmFile)
+      expect(result.schema_errors, accepted.why).toEqual([])
+      expect(result.structural_errors, accepted.why).toEqual([])
     },
   )
 

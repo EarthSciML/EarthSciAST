@@ -1870,8 +1870,8 @@ position of `V`, counted from 1, and only on an axis that starts at 1 is `k_d` t
 position being written. A definition that breaks either rule is `recurrence_not_wellfounded`.
 The other axes of the frame may start elsewhere, as those of any `faq` may: a self-read's
 index there is the axis's own symbol, so it names the cell being written wherever the range
-starts. A checker that cannot resolve the start of a range to an integer does not judge it;
-the build does.
+starts. A checker judges what the document states. An index set that is not declared, or a
+start or step that is not yet an integer, it leaves to the build.
 
 **Evaluation order.** The order is the point of the construct, so it is fixed:
 
