@@ -153,6 +153,20 @@ struct LaneProgram{F}
     geo::Vector{Vector{NTuple{3, Int}}}
     # A fixed-bound section evaluates inactive lanes and needs their inputs.
     pad_lanes::Bool
+
+    # Neither program's type is specialized on: the types of a large
+    # document's kernels made the compiler take minutes for this call.
+    function LaneProgram(
+            @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
+            index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
+            params, shared, tbuf, tshared, scalar, passes, geo, pad_lanes
+        )
+        return new{typeof(f!)}(
+            op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
+            ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, scalar, passes,
+            geo, pad_lanes
+        )
+    end
 end
 
 """
@@ -1601,7 +1615,7 @@ end
 # rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
 # state and the rule. Returns the carried states and, with them, every
 # observed that reads one (which no kept rule reads), for the build to drop.
-function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, shared_aux)
+function _lane_carried(@nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux)
     # A 0-d state has the empty shape. A state with no recorded shape at all
     # is not carried: the layout check in `_lanes` refuses it.
     function carries(n)
@@ -1732,11 +1746,11 @@ A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
 `range_box_invalid`.
 """
-lanes(op::RhsProgram, kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
+lanes(@nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
     _lanes(op, kind, sets, chunk)
 
 function _lanes(
-        op::RhsProgram, kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
+        @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
     )
     _require_native(op, "lanes")
     kind in (:cells, :columns) || throw(
@@ -1859,7 +1873,7 @@ end
 # operator's own program at the lane's state, auxiliaries and time, bit for
 # bit. `cells` has no rows. The lane layout lists the kept states in the
 # operator's flat-layout order, one element each.
-function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
+function _scalar_lanes(@nospecialize(op::RhsProgram), chunk::Int, writes, aux_names)
     function blocks(names)
         out = LaneBlock[]
         plans = _LaneCopy[]
@@ -1916,7 +1930,7 @@ end
 # `spec.whole` until no observed falls back. The one-time call is then the
 # whole-domain program's, and a call at mixed times refuses those observeds.
 function _lane_instance(
-        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
         dropped = Set{String}()
     )
     whole = Set{String}()
@@ -1932,7 +1946,7 @@ function _lane_instance(
 end
 
 function _lane_instance(
-        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
         front, shapes; form = :inplace
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)

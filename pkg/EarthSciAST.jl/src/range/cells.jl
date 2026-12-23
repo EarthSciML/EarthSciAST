@@ -104,7 +104,7 @@ a set that is not an index set of the program, or a state that lacks a cell
 set and that the program reads or writes rows other than zero,
 `range_box_invalid`.
 """
-function cell_program(op::RhsProgram, sets; chunk::Int = _LANE_CHUNK)
+function cell_program(@nospecialize(op::RhsProgram), sets; chunk::Int = _LANE_CHUNK)
     S = String[String(s) for s in sets]
     isempty(S) && throw(_box_invalid("", "cell_program: at least one cell set is needed"))
     chunk > 0 || throw(_box_invalid(join(S, ", "), "cell_program: chunk must be positive"))
