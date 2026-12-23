@@ -2291,7 +2291,7 @@ end
     # `inline` writes the sum in the equation of `u` itself.
     function program(
             factor, terms; inline = false, diagnostic_only = false, second_keys = nothing,
-            off_cell = false, kwargs...
+            off_cell = false, nested = false, kwargs...
         )
         vars = Dict{String, Any}(
             "u" => _rrt_st(["x"]),
@@ -2301,7 +2301,12 @@ end
         )
         delete!(vars["f"], "shape")
         terms === overlap && merge!(vars, line)
-        sum = merge(_rrt_faq(["j"], ijr, op("*", factor, "f", ix("q", "i"))), terms)
+        sum = if nested
+            inner = _rrt_faq([], terms, ix("q", "i"))
+            _rrt_faq(["j"], jr, op("+", factor, inner))
+        else
+            merge(_rrt_faq(["j"], ijr, op("*", factor, "f", ix("q", "i"))), terms)
+        end
         eqs = Any[Dict("lhs" => "f", "rhs" => op("+", 1, op("*", 0.1, "k")))]
         if off_cell
             vars["S"] = unk("x")
@@ -2355,6 +2360,19 @@ end
     )
     @test _rrt_lane_refusal(() -> lanes(prog, kind, ["x"]; chunk = 4)) === :refused
     @test _rrt_lane_refusal(() -> cell_program(prog, ["x"]; chunk = 4)) === :refused
+    # Native whole-domain lowering declines this nested contraction, so
+    # exercise the production lane build hook directly.
+    bounds = Dict("i" => Any["j", op("+", "j", 1)])
+    spec = _rrt_lane_spec()
+    spec.kind = kind
+    spec.shapes = Dict("M.u" => ["x"])
+    spec.ext["x"] = sets["x"]
+    spec.tbuf = zeros(spec.C)
+    param_arrays = Dict("__lane_x" => spec.index_bufs["x"], "__lane_t" => spec.tbuf)
+    reason = ["compiler_refused_rule", "the range of 'i' depends on the lane index"]
+    @test_throws reason RRT._with_range_spec(spec) do
+        program(ix("S", 1), bounds; off_cell = true, nested = true, program_build = false, param_arrays)
+    end
     prob = program(ix("u", "j"), bounded; diagnostic_only = true)
     lp = lanes(rhs_program(prob), kind, ["x"]; chunk = 4)
     @test _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets) == (5, 0)

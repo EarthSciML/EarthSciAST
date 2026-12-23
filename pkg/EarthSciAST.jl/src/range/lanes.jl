@@ -1220,6 +1220,52 @@ function _lane_check_positions(
     bare(e) = e isa VarExpr && lane((e::VarExpr).name)
     held(n) = n in spec.laned || startswith(n, "__lane_")
     refuse(why) = _lane_refuse(rule, why * ", which is resolved for a loop position, not for the lane's cell")
+    range_refs = check_body ? _referenced_var_names : free_variables
+    function check_metadata(o, is_lane)
+        if o.join_gates !== nothing
+            for g in o.join_gates, s in (g.sym_l, g.sym_r)
+                is_lane(s) && refuse("a `join` matches on the lane index '$s'")
+            end
+        elseif o.join !== nothing && !isempty(o.join)
+            error("internal error: lanes: a `join` of '$rule' reached the lane rewrite unresolved")
+        end
+        if _is_faq_op(o.op) && (o.key !== nothing || o.distinct === true) && any(is_lane, _output_idx_strings(o))
+            refuse("a `faq` over the lane index carries `key` or `distinct`")
+        end
+        if o.ranges !== nothing
+            for (k, r) in o.ranges
+                r isa IndexSetRef && any(is_lane, r.of) &&
+                    refuse("the range of '$k' depends on the lane index")
+                r isa AbstractVector && any(
+                    b -> b isa ASTExpr && _anyof(is_lane, range_refs(b)), r
+                ) &&
+                    refuse("the range of '$k' depends on the lane index")
+            end
+        end
+        return nothing
+    end
+    if !check_body
+        rhs isa OpExpr || return nothing
+        # The root introduces the lane indices. Nested binders can shadow
+        # them, so a shared subtree must be checked in each active scope.
+        seen_by_scope = Dict{Set{String}, IdDict{OpExpr, Nothing}}()
+        function walk_metadata(e, active)
+            e isa OpExpr || return nothing
+            bound = _bound_symbols(e)
+            inner = any(in(active), bound) ? setdiff(active, bound) : active
+            isempty(inner) && return nothing
+            seen = get!(IdDict{OpExpr, Nothing}, seen_by_scope, inner)
+            haskey(seen, e) && return nothing
+            seen[e] = nothing
+            check_metadata(e, in(inner))
+            foreach_child(x -> walk_metadata(x, inner), e)
+            return nothing
+        end
+        check_metadata(rhs, lane)
+        active = Set(keys(sc.lanevars))
+        foreach_child(e -> walk_metadata(e, active), rhs)
+        return nothing
+    end
     seen = IdDict{OpExpr, Nothing}()
     function walk(e)
         bare(e) && refuse("it uses the lane index '$((e::VarExpr).name)' as a value")
@@ -1227,25 +1273,7 @@ function _lane_check_positions(
         o = e::OpExpr
         haskey(seen, o) && return nothing
         seen[o] = nothing
-        if o.join_gates !== nothing
-            for g in o.join_gates, s in (g.sym_l, g.sym_r)
-                lane(s) && refuse("a `join` matches on the lane index '$s'")
-            end
-        elseif o.join !== nothing && !isempty(o.join)
-            error("internal error: lanes: a `join` of '$rule' reached the lane rewrite unresolved")
-        end
-        if _is_faq_op(o.op) && (o.key !== nothing || o.distinct === true) && any(lane, _output_idx_strings(o))
-            refuse("a `faq` over the lane index carries `key` or `distinct`")
-        end
-        if o.ranges !== nothing
-            for (k, r) in o.ranges
-                r isa IndexSetRef && any(lane, r.of) &&
-                    refuse("the range of '$k' depends on the lane index")
-                r isa AbstractVector && any(b -> b isa ASTExpr && _anyof(lane, _referenced_var_names(b)), r) &&
-                    refuse("the range of '$k' depends on the lane index")
-            end
-        end
-        check_body || return nothing
+        check_metadata(o, lane)
         if o.op == "index" && !isempty(o.args)
             base = o.args[1]
             by_lane = base isa VarExpr ? held((base::VarExpr).name) :
@@ -1632,8 +1660,8 @@ function _range_restrict_parts(
     end
     if !isempty(fallback)
         # A body rewrite can fail before the position check. Check the
-        # aggregate's own join and bounds before moving it to a whole-domain
-        # time fill, which would run again at each independently stepped cell.
+        # joins and bounds throughout the definition before moving it to a
+        # whole-domain time fill at each independently stepped cell.
         for n in fallback
             n in spec.tnames && haskey(spec.obs_shapes, n) || continue
             R = defs[n]
