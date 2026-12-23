@@ -12,13 +12,16 @@ const _RemapShape = Union{Nothing, Tuple{Vector{Int}, Vector{Int}}}
 # Shared by the recursive push-down of one indexed elementwise expression.
 struct _ElementwiseIndexMemo
     arrayish::IdDict{OpExpr, Bool}
+    # `arrayish` where one-cell arrays of the keyed rank count as arrays.
+    one_cell::Dict{Int, IdDict{OpExpr, Bool}}
     anonymous::IdDict{OpExpr, Bool}
     shapes::IdDict{OpExpr, _RemapShape}
     indices::IdDict{Tuple{ASTExpr, Tuple}, OpExpr}
 end
 
-_ElementwiseIndexMemo(arrayish) = _ElementwiseIndexMemo(
-    arrayish, IdDict{OpExpr, Bool}(), IdDict{OpExpr, _RemapShape}(),
+_ElementwiseIndexMemo() = _ElementwiseIndexMemo(
+    IdDict{OpExpr, Bool}(), Dict{Int, IdDict{OpExpr, Bool}}(),
+    IdDict{OpExpr, Bool}(), IdDict{OpExpr, _RemapShape}(),
     IdDict{Tuple{ASTExpr, Tuple}, OpExpr}()
 )
 

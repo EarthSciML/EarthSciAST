@@ -533,7 +533,9 @@ end
 # wrapping it would gather a 1-element array at the enclosing loop's subscript
 # and read out of range for every cell but the first. A size-1 INDEX SET is the
 # same object and the same answer: its only legal subscript is 1, which is what
-# the const-fold already returns.
+# the const-fold already returns. Where every array operand is such a field the
+# combination itself has one cell, and `_resolve_index_of_elementwise` gathers
+# them.
 _is_scalar_const_field(v) = v isa AbstractArray && length(v) == 1
 
 function _index_pushdown_arrayish(
