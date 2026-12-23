@@ -390,30 +390,11 @@ fn components_read(system: &Value) -> BTreeSet<String> {
         let subsystems = system["subsystems"].as_object();
         let mut read = |site: &Value| {
             if let Ok(expr) = serde_json::from_value::<Expr>(site.clone()) {
-                crate::operator_refs::for_each_site_read(&expr, registry, &mut |name| {
+                crate::operator_refs::for_each_site_dependency(&expr, registry, &mut |name| {
                     if let Some((head, _)) = name.split_once('.')
                         && !subsystems.is_some_and(|own| own.contains_key(head))
                     {
                         out.insert(head.to_string());
-                    }
-                });
-                // Join keys and envelopes are variable names in scalar fields.
-                crate::binders::for_each_distinct_expr(&expr, &mut |expr| {
-                    if let Expr::Operator(node) = expr {
-                        for join in node.join.iter().flatten() {
-                            let keys = join.on.iter().flatten().chain(
-                                join.overlap
-                                    .iter()
-                                    .flat_map(|gate| gate.src_env.iter().chain(&gate.tgt_env)),
-                            );
-                            for key in keys {
-                                if let Some((head, _)) = key.split_once('.')
-                                    && !subsystems.is_some_and(|own| own.contains_key(head))
-                                {
-                                    out.insert(head.to_string());
-                                }
-                            }
-                        }
                     }
                 });
             }

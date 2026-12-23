@@ -1853,14 +1853,27 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
     }
     let mut all = Vec::new();
     eqs(component, &mut Vec::new(), &mut all);
+    let mut name_params = HashMap::new();
+    for (path, _) in &all {
+        if let Some(top) = path.first()
+            && let Some(registry) = component["subsystems"][top]["operators"].as_object()
+        {
+            name_params.entry(top).or_insert_with(|| {
+                crate::operator_refs::OperatorRegistry::from_json(registry).shape_name_params()
+            });
+        }
+    }
     let sites: Vec<_> = all
         .iter()
         .filter_map(|(path, eq)| {
             let lhs = eq.get("lhs")?;
             let rhs = eq.get("rhs")?;
-            let registry = path
-                .first()
-                .and_then(|top| component["subsystems"][top].get("operators")?.as_object());
+            let registry = path.first().and_then(|top| {
+                Some((
+                    component["subsystems"][top]["operators"].as_object()?,
+                    &name_params[top],
+                ))
+            });
             // An indexed LHS defines a field when its indices are exactly
             // the RHS FAQ's outputs, including through a reference.
             let target = lhs_target(lhs, rhs).map(|(target, _)| target).or_else(|| {
@@ -1874,7 +1887,7 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
                     registry,
                     memo: Default::default(),
                 }
-                .read(rhs, &HashMap::new());
+                .read(rhs, &HashMap::new(), false);
                 let outputs = result.outputs?;
                 (args.len() > 1
                     && args[1..]
@@ -1903,7 +1916,7 @@ fn infer_shapes(component: &Value, table: &mut Table<'_>) {
                 registry: *registry,
                 memo: Default::default(),
             };
-            if let Some(axes) = query.read(rhs, &HashMap::new()).axes {
+            if let Some(axes) = query.read(rhs, &HashMap::new(), false).axes {
                 table.shapes.insert(key.clone(), axes);
                 changed = true;
             }
@@ -1926,12 +1939,19 @@ struct ShapeValue {
 struct ShapeQuery<'a> {
     path: &'a [String],
     table: &'a Table<'a>,
-    registry: Option<&'a Map<String, Value>>,
-    memo: crate::operator_refs::InstanceMemo<Vec<(String, ShapeValue)>, ShapeValue>,
+    registry: Option<(&'a Map<String, Value>, &'a HashMap<String, Vec<String>>)>,
+    memo: crate::operator_refs::InstanceMemo<ShapeKey, ShapeValue>,
 }
 
+type ShapeKey = (bool, Vec<(String, ShapeValue)>);
+
 impl ShapeQuery<'_> {
-    fn read(&self, expr: &Value, params: &HashMap<String, ShapeValue>) -> ShapeValue {
+    fn read(
+        &self,
+        expr: &Value,
+        params: &HashMap<String, ShapeValue>,
+        want_name: bool,
+    ) -> ShapeValue {
         let mut value = ShapeValue {
             axes: Some(Vec::new()),
             name: None,
@@ -1939,12 +1959,16 @@ impl ShapeQuery<'_> {
         };
         if let Some(name) = expr.as_str() {
             if let Some(arg) = params.get(name) {
-                return arg.clone();
+                value = arg.clone();
+                if !want_name {
+                    value.name = None;
+                }
+                return value;
             }
             if let Some(key) = self.table.resolve(self.path, name) {
                 value.axes = self.table.shapes.get(&key).cloned();
             }
-            value.name = Some(name.to_string());
+            value.name = want_name.then(|| name.to_string());
             return value;
         }
         let op = op_of(expr).and_then(|name| match params.get(name) {
@@ -1953,18 +1977,25 @@ impl ShapeQuery<'_> {
         });
         match op {
             Some("apply_operator") => {
-                if let Some((name, def)) = expr["name"]
-                    .as_str()
-                    .and_then(|name| Some((name, self.registry?.get(name)?)))
+                if let Some((registry, name_params)) = self.registry
+                    && let Some(name) = expr["name"].as_str()
+                    && let Some(def) = registry.get(name)
                 {
+                    let literal_params = &name_params[name];
                     let bindings: Vec<_> = expr["bindings"]
                         .as_object()
                         .into_iter()
                         .flatten()
-                        .map(|(name, arg)| (name.clone(), self.read(arg, params)))
+                        .map(|(param, arg)| {
+                            // A name matters in a literal position, or if the
+                            // caller needs the bare name returned by an alias.
+                            let keep_name = want_name || literal_params.contains(param);
+                            (param.clone(), self.read(arg, params, keep_name))
+                        })
                         .collect();
-                    return (*self.memo.get_or_compute(name, &bindings, || {
-                        self.read(&def["body"], &bindings.iter().cloned().collect())
+                    let key = (want_name, bindings);
+                    return (*self.memo.get_or_compute(name, &key, || {
+                        self.read(&def["body"], &key.1.iter().cloned().collect(), want_name)
                     }))
                     .clone();
                 }
@@ -1994,7 +2025,7 @@ impl ShapeQuery<'_> {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(|arg| self.read(arg, params).axes),
+                        .map(|arg| self.read(arg, params, false).axes),
                 );
             }
             _ => {}
