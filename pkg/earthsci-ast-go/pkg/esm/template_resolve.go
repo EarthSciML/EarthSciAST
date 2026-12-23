@@ -1060,6 +1060,23 @@ func resolveTemplateMachinery(view map[string]any, orders map[string][]string,
 		return false, err
 	}
 
+	if isLibrary {
+		// Without loader-API bindings the load is generic: the library's
+		// metaparameters stay open (§9.7.6), and a size that names one is not
+		// checked until it folds at a binding site.
+		var env map[string]int64
+		if len(metaparameters) > 0 {
+			env = values
+		}
+		closed := make(map[string]any, docIsets.len())
+		for n, d := range docIsets.m {
+			closed[n] = foldMountContribution(d, env)
+		}
+		if err := rejectNegativeIndexSetSizes(closed); err != nil {
+			return false, err
+		}
+	}
+
 	// --- expression-position substitution of the closed values ---
 	substituteClosedMetaparams(view, topTemplates, docIsets, values)
 

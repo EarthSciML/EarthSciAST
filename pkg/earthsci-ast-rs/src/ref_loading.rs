@@ -247,6 +247,7 @@ fn merge_subsystem_index_sets(
         // Two IDENTICAL declarations, one folded and one not, are otherwise a
         // `subsystem_index_set_conflict` — issue #198.
         let owned = crate::template_imports::fold_mount_contribution(raw, env);
+        crate::lower_expression_templates::reject_negative_index_set_size(n, &owned)?;
         let decl = &owned;
         if let Some(existing) = registry.get(n) {
             if !index_set_decls_equal(existing, decl) {

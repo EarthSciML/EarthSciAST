@@ -31,6 +31,7 @@ import {
   lowerExpressionTemplates,
   atLeastEmitVersion,
   materializeComponentBlock,
+  rejectNegativeIndexSetSizes,
 } from './lower-expression-templates.js'
 import { deepClone } from './object-utils.js'
 import { applyMountLiftOver } from './lift-over.js'
@@ -531,6 +532,7 @@ function mergeSubsystemIndexSets(
     // comparing, or two identical declarations collide (issue #198) and a
     // contribution the leaf could not size is published still symbolic.
     const decl = foldMountContribution(raw, rootEnv)
+    rejectNegativeIndexSetSizes({ [n]: decl })
     if (Object.prototype.hasOwnProperty.call(registry, n)) {
       if (!indexSetDeclEqual(registry[n], decl)) {
         throw new EsmMachineryError(
@@ -1019,6 +1021,7 @@ function foldNestedIndexSets(
       : {}
   for (const n of names) {
     const decl = foldMountContribution(leafRegistry[n], leafEnv)
+    rejectNegativeIndexSetSizes({ [n]: decl })
     if (Object.prototype.hasOwnProperty.call(isets, n)) {
       if (!indexSetDeclEqual(isets[n], decl)) {
         throw new EsmMachineryError(

@@ -538,7 +538,11 @@ func mergeSubsystemIndexSets(registry map[string]IndexSet, view map[string]any, 
 		return nil
 	}
 	for _, n := range sortedKeys(isetsRaw) {
-		b, err := json.Marshal(foldMountContribution(isetsRaw[n], rootEnv))
+		folded := foldMountContribution(isetsRaw[n], rootEnv)
+		if err := rejectNegativeIndexSetSizes(map[string]any{n: folded}); err != nil {
+			return err
+		}
+		b, err := json.Marshal(folded)
 		if err != nil {
 			return fmt.Errorf("subsystem index set %q from ref %q: %w", n, ref, err)
 		}

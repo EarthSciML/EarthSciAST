@@ -1482,6 +1482,14 @@
       }
     },
     {
+      "name": "code_index_set_size_negative",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeIndexSetSizeNegative"
+      }
+    },
+    {
       "name": "code_makearray_region_inverted",
       "kind": "constant",
       "tier": "extension",

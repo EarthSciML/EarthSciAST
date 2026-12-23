@@ -5559,5 +5559,29 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a76.3.1: only the bare-index definition `index(V, k) ~ faq{k}(\u2026)` takes its subscripts from the right-hand side's `output_idx`. A subscripted derivative does not, whether the subscript is inside or outside the `D`, so `k` is bound by nothing."
+  },
+  "index_set_size_negative_literal.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The set is written with size -2; its name holds a `/`, which the pointer escapes (`/index_sets/x~1cell/size`)."
+  },
+  "index_set_size_negative_folded.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The size `N - 3` folds to -2 at the default `N = 1`."
+  },
+  "index_set_size_negative_mounted.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "index_set_size_negative",
+    "notes": "Resolver-level invalid (esm-spec \u00a79.7.6 'Index-set size'). The document is schema-valid: the schema admits any integer or metaparameter expression as a size. The mounted file's own default gives `N - 3 = 0`, which is legal; the mount edge binds `N = 1`, which makes it -2. The refusal comes from resolving the mount."
   }
 }

@@ -1095,3 +1095,12 @@ with a pending question among its own clauses.
 - What the bindings do: every binding evaluates the shipped `lib/geometry.esm` template, so they agree with each other and with the model today; no probe distinguishes the readings.
 - Readings: (a) the §9.8.4 formulas are real-valued definitions, and the shipped template is one admissible binary64 realization (a binding that spelled them differently would conform); (b) the template's operation order is normative, as in §9.8.1–§9.8.2, and §9.8.4 should say so (and write the tolerance in the template's order).
 - Ruling: Ruled 2026-12-19: reading (a), real-valued definitions. DONE: §9.8.4 gains a paragraph saying the overlap formulas fix what is computed, not the binary64 order; the `lib/geometry.esm` bodies are one admissible realization, a binding that evaluates them in another order still conforms, and its areas are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (relative plus absolute band with a sliver floor, §5.8.2), while the candidate pair set and the conservation and partition-of-unity invariants stay exact. The padding clause compares two rings under one realization. The `planarRef` module comment in `Esm/Closed/Geometry/TemplateAst.lean` now says its operation order is the shipped template's, one admissible realization.
+
+## Q-176 esm-spec.md §9.7.6: what does a negative index-set size mean?
+- Clauses: `spec.9.7.6.index-set-size-not-negative`, `spec.9.7.6.index-set-size-open-not-checked`
+- Phase: 4
+- Found by: the comparison of arrays over empty index sets across the evaluators
+- Problem: No text says what an `interval` whose size is negative means, for example `N - 3` at `N = 1`. Every binding's validation accepted it; Julia then ran it as an empty set, Python failed during the solve and Rust crashed. A size of 0 is a separate case, which all three run.
+- Readings: (a) refuse it at load; (b) treat it as an empty set.
+- Recommendation: (a).
+- Ruling: (a), 2026-12-23. DONE: esm-spec §9.7.6 "Index-set size" and the §9.6.6 row `index_set_size_negative`, checked on the folded form as `makearray_region_inverted` is; all five bindings and the model (`Esm.Rewrite.Metaparameters`); fixtures `tests/invalid/index_set_size_negative_{literal,folded,mounted}.esm`, `tests/valid/index_set_size_zero_folded.esm` and `tests/valid/index_set_size_open_library.esm`.

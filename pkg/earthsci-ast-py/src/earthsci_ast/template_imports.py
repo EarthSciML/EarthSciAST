@@ -2629,6 +2629,16 @@ def resolve_template_machinery(
     _resolve_component_imports(root, base_dir, stack, doc_meta, doc_isets)
     values = _close_document_metaparameters(doc_meta, api_raw, mounted)
     _reject_metaparameter_shadowing(root, top_templates, doc_meta, doc_isets)
+    if is_library:
+        from .lower_expression_templates import reject_negative_index_set_sizes
+
+        # Without loader-API bindings the load is generic: the library's
+        # metaparameters stay open (esm-spec §9.7.6), and a size that names one
+        # is not checked until it folds at a binding site.
+        env = values if api_raw else {}
+        reject_negative_index_set_sizes(
+            {n: fold_mount_contribution(d, env) for n, d in doc_isets.items()}
+        )
     # Expression-position substitution folds THIS document's own closed
     # metaparameters and nothing else. An `expression_template_imports[k].bindings`
     # entry closes the metaparameters of the IMPORTED document (esm-spec §9.7.6

@@ -136,6 +136,9 @@ const (
 	// CodeMakearrayRegionOutOfRange: a non-empty `makearray` region starts
 	// below position 1 on some axis (esm-spec §4.3.2).
 	CodeMakearrayRegionOutOfRange = "makearray_region_out_of_range"
+	// CodeIndexSetSizeNegative: an `interval` index set has a negative integer
+	// size (esm-spec §9.7.6).
+	CodeIndexSetSizeNegative = "index_set_size_negative"
 	// CodeApplyExpressionTemplateVersionTooOld: a file declaring esm < 0.4.0
 	// carries `operators` or `apply_operator`.
 	CodeApplyExpressionTemplateVersionTooOld = "operator_version_too_old"

@@ -2473,7 +2473,10 @@ def _merge_subsystem_index_sets(
     importer."""
     if not isinstance(loaded_index_sets, dict):
         return
-    from .lower_expression_templates import ExpressionTemplateError
+    from .lower_expression_templates import (
+        ExpressionTemplateError,
+        reject_negative_index_set_sizes,
+    )
     from .template_imports import fold_mount_contribution
 
     for n, decl in loaded_index_sets.items():
@@ -2483,6 +2486,7 @@ def _merge_subsystem_index_sets(
         # comparing, or two identical declarations collide (issue #198) and a
         # contribution the leaf could not size is published still symbolic.
         decl = fold_mount_contribution(decl, root_env or {})
+        reject_negative_index_set_sizes({n: decl})
         if n in registry:
             if not _index_set_deep_equal(registry[n], decl):
                 raise ExpressionTemplateError(
