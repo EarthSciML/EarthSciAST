@@ -199,20 +199,18 @@ end
 # (`_combine_with_reducer`, and the explicit `rhs_zerobar` literal in
 # `_compile_faq_percell!`) — e.g. an emission record outside the grid sums
 # to 0 under `(+, 0)`.
-# Contracted iterators come from integer ranges. A unit stride (including a
-# ragged row's active prefix) gives the rank directly. Search stepped ranges
-# in their own direction, without walking a dense axis for each output cell.
+# Contracted iterators are integer ranges, often materialized as vectors.
+# Recover the signed stride so each candidate takes constant work.
 function _aggregate_axis_rank(it, value::Int)
     isempty(it) && return 0
-    lo, hi = first(it), last(it)
-    if lo <= value <= hi
-        rank = hi - lo == length(it) - 1 ? value - lo + 1 : searchsortedfirst(it, value)
-    elseif hi <= value <= lo
-        rank = lo - hi == length(it) - 1 ? lo - value + 1 : searchsortedfirst(it, value; rev = true)
-    else
-        return 0
-    end
-    return rank <= length(it) && it[rank] == value ? rank : 0
+    start = first(it)
+    value == start && return 1
+    length(it) == 1 && return 0
+    stride = it[2] - start
+    delta = value - start
+    stride == 1 && return 0 <= delta < length(it) ? delta + 1 : 0
+    offset, remainder = divrem(delta, stride)
+    return remainder == 0 && 0 <= offset < length(it) ? offset + 1 : 0
 end
 
 function _foreach_aggregate_term_gated(

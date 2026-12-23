@@ -673,16 +673,16 @@ end
 
 # Track input-axis reads as well as admitted tuples. Counting only emitted
 # terms would miss a rank dictionary rebuilt from the dense axis at each row.
-struct CountedJoinAxis <: AbstractVector{Int}
-    size::Int
+struct CountedJoinAxis{R} <: AbstractVector{Int}
+    values::R
     reads::Base.RefValue{Int}
 end
-Base.size(axis::CountedJoinAxis) = (axis.size,)
-Base.getindex(axis::CountedJoinAxis, i::Int) = (axis.reads[] += 1; i)
+Base.size(axis::CountedJoinAxis) = size(axis.values)
+Base.getindex(axis::CountedJoinAxis, i::Int) = (axis.reads[] += 1; axis.values[i])
 
 @testset "ragged pair ranks do not scan the dense axis per row" begin
     for n in (32, 256)
-        dense = CountedJoinAxis(n, Ref(0))
+        dense = CountedJoinAxis(1:n, Ref(0))
         gate = ESS._JoinGate(
             "k", "j", Dict(1 => 1, 2 => 2), Dict(n => 1, 2 => 2),
             ESS._OverlapIndex(Set([(1, n), (2, 2)]))
@@ -697,5 +697,22 @@ Base.getindex(axis::CountedJoinAxis, i::Int) = (axis.reads[] += 1; i)
             @test terms == (isodd(row) ? [(n, 1)] : [(2, 2), (n, 1)])
         end
         @test dense.reads[] <= 6n
+    end
+end
+
+@testset "stepped pair ranks take constant reads per candidate" begin
+    for n in (32, 1024), values in (1:2:2n, (2n - 1):-2:1)
+        axis = CountedJoinAxis(values, Ref(0))
+        gate = ESS._JoinGate(
+            "x", "y", Dict{Int, Int}(), Dict{Int, Int}(),
+            ESS._OverlapIndex(Set((i, i) for i in 1:2n))
+        )
+        terms = Tuple{Int, Int}[]
+        ESS._foreach_aggregate_term(
+            t -> push!(terms, t), nothing, ["x", "y"],
+            [1:2n, axis], [gate], nothing, 0.0
+        )
+        @test terms == [(i, i) for i in values]
+        @test axis.reads[] <= 6n
     end
 end
