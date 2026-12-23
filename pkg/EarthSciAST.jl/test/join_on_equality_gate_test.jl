@@ -656,6 +656,21 @@ end
     end
 end
 
+@testset "overlap pairs follow product order without building the sorted index" begin
+    pairs = Set([(257, 1), (1, 257), (1, 1), (256, 2)])
+    index = ESS._OverlapIndex(pairs)
+    gate = ESS._JoinGate("x", "z", Dict{Int, Int}(), Dict{Int, Int}(), index)
+    # Both ranks span multiple bytes. The middle loop restarts the inner
+    # partners for each level, including when the outer position has two.
+    terms = NTuple{3, Int}[]
+    ESS._foreach_aggregate_term(
+        t -> push!(terms, t), nothing, ["x", "y", "z"],
+        [1:257, 1:2, 1:257], [gate], nothing, 0.0
+    )
+    @test terms == [(x, y, z) for z in 1:257 for y in 1:2 for x in 1:257 if (x, z) in pairs]
+    @test index.sorted === nothing
+end
+
 # Track input-axis reads as well as admitted tuples. Counting only emitted
 # terms would miss a rank dictionary rebuilt from the dense axis at each row.
 struct CountedJoinAxis <: AbstractVector{Int}

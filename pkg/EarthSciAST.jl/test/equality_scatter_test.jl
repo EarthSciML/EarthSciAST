@@ -812,6 +812,14 @@ _sx_ragged_ics(uval) = Dict{String, Any}("M.u[$i]" => v for (i, v) in enumerate(
             a, b = _sx_check(gated(n), ics; form = :table)
             # The candidates once, not once per output cell.
             @test get(a.tally, :vi_enum_visits, 0) == n + 1
+
+            # The level loop falls between q and r in the product.
+            doc = gated(n)
+            rhs = doc["models"]["M"]["equations"][2]["rhs"]
+            rhs["ranges"]["qlevel"] = Any[1, 2]
+            rhs["expr"] = _sx("*", rhs["expr"], "qlevel")
+            layered, _ = _sx_check(doc, ics; form = :table)
+            @test get(layered.tally, :vi_enum_visits, 0) == 2 * (n + 1)
         end
     end
 
