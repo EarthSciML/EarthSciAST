@@ -111,26 +111,43 @@ end
 
 const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, v) in _SUBSCRIPT_OPS)
 
+_subscript_op_args(x::ASTExpr) = (nothing, ())
+_subscript_op_args(x::OpExpr) = (Symbol(x.op), x.args)
+_subscript_op_args(x::_Node) = x.kind === _NK_OP ? (x.op, x.children) : (nothing, ())
+
+# Simplification can move a negation from either operand outside the quotient.
+# Round that form using floor(-q) = -ceil(q) and ceil(-q) = -floor(q).
+function _subscript_rounding(op::Symbol, operand)
+    inner_op, args = _subscript_op_args(operand)
+    negated = inner_op === :neg || (inner_op === :- && length(args) == 1)
+    if negated
+        inner_op, args = _subscript_op_args(only(args))
+        op = op === :floor ? :ceil : :floor
+    end
+    return inner_op === :/ && length(args) == 2 ? (op, args, negated) : nothing
+end
+
 """
-    _subscript_eval_op(op::Symbol, c, ev, quotient) -> Union{Int,Nothing}
+    _subscript_eval_op(op::Symbol, c, ev) -> Union{Int,Nothing}
 
 Evaluate the subscript operator `op` over the operand list `c`, the one
-definition the integer evaluators share: `ev(x)::Int` evaluates an operand, and
-`quotient(x)` returns the operand pair of `x` when `x` is a two-operand `/`
-(for `floor`/`ceil`), else `nothing`. `ifelse` evaluates only the taken branch,
+definition the integer evaluators share. `ev(x)::Int` evaluates an operand.
+`ifelse` evaluates only the taken branch,
 and `and`/`or` stop at the first operand that decides them.
 `nothing` when `op` is not a subscript operator.
 """
-function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
+function _subscript_eval_op(op::Symbol, c, ev::E) where {E}
     ar = get(_SUBSCRIPT_OP_ARITY, op, nothing)
     ar === nothing && return nothing
     length(c) in ar || _throw_op_arity(op, length(c))
     if op === :ifelse
         return ev(c[1]) != 0 ? ev(c[2]) : ev(c[3])
     elseif op === :floor || op === :ceil
-        q = quotient(c[1])
-        q === nothing && return ev(c[1])
-        return _subscript_rounded_quotient(op, ev(q[1]), ev(q[2]))
+        rounding = _subscript_rounding(op, c[1])
+        rounding === nothing && return ev(c[1])
+        round_op, q, negated = rounding
+        v = _subscript_rounded_quotient(round_op, ev(q[1]), ev(q[2]))
+        return negated ? -v : v
     elseif op === :neg || (op === :- && length(c) == 1)
         return -ev(c[1])
     elseif op === :not
@@ -174,10 +191,7 @@ function _index_int(n::_Node, counter = getindex)::Int
         end
         return _runtime_sub(@inbounds cg.flat[off])
     elseif k === _NK_OP
-        v = _subscript_eval_op(
-            n.op, n.children, x -> _index_int(x, counter),
-            q -> (q.kind === _NK_OP && q.op === :/ && length(q.children) == 2) ? q.children : nothing
-        )
+        v = _subscript_eval_op(n.op, n.children, x -> _index_int(x, counter))
         v === nothing || return v
     end
     throw(

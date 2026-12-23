@@ -592,12 +592,14 @@ function _exact_int_value(e::ASTExpr, names)::Bool
     o.op == "ifelse" && length(o.args) == 3 &&
         return _exact_int_value(o.args[2], names) && _exact_int_value(o.args[3], names)
     if o.op in ("floor", "ceil") && length(o.args) == 1
-        quotient = only(o.args)
-        if quotient isa OpExpr && quotient.op == "/" && length(quotient.args) == 2
-            numerator, divisor = quotient.args
+        operand = only(o.args)
+        rounding = _subscript_rounding(Symbol(o.op), operand)
+        if rounding !== nothing
+            _, args, _ = rounding
+            numerator, divisor = args
             return divisor isa IntExpr && !iszero(divisor.value) && _exact_int_value(numerator, names)
         end
-        return _exact_int_value(quotient, names)
+        return _exact_int_value(operand, names)
     end
     o.op in ("+", "-", "*", "min", "max") || return false
     return all(a -> _exact_int_value(a, names), o.args)
