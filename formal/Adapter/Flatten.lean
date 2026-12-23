@@ -1,4 +1,5 @@
 import Adapter.CouplingImports
+import Adapter.FlattenLift
 import Adapter.FlattenReactions
 import Adapter.FlattenRegions
 import Adapter.FlattenShapes
@@ -436,10 +437,14 @@ private structure Equation where
   lhs : Json
   rhs : Json
   contributions : List Contribution
+  /-- The grid a lift ranges the right-hand side over. The contributions are what
+  is inside its `faq`. -/
+  grid : Option Lift.Grid := none
 
 /-- The equation with a new contribution list and the right-hand side it folds to. -/
 private def Equation.withTerms (equation : Equation) (contributions : List Contribution) : Equation :=
-  { equation with rhs := foldTerms contributions, contributions }
+  let body := foldTerms contributions
+  { equation with rhs := (equation.grid.map (·.wrap body)).getD body, contributions }
 
 /-- The conventional coordinate names of §4.9.1 clause (iii). -/
 private def conventionalCoordinates : List String := ["x", "y", "z", "lon", "lat", "lev"]
@@ -691,7 +696,7 @@ private def readEquations (names : Esm.Flatten.Registry) (component : Component)
     let some lhs := get equation "lhs" | throw (invalid s!"{owner}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{owner}: missing equation rhs")
     let equation : Equation :=
-      ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])]⟩
+      ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])], none⟩
     unless equation.mentionsIc do
       let outputs := if opName rhs == some "faq" && opName lhs == some "index" then
           ((get rhs "output_idx").map Esm.Rewrite.Imports.strings).getD []
@@ -712,6 +717,19 @@ private structure Flat where
   merged : List (String × String) := []
   /-- Reported, not refused (`operator_compose_partial_merge`). -/
   warnings : List Json := []
+  /-- §10.5: what a `variable_map` with a non-pointwise `lifting` feeds, by the
+  component it feeds, and the components of a non-pointwise `operator_compose`. -/
+  scalarReads : List (String × String) := []
+  elementwiseOnly : List String := []
+
+/-- Whether an entry's `lifting` is present and not pointwise. -/
+private def nonPointwise (index : Nat) (entry : Json) : Except Failure Bool :=
+  match get entry "lifting" with
+  | none | some .null | some (.str "pointwise") => .ok false
+  | some (.str name) =>
+    if ["broadcast", "mean", "integral"].contains name then .ok true
+    else .error (invalid s!"coupling[{index}] has an unknown lifting {name}")
+  | _ => .error (invalid s!"coupling[{index}] has a lifting that is not a name")
 
 /-- Append new equations within each top-level slot, preserving order. -/
 private def appendInSlots (roots : List String) (equations added : List Equation) : List Equation :=
@@ -757,8 +775,7 @@ private def adoptShape (flat : Flat) (source : String) (target : Variable) : Exc
 private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks : Std.HashMap String Nat)
     (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
-  if (get entry "type" >>= string?) != some "variable_map" || hasContent entry "lifting" then
-    throw (unsupported s!"coupling[{index}] is outside the modelled variable_map")
+  let nonPointwise ← nonPointwise index entry
   let some authoredSource := get entry "from" >>= string? | throw (invalid s!"coupling[{index}] is missing from")
   let some authoredTarget := get entry "to" >>= string? | throw (invalid s!"coupling[{index}] is missing to")
   unless names.contains authoredSource && names.contains authoredTarget do
@@ -773,6 +790,7 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
   -- still denotes an expression transform and authors an observed equation.
   if let some (.obj _) := get authored "transform" then
     if factor.isSome then throw (invalid "an expression transform cannot carry a factor")
+    if nonPointwise then throw (unsupported s!"coupling[{index}]: lifting on an expression transform")
     let rename := fun name => (flat.merged.lookup name).getD name
     let body ← mapExpr (qualifyScoped names time s!"coupling[{index}].transform" rename) .equation transform
     unless references source body do
@@ -782,7 +800,7 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
     let declaration := set declaration "type" (.str "unknown")
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
     let equation : Equation := ⟨targetVariable.owner, rootOf targetVariable.owner, .str target, body,
-      [(body, [.obj [("coupling", int index)]])]⟩
+      [(body, [.obj [("coupling", int index)]])], none⟩
     let ownerRank := ownerRanks[equation.owner]?.getD ownerRanks.size
     let rootRank := rootRanks[equation.slot]?.getD rootRanks.size
     let (before, after) := flat.equations.span fun old =>
@@ -801,6 +819,9 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
   let factor := factor.getD (int 1)
   let .num _ := factor | throw (invalid "variable_map factor must be numeric")
   let unscaled := Esm.Rewrite.sameValue factor (int 1)
+  let flat := if nonPointwise then
+      { flat with scalarReads := (rootOf targetVariable.owner, source) :: flat.scalarReads }
+    else flat
   let rule := s!"variable_map({authoredSource} -> {authoredTarget}, transform={transform})"
   let rule := if unscaled then rule else rule ++ s!" [factor={Doc.render factor}]"
   let flat := { flat with couplingRules := flat.couplingRules ++ [(index, rule)] }
@@ -1167,18 +1188,26 @@ private def applyCompose (roots : List String) (index : Nat) (flat : Flat) (entr
       s!"{entry.key}->{entry.value}*{renderFactor entry.factor}") ++ "]"
   let rule := s!"operator_compose({a} + {b})" ++ translateText
   let couplingRules := flat.couplingRules ++ [(index, rule)]
-  return { flat with decls, equations, merged, warnings, couplingRules }
+  let elementwiseOnly := (if ← nonPointwise index entry then [a, b] else []) ++ flat.elementwiseOnly
+  return { flat with decls, equations, merged, warnings, couplingRules, elementwiseOnly }
 
 private def sortedNames (names : List String) : List String :=
   names.eraseDups.mergeSort (fun a b => decide (a ≤ b))
 
-private def checkReactionConflicts (components : List Component) (equations : List (List Equation)) :
-    Except Failure Unit := do
-  let participants := components.flatMap (fun component =>
-    component.payload.reactionParticipants.getD [])
+/-- esm-libraries-spec §4.7.5, "Conflict detection". A tendency whose component an
+`operator_compose` composes with the species' reaction system is not a conflict:
+the composition sums the two (QUESTIONS.md Q-156). -/
+private def checkReactionConflicts (composed : List (String × String)) (components : List Component)
+    (equations : List (List Equation)) : Except Failure Unit := do
+  let participants := components.flatMap fun component =>
+    component.payload.reactionParticipants.getD []
   let conflicts := (components.zip equations).flatMap fun (component, equations) =>
     if component.payload.reactionParticipants.isSome then []
-    else (equations.filterMap (derivativeTarget ·.lhs)).filter participants.contains
+    else
+      let root := component.path.headD ""
+      (equations.filterMap (derivativeTarget ·.lhs)).filter fun name =>
+        participants.contains name && !composed.contains (root, rootOf name) &&
+          !composed.contains (rootOf name, root)
   unless conflicts.isEmpty do
     throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames conflicts)⟩
 
@@ -1266,20 +1295,50 @@ private def checkCover (indexSets : Entries) (var : Variable) (writers : List Js
   | .overlap cell => refuse cell "is written twice"
   | .outside cell => refuse cell "is written outside the declared index space"
 
-/-- What a pointwise lift (esm-libraries-spec §4.7.5) would change is refused. A
-scalar state is a candidate when its derivative's right-hand side holds an
-operator `makearray` or has decided, non-empty axes. -/
-private def refuseLift (system : Shapes.System) (states : List Variable) (equations : List Equation) :
-    Except Failure Unit := do
-  let scalar := Std.HashSet.ofList ((states.filter fun var => (var.shape?.getD []).isEmpty).map (·.name))
-  let mut known : Shapes.Known := {}
-  for equation in equations do
-    if let some name := scalarTarget equation.lhs "D" then
-      if scalar.contains name then
-        let (axes, next) := (Shapes.axes system [] equation.rhs).run known
-        known := next
-        if Shapes.hasMakearray equation.rhs || !(axes.getD []).isEmpty then
-          throw (unsupported s!"pointwise lift of {name}")
+/-- The two lifts, on the coupled equations (esm-libraries-spec §4.7.5: after step
+3, before step 3a). `states` are the state variables that declare no shape and
+that no equation writes element by element. -/
+private def liftPointwise (system : Shapes.System) (indexSets : Entries) (flat : Flat)
+    (states : List Variable) (equations : List Equation) : Except Failure (Lift.Result × List Equation) := do
+  let derivatives := Std.HashMap.ofList (equations.filterMap fun equation =>
+    (scalarTarget equation.lhs "D").map (·, equation.rhs))
+  -- Candidates are taken in equation order, then the states no equation has.
+  let position := Std.HashMap.ofList ((equations.filterMap fun e => scalarTarget e.lhs "D").zipIdx)
+  let states := states.mergeSort fun a b =>
+    position[a.name]?.getD equations.length ≤ position[b.name]?.getD equations.length
+  let result ← Lift.decide system {
+    states := states.map fun var => ⟨var.name, rootOf var.owner, derivatives[var.name]?⟩
+    indexSets, scalarReads := flat.scalarReads, elementwiseOnly := flat.elementwiseOnly }
+  let grids := Std.HashMap.ofList result.grids
+  let system := { system with
+    applications := true
+    shapes := result.grids.foldl (init := system.shapes) fun shapes (name, grid) =>
+      shapes.insert name (some grid.axes) }
+  let equations ← equations.mapM fun equation => do
+    let some name := scalarTarget equation.lhs "D" | return equation
+    let some grid := grids[name]? | return equation
+    let operator := !grid.loops.isEmpty
+    let grid := if operator then grid
+      else Lift.Grid.fresh grid.axes (equation.lhs :: equation.contributions.map Prod.fst)
+    let terms ← equation.contributions.mapM fun (expr, origins) =>
+      return (← (Lift.cell system grid operator [] expr).run' {}, origins)
+    let element := set equation.lhs "args" (.arr [← grid.gather (.str name) grid.axes])
+    return { equation with lhs := grid.wrap element, grid }.withTerms terms
+  return (result, equations)
+
+/-- §9.6.11: the elementwise lift of a right-hand side that applies a definition to
+an array, over the target's index sets, or the union of its operands' when the
+target declares none. -/
+private def elementwiseGrid (system : Shapes.System) (declared : Option (List String)) (rhs : Json) :
+    Except Failure (Option Lift.Grid) := do
+  if declared == some [] then return none
+  unless ← (Lift.holdsApplication system rhs).run' {} do return none
+  let axes ← match declared with
+    | some axes => pure axes
+    | none => match ((Shapes.axes system [] rhs).run {}).1 with
+      | some axes => pure axes
+      | none => throw (unsupported "elementwise application beside an array whose index sets are undecided")
+  return some (Lift.Grid.fresh axes [rhs])
 
 private def encode (document : Json) (roots reactionOwners : List String) (flat : Flat) :
     Except Failure Json := do
@@ -1364,23 +1423,49 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
     shapes := Std.HashMap.ofList (flat.decls.map fun var => (var.name, var.shape?))
     definitions := Std.HashMap.ofList (equations.filterMap fun equation =>
       (string? equation.lhs).map (·, equation.rhs)) }
-  refuseLift shapes states equations
+  let (lift, lifted) ← liftPointwise shapes indexSets flat
+    (states.filter fun var => (var.shape?.getD []).isEmpty && !arrayed.contains var.name) equations
+  let grids := Std.HashMap.ofList lift.grids
+  let targets := equations.map fun equation => scalarTarget equation.lhs "D"
+  let shapes := { shapes with
+    applications := true
+    shapes := lift.grids.foldl (init := shapes.shapes) fun shapes (name, grid) => shapes.insert name (some grid.axes)
+    definitions := Std.HashMap.ofList (lifted.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)) }
   let settle (expr : Json) : Except Failure Json := (Shapes.settle shapes [] expr).run' {}
   let settleEquation (equation : Equation) : Except Failure Equation := do
+    let name := (string? equation.lhs).orElse fun _ => scalarTarget equation.lhs "D"
+    let grid ← match equation.grid, name with
+      | none, some name => elementwiseGrid shapes ((shapes.shapes[name]?).getD none) equation.rhs
+      | _, _ => pure none
+    let equation ← match grid with
+      | none => pure equation
+      | some grid => do
+        let terms ← equation.contributions.mapM fun (expr, origins) =>
+          return (← (Lift.cell shapes grid false [] expr).run' {}, origins)
+        pure ({ equation with grid := some grid }.withTerms terms)
+    -- A declared scalar's equation is never lifted, so an application in it stands (§9.6.11).
+    let scalar := name.any fun name => shapes.shapes[name]? == some (some [])
+    let settle := if scalar then pure ∘ Shapes.unmarked else settle
     let terms ← equation.contributions.mapM fun (expr, origins) => return (← settle expr, origins)
     return { equation with lhs := ← settle equation.lhs }.withTerms terms
-  equations ← equations.mapM settleEquation
+  equations ← lifted.mapM settleEquation
   initialization ← initialization.mapM settleEquation
-  initial ← initial.mapM fun (name, rhs) => return (name, ← settle rhs)
+  initial ← initial.mapM fun (name, rhs) => do
+    let rhs ← match ← elementwiseGrid shapes ((shapes.shapes[name]?).getD none) rhs with
+      | none => pure rhs
+      | some grid => grid.wrap <$> (Lift.cell shapes grid false [] rhs).run' {}
+    return (name, ← settle rhs)
   let settleVariable (var : Variable) : Except Failure Variable :=
     return { var with declaration := ← settle var.declaration }
   let parameters ← parameters.mapM settleVariable
-  let states ← states.mapM settleVariable
+  let states ← states.mapM fun var => do
+    let var ← settleVariable var
+    let some grid := grids[var.name]? | return var
+    return { var with declaration := set var.declaration "shape" (.arr (grid.axes.map .str)) }
   let observed ← observed.mapM settleVariable
   let tendencies : Tendencies.System := {
     arrayed := arrayed.contains
-    tendencies := equations.filterMap fun equation =>
-      (scalarTarget equation.lhs "D").map (·, equation.rhs)
+    tendencies := (targets.zip equations).filterMap fun (target, equation) => target.map (·, equation.rhs)
     definitions := equations.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)
     parameters := (Variable.keys parameters).foldl Std.HashSet.insert {}
   }
@@ -1410,9 +1495,10 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
     ("discrete_parameters", Variable.mapOf discrete), ("equations", .arr (equations.map Equation.encode)),
     ("continuous_events", .arr []), ("discrete_events", .arr []),
     ("domain", (get document "domain").getD .null), ("metadata", metadata),
-    ("index_sets", (get document "index_sets").getD (.obj [])), ("template_registry", .obj []),
+    ("index_sets", .obj (indexSets ++ lift.synthetic)), ("template_registry", .obj []),
     ("field_ics", .arr (initial.map fun (name, rhs) => .obj [("target", .str name), ("rhs", rhs)])),
-    ("loader_fields", .arr loaders.flatten), ("lifted_shapes", .obj []),
+    ("loader_fields", .arr loaders.flatten), ("lifted_shapes", .obj (states.filterMap fun var =>
+      grids[var.name]?.map fun grid => (var.name, lift.sizes indexSets grid))),
     ("initialization_equations", .arr (initialization.map Equation.encode)),
     ("system_kind", .str kind)]
 
@@ -1443,7 +1529,11 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
   let decls ← decls.mapM fun var =>
     Variable.mapNames (qualify registry (Esm.Scoping.segments var.owner)) var
   let componentEquations ← components.mapM (readEquations registry)
-  checkReactionConflicts components componentEquations
+  let composed := (← readList document "coupling").filterMap fun entry =>
+    match get entry "type", get entry "systems" with
+    | some (.str "operator_compose"), some (.arr [.str a, .str b]) => some (a, b)
+    | _, _ => none
+  checkReactionConflicts composed components componentEquations
   let equations := componentEquations.flatten
   let parameterNames := Std.HashSet.ofList (Variable.keys (decls.filter Variable.isParameter))
   for equation in equations do
@@ -1476,7 +1566,7 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
 
 /-- Flatten resolved models and reaction systems, retaining ordered declarations,
 scoped parameter updates and provenance, with the warnings flattening reports
-(`operator_compose_partial_merge`). The scalar subset has no spatial promotion. -/
+(`operator_compose_partial_merge`). -/
 def flattenReporting (document authored : Json) : Except Failure (Json × List Json) := do
   SubsystemMounts.checkComponentKeys document
   SubsystemMounts.checkDottedDeclarationKeys document

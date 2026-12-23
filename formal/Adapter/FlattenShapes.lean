@@ -16,6 +16,15 @@ structure System where
   shapes : Std.HashMap String (Option (List String))
   /-- The right-hand side of each unknown a bare left-hand side defines. -/
   definitions : Std.HashMap String Json
+  /-- Read an elementwise application (§9.6.11) as the array it denotes. The
+  pointwise lift, which runs first, reads its expansion (§4.7.5). -/
+  applications : Bool := false
+
+/-- The value-position arguments of a definition's expansion. -/
+def valueArguments (tree : Json) : List Json :=
+  match get tree Rewrite.valueArgumentsField with
+  | some (.arr arguments) => arguments
+  | _ => []
 
 /-- An ordered list of index sets, empty for a scalar; `none` is *undecided*. -/
 abbrev Axes := Option (List String)
@@ -27,9 +36,9 @@ abbrev Known := Std.HashMap String Axes
 private def union (parts : List Axes) : Axes :=
   (parts.mapM id).map fun parts => parts.flatten.eraseDups
 
-/-- The operators §4.3.4 aligns element by element, by exclusion: every other core
-operator has a rule of its own or is undecided. -/
-private def structural : List String :=
+/-- The core operators with a rule of their own or none: §4.3.4 aligns the
+operands of every other one element by element. -/
+def structural : List String :=
   ["ic", "Pre", "enum", "const", "faq", "makearray", "index", "broadcast", "reshape",
     "transpose", "concat", "apply_operator", "D"]
 
@@ -50,6 +59,11 @@ private partial def nameAxes (system : System) (name : String) : StateM Known Ax
 
 /-- The value axes of `tree` under the loop symbols `bound`. -/
 partial def axes (system : System) (bound : List String) (tree : Json) : StateM Known Axes := do
+  let read := if system.applications then valueArguments tree else []
+  if read.isEmpty then nodeAxes system bound tree
+  else return union ((← nodeAxes system bound tree) :: (← read.mapM (axes system bound)))
+
+private partial def nodeAxes (system : System) (bound : List String) (tree : Json) : StateM Known Axes := do
   match tree with
   | .num _ | .bool _ => return some []
   | .str name => if Esm.Flatten.isLoop bound name then return some [] else nameAxes system name
@@ -90,20 +104,36 @@ partial def hasMakearray : Json → Bool
       fields.any fun (key, value) => key != Rewrite.valueArgumentsField && hasMakearray value
   | _ => false
 
-/-- Remove `Rewrite.valueArgumentsField`. An application that reads an array in a
-value position is elementwise (§9.6.11), which the caller's lift has to write;
-until it does, `none`. -/
+/-- Whether the value arguments of an application, read under `bound`, are arrays:
+the application is then elementwise (§9.6.11). -/
+def isElementwise (system : System) (bound : List String) (tree : Json) :
+    StateT Known (Except Failure) Bool := do
+  let mut elementwise := false
+  for argument in valueArguments tree do
+    let (answer, known) := (axes system bound argument).run (← getThe Known)
+    set known
+    match answer with
+    | some [] => pure ()
+    | some _ => elementwise := true
+    | none => throw ⟨"unsupported_construct", "definition applied to an argument whose shape is undecided"⟩
+  return elementwise
+
+/-- `tree` without `Rewrite.valueArgumentsField`. -/
+partial def unmarked : Json → Json
+  | .arr items => .arr (items.map unmarked)
+  | .obj fields => .obj ((fields.filter (·.1 != Rewrite.valueArgumentsField)).map fun (key, value) =>
+      (key, unmarked value))
+  | leaf => leaf
+
+/-- `unmarked`, for an expression whose elementwise
+applications have been lifted; one left is refused. -/
 partial def settle (system : System) (bound : List String) (tree : Json) :
     StateT Known (Except Failure) Json := do
   match tree with
   | .arr items => return .arr (← items.mapM (settle system bound))
   | .obj fields =>
-    if let some (.arr arguments) := get tree Rewrite.valueArgumentsField then
-      for argument in arguments do
-        let (answer, known) := (axes system bound argument).run (← getThe Known)
-        set known
-        unless answer == some [] do
-          throw ⟨"unsupported_construct", "elementwise application of a definition to an array argument"⟩
+    if ← isElementwise system bound tree then
+      throw ⟨"unsupported_construct", "elementwise application of a definition inside an array node"⟩
     let inner := Esm.Rewrite.loopNames fields ++ bound
     let fields ← (fields.filter (·.1 != Rewrite.valueArgumentsField)).mapM fun (key, value) =>
       return (key, ← settle system inner value)

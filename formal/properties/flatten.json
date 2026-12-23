@@ -169,6 +169,26 @@
       "lean_statement": "∀ (boxes : List Esm.Flatten.Regions.Box) (rank : Nat), (∀ box ∈ boxes, box.length = rank) → ∀ (space : Esm.Flatten.Regions.Box), Esm.Flatten.Regions.bounding boxes = some space → ∀ (other : Esm.Flatten.Regions.Box), (∀ cell, space.contains cell = true → other.contains cell = true) ↔ ∀ cell, 1 ≤ Esm.Flatten.Regions.writes boxes cell → other.contains cell = true",
       "status": "proven",
       "theorem": "Esm.Flatten.Regions.bounding_least"
+    },
+    {
+      "id": "P-lift-one-grid-per-component",
+      "clauses": [
+        "spec.10.5.lift-two-grids-refused"
+      ],
+      "statement": "The check that a pointwise-lifted component has one grid finds no conflict if and only if every two of the component's candidates name the same index sets, in any order, for every list of candidates. The adapter calls it for each component's candidates, and again, with the component's grid as the first entry, once the search has settled; how a candidate's index sets are read from its right-hand side (`Adapter/FlattenLift.lean`, `Adapter/FlattenShapes.lean`) is tested, not proved.",
+      "lean_statement": "∀ (candidates : List Esm.Flatten.Lift.Candidate), Esm.Flatten.Lift.conflict candidates = none ↔ ∀ a ∈ candidates, ∀ b ∈ candidates, ∀ axis, axis ∈ a.axes ↔ axis ∈ b.axes",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Lift.conflict_eq_none_iff"
+    },
+    {
+      "id": "P-lift-two-grids-refusal-names-two-states",
+      "clauses": [
+        "spec.10.5.lift-two-grids-refused"
+      ],
+      "statement": "When the check refuses, the two entries it names are both candidates and name different sets of index sets. In the check made after the search has settled, the first entry is the component's grid, named by the component. Same limits as P-lift-one-grid-per-component.",
+      "lean_statement": "∀ {candidates : List Esm.Flatten.Lift.Candidate} {a b : Esm.Flatten.Lift.Candidate}, Esm.Flatten.Lift.conflict candidates = some (a, b) → a ∈ candidates ∧ b ∈ candidates ∧ ¬ ∀ axis, axis ∈ a.axes ↔ axis ∈ b.axes",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Lift.conflict_witness"
     }
   ],
   "superseded_properties": [
