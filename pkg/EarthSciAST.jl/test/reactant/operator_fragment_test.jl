@@ -468,7 +468,7 @@ end
         )
         side(name) = _op("ifelse", _op(">", name, 0), 1, 2)
         table(rows, scale) = [[scale * r, scale * r + 40] for r in 1:rows]
-        function scalar_program(rhs)
+        function scalar_program(rhs; key = nothing)
             variables = Dict{String, Any}(
                 "K" => Dict("type" => "parameter", "default" => collect(1.0:n) .^ 2, "shape" => ["row"]),
                 "B" => Dict("type" => "parameter", "default" => table(n, 1.0), "shape" => ["row", "col"]),
@@ -476,6 +476,11 @@ end
             )
             for (name, _) in rhs
                 variables[name] = Dict("type" => "unknown", "default" => 1.0)
+            end
+            if key !== nothing
+                variables["id"] = Dict(
+                    "type" => "parameter", "default" => key, "units" => "1", "element_type" => "Float64"
+                )
             end
             doc = Dict(
                 "esm" => "2.4.0", "metadata" => Dict("name" => "Batched tables"),
@@ -556,6 +561,18 @@ end
                 scalar_program(["a" => past_end2(4, "a"), "b" => past_end2(7, "b")]),
                 ([1.0, 2.0], [-3.0, 0.5]), [2]
             )
+        end
+
+        @testset "batched selectors compare adjacent binary64 keys exactly" begin
+            keys = (2260007000, 2260007001)
+            @test Float32(keys[1]) == Float32(keys[2])
+            lookup(key) = _ix("K", _op("ifelse", _op("==", "id", key), 1, 2))
+            for key in keys
+                prog = scalar_program(["a" => lookup(keys[1]), "b" => lookup(keys[2])]; key)
+                ir = operator_ir(prog; unspecified_eltype = Float32)
+                @test ir.binary64_keys == ["M.id"]
+                compare(prog, ([1.0, 1.0],), [2])
+            end
         end
 
         @testset "a guard rounds in the fragment's precision" begin
@@ -1346,6 +1363,20 @@ end
         inside = Int32[2 1 3]
         args = (ConcreteRArray(u), ConcreteRArray(Float64[]), p, t, (), ConcreteRArray(inside))
         @test Array(run(args...)) ≈ native_lanes(prog, inside, u)
+
+        # At i = 3 the floor and ceil of -(i / 2) select distinct entries.
+        # Check the traced gather against literal values, independently of
+        # the native evaluator's quotient-rounding helper.
+        for (rounding, expected) in (("floor", 10.0), ("ceil", 20.0))
+            sub = _op("+", 3, _op(rounding, _op("-", _op("/", "i", 2))))
+            prob = cell_problem(["u" => _ix("data", sub)]; arrays = Dict("data" => (data, "cell")))
+            prog = rhs_program(prob)
+            fl = emit_fragment(operator_ir(prog; target = Lanes(:cells, ["cell"], 3)))
+            p = ConcreteRArray(parameter_vector(prog))
+            args = (ConcreteRArray(u), ConcreteRArray(Float64[]), p, t, (), ConcreteRArray(Int32[3 3 3]))
+            run = Reactant.@compile fl(args...)
+            @test Array(run(args...)) == fill(expected, 3)
+        end
 
         # A bare quotient must be exact on the host, which raises on any
         # other; a traced fragment cannot raise, so it refuses the quotient.

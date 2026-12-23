@@ -133,3 +133,45 @@ function _resolve_declaration(
     d = ix.members[key]
     return d.kind in kinds ? d : nothing
 end
+
+"""
+    _scoped_name(scope, name, heads = ()) -> String
+
+The scoped name `name` spells in the component `scope` (esm-spec §4.6): a bare
+name, or a dotted one whose first segment is in `heads` (the component's
+`subsystems` keys), is below the component; any other dotted name is a
+top-level path already. With no `scope` the name stays as written.
+"""
+_scoped_name(scope::AbstractString, name::AbstractString, heads = ())::String =
+    !isempty(scope) && (!occursin('.', name) || _reads_local_subsystem(heads, name)) ?
+    "$scope.$name" : String(name)
+
+"""
+    _component_scope(pointer) -> String
+
+The scoped name of the component the JSON pointer `pointer` lies in
+(`/models/A/subsystems/B/equations/0` is in `A.B`); empty for a pointer into
+no model or reaction system.
+"""
+function _component_scope(pointer::AbstractString)::String
+    tokens = split(pointer, '/')
+    length(tokens) >= 3 && tokens[2] in ("models", "reaction_systems") || return ""
+    path = String[_ptr_unescape(tokens[3])]
+    i = 4
+    while i < length(tokens) && tokens[i] == "subsystems"
+        push!(path, _ptr_unescape(tokens[i + 1]))
+        i += 2
+    end
+    return join(path, '.')
+end
+
+"""
+    _qualified_name(pointer, name, heads = ()) -> String
+
+How the message of a finding at `pointer` names a variable, parameter or
+species its component refers to (CONFORMANCE_SPEC §7.2): by the qualified name
+([`_scoped_name`](@ref) in [`_component_scope`](@ref)). A caller whose `name`
+may be dotted passes the component's `subsystems` keys as `heads`.
+"""
+_qualified_name(pointer::AbstractString, name::AbstractString, heads = ())::String =
+    _scoped_name(_component_scope(pointer), name, heads)

@@ -70,7 +70,7 @@ fn the_shared_fixture_is_rejected_and_names_the_cycle() {
     // cycle" would not have saved the reporter's afternoon.
     for name in ["gamfac", "hpbl", "wscale"] {
         assert!(
-            message.contains(name),
+            message.contains(&format!("YSU.{name}")),
             "the message must name every observed on the cycle; '{name}' missing from: {message}"
         );
     }

@@ -63,6 +63,7 @@
  */
 
 import { isExprNode } from './expression.js'
+import { qualifiedName } from './json-pointer.js'
 import { numericValue } from './numeric-literal.js'
 import { canonicalize } from './canonicalize.js'
 import { ERROR_CODES } from './errors.js'
@@ -483,6 +484,7 @@ export function validateRecurrenceEquations(
       })
     }
   })
+  const shown = (name: string): string => qualifiedName(componentPath, name)
   for (const g of groups) {
     const members = frames.filter((f) => g.has(f.varName))
     const first = members.find((m) => m.axis !== undefined)
@@ -495,8 +497,8 @@ export function validateRecurrenceEquations(
         path: `${componentPath}/equations/${differing.eqIdx}/rhs`,
         code: ERROR_CODES.RECURRENCE_GROUP_AXIS_MISMATCH,
         message:
-          `'${differing.varName}' and '${first.varName}' read each other as a recurrence group, ` +
-          `but '${differing.varName}' does not sweep the same frame: every member shares one ` +
+          `'${shown(differing.varName)}' and '${shown(first.varName)}' read each other as a recurrence group, ` +
+          `but '${shown(differing.varName)}' does not sweep the same frame: every member shares one ` +
           'cell frame — the same `output_idx`, the same ranges — and one recurrence axis ' +
           '(esm-spec §4.3.1.2).',
         details: { variable: differing.varName, group: [...g].sort() },
@@ -514,7 +516,7 @@ export function validateRecurrenceEquations(
         code: ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
         message:
           'the members of a recurrence group read one another at the cell being written in a ' +
-          `cycle (${cycle.join(' -> ')}), so no order within the cell satisfies them. Reads ` +
+          `cycle (${cycle.map(shown).join(' -> ')}), so no order within the cell satisfies them. Reads ` +
           'between members at the same position must be acyclic (esm-spec §4.3.1.2 rule 1).',
         details: { variable: at.varName, cycle },
       })
@@ -808,6 +810,7 @@ function checkRecurrenceEquation(
   result?: { frame?: string; axis?: number; sameCell?: string[] },
 ): StructuralError[] {
   const varName = target.varName
+  const shown = qualifiedName(path, varName)
   // The names whose `index` reads are causal reads here: `varName`, plus — for
   // a member of a §4.3.1.2 recurrence group — every peer.
   const names = new Set<string>([varName, ...(group ?? [])])
@@ -821,7 +824,7 @@ function checkRecurrenceEquation(
   if (bare) {
     return finding(
       ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-      `'${varName}' is read bare inside its own defining equation as well as through \`index\`. ` +
+      `'${shown}' is read bare inside its own defining equation as well as through \`index\`. ` +
         'A bare read names the whole array, which does not exist while the recurrence sweeps it ' +
         '(esm-spec §4.3.1.1).',
     )
@@ -830,7 +833,7 @@ function checkRecurrenceEquation(
   if (reads.some((r) => r.unsequenceable)) {
     return finding(
       ERROR_CODES.RECURRENCE_UNSUPPORTED_FORM,
-      `a causal self-read of '${varName}' is reached only through a construct that evaluates its ` +
+      `a causal self-read of '${shown}' is reached only through a construct that evaluates its ` +
         'operand whole — a `makearray` region value, or a ' +
         '`reshape`/`transpose`/`concat`/`broadcast` operand — so no cell-by-cell sweep can ' +
         "supply it. A `makearray`'s region order fixes which write WINS, not the order cells are " +
@@ -846,7 +849,7 @@ function checkRecurrenceEquation(
   if (frame === undefined) {
     return finding(
       ERROR_CODES.RECURRENCE_UNSUPPORTED_FORM,
-      `the definition of '${varName}' reads '${varName}' at another position, but the equation ` +
+      `the definition of '${shown}' reads '${shown}' at another position, but the equation ` +
         'declares no cell frame to sweep: its RHS is not a `faq` over the ' +
         "variable's axes and its LHS is not the indexed-`faq` form " +
         `\`faq{expr: index(${varName}, k…)}\` (esm-spec §4.3.1.1).`,
@@ -857,7 +860,7 @@ function checkRecurrenceEquation(
   if (frame.length === 0 || frame.some((n) => typeof n !== 'string' || /^-?\d+$/.test(n))) {
     return finding(
       ERROR_CODES.RECURRENCE_UNSUPPORTED_FORM,
-      `the recurrence definition of '${varName}' has no symbolic output index to fold along ` +
+      `the recurrence definition of '${shown}' has no symbolic output index to fold along ` +
         `(${JSON.stringify(frame)}); a literal singleton dimension cannot be a recurrence axis ` +
         '(esm-spec §4.3.1.1).',
     )
@@ -876,7 +879,7 @@ function checkRecurrenceEquation(
     if (read.args.length !== frameNames.length) {
       return finding(
         ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `a causal self-read of '${varName}' supplies ${read.args.length} indices but its frame ` +
+        `a causal self-read of '${shown}' supplies ${read.args.length} indices but its frame ` +
           `has ${frameNames.length} axes; every self-read indexes every axis ` +
           '(esm-spec §4.3.1.1).',
       )
@@ -894,7 +897,7 @@ function checkRecurrenceEquation(
       if (affine === undefined) {
         return finding(
           ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${varName}' is not affine in its frame symbol ` +
+          `index ${d} of a causal self-read of '${shown}' is not affine in its frame symbol ` +
             `'${sym}'. A self-read names a position RELATIVE to the cell being written ` +
             `(\`${sym} - 1\`, \`${sym} - a\`, \`${sym} - a - 2\`), which is what makes the ` +
             'recurrence axis and its direction decidable (esm-spec §4.3.1.1). ' +
@@ -911,7 +914,7 @@ function checkRecurrenceEquation(
       if (affine.coef !== 1) {
         return finding(
           ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${varName}' carries its frame symbol '${sym}' ` +
+          `index ${d} of a causal self-read of '${shown}' carries its frame symbol '${sym}' ` +
             `with coefficient ${affine.coef}, not 1, so it does not name a position relative to ` +
             'the cell being written (esm-spec §4.3.1.1).',
         )
@@ -925,7 +928,7 @@ function checkRecurrenceEquation(
         if (lagged !== undefined) {
           return finding(
             ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-            `a causal self-read of '${varName}' is offset on more than one axis. A recurrence ` +
+            `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
               'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
               '(esm-spec §4.3.1.1).',
             sym,
@@ -944,7 +947,7 @@ function checkRecurrenceEquation(
       if (lagHi <= 0) {
         return finding(
           ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${varName}' names the cell being written, or a ` +
+          `index ${d} of a causal self-read of '${shown}' names the cell being written, or a ` +
             `later one, on axis '${sym}'. A causal self-reference reads strictly EARLIER ` +
             'positions; no sweep order can satisfy a same-cell or forward read ' +
             '(esm-spec §4.3.1.1).',
@@ -957,7 +960,7 @@ function checkRecurrenceEquation(
       if (lagged !== undefined) {
         return finding(
           ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `a causal self-read of '${varName}' is offset on more than one axis. A recurrence ` +
+          `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
             'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
             '(esm-spec §4.3.1.1).',
           sym,
@@ -977,15 +980,15 @@ function checkRecurrenceEquation(
     if (lagged === undefined) {
       return finding(
         ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `a causal read of '${read.target}' in the definition of '${varName}' is at the same cell ` +
-          `on every axis, so it defines '${varName}' in terms of a value at the cell being ` +
+        `a causal read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' is at the same cell ` +
+          `on every axis, so it defines '${shown}' in terms of a value at the cell being ` +
           'written rather than of an earlier position (esm-spec §4.3.1.1, §4.3.1.2).',
       )
     }
     if (read.target !== varName && !proven) {
       return finding(
         ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `the read of '${read.target}' in the definition of '${varName}' — a peer in its ` +
+        `the read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' — a peer in its ` +
           `recurrence group — is not provably strictly earlier on axis '${frameNames[lagged]}'. ` +
           'A read of a PEER must be strictly earlier for every value of its lag ' +
           '(esm-spec §4.3.1.2): unlike a self-read, whose same-cell values simply have not been ' +
@@ -999,7 +1002,7 @@ function checkRecurrenceEquation(
     } else if (axis !== lagged) {
       return finding(
         ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `the causal self-reads of '${varName}' disagree on the recurrence axis: one folds along ` +
+        `the causal self-reads of '${shown}' disagree on the recurrence axis: one folds along ` +
           `'${frameNames[axis]}' and another along '${frameNames[lagged]}'. A definition folds ` +
           'along exactly one axis (esm-spec §4.3.1.1).',
         frameNames[lagged],

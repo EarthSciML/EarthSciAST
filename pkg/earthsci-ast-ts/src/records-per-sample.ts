@@ -337,7 +337,7 @@ export function recordShapeFindings(
 ): RecordShapeFinding[] {
   const fed = dataFedSource(esmFile, site)
   if (fed === undefined) return []
-  const { variableName } = site
+  const { variableName, scopedName } = site
   const shapes = recordShapes(esmFile, site, targets)
   if (shapes.emptyByAbsence && options.targetsMayArriveLater) return []
   const from = (target?: string): string =>
@@ -355,7 +355,7 @@ export function recordShapeFindings(
         {
           code: ERROR_CODES.RECORD_AXIS_MISPLACED,
           message:
-            `Parameter '${variableName}' is data-fed, and its record shape${from(target)} ` +
+            `Parameter '${scopedName}' is data-fed, and its record shape${from(target)} ` +
             `${JSON.stringify(shape)} names record axis '${name}' at position ${i + 1}; a record ` +
             `axis must be the first entry of a record shape (esm-spec §8.5.1)`,
           details: { variable: variableName, shape, axis: name, ...targetDetail(target) },
@@ -373,7 +373,7 @@ export function recordShapeFindings(
       {
         code: ERROR_CODES.RECORD_AXIS_MISPLACED,
         message:
-          `Parameter '${variableName}' is data-fed, and its record shapes disagree: ` +
+          `Parameter '${scopedName}' is data-fed, and its record shapes disagree: ` +
           `${JSON.stringify(withAxis.shape)}${from(withAxis.target)} begins with a record axis ` +
           `while ${JSON.stringify(withoutAxis.shape)}${from(withoutAxis.target)} does not ` +
           `(esm-spec §8.5.1)`,
@@ -396,7 +396,7 @@ export function recordShapeFindings(
     findings.push({
       code: ERROR_CODES.RECORD_AXIS_TIME_INVARIANT_SOURCE,
       message:
-        `Parameter '${variableName}' receives two records (its record shape` +
+        `Parameter '${scopedName}' receives two records (its record shape` +
         `${from(decided.target)} ${JSON.stringify(decided.shape)} begins with a record axis) ` +
         `from data source '${fed.name}', which is time-invariant (it declares no temporal ` +
         `start) and so has no successor record (esm-spec §8.5.1)`,
@@ -410,7 +410,7 @@ export function recordShapeFindings(
     findings.push({
       code: ERROR_CODES.RECORDS_PER_SAMPLE_INVALID,
       message:
-        `Parameter '${variableName}' is written with records_per_sample ${written}, but its ` +
+        `Parameter '${scopedName}' is written with records_per_sample ${written}, but its ` +
         `record shape${from(decided.target)} ${JSON.stringify(decided.shape)} gives it ` +
         `${decided.count === 1 ? 'one record' : 'two records'}: two exactly when its first ` +
         `entry is an interval index set with "records": true (esm-spec §8.5.1)`,
