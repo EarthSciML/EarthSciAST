@@ -91,6 +91,57 @@
       "lean_statement": "∀ {L : Type} (unknown : List String → Bool) (time : String) (models reactionSystems : List (String × Esm.Flatten.Model L)), Esm.Flatten.FlattenValid time models reactionSystems → (∀ top ∈ models ++ reactionSystems, top.2.unknownCount unknown [top.1] = top.2.equationCount) → ∀ (flat : Esm.Flatten.Assembled String String L), Esm.Flatten.flatten time (models ++ reactionSystems) = some flat → (flat.decls.filter fun decl => unknown (Esm.Scoping.segments decl.1)).length = flat.equations.length",
       "status": "proven",
       "theorem": "Esm.Flatten.flatten_balanced_of_each"
+    },
+    {
+      "id": "P-region-cover-exact",
+      "clauses": [
+        "spec.4.9.4.array-region-cover",
+        "spec.4.9.4.flatten-refuses-gap-or-overlap"
+      ],
+      "statement": "For every declared index space (or none) and every list of regions, once the index space is known (the declared one, else the smallest box holding what the boxes write) and every region is the whole variable or a box of the space's rank: the cover check accepts if and only if every element of the space is written by exactly one region and no element outside it is written. Of any rank and any extents, empty boxes included. Limits: a region of another rank than a declared space makes the cover unchecked, not refused; and when no size is declared and no box writes anything there is no space to state the theorem over (the check then accepts at most one whole-variable equation, by definition). The adapter runs `Esm.Flatten.Regions.cover` on the regions `Adapter/FlattenRegions.lean` reads from each equation's left-hand side; that JSON reading is not proved.",
+      "lean_statement": "∀ (declared : Option Esm.Flatten.Regions.Box) (regions : List Esm.Flatten.Regions.Region) (space : Esm.Flatten.Regions.Box) (boxes : List Esm.Flatten.Regions.Box), Esm.Flatten.Regions.spaceOf declared regions = some space → Esm.Flatten.Regions.boxesIn space regions = some boxes → (Esm.Flatten.Regions.cover declared regions = .exact ↔ Esm.Flatten.Regions.ExactlyOnce space boxes)",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Regions.cover_exact_iff"
+    },
+    {
+      "id": "P-region-cover-refusal-names-a-defect",
+      "clauses": [
+        "spec.4.9.4.flatten-refuses-gap-or-overlap"
+      ],
+      "statement": "The element a refusal names is a real defect: a gap names an element of the space no box writes, an overlap an element of the space at least two boxes write, and an element outside the space is written by some box and is not in it. The adapter runs `Esm.Flatten.Regions.cover` on the regions `Adapter/FlattenRegions.lean` reads from each equation's left-hand side; that JSON reading is not proved.",
+      "lean_statement": "∀ (space : Esm.Flatten.Regions.Box) (boxes : List Esm.Flatten.Regions.Box) (cell : List Int), (Esm.Flatten.Regions.coverBoxes space boxes = .gap cell → space.contains cell = true ∧ Esm.Flatten.Regions.writes boxes cell = 0) ∧ (Esm.Flatten.Regions.coverBoxes space boxes = .overlap cell → space.contains cell = true ∧ 2 ≤ Esm.Flatten.Regions.writes boxes cell) ∧ (Esm.Flatten.Regions.coverBoxes space boxes = .outside cell → space.contains cell = false ∧ 1 ≤ Esm.Flatten.Regions.writes boxes cell)",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Regions.coverBoxes_witness"
+    },
+    {
+      "id": "P-region-cover-unanalysable-not-refused",
+      "clauses": [
+        "spec.4.9.4.unanalysable-region-not-refused"
+      ],
+      "statement": "When any region of an unknown is unanalysable, the cover check answers unchecked, whatever the other regions are, so a gap or an overlap among them is not refused. Which left-hand sides are unanalysable is `Esm.Flatten.Regions.Target.region` on the subscript forms, and the adapter's JSON reading for a strided or ragged range, a filter, a join or a contracted symbol. The adapter runs `Esm.Flatten.Regions.cover` on the regions `Adapter/FlattenRegions.lean` reads from each equation's left-hand side; that JSON reading is not proved.",
+      "lean_statement": "∀ (declared : Option Esm.Flatten.Regions.Box) (regions : List Esm.Flatten.Regions.Region), .unanalysable ∈ regions → Esm.Flatten.Regions.cover declared regions = .unchecked",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Regions.cover_unanalysable"
+    },
+    {
+      "id": "P-region-is-what-its-equation-writes",
+      "clauses": [
+        "spec.4.9.4.array-region-cover"
+      ],
+      "statement": "When a left-hand side, an element under output symbols each with an inclusive range and with subscripts that are integer literals or an output symbol plus an integer, is read as a box, the box holds a cell exactly when some assignment of the output symbols in their ranges writes that cell; and any two assignments that write the same cell agree on every output symbol, so the equation writes each cell of its box once. The adapter runs `Esm.Flatten.Regions.cover` on the regions `Adapter/FlattenRegions.lean` reads from each equation's left-hand side; that JSON reading is not proved.",
+      "lean_statement": "∀ (output : List (String × Esm.Flatten.Regions.Interval)) (subscripts : List Esm.Flatten.Regions.Subscript) (box : Esm.Flatten.Regions.Box), (Esm.Flatten.Regions.Target.element output subscripts).region = .box box → ∀ (cell : List Int), (box.contains cell = true ↔ ∃ values, Esm.Flatten.Regions.InRange output values ∧ subscripts.map (·.at values) = cell) ∧ ∀ first second : String → Int, subscripts.map (·.at first) = cell → subscripts.map (·.at second) = cell → ∀ entry ∈ output, first entry.1 = second entry.1",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Regions.region_box_iff"
+    },
+    {
+      "id": "P-undeclared-index-space-is-the-smallest-box",
+      "clauses": [
+        "spec.4.9.4.array-region-cover"
+      ],
+      "statement": "The index space the check gives an unknown whose declared shape has no known size is the smallest box holding what its equations write: for boxes of one rank, another box holds all of that space exactly when it holds every element some box writes. The adapter runs `Esm.Flatten.Regions.cover` on the regions `Adapter/FlattenRegions.lean` reads from each equation's left-hand side; that JSON reading is not proved.",
+      "lean_statement": "∀ (boxes : List Esm.Flatten.Regions.Box) (rank : Nat), (∀ box ∈ boxes, box.length = rank) → ∀ (space : Esm.Flatten.Regions.Box), Esm.Flatten.Regions.bounding boxes = some space → ∀ (other : Esm.Flatten.Regions.Box), (∀ cell, space.contains cell = true → other.contains cell = true) ↔ ∀ cell, 1 ≤ Esm.Flatten.Regions.writes boxes cell → other.contains cell = true",
+      "status": "proven",
+      "theorem": "Esm.Flatten.Regions.bounding_least"
     }
   ],
   "superseded_properties": [
